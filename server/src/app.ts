@@ -1,0 +1,87 @@
+import Fastify, { type FastifyInstance } from "fastify";
+import { AuthError, inviteOwner, sessionUser } from "./auth.js";
+import { config } from "./config.js";
+import { one, q } from "./db.js";
+import { mailConfigured } from "./mail.js";
+import { syncPage } from "./facebook/insights.js";
+import { listPages } from "./facebook/pages.js";
+import { recoverStuckUploads, releasePostedVideos } from "./facebook/publish.js";
+import { apiRoutes } from "./routes/api.js";
+
+const PUBLIC = new Set(["/api/auth/login", "/api/auth/logout", "/api/auth/forgot", "/api/auth/link", "/api/auth/set-password", "/api/cron/sync"]);
+
+function sameOrigin(origin: string, host: string | undefined) {
+  try {
+    return !!host && new URL(origin).host === host;
+  } catch {
+    return false;
+  }
+}
+
+/** Sync every connected Page, oldest first, until the time budget runs out. Safe to call repeatedly. */
+export async function runScheduledWork(budgetMs = 240_000) {
+  const started = Date.now();
+  await recoverStuckUploads();
+  // First-run bootstrap: email the super admin a set-password link once, while no owner account exists.
+  // Sending runs here (not locally) because the Gmail app password is a sensitive Vercel variable.
+  let ownerInvite: string | undefined;
+  if (mailConfigured() && !(await one("SELECT 1 FROM users WHERE role = 'owner'"))) {
+    try {
+      ownerInvite = (await inviteOwner()).reason;
+    } catch (e) {
+      ownerInvite = `Owner invite failed: ${e instanceof Error ? e.message : String(e)}`;
+    }
+  }
+  await q("DELETE FROM sessions WHERE expires_at < now()");
+  await q("DELETE FROM login_attempts WHERE at < now() - interval '1 day'");
+  await q("DELETE FROM invites WHERE expires_at < now() - interval '7 days'");
+  await q("DELETE FROM usage_events WHERE at < now() - interval '30 days'");
+  const pages = (await listPages()).filter((p) => p.connected).sort((a, b) => (a.lastSyncedAt ?? "").localeCompare(b.lastSyncedAt ?? ""));
+  const results: { page: string; ok: boolean; message?: string }[] = [];
+  for (const p of pages) {
+    if (Date.now() - started > budgetMs) break;
+    try {
+      await syncPage(p.id);
+      results.push({ page: p.name, ok: true });
+    } catch (e) {
+      results.push({ page: p.name, ok: false, message: e instanceof Error ? e.message : String(e) });
+    }
+  }
+  // Storage clean-up: videos already on Facebook don't need the stored copy.
+  const videosRemoved = await releasePostedVideos().catch((e) => {
+    console.warn("Video clean-up failed:", e instanceof Error ? e.message : e);
+    return 0;
+  });
+  return { ownerInvite, results, videosRemoved };
+}
+
+export async function buildApp(): Promise<FastifyInstance> {
+  const app = Fastify({ logger: { level: "info" }, bodyLimit: 1024 * 1024, trustProxy: config.trustProxy });
+
+  app.decorateRequest("user", null);
+  app.addHook("onRequest", async (req, reply) => {
+    reply.header("x-content-type-options", "nosniff");
+    reply.header("referrer-policy", "same-origin");
+    reply.header("cache-control", "no-store");
+    // req.host reads X-Forwarded-Host only when the proxy is trusted (see TRUST_PROXY); otherwise the Host header.
+    const host = req.host;
+    // Cookies are SameSite=Lax; this blocks cross-site writes from other pages too.
+    const origin = req.headers.origin;
+    if (req.method !== "GET" && req.method !== "HEAD" && origin && !sameOrigin(origin, host)) {
+      return reply.code(403).send({ error: "Cross-site request blocked." });
+    }
+    const path = req.url.split("?")[0]!;
+    if (PUBLIC.has(path)) return;
+    req.user = await sessionUser(req);
+    if (!req.user) return reply.code(401).send({ error: new AuthError("Sign in to continue.").message });
+  });
+
+  app.get("/api/cron/sync", async (req, reply) => {
+    if (!config.cronSecret || req.headers.authorization !== `Bearer ${config.cronSecret}`) return reply.code(401).send({ error: "Unauthorized." });
+    return await runScheduledWork();
+  });
+
+  await app.register(apiRoutes);
+  app.setNotFoundHandler((_req, reply) => reply.code(404).send({ error: "Not found." }));
+  return app;
+}

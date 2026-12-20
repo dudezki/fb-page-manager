@@ -1,0 +1,20 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "overused-font",
+        "value": "geist",
+        "createdAt": "2026-12-19T22:07:48.859Z",
+        "reason": "Established product identity: the Figma concept's text styles (Heading/Body/Caption) are Geist and style.css tokens come from it; predates this session"
+      },
+      {
+        "rule": "overused-font",
+        "value": "geist mono",
+        "createdAt": "2026-12-19T22:07:48.875Z",
+        "reason": "Established product identity: the Figma concept's Mono/Small style is Geist Mono; predates this session"
+      }
+    ]
+  }
+}

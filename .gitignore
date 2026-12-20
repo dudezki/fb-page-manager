@@ -1,0 +1,15 @@
+node_modules/
+dist/
+data/
+.env
+.env.local
+Download/*
+!Download/.gitkeep
+.DS_Store
+.impeccable/review/
+.vercel
+.env*.local
+.env*
+!.env.example
+# Local tool caches
+**/.impeccable/hook.cache.json

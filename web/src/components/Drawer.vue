@@ -1,0 +1,107 @@
+<script setup lang="ts">
+import { nextTick, onBeforeUnmount, ref, useId, watch } from "vue";
+import Icon from "./Icon.vue";
+
+/**
+ * Side drawer that slides in from the right over a dimmed backdrop.
+ * Esc, the backdrop and the close button dismiss it (unless `locked`); focus stays inside while
+ * open and returns to whatever opened it. Motion is skipped for people who prefer reduced motion.
+ */
+const props = defineProps<{ open: boolean; title: string; subtitle?: string; locked?: boolean }>();
+const emit = defineEmits<{ close: [] }>();
+
+const panel = ref<HTMLElement | null>(null);
+const titleId = useId();
+let opener: HTMLElement | null = null;
+
+function dismiss() {
+  if (!props.locked) emit("close");
+}
+
+const focusable = () =>
+  [...(panel.value?.querySelectorAll<HTMLElement>('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])') ?? [])].filter(
+    (el) => !el.hasAttribute("disabled") && el.offsetParent !== null,
+  );
+
+function onKeydown(e: KeyboardEvent) {
+  if (e.key === "Escape") {
+    e.stopPropagation();
+    dismiss();
+  } else if (e.key === "Tab") {
+    const els = focusable();
+    if (!els.length) return;
+    const first = els[0]!;
+    const last = els[els.length - 1]!;
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  }
+}
+
+watch(
+  () => props.open,
+  async (isOpen) => {
+    if (isOpen) {
+      opener = document.activeElement as HTMLElement | null;
+      document.documentElement.style.overflow = "hidden";
+      await nextTick();
+      panel.value?.focus();
+    } else {
+      document.documentElement.style.overflow = "";
+      opener?.focus?.();
+      opener = null;
+    }
+  },
+);
+onBeforeUnmount(() => (document.documentElement.style.overflow = ""));
+</script>
+
+<template>
+  <Teleport to="body">
+    <Transition
+      enter-from-class="opacity-0"
+      leave-to-class="opacity-0"
+      enter-active-class="transition-opacity duration-300 ease-out motion-reduce:transition-none"
+      leave-active-class="transition-opacity duration-200 ease-in motion-reduce:transition-none"
+    >
+      <div v-if="open" class="fixed inset-0 z-50 bg-black/60" aria-hidden="true" @click="dismiss" />
+    </Transition>
+    <Transition
+      enter-from-class="translate-x-full"
+      leave-to-class="translate-x-full"
+      enter-active-class="transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
+      leave-active-class="transition-transform duration-200 ease-[cubic-bezier(0.4,0,1,1)] motion-reduce:transition-none"
+    >
+      <aside
+        v-if="open"
+        ref="panel"
+        role="dialog"
+        aria-modal="true"
+        :aria-labelledby="titleId"
+        tabindex="-1"
+        class="fixed inset-y-0 right-0 z-50 flex w-full max-w-[600px] flex-col border-l border-line-strong bg-raised shadow-[-16px_0_40px_-12px_rgb(0_0_0/0.6)] outline-none"
+        @keydown="onKeydown"
+      >
+        <header class="flex items-start gap-3 border-b border-line px-5 py-4">
+          <div class="min-w-0 flex-1">
+            <h2 :id="titleId" class="text-section font-semibold">{{ title }}</h2>
+            <p v-if="subtitle" class="mt-0.5 truncate text-small text-fg-3">{{ subtitle }}</p>
+          </div>
+          <button class="btn btn-ghost -mr-2 size-8 p-0" aria-label="Close" :disabled="locked" @click="dismiss">
+            <Icon name="x" />
+          </button>
+        </header>
+        <div class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+          <slot />
+        </div>
+        <footer v-if="$slots.footer" class="flex flex-wrap gap-2 border-t border-line px-5 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+          <slot name="footer" />
+        </footer>
+      </aside>
+    </Transition>
+  </Teleport>
+</template>

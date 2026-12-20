@@ -1,0 +1,114 @@
+import { config } from "../config.js";
+
+const GRAPH_HOST = "https://graph.facebook.com";
+
+export class GraphError extends Error {
+  constructor(
+    message: string,
+    readonly code: number | null,
+    readonly subcode: number | null,
+    readonly httpStatus: number,
+  ) {
+    super(message);
+  }
+  get isRateLimit() {
+    return this.code !== null && [4, 17, 32, 613, 80001].includes(this.code);
+  }
+  get isTokenProblem() {
+    return this.code === 190 || this.code === 102;
+  }
+  /** Facebook has no such object: deleted, taken down, or never there. */
+  get isMissing() {
+    return this.code === 100 || this.httpStatus === 404;
+  }
+  get isPermission() {
+    return this.code === 10 || this.code === 200 || (this.code !== null && this.code >= 200 && this.code < 300) || this.code === 283;
+  }
+  /** A message the operator can act on. Never contains the token. */
+  get friendly(): string {
+    if (this.isTokenProblem) return "Facebook rejected the Page token (expired or revoked). Paste a new token in Settings.";
+    if (this.isRateLimit) return "Facebook rate limit reached. Wait a while and try again.";
+    if (this.isPermission) return `Facebook says the token lacks a permission for this: ${this.message}`;
+    if (this.code === 1363040) return "Facebook rejected the video's aspect ratio. Reels must be vertical 9:16.";
+    if (this.code === 1363128) return "Facebook rejected the video's duration. Reels must be 3 to 90 seconds.";
+    if (this.code === 1363127) return "Facebook rejected the video's resolution. Reels need at least 540×960.";
+    if (this.code === 1363129) return "Facebook rejected the video's frame rate. Use 24 to 60 fps.";
+    if (this.code === 1607002) return "The scheduled time is too early. Pick a time at least 10 minutes from now.";
+    return `Facebook error${this.code ? ` ${this.code}` : ""}: ${this.message}`;
+  }
+}
+
+type Params = Record<string, string | number | boolean | undefined>;
+
+function scrub(text: string, token: string) {
+  return token ? text.split(token).join("[token]") : text;
+}
+
+async function parse(res: Response, token: string): Promise<unknown> {
+  const text = await res.text();
+  let body: unknown = null;
+  try {
+    body = text ? JSON.parse(text) : null;
+  } catch {
+    body = null;
+  }
+  const err = (body as { error?: { message?: string; code?: number; error_subcode?: number } } | null)?.error;
+  if (!res.ok || err) {
+    throw new GraphError(scrub(err?.message ?? (text.slice(0, 200) || res.statusText), token), err?.code ?? null, err?.error_subcode ?? null, res.status);
+  }
+  return body;
+}
+
+export function graphUrl(path: string) {
+  return `${GRAPH_HOST}/${config.facebook.graphVersion}/${path.replace(/^\//, "")}`;
+}
+
+/** GET a Graph path. The token travels in the Authorization header, never in the URL. */
+export async function graphGet<T>(path: string, token: string, params: Params = {}): Promise<T> {
+  const url = new URL(graphUrl(path));
+  for (const [k, v] of Object.entries(params)) if (v !== undefined) url.searchParams.set(k, String(v));
+  const res = await fetch(url, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(30_000) });
+  return (await parse(res, token)) as T;
+}
+
+export async function graphPost<T>(path: string, token: string, body: Params | FormData, timeoutMs = 60_000): Promise<T> {
+  let payload: FormData | URLSearchParams;
+  if (body instanceof FormData) payload = body;
+  else {
+    payload = new URLSearchParams();
+    for (const [k, v] of Object.entries(body)) if (v !== undefined) payload.set(k, String(v));
+  }
+  const res = await fetch(graphUrl(path), {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}` },
+    body: payload,
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  return (await parse(res, token)) as T;
+}
+
+/** Raw request to an absolute URL (used for the Reels upload host). */
+export async function rawPost<T>(url: string, token: string, headers: Record<string, string>, body: Blob | ArrayBuffer, timeoutMs: number): Promise<T> {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { authorization: `OAuth ${token}`, ...headers },
+    body,
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  return (await parse(res, token)) as T;
+}
+
+/** Follows `paging.next` until `limit` items are collected. */
+export async function graphList<T>(path: string, token: string, params: Params, limit: number): Promise<T[]> {
+  const out: T[] = [];
+  let page = await graphGet<{ data: T[]; paging?: { next?: string } }>(path, token, { ...params, limit: Math.min(limit, 100) });
+  out.push(...page.data);
+  while (out.length < limit && page.paging?.next) {
+    const next = new URL(page.paging.next);
+    next.searchParams.delete("access_token");
+    const res = await fetch(next, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(30_000) });
+    page = (await parse(res, token)) as typeof page;
+    out.push(...page.data);
+  }
+  return out.slice(0, limit);
+}

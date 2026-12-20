@@ -1,0 +1,453 @@
+import { randomUUID } from "node:crypto";
+import { z } from "zod";
+import { AiError, getProvider } from "../ai/providers.js";
+import { getPageSettings } from "../pageSettings.js";
+import { one, q } from "../db.js";
+import { GraphError, graphGet, graphPost } from "./graph.js";
+import { aspectWords, drawWith, ImageModelError, imageMime, type Aspect } from "./imageModels.js";
+import { resolveImageModel } from "./imageModelList.js";
+import { insightsFor, sum } from "./insights.js";
+import { getPageToken } from "./pages.js";
+
+/**
+ * Thumbnails for videos already on the Page: list them straight from Facebook (so old videos are
+ * included, not only the synced 90 days), pick one of Facebook's auto-generated frames, or generate
+ * cinematic artwork with a chosen image model through Vercel AI Gateway. Nothing reaches Facebook until the owner
+ * approves it.
+ */
+
+export class ThumbError extends Error {
+  constructor(
+    message: string,
+    readonly status = 400,
+  ) {
+    super(message);
+  }
+}
+
+const ARTWORK_PER_DAY = 20; // per Page, across all image models; the super admin is exempt
+const PAGE_SIZE = 25;
+const FIELDS = "id,title,description,created_time,length,permalink_url,picture";
+
+export type VideoKind = "video" | "reel";
+export interface PageVideo {
+  id: string;
+  kind: VideoKind;
+  title: string | null;
+  description: string | null;
+  createdAt: string | null;
+  lengthSec: number | null;
+  permalink: string | null;
+  thumbnail: string | null;
+}
+
+interface Remote {
+  id: string;
+  title?: string;
+  description?: string;
+  created_time?: string;
+  length?: number;
+  permalink_url?: string;
+  picture?: string;
+}
+
+const toVideo = (r: Remote, kind: VideoKind): PageVideo => ({
+  id: r.id,
+  kind,
+  title: r.title?.trim() || null,
+  description: r.description?.trim() || null,
+  createdAt: r.created_time ?? null,
+  lengthSec: r.length ?? null,
+  permalink: r.permalink_url ? (r.permalink_url.startsWith("http") ? r.permalink_url : `https://www.facebook.com${r.permalink_url}`) : null,
+  thumbnail: r.picture ?? null,
+});
+
+async function tokenFor(pageId: string) {
+  const token = await getPageToken(pageId);
+  if (!token) throw new ThumbError("This Page has no token yet. Connect it in Settings.", 409);
+  return token;
+}
+
+const friendly = (e: unknown) => (e instanceof GraphError ? e.friendly : e instanceof Error ? e.message : String(e));
+
+/** One page of the Page's videos or Reels, newest first, with a cursor for the next page. */
+export async function listPageVideos(pageId: string, kind: VideoKind, after?: string) {
+  const token = await tokenFor(pageId);
+  const edge = kind === "reel" ? `${pageId}/video_reels` : `${pageId}/videos`;
+  type ListRes = { data: Remote[]; paging?: { cursors?: { after?: string }; next?: string } };
+  let res: ListRes;
+  try {
+    res = await graphGet<ListRes>(edge, token, { fields: FIELDS, limit: PAGE_SIZE, after });
+  } catch (e) {
+    // Some edges reject a field list; fall back to ids, then read each item's details.
+    if (!(e instanceof GraphError) || e.code !== 100) throw new ThumbError(friendly(e), 502);
+    try {
+      res = await graphGet<ListRes>(edge, token, { limit: PAGE_SIZE, after });
+      res.data = await Promise.all(res.data.map((d) => graphGet<Remote>(d.id, token, { fields: FIELDS }).catch(() => d)));
+    } catch (e2) {
+      throw new ThumbError(friendly(e2), 502);
+    }
+  }
+  return { videos: res.data.map((r) => toVideo(r, kind)), next: res.paging?.next ? (res.paging.cursors?.after ?? null) : null };
+}
+
+export interface VideoStats {
+  views: number | null;
+  reactions: number | null;
+}
+// The same insight metrics the daily sync reads. Facebook files many long Page videos as Reels too, and those only
+// answer to the Reel names, whichever tab lists them; so every video is asked for both, Reel names first.
+const VIEW_METRICS = ["blue_reels_play_count", "total_video_views"];
+const REACTION_METRICS = ["post_video_likes_by_reaction_type", "total_video_reactions_by_type_total"];
+const STATS_AT_ONCE = 8;
+
+/** The first metric Facebook gave a number for. */
+const firstOf = (m: Record<string, Parameters<typeof sum>[0]>, names: string[]) => {
+  for (const n of names) {
+    const v = sum(m[n]);
+    if (v !== null) return v;
+  }
+  return null;
+};
+
+/**
+ * Lifetime views and reactions for the listed videos, read live so videos older than the synced 90 days are covered.
+ * The Page's own token is used, so it can only read its own videos. A video Facebook has no numbers for
+ * (too new, or the token lacks read_insights) comes back as nulls instead of failing the rest.
+ */
+export async function videoStats(pageId: string, kind: VideoKind, ids: string[]): Promise<Record<string, VideoStats>> {
+  const token = await tokenFor(pageId);
+  const out: Record<string, VideoStats> = {};
+  try {
+    for (let i = 0; i < ids.length; i += STATS_AT_ONCE) {
+      await Promise.all(
+        ids.slice(i, i + STATS_AT_ONCE).map(async (id) => {
+          const m = await insightsFor(id, token, [...VIEW_METRICS, ...REACTION_METRICS]);
+          out[id] = { views: firstOf(m, VIEW_METRICS), reactions: firstOf(m, REACTION_METRICS) };
+        }),
+      );
+    }
+  } catch (e) {
+    throw new ThumbError(friendly(e), 502); // token or rate-limit trouble; anything else is already a null
+  }
+  const filled = Object.values(out).filter((s) => s.views !== null || s.reactions !== null).length;
+  console.info(`video-stats ${kind}: ${filled} of ${ids.length} with numbers`); // no ids or counts: just enough to spot an empty answer
+  return out;
+}
+
+/** Confirms the video belongs to this Page before anything is read or changed. */
+async function videoOnPage(pageId: string, videoId: string, token: string): Promise<Remote> {
+  try {
+    const v = await graphGet<Remote & { from?: { id: string } }>(videoId, token, { fields: `${FIELDS},from` });
+    if (v.from?.id && v.from.id !== pageId) throw new ThumbError("That video belongs to a different Page.", 404);
+    return v;
+  } catch (e) {
+    if (e instanceof ThumbError) throw e;
+    throw new ThumbError(friendly(e), e instanceof GraphError && e.httpStatus === 404 ? 404 : 502);
+  }
+}
+
+export interface Frame {
+  id: string;
+  uri: string;
+  width: number | null;
+  height: number | null;
+  isPreferred: boolean;
+}
+
+/** Facebook's auto-generated frames for a video (free). */
+export async function listFrames(pageId: string, videoId: string): Promise<Frame[]> {
+  const token = await tokenFor(pageId);
+  await videoOnPage(pageId, videoId, token);
+  try {
+    const r = await graphGet<{ data: { id: string; uri: string; width?: number; height?: number; is_preferred?: boolean }[] }>(`${videoId}/thumbnails`, token, {
+      fields: "id,uri,width,height,is_preferred",
+    });
+    return r.data.map((f) => ({ id: f.id, uri: f.uri, width: f.width ?? null, height: f.height ?? null, isPreferred: !!f.is_preferred }));
+  } catch (e) {
+    throw new ThumbError(friendly(e), 502);
+  }
+}
+
+/** Uploads an image as the video's preferred thumbnail, then returns Facebook's new picture URL. */
+async function setPreferred(videoId: string, token: string, image: Blob, filename: string) {
+  if (image.size > 10 * 1024 ** 2) throw new ThumbError("Facebook takes thumbnails up to 10 MB; this image is larger.");
+  const form = new FormData();
+  form.set("source", image, filename);
+  form.set("is_preferred", "true");
+  try {
+    await graphPost(`${videoId}/thumbnails`, token, form);
+  } catch (e) {
+    throw new ThumbError(friendly(e), 502);
+  }
+  const after = await graphGet<Remote>(videoId, token, { fields: "picture" }).catch(() => null);
+  const picture = after?.picture ?? null;
+  if (picture) await q("UPDATE posts SET thumbnail_url = $2 WHERE id = $1", [videoId, picture]);
+  return picture;
+}
+
+/** Makes one of Facebook's own frames the thumbnail. The frame is looked up by id, never taken from the request as a URL. */
+export async function applyFrame(pageId: string, videoId: string, frameId: string) {
+  const token = await tokenFor(pageId);
+  const frames = await listFrames(pageId, videoId);
+  const frame = frames.find((f) => f.id === frameId);
+  if (!frame) throw new ThumbError("That frame is no longer available. Reload the frames.", 404);
+  const res = await fetch(frame.uri, { signal: AbortSignal.timeout(30_000) });
+  if (!res.ok) throw new ThumbError("Couldn't download that frame from Facebook. Try another.", 502);
+  const img = await res.blob();
+  return { thumbnail: await setPreferred(videoId, token, img, "frame.jpg") };
+}
+
+// ---- AI artwork -------------------------------------------------------------------------
+
+const ArtPrompt = z.object({
+  prompt: z.string().min(20).max(4000),
+  title: z.string().min(2).max(120),
+});
+
+const ART_SYSTEM = `You are the key-art director for a Facebook Page that posts AI-generated fantasy films.
+Write ONE prompt for an image model to paint the film's thumbnail: a single striking cinematic frame that makes people stop scrolling.
+Rules:
+- Describe one clear focal subject, the setting, the lighting (dramatic, high contrast), mood and colour palette, and the camera framing.
+- Make it read at small sizes: bold silhouette, strong depth, uncluttered background.
+- A title is added on top later: keep the lower third darker and calm (ground, shadow, mist) with no faces or key details there, and keep the focal subject in the upper two thirds.
+- No text, letters, titles, logos, watermarks or borders anywhere in the image.
+- No real people, celebrities or recognizable copyrighted characters; invent original characters and creatures.
+- No gore or sexual content.
+- Use only what the title and description support; invent tasteful visual details, not plot facts.
+Also write "title": the words printed on the thumbnail, like a film poster. 2 to 5 words, at most 32 characters, in the same language as the film's title. Use the film's own title when it is already short; otherwise distil its hook into a punchy title (e.g. "The Summoner's Curse", "Beastbound"). No hashtags, emojis, quotation marks or ending punctuation.
+Reply with JSON: {"prompt": "...", "title": "..."}.`;
+
+export interface Artwork {
+  id: string;
+  videoId: string | null;
+  prompt: string;
+  title: string | null;
+  model: string;
+  lettered: boolean;
+  tokensIn: number | null;
+  tokensOut: number | null;
+  costUsd: number | null;
+  rating: number | null;
+  aspect: Aspect | null;
+  createdAt: string;
+  appliedAt: string | null;
+  /** Who generated it (display name only), for comparing drafts. */
+  createdByName: string | null;
+}
+
+const ART_COLS =
+  "id, video_id, prompt, title, model, lettered, tokens_in, tokens_out, cost_usd, rating, aspect, created_at, applied_at, " +
+  "(SELECT nullif(u.name, '') FROM users u WHERE u.id = video_artwork.created_by) AS created_by_name";
+
+/** Poster title from the model: strip hashtags, emoji-like symbols, quotes and trailing punctuation; cap at a word boundary. */
+function cleanTitle(raw: string) {
+  let t = raw.replace(/#[\p{L}\p{N}_]+/gu, "").replace(/[\p{Extended_Pictographic}"“”«»]/gu, "").replace(/\s+/g, " ").trim().replace(/[.!,;:]+$/, "");
+  if (t.length > 40) t = t.slice(0, 40).replace(/\s+\S*$/, "");
+  return t;
+}
+const artRow = (r: Record<string, unknown>): Artwork => ({
+  id: r.id as string,
+  videoId: (r.video_id as string | null) ?? null,
+  prompt: r.prompt as string,
+  title: (r.title as string | null) ?? null,
+  model: (r.model as string) ?? "flux-3.1",
+  lettered: Boolean(r.lettered),
+  tokensIn: (r.tokens_in as number | null) ?? null,
+  tokensOut: (r.tokens_out as number | null) ?? null,
+  costUsd: r.cost_usd == null ? null : Number(r.cost_usd),
+  rating: (r.rating as number | null) ?? null,
+  aspect: (r.aspect as Aspect | null) ?? null,
+  createdAt: (r.created_at as Date).toISOString(),
+  appliedAt: r.applied_at ? (r.applied_at as Date).toISOString() : null,
+  createdByName: (r.created_by_name as string | null) ?? null,
+});
+
+/** Writes an art prompt with the configured AI provider, draws it with the chosen model, and stores the draft privately. */
+export async function generateArtwork(
+  pageId: string,
+  videoId: string,
+  kind: VideoKind,
+  userId: string,
+  modelId: string,
+  aspect: Aspect = kind === "reel" ? "9:16" : "16:9",
+  unlimited = false,
+  stop?: AbortSignal,
+): Promise<Artwork> {
+  await checkArtworkCap(pageId, unlimited);
+  const token = await tokenFor(pageId);
+  const v = await videoOnPage(pageId, videoId, token);
+  return paint({ pageId, videoId, batchId: null, title: v.title ?? "", description: v.description ?? "", kind, userId, modelId, aspect }, stop);
+}
+
+/** The same, for a movie that isn't on Facebook yet: works from its title and description. Counts toward its Page's daily cap. */
+export async function generateMovieArtwork(
+  movie: { id: string; pageId: string; title: string; description: string; kind: VideoKind },
+  userId: string,
+  modelId: string,
+  aspect: Aspect,
+  unlimited: boolean,
+  stop?: AbortSignal,
+): Promise<Artwork> {
+  await checkArtworkCap(movie.pageId, unlimited);
+  return paint({ pageId: movie.pageId, videoId: null, batchId: movie.id, title: movie.title, description: movie.description, kind: movie.kind, userId, modelId, aspect }, stop);
+}
+
+/**
+ * The person pressed Stop (their request was cancelled). Nothing is saved, so it doesn't count toward the daily cap.
+ * Once the image model has started, its provider may still bill the image.
+ */
+const stopped = (painting: boolean) => {
+  console.info(`Artwork generation stopped by the user ${painting ? "while the image model was painting" : "before painting started"}; nothing saved.`);
+  return new ThumbError(painting ? "Stopped · the model may still bill this image" : "Stopped · nothing saved", 499);
+};
+
+async function checkArtworkCap(pageId: string, unlimited: boolean) {
+  if (unlimited) return;
+  const used = await one<{ n: number }>("SELECT count(*)::int AS n FROM video_artwork WHERE page_id = $1 AND created_at > now() - interval '24 hours'", [pageId]);
+  if ((used?.n ?? 0) >= ARTWORK_PER_DAY) throw new ThumbError(`This Page has made ${ARTWORK_PER_DAY} artworks in the last 24 hours, the daily cap. Try again later.`, 429);
+}
+
+async function paint(o: {
+  pageId: string;
+  videoId: string | null;
+  batchId: string | null;
+  title: string;
+  description: string;
+  kind: VideoKind;
+  userId: string;
+  modelId: string;
+  aspect: Aspect;
+}, stop?: AbortSignal): Promise<Artwork> {
+  const { modelId, aspect, kind } = o;
+  const model = await resolveImageModel(modelId); // refuse a removed model before spending on the prompt
+  const provider = await getProvider(await getPageSettings(o.pageId));
+  let prompt: string;
+  let artTitle: string;
+  try {
+    const r = await provider.generateJson({
+      system: ART_SYSTEM,
+      prompt: [
+        `Film title: ${o.title.trim() || "(untitled)"}`,
+        `Format: ${aspectWords(aspect)} thumbnail for a Facebook ${kind === "reel" ? "Reel" : "video"}. Compose for this frame shape: keep the subject and focal point inside it, with room in the lower third for a title.`,
+        "Description:",
+        o.description.trim().slice(0, 1500) || "(none; work from the title only)",
+      ].join("\n"),
+      schema: ArtPrompt,
+      effort: "low",
+      signal: stop,
+    });
+    prompt = r.prompt.trim().slice(0, 1800); // long prompts add nothing for FLUX; trim instead of rejecting
+    artTitle = cleanTitle(r.title);
+  } catch (e) {
+    if (stop?.aborted) throw stopped(false);
+    throw new ThumbError(e instanceof AiError ? e.message : `Couldn't write the art prompt: ${friendly(e)}`, 502);
+  }
+  if (stop?.aborted) throw stopped(false);
+
+  // Models that can letter get the poster title written into the image; FLUX stays text-free.
+  const lettered = model.saved.letters && !!artTitle;
+  const fullPrompt = lettered
+    ? prompt.replace(/[^.]*\b(no|without)\b[^.]*\b(text|letters|titles?|typography)\b[^.]*\.?/gi, "").trim() +
+      `\n\nTypography: letter the film title "${artTitle}" in the lower third as bold, cinematic movie-poster lettering that suits the art (metallic, carved or glowing). Spell it exactly as given, letter for letter. No other text, logos or watermarks anywhere.`
+    : prompt;
+  let drawn;
+  try {
+    drawn = await drawWith({ gateway: model.saved.gateway, api: model.saved.api, ...model.price }, fullPrompt, aspect, model.label, stop);
+  } catch (e) {
+    if (stop?.aborted) throw stopped(true);
+    if (e instanceof ImageModelError) throw new ThumbError(e.message, e.status);
+    throw e;
+  }
+  // Drafts live in the database (a few hundred KB each), so artwork doesn't depend on file storage.
+  if (stop?.aborted) throw stopped(true);
+  const row = await one<Record<string, unknown>>(
+    `INSERT INTO video_artwork (id, page_id, video_id, batch_id, image, prompt, title, model, lettered, tokens_in, tokens_out, cost_usd, created_by, aspect)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+     RETURNING ${ART_COLS}`,
+    [randomUUID(), o.pageId, o.videoId, o.batchId, drawn.image, fullPrompt, artTitle || null, modelId, lettered, drawn.tokensIn, drawn.tokensOut, drawn.costUsd, o.userId, aspect],
+  );
+  return artRow(row!);
+}
+
+export async function getArtwork(id: string) {
+  const r = await one<Record<string, unknown>>(`SELECT ${ART_COLS}, page_id, batch_id FROM video_artwork WHERE id = $1`, [id]);
+  return r ? { ...artRow(r), pageId: r.page_id as string, batchId: (r.batch_id as string | null) ?? null } : null;
+}
+
+/** The stored JPEG of a draft, or null once it has been cleaned up. */
+export async function artworkImage(id: string): Promise<Buffer | null> {
+  const r = await one<{ image: Buffer | null }>("SELECT image FROM video_artwork WHERE id = $1", [id]);
+  return r?.image ?? null;
+}
+
+/**
+ * Drafts are kept until the owner deletes them. Deleting drops the image bytes but keeps the row,
+ * so its rating still counts in the per-model averages and its history stays.
+ */
+export async function deleteArtwork(id: string) {
+  const r = await q("UPDATE video_artwork SET image = NULL WHERE id = $1 AND image IS NOT NULL RETURNING id", [id]);
+  if (!r.length) throw new ThumbError("Artwork not found.", 404);
+}
+
+export async function listArtwork(pageId: string, videoId: string) {
+  const rows = await q<Record<string, unknown>>(`SELECT ${ART_COLS} FROM video_artwork WHERE page_id = $1 AND video_id = $2 AND image IS NOT NULL ORDER BY created_at DESC LIMIT 200`, [pageId, videoId]);
+  return rows.map(artRow);
+}
+
+/** A movie's drafts, newest first. */
+export async function listMovieArtwork(batchId: string) {
+  const rows = await q<Record<string, unknown>>(`SELECT ${ART_COLS} FROM video_artwork WHERE batch_id = $1 AND image IS NOT NULL ORDER BY created_at DESC LIMIT 200`, [batchId]);
+  return rows.map(artRow);
+}
+
+/** Marks a movie draft as the one used for its thumbnail. */
+export async function markMovieArtworkUsed(batchId: string, artworkId: string) {
+  await q("UPDATE video_artwork SET applied_at = now() WHERE id = $1 AND batch_id = $2", [artworkId, batchId]);
+}
+
+export const TITLED_MAX_BYTES = 3 * 1024 ** 2;
+
+/** True when the bytes are a plausible JPEG (start and end markers). */
+export const isJpeg = (b: Buffer) => b.length > 4 && b[0] === 0xff && b[1] === 0xd8 && b[b.length - 2] === 0xff && b[b.length - 1] === 0xd9;
+
+/**
+ * Sends an approved artwork to Facebook as the video's thumbnail. `titled` is the same artwork with the
+ * title drawn on it in the browser; without it the plain artwork is used.
+ */
+export async function applyArtwork(id: string, titled?: Buffer) {
+  const a = await getArtwork(id);
+  if (!a || !a.videoId) throw new ThumbError("Artwork not found.", 404); // movie drafts are applied on the movie page
+  if (titled && (!isJpeg(titled) || titled.length > TITLED_MAX_BYTES)) throw new ThumbError("The titled image is not a valid JPEG under 3 MB.");
+  const token = await tokenFor(a.pageId);
+  const videoId = a.videoId;
+  await videoOnPage(a.pageId, videoId, token);
+  const bytes = titled ?? (await artworkImage(id));
+  if (!bytes) throw new ThumbError("This draft's image was cleaned up. Generate a new one.", 410);
+  const thumbnail = await setPreferred(videoId, token, new Blob([new Uint8Array(bytes)], { type: imageMime(bytes) ?? "image/jpeg" }), imageMime(bytes) === "image/png" ? "artwork.png" : "artwork.jpg");
+  await q("UPDATE video_artwork SET applied_at = now() WHERE id = $1", [id]);
+  return { thumbnail };
+}
+
+/** Sets an image the owner uploaded (cropped and titled in the browser, sent as JPEG) as the video's thumbnail. */
+export async function applyUploaded(pageId: string, videoId: string, jpeg: Buffer) {
+  if (!isJpeg(jpeg) || jpeg.length > TITLED_MAX_BYTES) throw new ThumbError("The image is not a valid JPEG under 3 MB.");
+  const token = await tokenFor(pageId);
+  await videoOnPage(pageId, videoId, token);
+  return { thumbnail: await setPreferred(videoId, token, new Blob([new Uint8Array(jpeg)], { type: "image/jpeg" }), "upload.jpg") };
+}
+
+/** Sets (1-5) or clears (null) the owner's star rating on a draft. */
+export async function rateArtwork(id: string, rating: number | null): Promise<Artwork> {
+  const r = await one<Record<string, unknown>>(`UPDATE video_artwork SET rating = $2 WHERE id = $1 RETURNING ${ART_COLS}`, [id, rating]);
+  if (!r) throw new ThumbError("Artwork not found.", 404);
+  return artRow(r);
+}
+
+/** Average star rating and count per image model, across all Pages. */
+export async function modelRatings(): Promise<Record<string, { average: number; count: number }>> {
+  const rows = await q<{ model: string; average: string; count: number }>(
+    "SELECT model, avg(rating)::numeric(3,2) AS average, count(*)::int AS count FROM video_artwork WHERE rating IS NOT NULL GROUP BY model",
+  );
+  return Object.fromEntries(rows.map((r) => [r.model, { average: Number(r.average), count: r.count }]));
+}

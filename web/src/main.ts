@@ -1,0 +1,73 @@
+import { createPinia } from "pinia";
+import { createApp } from "vue";
+import { createRouter, createWebHistory } from "vue-router";
+import { setSignedOutHandler } from "./api";
+import App from "./App.vue";
+import { useAppStore } from "./stores/app";
+import "./style.css";
+
+const router = createRouter({
+  history: createWebHistory(),
+  routes: [
+    { path: "/login", name: "login", component: () => import("./views/LoginView.vue"), meta: { title: "Sign in", public: true } },
+    { path: "/set-password", name: "set-password", component: () => import("./views/SetPasswordView.vue"), meta: { title: "Set your password", public: true } },
+    { path: "/", name: "home", component: () => import("./views/HomeView.vue"), meta: { title: "Home" } },
+    { path: "/batches", name: "batches", component: () => import("./views/BatchesView.vue"), meta: { title: "Uploads" } },
+    { path: "/batches/new", name: "new-batch", component: () => import("./views/NewBatchView.vue"), meta: { title: "Upload a movie" } },
+    { path: "/batches/:id", name: "batch", component: () => import("./views/BatchView.vue"), props: true, meta: { title: "Movie" } },
+    { path: "/videos", name: "videos", component: () => import("./views/VideosView.vue"), meta: { title: "Videos", owner: true } },
+    { path: "/users", name: "users", component: () => import("./views/UsersView.vue"), meta: { title: "People", owner: true } },
+    { path: "/settings", name: "settings", component: () => import("./views/SettingsView.vue"), meta: { title: "Settings", owner: true } },
+    { path: "/settings/artwork-models", name: "settings-artwork", component: () => import("./views/SettingsView.vue"), meta: { title: "Artwork models", owner: true } },
+    { path: "/settings/pages/:pageId", name: "settings-page", component: () => import("./views/SettingsView.vue"), props: true, meta: { title: "Page settings", owner: true } },
+    { path: "/:rest(.*)*", redirect: "/" },
+  ],
+  scrollBehavior: (to) => (to.hash ? { el: to.hash, top: 16 } : { top: 0 }),
+});
+
+const pinia = createPinia();
+const store = useAppStore(pinia);
+
+const safeNext = (n: unknown) => (typeof n === "string" && n.startsWith("/") && !n.startsWith("//") ? n : "/");
+
+router.beforeEach(async (to) => {
+  // Already signed in (e.g. a reload right after signing in): skip the sign-in screen.
+  if (to.name === "login") return (store.me || (await store.loadMe())) ? safeNext(to.query.next) : true;
+  if (to.meta.public) return true;
+  if (!store.me && !(await store.loadMe())) return { name: "login", query: to.fullPath !== "/" ? { next: to.fullPath } : {} };
+  if (to.meta.owner && !store.isOwner) return { name: "home" };
+  return true;
+});
+router.afterEach((to) => {
+  document.title = `${String(to.meta.title ?? "Page Manager")} · Page Manager`;
+});
+
+/**
+ * After a deploy, a tab opened earlier still asks for the old app files, which no longer exist, so
+ * moving to another screen (e.g. sign-in → dashboard) fails. Load the target address fresh to pick up
+ * the new version. A short guard stops a reload loop if the files are genuinely unavailable.
+ */
+const RELOAD_KEY = "app-version-reload";
+function reloadForNewVersion(path?: string) {
+  const last = Number(sessionStorage.getItem(RELOAD_KEY) ?? 0);
+  if (Date.now() - last < 30_000) return false;
+  sessionStorage.setItem(RELOAD_KEY, String(Date.now()));
+  if (path) window.location.assign(path);
+  else window.location.reload();
+  return true;
+}
+const isStaleChunk = (e: unknown) =>
+  /dynamically imported module|Importing a module script failed|error loading dynamically imported|Failed to fetch/i.test(e instanceof Error ? e.message : String(e));
+router.onError((error, to) => {
+  if (isStaleChunk(error)) reloadForNewVersion(to.fullPath);
+});
+
+setSignedOutHandler(() => {
+  // Only a session that ends while in use redirects here; first-load checks are handled by the guard above
+  // (redirecting from here too would loop with the guard's own sign-in check).
+  const wasSignedIn = !!store.me;
+  store.reset();
+  if (wasSignedIn && !router.currentRoute.value.meta.public) void router.push({ name: "login" });
+});
+
+createApp(App).use(pinia).use(router).mount("#app");

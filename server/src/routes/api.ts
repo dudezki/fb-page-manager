@@ -1,0 +1,1027 @@
+import { Readable } from "node:stream";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { z } from "zod";
+import { generateCaption } from "../ai/captions.js";
+import { draftInstruction } from "../ai/instructionDraft.js";
+import { AiError, listGatewayModels, listOllamaModels } from "../ai/providers.js";
+import { contributorStats } from "../analytics/contributors.js";
+import { dashboard, MIN_POSTS_FOR_STRATEGY, suggestSlots } from "../analytics/stats.js";
+import { generateStrategy, getStrategy, NotEnoughHistory } from "../analytics/strategy.js";
+import {
+  AuthError,
+  canUsePage,
+  clearSessionCookie,
+  consume,
+  createSession,
+  getUser,
+  inviteUser,
+  linkInfo,
+  listUsers,
+  login,
+  logout,
+  requestReset,
+  requireOwner,
+  requirePage,
+  requireUser,
+  resendInvite,
+  setPassword,
+  setSessionCookie,
+  throttle,
+  updateUser,
+  usageToday,
+  type User,
+} from "../auth.js";
+import {
+  abortMultipart,
+  blobInfo,
+  completeMultipart,
+  deleteBlobs,
+  IMAGE_TYPES,
+  MAX_THUMB_BYTES,
+  MAX_VIDEO_BYTES,
+  newKey,
+  openBlob,
+  ownsKey,
+  putObject,
+  servableType,
+  signedPut,
+  SINGLE_PUT_MAX,
+  startMultipart,
+  storageReady,
+  StorageError,
+  VIDEO_TYPES,
+} from "../batches/media.js";
+import { createBatch, deleteBatchRow, getBatch, listBatches, updateBatch, type Batch } from "../batches/repository.js";
+import { config } from "../config.js";
+import { syncPage } from "../facebook/insights.js";
+import { ConnectError, connectToken, disconnectPage, getPage, listPages, setCaptionRules } from "../facebook/pages.js";
+import { continueUpload, facebookStatus, preflight, publish, PublishError } from "../facebook/publish.js";
+import { ASPECTS, imageMime } from "../facebook/imageModels.js";
+import { ImageModelListSchema, imageModelCatalog, imageModelsForPicker, imageModelsForSettings, ModelListError, saveImageModelList, setDefaultImageModel } from "../facebook/imageModelList.js";
+import {
+  applyArtwork,
+  applyFrame,
+  applyUploaded,
+  artworkImage,
+  deleteArtwork,
+  generateArtwork,
+  generateMovieArtwork,
+  getArtwork,
+  isJpeg,
+  listArtwork,
+  listFrames,
+  listMovieArtwork,
+  listPageVideos,
+  videoStats,
+  markMovieArtworkUsed,
+  modelRatings,
+  rateArtwork,
+  ThumbError,
+  TITLED_MAX_BYTES,
+} from "../facebook/thumbnails.js";
+import { mailConfigured, MailNotConfigured } from "../mail.js";
+import { passwordProblem, sha256 } from "../security.js";
+import { getPageSettings, PageSettingsFormSchema, PageSettingsSchema, savePageSettings, timezoneFor } from "../pageSettings.js";
+import { defaultSystemInstruction, getSettings, saveSettings, SettingsSchema } from "../settings.js";
+
+const IdParam = z.object({ id: z.string().min(1).max(120) });
+const UserIdParam = z.object({ id: z.uuid() });
+const LOCKED = ["uploading", "scheduled", "published", "removed"];
+const UPLOAD_LINKS_PER_HOUR = 60;
+
+const ImageModelParam = z.string().trim().min(1).max(100).optional();
+/** The model a request named, or the picker's default when it named none. */
+const pickModel = async (m: string | undefined) => m ?? (await imageModelsForPicker()).defaultId;
+
+class HttpError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+function parse<T extends z.ZodType>(schema: T, value: unknown): z.infer<T> {
+  const r = schema.safeParse(value);
+  if (!r.success) throw new HttpError(400, r.error.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; "));
+  return r.data;
+}
+
+function errorReply(reply: FastifyReply, error: unknown) {
+  if (error instanceof HttpError || error instanceof AuthError || error instanceof AiError || error instanceof PublishError || error instanceof ThumbError || error instanceof ModelListError) {
+    return reply.code(error.status).send({ error: error.message });
+  }
+  if (error instanceof ConnectError) return reply.code(400).send({ error: error.message });
+  if (error instanceof StorageError) return reply.code(502).send({ error: error.message });
+  if (error instanceof NotEnoughHistory) return reply.code(409).send({ error: error.message });
+  if (error instanceof MailNotConfigured) return reply.code(503).send({ error: error.message });
+  // Postgres can't store a null character in text; that is the sender's mistake, not a server fault.
+  if ((error as { code?: unknown } | null)?.code === "22021") return reply.code(400).send({ error: "The text contains a character that can't be saved." });
+  reply.log.error(error);
+  return reply.code(500).send({ error: "Something went wrong on the server. Try again." });
+}
+
+// req.ip reads X-Forwarded-For only when the proxy is trusted (see TRUST_PROXY). Reading the header directly
+// would let anyone pick their own address and slip past the sign-in and reset limits.
+const ip = (req: FastifyRequest) => (req.ip || "unknown").slice(0, 64);
+
+/** Contributors see movies they uploaded and movies for Pages assigned to them. */
+const canSeeBatch = (user: User, b: Batch) => user.role === "owner" || b.uploadedBy === user.id || canUsePage(user, b.pageId);
+
+async function batchFor(user: User, id: string, opts: { edit?: boolean } = {}): Promise<Batch> {
+  const b = await getBatch(id);
+  if (!b || !canSeeBatch(user, b)) throw new HttpError(404, "Batch not found.");
+  if (opts.edit) {
+    if (user.role !== "owner" && b.uploadedBy !== user.id) throw new HttpError(403, "You can only edit movies you uploaded.");
+    if (LOCKED.includes(b.status)) throw new HttpError(409, `This movie is ${b.status} and can no longer be edited.`);
+  }
+  return b;
+}
+
+/**
+ * A movie as the browser gets it. Storage keys stay on the server: the browser only needs to know whether a
+ * file exists and when it changes, so each key is replaced by a short fingerprint of it.
+ */
+const fileRef = (key: string | null) => (key ? sha256(key).slice(0, 12) : null);
+const outward = (b: Batch): Batch => ({ ...b, videoPath: fileRef(b.videoPath), thumbPath: fileRef(b.thumbPath) });
+
+const withPreflight = async (b: Batch) => ({ batch: outward(b), preflight: await preflight(b, b.scheduledFor) });
+
+const BatchPatch = z
+  .object({
+    title: z.string().trim().min(1).max(200),
+    description: z.string().max(5000),
+    format: z.enum(["reel", "video"]),
+    pageId: z.string().max(64).nullable(),
+    caption: z.string().max(10_000),
+    hashtags: z.array(z.string().regex(/^#[\p{L}\p{N}_]+$/u, "Hashtags start with # and have no spaces").max(80)).max(12),
+    scheduledFor: z.iso.datetime({ offset: true }).nullable(),
+  })
+  .partial()
+  .strict();
+
+const Dimensions = {
+  durationSec: z.number().min(0).max(4 * 3600).nullable(),
+  width: z.number().int().min(1).max(10_000).nullable(),
+  height: z.number().int().min(1).max(10_000).nullable(),
+};
+
+export async function apiRoutes(app: FastifyInstance) {
+  // Every route runs inside this wrapper so errors map to clear JSON responses.
+  /**
+   * Aborts when the browser cancels the request (the Stop button), so long AI calls end early.
+   * Node reports a cancelled request as an "aborted" error on the request, and the response closes unfinished.
+   * On Vercel this needs `supportsCancellation` in vercel.json.
+   */
+  const stopSignal = (req: FastifyRequest, reply: FastifyReply) => {
+    const ac = new AbortController();
+    const stop = () => ac.abort();
+    req.raw.once("aborted", stop);
+    req.raw.once("error", stop);
+    reply.raw.once("close", () => {
+      if (!reply.raw.writableFinished) stop();
+    });
+    return ac.signal;
+  };
+
+  const route =
+    <T>(fn: (req: FastifyRequest, reply: FastifyReply) => Promise<T>) =>
+    async (req: FastifyRequest, reply: FastifyReply) => {
+      try {
+        return await fn(req, reply);
+      } catch (error) {
+        return errorReply(reply, error);
+      }
+    };
+
+  // ---- Auth (public) -------------------------------------------------------
+  app.post(
+    "/api/auth/login",
+    route(async (req, reply) => {
+      const body = parse(z.object({ email: z.email().max(254), password: z.string().min(1).max(200) }).strict(), req.body);
+      const session = await login(body.email, body.password, ip(req));
+      setSessionCookie(reply, session);
+      return { ok: true };
+    }),
+  );
+
+  app.post(
+    "/api/auth/logout",
+    route(async (req, reply) => {
+      await logout(req);
+      clearSessionCookie(reply);
+      return { ok: true };
+    }),
+  );
+
+  app.post(
+    "/api/auth/forgot",
+    route(async (req) => {
+      const body = parse(z.object({ email: z.email().max(254) }).strict(), req.body);
+      await requestReset(body.email, ip(req)).catch((e) => {
+        if (e instanceof AuthError) throw e; // throttled
+        req.log.error(e); // mail problems are not revealed to the requester
+      });
+      return { ok: true };
+    }),
+  );
+
+  const Token = z.string().min(20).max(100);
+
+  app.post(
+    "/api/auth/link",
+    route(async (req) => {
+      const body = parse(z.object({ token: Token }).strict(), req.body);
+      return linkInfo(body.token);
+    }),
+  );
+
+  app.post(
+    "/api/auth/set-password",
+    route(async (req, reply) => {
+      const body = parse(z.object({ token: Token, password: z.string().max(200), name: z.string().trim().max(80).optional() }).strict(), req.body);
+      const problem = passwordProblem(body.password);
+      if (problem) throw new HttpError(400, problem);
+      const userId = await setPassword(body.token, body.password, body.name);
+      setSessionCookie(reply, await createSession(userId));
+      return { ok: true };
+    }),
+  );
+
+  // ---- Me ------------------------------------------------------------------
+  app.get(
+    "/api/me",
+    route(async (req) => {
+      const user = requireUser(req);
+      const settings = await getSettings();
+      return {
+        user,
+        usage: await usageToday(user.id),
+        app: {
+          graphVersion: config.facebook.graphVersion,
+          aiProvider: settings.aiProvider,
+          aiModel: settings.aiProvider === "anthropic" ? settings.anthropicModel : settings.aiProvider === "gateway" ? settings.gatewayModel : settings.ollamaModel,
+          timezone: settings.timezone,
+          minPostsForStrategy: MIN_POSTS_FOR_STRATEGY,
+          mailConfigured: mailConfigured(),
+          storageConfigured: storageReady(),
+        },
+      };
+    }),
+  );
+
+  // ---- Pages ---------------------------------------------------------------
+  app.get(
+    "/api/pages",
+    route(async (req) => {
+      const user = requireUser(req);
+      return (await listPages()).filter((p) => canUsePage(user, p.id));
+    }),
+  );
+
+  app.post(
+    "/api/pages/connect",
+    route(async (req) => {
+      requireOwner(req);
+      const body = parse(z.object({ token: z.string().min(20).max(1000) }).strict(), req.body);
+      const pages = await connectToken(body.token);
+      return { pages };
+    }),
+  );
+
+  app.delete(
+    "/api/pages/:id",
+    route(async (req) => {
+      requireOwner(req);
+      const p = parse(IdParam, req.params);
+      if (!(await getPage(p.id))) throw new HttpError(404, "Page not found.");
+      await disconnectPage(p.id);
+      return { ok: true };
+    }),
+  );
+
+  app.post(
+    "/api/pages/:id/sync",
+    route(async (req) => {
+      requireOwner(req);
+      const p = parse(IdParam, req.params);
+      try {
+        return await syncPage(p.id);
+      } catch (e) {
+        throw new HttpError(502, e instanceof Error ? e.message : String(e));
+      }
+    }),
+  );
+
+  app.put(
+    "/api/pages/:id/rules",
+    route(async (req) => {
+      requireOwner(req);
+      const p = parse(IdParam, req.params);
+      const body = parse(z.object({ rules: z.array(z.string().trim().min(1).max(300)).max(10) }).strict(), req.body);
+      if (!(await getPage(p.id))) throw new HttpError(404, "Page not found.");
+      await setCaptionRules(p.id, body.rules);
+      return getPage(p.id);
+    }),
+  );
+
+  // Per-Page settings are owner-only and deliberately not part of /api/pages, which contributors can read.
+  const PageRules = z.array(z.string().trim().min(1).max(300)).max(10);
+
+  app.get(
+    "/api/pages/:id/settings",
+    route(async (req) => {
+      requireOwner(req);
+      const p = parse(IdParam, req.params);
+      const settings = await getPageSettings(p.id);
+      if (!settings) throw new HttpError(404, "Page not found.");
+      return { settings };
+    }),
+  );
+
+  app.put(
+    "/api/pages/:id/settings",
+    route(async (req) => {
+      requireOwner(req);
+      const p = parse(IdParam, req.params);
+      const body = parse(z.object({ settings: PageSettingsSchema, rules: PageRules }).strict(), req.body);
+      if (!(await getPage(p.id))) throw new HttpError(404, "Page not found.");
+      await savePageSettings(p.id, body.settings, body.rules);
+      return { settings: await getPageSettings(p.id), page: await getPage(p.id) };
+    }),
+  );
+
+  // Drafts a caption instruction from the form as it is now (saved or not). Saves nothing.
+  app.post(
+    "/api/pages/:id/instruction-draft",
+    route(async (req) => {
+      requireOwner(req);
+      const p = parse(IdParam, req.params);
+      const body = parse(
+        z
+          .object({
+            settings: PageSettingsFormSchema,
+            rules: PageRules,
+            withoutInsights: z.boolean().optional(),
+            feedback: z.string().trim().min(1).max(500).optional(),
+            previous: z.string().trim().max(12_000).optional(),
+          })
+          .strict(),
+        req.body,
+      );
+      const page = await getPage(p.id);
+      if (!page) throw new HttpError(404, "Page not found.");
+      // The draft is what is being written, so an empty custom instruction must not block asking for one.
+      return draftInstruction({ pageId: page.id, pageName: page.name, ...body });
+    }),
+  );
+
+  app.get(
+    "/api/pages/:id/dashboard",
+    route(async (req) => {
+      const user = requireUser(req);
+      const p = parse(IdParam, req.params);
+      requirePage(user, p.id);
+      const page = await getPage(p.id);
+      if (!page) throw new HttpError(404, "Page not found.");
+      // Per-person figures compare people by name, so only the super admin gets them.
+      const contributors = user.role === "owner" ? await contributorStats(p.id) : undefined;
+      return { page, ...(await dashboard(p.id, await timezoneFor(p.id))), strategy: await getStrategy(p.id), contributors };
+    }),
+  );
+
+  app.post(
+    "/api/pages/:id/strategy",
+    route(async (req) => {
+      requireOwner(req);
+      const p = parse(IdParam, req.params);
+      const page = await getPage(p.id);
+      if (!page) throw new HttpError(404, "Page not found.");
+      return generateStrategy(page.id, page.name, await timezoneFor(page.id));
+    }),
+  );
+
+  // ---- Batches -------------------------------------------------------------
+  app.get(
+    "/api/batches",
+    route(async (req) => {
+      const user = requireUser(req);
+      return (await listBatches()).filter((b) => canSeeBatch(user, b)).map(outward);
+    }),
+  );
+
+  app.post(
+    "/api/batches",
+    route(async (req) => {
+      const user = requireUser(req);
+      const body = parse(
+        z.object({ title: z.string().trim().min(1).max(200), format: z.enum(["reel", "video"]), pageId: z.string().max(64).nullable().optional(), ...Dimensions }).strict(),
+        req.body,
+      );
+      if (user.role !== "owner" && !user.pageIds.length) throw new HttpError(403, "You haven't been assigned to a Page yet. Ask the super admin.");
+      if (body.pageId) requirePage(user, body.pageId);
+      if (body.pageId && !(await getPage(body.pageId))) throw new HttpError(400, "Unknown Page.");
+      await consume(user, "upload");
+      const b = await createBatch({ ...body, uploadedBy: user.id });
+      const pageId = body.pageId ?? (user.role !== "owner" && user.pageIds.length === 1 ? user.pageIds[0]! : null);
+      return outward(pageId ? await updateBatch(b.id, { pageId }) : b);
+    }),
+  );
+
+  app.get(
+    "/api/batches/:id",
+    route(async (req) => {
+      const user = requireUser(req);
+      const p = parse(IdParam, req.params);
+      return withPreflight(await batchFor(user, p.id));
+    }),
+  );
+
+  app.patch(
+    "/api/batches/:id",
+    route(async (req) => {
+      const user = requireUser(req);
+      const p = parse(IdParam, req.params);
+      const body = parse(BatchPatch, req.body);
+      const b = await batchFor(user, p.id, { edit: true });
+      if (user.role !== "owner" && body.scheduledFor !== undefined) throw new HttpError(403, "Only the super admin can schedule posts.");
+      if (body.pageId && !(await getPage(body.pageId))) throw new HttpError(400, "Unknown Page.");
+      if (body.pageId) requirePage(user, body.pageId);
+      const status = b.status === "new" || b.status === "failed" ? "in_progress" : b.status;
+      return withPreflight(await updateBatch(p.id, { ...body, status: user.role === "owner" ? status : b.status }));
+    }),
+  );
+
+  app.delete(
+    "/api/batches/:id",
+    route(async (req) => {
+      const user = requireUser(req);
+      const p = parse(IdParam, req.params);
+      const b = await batchFor(user, p.id, { edit: true });
+      await deleteBlobs([b.videoPath, b.thumbPath]);
+      await deleteBatchRow(b.id);
+      return { ok: true };
+    }),
+  );
+
+  // Browser uploads go straight to private R2 storage with short-lived signed URLs, one file at a time.
+  const UploadTarget = z.object({ batchId: z.string().min(1).max(120), kind: z.enum(["video", "thumbnail"]) });
+  const ownUpload = async (req: FastifyRequest, batchId: string, key?: string) => {
+    const user = requireUser(req);
+    if (!storageReady()) throw new HttpError(503, "File storage is not set up yet. Ask the super admin to add the R2 settings.");
+    const b = await batchFor(user, batchId, { edit: true });
+    if (key !== undefined && !ownsKey(b.id, key)) throw new HttpError(400, "That file does not belong to this movie.");
+    return b;
+  };
+
+  app.post(
+    "/api/uploads/start",
+    route(async (req) => {
+      const body = parse(
+        UploadTarget.extend({ name: z.string().trim().min(1).max(200), size: z.number().int().positive(), contentType: z.string().max(100) }).strict(),
+        req.body,
+      );
+      const b = await ownUpload(req, body.batchId);
+      // Each link is a 6-hour pass to write one file, so contributors get a generous but finite number of them.
+      const user = requireUser(req);
+      if (user.role !== "owner") await throttle(`upload-link:${user.id}`, UPLOAD_LINKS_PER_HOUR, 60, "Too many uploads started. Wait a while and try again.");
+      const video = body.kind === "video";
+      if (!(video ? VIDEO_TYPES : IMAGE_TYPES).includes(body.contentType)) throw new HttpError(400, video ? "Upload an MP4 video." : "Upload a JPG, PNG or WebP image.");
+      const max = video ? MAX_VIDEO_BYTES : MAX_THUMB_BYTES;
+      if (body.size > max) throw new HttpError(413, `That file is too large (limit ${video ? "10 GB" : "10 MB"}).`);
+      const key = newKey(b.id, body.name);
+      if (body.size <= SINGLE_PUT_MAX) return { mode: "single" as const, key, url: await signedPut(key) };
+      return { mode: "multipart" as const, key, ...(await startMultipart(key, body.contentType, body.size)) };
+    }),
+  );
+
+  const MultipartRef = z.object({ batchId: z.string().min(1).max(120), key: z.string().min(1).max(400), uploadId: z.string().min(1).max(1024) });
+  app.post(
+    "/api/uploads/complete",
+    route(async (req) => {
+      const body = parse(
+        MultipartRef.extend({
+          parts: z.array(z.object({ partNumber: z.number().int().min(1).max(10_000), etag: z.string().min(1).max(200) }).strict()).min(1).max(10_000),
+        }).strict(),
+        req.body,
+      );
+      await ownUpload(req, body.batchId, body.key);
+      await completeMultipart(body.key, body.uploadId, body.parts);
+      return { ok: true };
+    }),
+  );
+
+  app.post(
+    "/api/uploads/abort",
+    route(async (req) => {
+      const body = parse(MultipartRef.strict(), req.body);
+      await ownUpload(req, body.batchId, body.key);
+      await abortMultipart(body.key, body.uploadId);
+      return { ok: true };
+    }),
+  );
+
+  // After the browser finishes an upload it tells us the pathname; we verify it in storage before saving.
+  app.post(
+    "/api/batches/:id/files",
+    route(async (req) => {
+      const user = requireUser(req);
+      const p = parse(IdParam, req.params);
+      const body = parse(
+        z.object({ kind: z.enum(["video", "thumbnail"]), pathname: z.string().min(1).max(400), name: z.string().trim().max(200), ...Dimensions }).partial({ durationSec: true, width: true, height: true }).strict(),
+        req.body,
+      );
+      const b = await batchFor(user, p.id, { edit: true });
+      if (!ownsKey(b.id, body.pathname)) throw new HttpError(400, "That file does not belong to this movie.");
+      const info = await blobInfo(body.pathname);
+      if (!info) throw new HttpError(400, "Upload not found in storage. Try again.");
+      // Signed URLs can't cap size or type, so check the stored file and drop anything out of bounds.
+      const okType = (body.kind === "video" ? VIDEO_TYPES : IMAGE_TYPES).includes(info.contentType);
+      const okSize = info.size > 0 && info.size <= (body.kind === "video" ? MAX_VIDEO_BYTES : MAX_THUMB_BYTES);
+      if (!okType || !okSize) {
+        await deleteBlobs([body.pathname]);
+        throw new HttpError(400, okType ? "That file is too large." : "Unsupported file type.");
+      }
+      if (body.kind === "video") {
+        await deleteBlobs([b.videoPath !== body.pathname ? b.videoPath : null]);
+        const updated = await updateBatch(b.id, {
+          videoPath: body.pathname,
+          videoName: body.name,
+          videoBytes: info.size,
+          durationSec: body.durationSec ?? null,
+          width: body.width ?? null,
+          height: body.height ?? null,
+        });
+        return withPreflight(updated);
+      }
+      await deleteBlobs([b.thumbPath !== body.pathname ? b.thumbPath : null]);
+      return withPreflight(await updateBatch(b.id, { thumbPath: body.pathname, thumbName: body.name }));
+    }),
+  );
+
+  app.post(
+    "/api/batches/:id/caption",
+    route(async (req) => {
+      const user = requireUser(req);
+      const p = parse(IdParam, req.params);
+      const body = parse(z.object({ refinement: z.enum(["shorter", "stronger_hook"]).optional() }).strict(), req.body ?? {});
+      const b = await batchFor(user, p.id, { edit: true });
+      if (body.refinement && !b.caption) throw new HttpError(400, "Generate a caption first.");
+      if (!b.description.trim() && !body.refinement) throw new HttpError(400, "Write a short description of the movie first.");
+      await consume(user, "ai");
+      const page = b.pageId ? await getPage(b.pageId) : null;
+      const result = await generateCaption(b, {
+        refinement: body.refinement,
+        pageName: page?.name,
+        pageRules: page?.captionRules,
+        pageSettings: page ? await getPageSettings(page.id) : null,
+      });
+      return withPreflight(
+        await updateBatch(p.id, {
+          caption: result.caption,
+          hashtags: result.hashtags,
+          checks: result.checks,
+          captionProvider: result.provider,
+          captionGeneratedAt: new Date().toISOString(),
+          captionDraft: b.captionDraft + 1,
+        }),
+      );
+    }),
+  );
+
+  app.get(
+    "/api/batches/:id/slots",
+    route(async (req) => {
+      requireOwner(req);
+      const p = parse(IdParam, req.params);
+      const b = await getBatch(p.id);
+      if (!b) throw new HttpError(404, "Batch not found.");
+      return suggestSlots(b.pageId, await timezoneFor(b.pageId));
+    }),
+  );
+
+  app.post(
+    "/api/batches/:id/publish",
+    route(async (req) => {
+      requireOwner(req);
+      const p = parse(IdParam, req.params);
+      const body = parse(z.object({ mode: z.enum(["now", "schedule"]), scheduledFor: z.iso.datetime({ offset: true }).optional() }).strict(), req.body);
+      if (body.mode === "schedule" && !body.scheduledFor) throw new HttpError(400, "Pick a time to schedule.");
+      return { batch: outward(await publish(p.id, body.mode === "schedule" ? body.scheduledFor! : null)) };
+    }),
+  );
+
+  // Next round of a regular-video upload. Safe to call repeatedly; a lease stops overlapping rounds.
+  // What Facebook says about a posted movie (processing, ready, failed). Anyone who can see the movie may ask.
+  app.get(
+    "/api/batches/:id/facebook-status",
+    route(async (req) => {
+      const b = await batchFor(requireUser(req), parse(IdParam, req.params).id);
+      return { status: await facebookStatus(b) };
+    }),
+  );
+
+  app.post(
+    "/api/batches/:id/publish/continue",
+    route(async (req) => {
+      requireOwner(req);
+      const p = parse(IdParam, req.params);
+      return { batch: outward(await continueUpload(p.id)) };
+    }),
+  );
+
+  // Streams private files to signed-in users. Paths come from the database, never from the request.
+  // Videos are served in pieces of at most MEDIA_PIECE bytes. A player asking for "bytes=0-" of a
+  // multi-GB movie would otherwise stream the whole file through one function, using up its memory
+  // (and Vercel's response limit). Players follow a 206 reply by asking for the next piece.
+  const MEDIA_PIECE = 4 * 1024 ** 2;
+  const mediaRange = async (kind: "video" | "thumbnail", path: string, header: unknown): Promise<string | undefined> => {
+    const parsed = typeof header === "string" ? /^bytes=(\d*)-(\d*)$/.exec(header) : null;
+    const m = parsed && (parsed[1] || parsed[2]) ? parsed : null; // "bytes=-" is not a range: treat as none
+    if (kind !== "video") return m ? (header as string) : undefined;
+    if (m && !m[1]) return `bytes=-${Math.min(Number(m[2]), MEDIA_PIECE)}`; // last N bytes
+    if (!m) {
+      // No Range header: small files go whole; large ones start with the first piece (206).
+      const info = await blobInfo(path);
+      if (info && info.size <= MEDIA_PIECE) return undefined;
+    }
+    const start = m ? Number(m[1]) : 0;
+    const askedEnd = m?.[2] ? Number(m[2]) : Infinity;
+    return `bytes=${start}-${Math.min(askedEnd, start + MEDIA_PIECE - 1)}`;
+  };
+
+  const sendMedia = (kind: "video" | "thumbnail") =>
+    route(async (req, reply) => {
+      const user = requireUser(req);
+      const p = parse(IdParam, req.params);
+      const b = await batchFor(user, p.id);
+      const path = kind === "video" ? b.videoPath : b.thumbPath;
+      if (!path) throw new HttpError(404, "File not found.");
+      const range = await mediaRange(kind, path, req.headers.range);
+      const r = await openBlob(path, range);
+      if (!r) throw new HttpError(404, "File not found.");
+      const h = r.headers;
+      // The stored file may have been replaced since it was checked: only pass on a type this app accepts.
+      const type = servableType(kind, h.get("content-type"));
+      if (!type) {
+        await r.stream.cancel().catch(() => undefined);
+        throw new HttpError(404, "File not found.");
+      }
+      reply.header("content-type", type);
+      for (const name of ["content-length", "content-range", "etag", "last-modified"]) {
+        const v = h.get(name);
+        if (v) reply.header(name, v);
+      }
+      // If this address is opened as a page, nothing in it may run or load.
+      reply.header("content-security-policy", "default-src 'none'; sandbox");
+      reply.header("accept-ranges", "bytes");
+      reply.header("cache-control", "private, max-age=300");
+      reply.code(r.status);
+      return reply.send(Readable.fromWeb(r.stream as import("node:stream/web").ReadableStream));
+    });
+  app.get("/api/batches/:id/video", sendMedia("video"));
+  app.get("/api/batches/:id/thumbnail", sendMedia("thumbnail"));
+
+  // ---- Movie thumbnails: AI drafts and a finished thumbnail rendered in the browser ----------
+  // Anyone who can see a movie can see its drafts; whoever can edit it (its uploader or the super
+  // admin) can generate, delete and set one. Contributors share their Page's 20-a-day artwork cap.
+  const MovieArtParams = z.object({ id: z.string().min(1).max(200), artId: z.string().uuid() });
+  const movieDraft = async (req: FastifyRequest, edit: boolean) => {
+    const user = requireUser(req);
+    const p = parse(MovieArtParams, req.params);
+    const b = await batchFor(user, p.id, { edit });
+    const a = await getArtwork(p.artId);
+    if (!a || a.batchId !== b.id) throw new HttpError(404, "Artwork not found.");
+    return { b, a };
+  };
+
+  app.get(
+    "/api/batches/:id/artwork",
+    route(async (req) => {
+      const b = await batchFor(requireUser(req), parse(IdParam, req.params).id);
+      return { artwork: await listMovieArtwork(b.id) };
+    }),
+  );
+
+  app.post(
+    "/api/batches/:id/artwork",
+    route(async (req, reply) => {
+      const user = requireUser(req);
+      const b = await batchFor(user, parse(IdParam, req.params).id, { edit: true });
+      const body = parse(z.object({ model: ImageModelParam, aspect: z.enum(ASPECTS) }).strict(), req.body);
+      if (!b.pageId) throw new HttpError(400, "Choose the Facebook Page for this movie first.");
+      const movie = { id: b.id, pageId: b.pageId, title: b.title, description: b.description.trim() || b.caption || "", kind: b.format };
+      return { artwork: await generateMovieArtwork(movie, user.id, await pickModel(body.model), body.aspect, user.role === "owner", stopSignal(req, reply)) };
+    }),
+  );
+
+  app.get(
+    "/api/batches/:id/artwork/:artId/image",
+    route(async (req, reply) => {
+      const { a } = await movieDraft(req, false);
+      const image = await artworkImage(a.id);
+      if (!image) throw new HttpError(404, "Artwork image not found.");
+      reply.header("content-type", imageMime(image) ?? "image/jpeg");
+      reply.header("cache-control", "private, max-age=3600");
+      return reply.send(image);
+    }),
+  );
+
+  app.delete(
+    "/api/batches/:id/artwork/:artId",
+    route(async (req) => {
+      const { a } = await movieDraft(req, true);
+      await deleteArtwork(a.id);
+      return { ok: true };
+    }),
+  );
+
+  // The finished thumbnail (upload, video frame or AI draft, cropped and titled in the browser) as one JPEG.
+  app.post(
+    "/api/batches/:id/thumbnail-image",
+    { bodyLimit: 4 * 1024 * 1024 }, // JPEG as base64; stays under Vercel's 4.5 MB request limit
+    route(async (req) => {
+      const user = requireUser(req);
+      const b = await batchFor(user, parse(IdParam, req.params).id, { edit: true });
+      const body = parse(
+        z
+          .object({
+            jpeg: z.string().min(100).max(4_000_000).regex(/^[A-Za-z0-9+/=]+$/),
+            source: z.enum(["upload", "frame", "artwork"]),
+            artworkId: z.string().uuid().optional(),
+          })
+          .strict(),
+        req.body,
+      );
+      if (!storageReady()) throw new HttpError(503, "File storage is not set up yet. Ask the super admin to add the R2 settings.");
+      const bytes = Buffer.from(body.jpeg, "base64");
+      if (!isJpeg(bytes) || bytes.length > TITLED_MAX_BYTES) throw new HttpError(400, "The image is not a valid JPEG under 3 MB.");
+      const NAMES = { upload: "uploaded image", frame: "video frame", artwork: "AI artwork" } as const;
+      const key = newKey(b.id, `thumbnail-${body.source}.jpg`);
+      await putObject(key, bytes, "image/jpeg");
+      await deleteBlobs([b.thumbPath]);
+      const updated = await updateBatch(b.id, { thumbPath: key, thumbName: `${NAMES[body.source]}.jpg` });
+      if (body.source === "artwork" && body.artworkId) await markMovieArtworkUsed(b.id, body.artworkId);
+      return withPreflight(updated);
+    }),
+  );
+
+  // ---- Video thumbnails (owner): videos already on Facebook ------------------
+  const VideoParams = z.object({ id: z.string().min(1).max(100), videoId: z.string().regex(/^\d{5,30}$/, "Invalid video id") });
+  const ownedPage = async (req: FastifyRequest) => {
+    requireOwner(req);
+    const p = parse(VideoParams.pick({ id: true }), req.params);
+    if (!(await getPage(p.id))) throw new HttpError(404, "Page not found.");
+    return p.id;
+  };
+
+  app.get(
+    "/api/pages/:id/videos",
+    route(async (req) => {
+      const pageId = await ownedPage(req);
+      const query = parse(z.object({ kind: z.enum(["video", "reel"]).default("video"), after: z.string().max(500).optional() }), req.query);
+      return listPageVideos(pageId, query.kind, query.after);
+    }),
+  );
+
+  app.get(
+    "/api/pages/:id/video-stats",
+    route(async (req) => {
+      const pageId = await ownedPage(req);
+      const query = parse(
+        z.object({ kind: z.enum(["video", "reel"]).default("video"), ids: z.string().regex(/^\d{5,30}(,\d{5,30}){0,49}$/, "Invalid video ids") }),
+        req.query,
+      );
+      return { stats: await videoStats(pageId, query.kind, [...new Set(query.ids.split(","))]) };
+    }),
+  );
+
+  app.get(
+    "/api/pages/:id/videos/:videoId/frames",
+    route(async (req) => {
+      await ownedPage(req);
+      const p = parse(VideoParams, req.params);
+      return { frames: await listFrames(p.id, p.videoId) };
+    }),
+  );
+
+  app.post(
+    "/api/pages/:id/videos/:videoId/frame",
+    route(async (req) => {
+      await ownedPage(req);
+      const p = parse(VideoParams, req.params);
+      const body = parse(z.object({ frameId: z.string().regex(/^[\w.:-]{1,120}$/) }).strict(), req.body);
+      return applyFrame(p.id, p.videoId, body.frameId);
+    }),
+  );
+
+  app.post(
+    "/api/pages/:id/videos/:videoId/image",
+    { bodyLimit: 4 * 1024 * 1024 }, // JPEG as base64; stays under Vercel's 4.5 MB request limit
+    route(async (req) => {
+      await ownedPage(req);
+      const p = parse(VideoParams, req.params);
+      const body = parse(z.object({ jpeg: z.string().min(100).max(4_000_000).regex(/^[A-Za-z0-9+/=]+$/) }).strict(), req.body);
+      return applyUploaded(p.id, p.videoId, Buffer.from(body.jpeg, "base64"));
+    }),
+  );
+
+  app.get(
+    "/api/pages/:id/videos/:videoId/artwork",
+    route(async (req) => {
+      await ownedPage(req);
+      const p = parse(VideoParams, req.params);
+      return { artwork: await listArtwork(p.id, p.videoId) };
+    }),
+  );
+
+  app.post(
+    "/api/pages/:id/videos/:videoId/artwork",
+    route(async (req, reply) => {
+      const user = requireOwner(req);
+      await ownedPage(req);
+      const p = parse(VideoParams, req.params);
+      const body = parse(z.object({ kind: z.enum(["video", "reel"]), model: ImageModelParam, aspect: z.enum(ASPECTS).optional() }).strict(), req.body);
+      return { artwork: await generateArtwork(p.id, p.videoId, body.kind, user.id, await pickModel(body.model), body.aspect, user.role === "owner", stopSignal(req, reply)) };
+    }),
+  );
+
+  app.post(
+    "/api/artwork/:id/rating",
+    route(async (req) => {
+      requireOwner(req);
+      const p = parse(z.object({ id: z.string().uuid() }), req.params);
+      const body = parse(z.object({ rating: z.number().int().min(1).max(5).nullable() }).strict(), req.body);
+      if (!(await getArtwork(p.id))) throw new HttpError(404, "Artwork not found.");
+      return { artwork: await rateArtwork(p.id, body.rating) };
+    }),
+  );
+
+  app.delete(
+    "/api/artwork/:id",
+    route(async (req) => {
+      requireOwner(req);
+      const p = parse(z.object({ id: z.string().uuid() }), req.params);
+      await deleteArtwork(p.id);
+      return { ok: true };
+    }),
+  );
+
+  app.get(
+    "/api/image-models/ratings",
+    route(async (req) => {
+      requireOwner(req);
+      return { ratings: await modelRatings() };
+    }),
+  );
+
+  app.get(
+    "/api/artwork/:id/image",
+    route(async (req, reply) => {
+      requireOwner(req);
+      const p = parse(z.object({ id: z.string().uuid() }), req.params);
+      const a = await getArtwork(p.id);
+      if (!a) throw new HttpError(404, "Artwork not found.");
+      const image = await artworkImage(a.id);
+      if (!image) throw new HttpError(404, "Artwork image not found.");
+      reply.header("content-type", imageMime(image) ?? "image/jpeg");
+      reply.header("cache-control", "private, max-age=3600");
+      return reply.send(image);
+    }),
+  );
+
+  app.post(
+    "/api/artwork/:id/apply",
+    { bodyLimit: 4 * 1024 * 1024 }, // titled JPEG as base64; stays under Vercel's 4.5 MB request limit
+    route(async (req) => {
+      requireOwner(req);
+      const p = parse(z.object({ id: z.string().uuid() }), req.params);
+      const body = parse(z.object({ titledJpeg: z.string().max(4_000_000).regex(/^[A-Za-z0-9+/=]+$/).optional() }).strict(), req.body ?? {});
+      return applyArtwork(p.id, body.titledJpeg ? Buffer.from(body.titledJpeg, "base64") : undefined);
+    }),
+  );
+
+  // ---- Settings (owner) ----------------------------------------------------
+  app.get(
+    "/api/settings",
+    route(async (req) => {
+      requireOwner(req);
+      return { settings: await getSettings(), defaultInstruction: defaultSystemInstruction() };
+    }),
+  );
+
+  app.put(
+    "/api/settings",
+    route(async (req) => {
+      requireOwner(req);
+      const body = parse(SettingsSchema.partial().strict(), req.body);
+      return { settings: await saveSettings(body) };
+    }),
+  );
+
+  // Artwork models: everyone who can make artwork reads the picker; only the owner edits the list.
+  app.get(
+    "/api/image-models",
+    route(async (req) => {
+      requireUser(req);
+      return await imageModelsForPicker();
+    }),
+  );
+
+  app.get(
+    "/api/settings/image-models",
+    route(async (req) => {
+      requireOwner(req);
+      return await imageModelsForSettings();
+    }),
+  );
+
+  app.put(
+    "/api/settings/image-models/default",
+    route(async (req) => {
+      requireOwner(req);
+      await setDefaultImageModel(parse(z.object({ id: z.string().trim().min(1).max(100) }).strict(), req.body).id);
+      return await imageModelsForPicker();
+    }),
+  );
+
+  app.get(
+    "/api/settings/image-models/catalog",
+    route(async (req) => {
+      requireOwner(req);
+      return { models: await imageModelCatalog() };
+    }),
+  );
+
+  app.put(
+    "/api/settings/image-models",
+    route(async (req) => {
+      requireOwner(req);
+      await saveImageModelList(parse(ImageModelListSchema, req.body));
+      return await imageModelsForSettings();
+    }),
+  );
+
+  app.get(
+    "/api/settings/gateway-models",
+    route(async (req) => {
+      requireOwner(req);
+      return { models: await listGatewayModels() };
+    }),
+  );
+
+  app.get(
+    "/api/settings/ollama-models",
+    route(async (req) => {
+      requireOwner(req);
+      return { url: config.ai.ollamaUrl, cloud: !!config.ai.ollamaApiKey, models: await listOllamaModels() };
+    }),
+  );
+
+  // ---- Users (owner) -------------------------------------------------------
+  app.get(
+    "/api/users",
+    route(async (req) => {
+      requireOwner(req);
+      const users = await listUsers();
+      return Promise.all(users.map(async (u) => ({ ...u, usage: await usageToday(u.id) })));
+    }),
+  );
+
+  const PageIds = z.array(z.string().min(1).max(64)).max(50);
+  const Limits = { uploadsPerDay: z.number().int().min(0).max(500), aiPerDay: z.number().int().min(0).max(2000) };
+
+  app.post(
+    "/api/users",
+    route(async (req) => {
+      const owner = requireOwner(req);
+      const body = parse(
+        z.object({ email: z.email().max(254), name: z.string().trim().max(80), pageIds: PageIds, ...Limits }).partial({ uploadsPerDay: true, aiPerDay: true }).strict(),
+        req.body,
+      );
+      return inviteUser({ ...body, role: "contributor" }, owner);
+    }),
+  );
+
+  app.patch(
+    "/api/users/:id",
+    route(async (req) => {
+      requireOwner(req);
+      const p = parse(UserIdParam, req.params);
+      const body = parse(z.object({ name: z.string().trim().max(80), status: z.enum(["active", "disabled"]), pageIds: PageIds, ...Limits }).partial().strict(), req.body);
+      return updateUser(p.id, body);
+    }),
+  );
+
+  app.post(
+    "/api/users/:id/resend",
+    route(async (req) => {
+      const owner = requireOwner(req);
+      const p = parse(UserIdParam, req.params);
+      if (!(await getUser(p.id))) throw new HttpError(404, "User not found.");
+      await resendInvite(p.id, owner);
+      return { ok: true };
+    }),
+  );
+}

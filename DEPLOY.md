@@ -1,0 +1,42 @@
+# Page Manager: deploy and operate
+
+## What runs where
+- **Vercel static site**: the Vue app in `web/dist`.
+- **Vercel Function** `api/index.js`: the Fastify API (`server/dist`), max 300 s per request.
+- **Neon Postgres**: users, invites, sessions, Pages (tokens AES-256-GCM encrypted), movies, stats, settings.
+- **Cloudflare R2 (private bucket)**: uploaded videos and thumbnails. The API signs a short-lived upload URL per file (6 hours; videos over 64 MB go up in 64 MB parts, 4 at a time), the browser uploads straight to R2, and the API then checks the stored file's type and size. The bucket is never public: files are only readable through the signed-in API. A movie's video is deleted from R2 once it is on Facebook. AI artwork drafts are stored in Postgres, not R2.
+- **Vercel Cron**: `/api/cron/sync` once a day (21:00 UTC; Hobby plan allows daily crons only) syncs Page stats, marks stuck uploads failed, and cleans expired sessions. Each Page sync (cron or **Sync now**) also looks up published movies that Facebook did not list, up to 25 per sync; one whose video no longer exists becomes **Removed**, and goes back to Published if Facebook lists it again.
+
+## Roles
+| | Super admin | Contributor |
+|---|---|---|
+| Pages, tokens, workspace defaults, each Page's persona, instruction, rules, model and time zone | ✓ | – |
+| Draft a caption instruction with AI (Settings → a Page → Generate with AI) | ✓ | – |
+| Invite people, assign Pages, set daily limits | ✓ | – |
+| Publish and schedule | ✓ | – |
+| Generate the Home AI strategy | ✓ | – |
+| Upload movies, write descriptions, generate captions | ✓ (no limits) | Assigned Pages only, within daily limits |
+| Movie thumbnails: upload, pick a frame, generate AI artwork | ✓ (no limits) | Own movies on assigned Pages; AI artwork shares the Page's 20-a-day cap |
+| Choose which AI artwork models the picker offers (Settings → Artwork models) | ✓ | – (uses the models the owner chose) |
+| Change thumbnails of videos already on Facebook (Videos page) | ✓ | – |
+| See Home stats and movies | All Pages | Assigned Pages only |
+| See contributor figures on Home (uploads by status and views per person, last 28 days) | ✓ | – |
+
+## First deploy
+1. Create the Vercel project from this folder. Add the **Neon** integration to it.
+   - **Storage**: in Cloudflare, create a private R2 bucket. Add a CORS rule allowing `PUT`, `GET` and `HEAD` from every address the app is served from (the custom domain and the `vercel.app` one; add any new domain here or its uploads fail), with `Content-Type` as an allowed header and `ETag` as an exposed header (the browser needs the ETag of each uploaded part). Create an R2 API token with **Object Read & Write** on that bucket only, then set `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` and `R2_BUCKET` in the Vercel project.
+2. Link the shared variables `ANTHROPIC_GENERAL_API_KEY` and `OLLAMA_API_KEY`. Vercel AI Gateway needs no key on Vercel (it draws the thumbnails and can be the default text AI, chosen in Settings → Defaults); set `AI_GATEWAY_API_KEY` only to use it outside Vercel.
+3. Add `OWNER_EMAIL` (the super admin's address; there is no default), `TOKEN_ENCRYPTION_KEY`, `CRON_SECRET`, `GMAIL_USER`, `GMAIL_APP_PASSWORD` (and `APP_URL` if you use a custom domain).
+4. Deploy. Tables are created automatically on the first request.
+5. Pull the production env locally (`vercel env pull .env`), then preview and send the owner invite:
+   - `npm run owner:invite -w server` (dry run: shows recipient and sender)
+   - `npm run owner:invite -w server -- --send`
+
+## Local development
+Needs Node 22.12+ and a Postgres database (a Neon dev branch works). Copy `.env.example` to `.env`, then `npm install` and `npm run dev`. App: http://127.0.0.1:5173.
+
+## Limits to know
+- Reels are uploaded to Facebook from the function's memory: up to 512 MB (a 90 s 1080p Reel is usually far smaller).
+- Regular videos go in chunks; very large files may not finish within the 300 s function limit.
+- Facebook allows 30 API-published Reels per Page per 24 hours.
+- Rotating `TOKEN_ENCRYPTION_KEY` makes stored Page tokens unreadable; paste them again afterwards.

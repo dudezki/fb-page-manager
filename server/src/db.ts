@@ -1,0 +1,292 @@
+import pg from "pg";
+import { attachDatabasePool } from "@vercel/functions";
+import { config } from "./config.js";
+
+export const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 5, idleTimeoutMillis: 10_000, connectionTimeoutMillis: 10_000 });
+if (config.isVercel) attachDatabasePool(pool);
+
+export type Row = Record<string, unknown>;
+
+export async function q<T = Row>(text: string, params: unknown[] = []): Promise<T[]> {
+  await ready();
+  const r = await pool.query(text, params);
+  return r.rows as T[];
+}
+
+export async function one<T = Row>(text: string, params: unknown[] = []): Promise<T | null> {
+  return (await q<T>(text, params))[0] ?? null;
+}
+
+export async function tx<T>(fn: (c: pg.PoolClient) => Promise<T>): Promise<T> {
+  await ready();
+  const c = await pool.connect();
+  try {
+    await c.query("BEGIN");
+    const r = await fn(c);
+    await c.query("COMMIT");
+    return r;
+  } catch (e) {
+    await c.query("ROLLBACK").catch(() => {});
+    throw e;
+  } finally {
+    c.release();
+  }
+}
+
+export const nowIso = () => new Date().toISOString();
+
+const migrations: string[] = [
+  `
+  CREATE TABLE users (
+    id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    email           text NOT NULL UNIQUE CHECK (email = lower(email)),
+    name            text NOT NULL DEFAULT '',
+    role            text NOT NULL CHECK (role IN ('owner','contributor')),
+    status          text NOT NULL DEFAULT 'invited' CHECK (status IN ('invited','active','disabled')),
+    password_hash   text,
+    uploads_per_day int  NOT NULL DEFAULT 10 CHECK (uploads_per_day BETWEEN 0 AND 500),
+    ai_per_day      int  NOT NULL DEFAULT 40 CHECK (ai_per_day BETWEEN 0 AND 2000),
+    invited_by      uuid REFERENCES users(id) ON DELETE SET NULL,
+    created_at      timestamptz NOT NULL DEFAULT now(),
+    last_login_at   timestamptz
+  );
+  -- Only one owner (super admin).
+  CREATE UNIQUE INDEX one_owner ON users ((role)) WHERE role = 'owner';
+
+  CREATE TABLE invites (
+    token_hash text PRIMARY KEY,
+    user_id    uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    purpose    text NOT NULL CHECK (purpose IN ('invite','reset')),
+    expires_at timestamptz NOT NULL,
+    used_at    timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now()
+  );
+
+  CREATE TABLE sessions (
+    id_hash    text PRIMARY KEY,
+    user_id    uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires_at timestamptz NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+  );
+  CREATE INDEX sessions_user ON sessions(user_id);
+
+  CREATE TABLE usage_events (
+    id      bigserial PRIMARY KEY,
+    user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind    text NOT NULL CHECK (kind IN ('upload','ai')),
+    at      timestamptz NOT NULL DEFAULT now()
+  );
+  CREATE INDEX usage_user_kind_at ON usage_events(user_id, kind, at);
+
+  CREATE TABLE login_attempts (
+    key text NOT NULL,
+    at  timestamptz NOT NULL DEFAULT now()
+  );
+  CREATE INDEX login_attempts_key_at ON login_attempts(key, at);
+
+  CREATE TABLE pages (
+    id             text PRIMARY KEY,
+    name           text NOT NULL,
+    picture_url    text,
+    caption_rules  jsonb NOT NULL DEFAULT '[]',
+    token_enc      text,
+    token_added_at timestamptz,
+    last_synced_at timestamptz,
+    sync_error     text
+  );
+
+  CREATE TABLE batches (
+    id                   text PRIMARY KEY,
+    title                text NOT NULL,
+    video_path           text,
+    video_name           text,
+    thumb_path           text,
+    thumb_name           text,
+    video_bytes          bigint,
+    duration_sec         real,
+    width                int,
+    height               int,
+    page_id              text REFERENCES pages(id) ON DELETE SET NULL,
+    format               text NOT NULL DEFAULT 'reel' CHECK (format IN ('reel','video')),
+    description          text NOT NULL DEFAULT '',
+    caption              text NOT NULL DEFAULT '',
+    hashtags             jsonb NOT NULL DEFAULT '[]',
+    checks               jsonb NOT NULL DEFAULT '[]',
+    caption_generated_at timestamptz,
+    caption_provider     text,
+    caption_draft        int NOT NULL DEFAULT 0,
+    scheduled_for        timestamptz,
+    status               text NOT NULL DEFAULT 'new'
+                         CHECK (status IN ('new','in_progress','uploading','scheduled','published','failed')),
+    fb_video_id          text,
+    fb_permalink         text,
+    error                text,
+    warnings             jsonb NOT NULL DEFAULT '[]',
+    submitted_at         timestamptz,
+    uploaded_by          uuid REFERENCES users(id) ON DELETE SET NULL,
+    created_at           timestamptz NOT NULL DEFAULT now(),
+    updated_at           timestamptz NOT NULL DEFAULT now()
+  );
+
+  CREATE TABLE posts (
+    id            text PRIMARY KEY,
+    page_id       text NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+    format        text NOT NULL CHECK (format IN ('reel','video')),
+    title         text,
+    caption       text,
+    published_at  timestamptz NOT NULL,
+    duration_sec  real,
+    permalink     text,
+    thumbnail_url text,
+    views         double precision,
+    engagements   double precision,
+    avg_watch_sec double precision,
+    synced_at     timestamptz NOT NULL
+  );
+  CREATE INDEX posts_page_published ON posts(page_id, published_at);
+
+  CREATE TABLE page_daily (
+    page_id text NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+    day     date NOT NULL,
+    metric  text NOT NULL,
+    value   double precision NOT NULL,
+    PRIMARY KEY (page_id, day, metric)
+  );
+
+  CREATE TABLE strategies (
+    page_id      text PRIMARY KEY REFERENCES pages(id) ON DELETE CASCADE,
+    generated_at timestamptz NOT NULL,
+    provider     text NOT NULL,
+    post_count   int NOT NULL,
+    period_from  timestamptz,
+    period_to    timestamptz,
+    items        jsonb NOT NULL
+  );
+
+  CREATE TABLE settings (
+    key   text PRIMARY KEY,
+    value jsonb NOT NULL
+  );
+  `,
+  `
+  CREATE TABLE user_pages (
+    user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    page_id text NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+    PRIMARY KEY (user_id, page_id)
+  );
+  `,
+  // Resumable video publishing: Facebook's upload session and the next byte range, saved after every chunk.
+  `
+  ALTER TABLE batches
+    ADD COLUMN upload_session_id text,
+    ADD COLUMN upload_from bigint,
+    ADD COLUMN upload_to bigint,
+    ADD COLUMN upload_lease_until timestamptz;
+  `,
+  // Auto-delete: once Facebook has the video, the stored file is removed. The record (Facebook id, link, name, size) stays.
+  `
+  ALTER TABLE batches ADD COLUMN video_removed_at timestamptz;
+  `,
+  // AI thumbnail artwork drafts for videos already on Facebook (image kept privately until approved).
+  `
+  CREATE TABLE video_artwork (
+    id         uuid PRIMARY KEY,
+    page_id    text NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+    video_id   text NOT NULL,
+    path       text NOT NULL,
+    prompt     text NOT NULL,
+    model      text NOT NULL,
+    created_by uuid REFERENCES users(id) ON DELETE SET NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    applied_at timestamptz
+  );
+  CREATE INDEX video_artwork_page_created ON video_artwork(page_id, created_at);
+  `,
+  // Artwork drafts move from Blob to the database (Blob may be unavailable or full).
+  `
+  ALTER TABLE video_artwork ADD COLUMN image bytea;
+  ALTER TABLE video_artwork ALTER COLUMN path DROP NOT NULL;
+  `,
+  // Short poster title the AI writes with each artwork (shown as the default text on the image).
+  `
+  ALTER TABLE video_artwork ADD COLUMN title text;
+  `,
+  // Which image model drew the draft, whether it lettered the title itself, and what it used.
+  // model held a gateway id before; map it to the picker id.
+  `
+  ALTER TABLE video_artwork ADD COLUMN lettered boolean NOT NULL DEFAULT false;
+  ALTER TABLE video_artwork ADD COLUMN tokens_in integer;
+  ALTER TABLE video_artwork ADD COLUMN tokens_out integer;
+  ALTER TABLE video_artwork ADD COLUMN cost_usd numeric(10,5);
+  UPDATE video_artwork SET model = 'flux-3.1', cost_usd = 0.015 WHERE model = 'bfl/flux-3.1-image';
+  `,
+  // Owner's 1-5 star rating of a draft; averaged per model in the picker.
+  `
+  ALTER TABLE video_artwork ADD COLUMN rating smallint CHECK (rating BETWEEN 1 AND 5);
+  CREATE INDEX video_artwork_model_rating ON video_artwork (model) WHERE rating IS NOT NULL;
+  `,
+  // Shape the draft was made for. NULL on older drafts: the app falls back to Reels tall, videos wide.
+  `
+  ALTER TABLE video_artwork ADD COLUMN aspect text CHECK (aspect IN ('16:9', '9:16', '1:1', '4:5'));
+  `,
+  // Drafts can also belong to a movie that isn't on Facebook yet (video_id is then NULL).
+  `
+  ALTER TABLE video_artwork ALTER COLUMN video_id DROP NOT NULL;
+  ALTER TABLE video_artwork ADD COLUMN batch_id text REFERENCES batches(id) ON DELETE CASCADE;
+  CREATE INDEX video_artwork_batch ON video_artwork (batch_id, created_at) WHERE batch_id IS NOT NULL;
+  `,
+  // Per-Page settings: persona, AI role, own caption instruction, and optional model and time zone overrides.
+  // Validated by PageSettingsSchema; an empty object means the Page follows the workspace defaults.
+  `
+  ALTER TABLE pages ADD COLUMN settings jsonb NOT NULL DEFAULT '{}';
+  `,
+  // "removed": the movie was posted, and Facebook later stopped having its video (deleted or taken down).
+  `
+  ALTER TABLE batches DROP CONSTRAINT batches_status_check;
+  ALTER TABLE batches ADD CONSTRAINT batches_status_check
+    CHECK (status IN ('new','in_progress','uploading','scheduled','published','failed','removed'));
+  `,
+];
+
+let readyPromise: Promise<void> | null = null;
+
+/**
+ * Runs pending migrations once per process.
+ * DATABASE_URL goes through Neon's transaction pooler, where session-level advisory locks are unsafe
+ * (lock and unlock can land on different server connections, leaving the lock held forever and every
+ * new instance waiting on it). So: an up-to-date database needs no lock at all, and updates run in one
+ * transaction under a transaction-scoped lock that is released at COMMIT/ROLLBACK, with a lock timeout
+ * so a request can never wait indefinitely.
+ */
+export function ready(): Promise<void> {
+  readyPromise ??= (async () => {
+    const current = await pool
+      .query<{ version: number }>("SELECT version FROM schema_version")
+      .then((r) => r.rows[0]?.version ?? 0)
+      .catch(() => -1); // table missing on a brand-new database
+    if (current === migrations.length) return;
+
+    const c = await pool.connect();
+    try {
+      await c.query("BEGIN");
+      await c.query("SET LOCAL lock_timeout = '20s'");
+      await c.query("SELECT pg_advisory_xact_lock(727002)");
+      await c.query("CREATE TABLE IF NOT EXISTS schema_version (version int NOT NULL)");
+      const r = await c.query<{ version: number }>("SELECT version FROM schema_version");
+      let v = r.rows[0]?.version ?? 0;
+      if (!r.rows.length) await c.query("INSERT INTO schema_version VALUES (0)");
+      for (; v < migrations.length; v++) {
+        await c.query(migrations[v]!);
+        await c.query("UPDATE schema_version SET version = $1", [v + 1]);
+      }
+      await c.query("COMMIT");
+    } catch (e) {
+      await c.query("ROLLBACK").catch(() => {});
+      readyPromise = null;
+      throw e;
+    } finally {
+      c.release();
+    }
+  })();
+  return readyPromise;
+}

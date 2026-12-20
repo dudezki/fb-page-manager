@@ -1,0 +1,5 @@
+- Check DEPLOY.md's role table before changing who can upload, publish or see what.
+- Uploads live in a private Cloudflare R2 bucket (`server/src/batches/media.ts`); keep it private and its CORS rule exposing `ETag`, which multipart uploads need.
+- When changing `MAX_VIDEO_BYTES` in media.ts, also update `VIDEO_MAX_BYTES` in publish.ts to match.
+- Run tests with `npm run test` from the root; it only covers the server workspace.
+- Run `npm run build` from the root to build both workspaces; it builds the web app before the server.
