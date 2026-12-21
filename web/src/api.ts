@@ -499,6 +499,9 @@ export const api = {
   disconnect: (id: string) => request<{ ok: true }>("DELETE", `/api/pages/${enc(id)}`),
   sync: (id: string) => request<{ posts: number; problems: string[] }>("POST", `/api/pages/${enc(id)}/sync`),
   setRules: (id: string, rules: string[]) => request<Page>("PUT", `/api/pages/${enc(id)}/rules`, { rules }),
+  // A Page's own AI Gateway key (super admin). Write-only: the API only says whether one is saved.
+  gatewayKey: (id: string) => request<{ hasKey: boolean }>("GET", `/api/pages/${enc(id)}/ai-gateway-key`),
+  setGatewayKey: (id: string, key: string | null) => request<{ hasKey: boolean }>("PUT", `/api/pages/${enc(id)}/ai-gateway-key`, { key }),
   pageSettings: (id: string) => request<{ settings: PageSettings }>("GET", `/api/pages/${enc(id)}/settings`),
   savePageSettings: (id: string, settings: PageSettings, rules: string[]) =>
     request<{ settings: PageSettings; page: Page }>("PUT", `/api/pages/${enc(id)}/settings`, { settings, rules }),

@@ -335,7 +335,7 @@ async function paint(o: {
 }, stop?: AbortSignal): Promise<Artwork> {
   const { modelId, aspect, kind } = o;
   const model = await resolveImageModel(modelId); // refuse a removed model before spending on the prompt
-  const provider = await getProvider(await getPageSettings(o.pageId));
+  const provider = await getProvider(await getPageSettings(o.pageId), o.pageId);
   const ownTitle = posterTitle(o.direction?.title ?? "");
   const notes = (o.direction?.instructions ?? "").replace(/\s+/g, " ").trim().slice(0, MAX_ART_INSTRUCTIONS);
   let prompt: string;
@@ -370,7 +370,7 @@ async function paint(o: {
     (notes ? `\n\nDirection from the user: ${notes}` : "");
   let drawn;
   try {
-    drawn = await drawWith({ gateway: model.saved.gateway, api: model.saved.api, ...model.price }, fullPrompt, aspect, model.label, stop);
+    drawn = await drawWith({ gateway: model.saved.gateway, api: model.saved.api, ...model.price }, fullPrompt, aspect, model.label, stop, [], o.pageId);
   } catch (e) {
     if (stop?.aborted) throw stopped(true);
     if (e instanceof ImageModelError) throw new ThumbError(e.message, e.status);

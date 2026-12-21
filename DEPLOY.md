@@ -11,7 +11,7 @@
 ## Roles
 | | Super admin | Contributor |
 |---|---|---|
-| Pages, tokens, workspace defaults, each Page's persona, instruction, rules, model and time zone | ✓ | – |
+| Pages, tokens, workspace defaults, each Page's persona, instruction, rules, model, time zone and AI Gateway key | ✓ | – |
 | Draft a caption instruction with AI (Settings → a Page → Generate with AI) | ✓ | – |
 | Invite people, assign Pages, set daily limits | ✓ | – |
 | Publish and schedule | ✓ | – |
@@ -34,7 +34,7 @@
 ## First deploy
 1. Create the Vercel project from this folder. Add the **Neon** integration to it.
    - **Storage**: in Cloudflare, create a private R2 bucket. Add a CORS rule allowing `PUT`, `GET` and `HEAD` from every address the app is served from (the custom domain and the `vercel.app` one; add any new domain here or its uploads fail), with `Content-Type` as an allowed header and `ETag` as an exposed header (the browser needs the ETag of each uploaded part). Create an R2 API token with **Object Read & Write** on that bucket only, then set `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` and `R2_BUCKET` in the Vercel project.
-2. Link the shared variables `ANTHROPIC_GENERAL_API_KEY` and `OLLAMA_API_KEY`. Vercel AI Gateway needs no key on Vercel (it draws the thumbnails and can be the default text AI, chosen in Settings → Defaults); set `AI_GATEWAY_API_KEY` only to use it outside Vercel.
+2. Link the shared variables `ANTHROPIC_GENERAL_API_KEY` and `OLLAMA_API_KEY`. Vercel AI Gateway needs no key on Vercel (it draws the thumbnails and can be the default text AI, chosen in Settings → Defaults); set `AI_GATEWAY_API_KEY` only to use it outside Vercel. A Page can also have its own key (Settings → a Page → AI Gateway key, super admin only, stored encrypted like Page tokens, checked against AI Gateway before saving); that Page's AI Gateway text, artwork and motion videos then bill to the key's team. Order: the Page's key, then `AI_GATEWAY_API_KEY`, then the deployment's own token. Pages without a key work as before.
 3. Add `OWNER_EMAIL` (the super admin's address; there is no default), `TOKEN_ENCRYPTION_KEY`, `CRON_SECRET`, `GMAIL_USER`, `GMAIL_APP_PASSWORD` (and `APP_URL` if you use a custom domain).
 4. Deploy. Tables are created automatically on the first request.
 5. Pull the production env locally (`vercel env pull .env`), then preview and send the owner invite:

@@ -29,8 +29,8 @@ Return at most ${MAX_RULES} rules, each under ${MAX_RULE_CHARS} characters. Do n
 };
 
 /** Rewrites the owner's prompt text for clarity without changing what it asks for. */
-export async function polishText(kind: PolishKind, text: string, override?: ProviderOverride | null, signal?: AbortSignal) {
-  const provider = await getProvider(override);
+export async function polishText(kind: PolishKind, text: string, override?: ProviderOverride | null, signal?: AbortSignal, pageId?: string | null) {
+  const provider = await getProvider(override, pageId);
   const result = await provider.generateJson({
     system: SYSTEM[kind],
     prompt: `Polish this ${kind === "rules" ? "list of rules" : "instruction"}:\n\n${text}`,

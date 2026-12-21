@@ -346,6 +346,8 @@ const migrations: string[] = [
   `,
   // Motion videos (Upload → Motion): Kling motion control jobs. See migrations/motion.ts.
   motionMigration,
+  // A Page's own AI Gateway key (encrypted like Page tokens). Empty means the app's own sign-in, as before.
+  `ALTER TABLE pages ADD COLUMN ai_gateway_key_enc text;`,
 ];
 
 let readyPromise: Promise<void> | null = null;

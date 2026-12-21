@@ -12,6 +12,7 @@ import SectionsSkeleton from "../skeletons/SectionsSkeleton.vue";
 import { useSkeleton } from "../../composables/useSkeleton";
 import ChoiceCards from "./ChoiceCards.vue";
 import InstructionField from "./InstructionField.vue";
+import AiGatewayKey from "./AiGatewayKey.vue";
 import MessengerWebhook from "./MessengerWebhook.vue";
 
 /** Everything that belongs to one Page: persona and role, caption instruction, rules, model and time zone. */
@@ -393,6 +394,8 @@ onBeforeUnmount(() => window.removeEventListener("beforeunload", beforeUnload));
           </label>
         </div>
       </section>
+
+      <AiGatewayKey :page-id="page.id" :page-name="page.name" />
 
       <MessengerWebhook :page-id="page.id" :page-name="page.name" />
 

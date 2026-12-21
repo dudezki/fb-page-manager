@@ -128,7 +128,7 @@ Reply with JSON: {"name": "...", "look": "...", "voice": "..."}.`;
 
 /** Writes a persona (name, look, voice) from a short brief with the Page's AI provider. */
 export async function draftPersona(pageId: string, brief: string, stop?: AbortSignal) {
-  const provider = await getProvider(await getPageSettings(pageId));
+  const provider = await getProvider(await getPageSettings(pageId), pageId);
   try {
     const r = await provider.generateJson({ system: PERSONA_SYSTEM, prompt: `Brief: ${brief.trim()}`, schema: PersonaDraft, effort: "low", signal: stop });
     return { name: r.name.trim().slice(0, LIMITS.name), look: r.look.trim(), voice: r.voice.trim(), provider: provider.label };
@@ -295,7 +295,7 @@ async function draw(o: {
   if (stop?.aborted) throw stopped(false);
   let drawn;
   try {
-    drawn = await drawWith({ gateway: model.saved.gateway, api: model.saved.api, ...model.price }, prompt, o.aspect, model.label, stop, refs);
+    drawn = await drawWith({ gateway: model.saved.gateway, api: model.saved.api, ...model.price }, prompt, o.aspect, model.label, stop, refs, o.pageId);
   } catch (e) {
     if (stop?.aborted) throw stopped(true);
     if (e instanceof ImageModelError) throw new StudioError(e.message, e.status);
@@ -407,7 +407,7 @@ export async function writePhotoCaption(
   stop?: AbortSignal,
 ) {
   const [page, settings] = await Promise.all([getPage(pageId), getPageSettings(pageId)]);
-  const provider = await getProvider(settings);
+  const provider = await getProvider(settings, pageId);
   const identity = settings ? identityBlock(page?.name ?? "", settings) : "";
   const c = o.character;
   const lines = [

@@ -2,6 +2,7 @@ import { Readable } from "node:stream";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { generateCaption } from "../ai/captions.js";
+import { checkGatewayKey, hasPageGatewayKey, setPageGatewayKey } from "../ai/gatewayKey.js";
 import { draftInstruction } from "../ai/instructionDraft.js";
 import { MAX_INSTRUCTION_CHARS, MAX_RULE_CHARS, MAX_RULES, polishText } from "../ai/polish.js";
 import { AiError, listGatewayModels, listOllamaModels } from "../ai/providers.js";
@@ -389,6 +390,37 @@ export async function apiRoutes(app: FastifyInstance) {
     }),
   );
 
+  // A Page's own AI Gateway key. Owner only; the key is never sent back, only whether one is saved.
+  app.get(
+    "/api/pages/:id/ai-gateway-key",
+    route(async (req) => {
+      requireOwner(req);
+      const p = parse(IdParam, req.params);
+      if (!(await getPage(p.id))) throw new HttpError(404, "Page not found.");
+      return { hasKey: await hasPageGatewayKey(p.id) };
+    }),
+  );
+
+  app.put(
+    "/api/pages/:id/ai-gateway-key",
+    route(async (req) => {
+      requireOwner(req);
+      const p = parse(IdParam, req.params);
+      const { key } = parse(
+        z.object({ key: z.string().trim().regex(/^[A-Za-z0-9_\-.]{20,300}$/, "That doesn't look like an AI Gateway API key.").nullable() }).strict(),
+        req.body,
+      );
+      if (!(await getPage(p.id))) throw new HttpError(404, "Page not found.");
+      if (key) {
+        const check = await checkGatewayKey(key);
+        if (check === "rejected") throw new HttpError(400, "AI Gateway rejected that key. Check it in Vercel → AI Gateway → API keys.");
+        if (check === "unreachable") throw new HttpError(502, "Couldn't reach AI Gateway to check the key. Nothing saved; try again.");
+      }
+      await setPageGatewayKey(p.id, key);
+      return { hasKey: !!key };
+    }),
+  );
+
   // Drafts a caption instruction from the form as it is now (saved or not). Saves nothing.
   app.post(
     "/api/pages/:id/instruction-draft",
@@ -435,7 +467,7 @@ export async function apiRoutes(app: FastifyInstance) {
         req.body,
       );
       if (body.pageId && !(await getPage(body.pageId))) throw new HttpError(404, "Page not found.");
-      return polishText(body.kind, body.text, body.pageId ? body.ai : null, stopSignal(req, reply));
+      return polishText(body.kind, body.text, body.pageId ? body.ai : null, stopSignal(req, reply), body.pageId ?? null);
     }),
   );
 

@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
-import { gateway } from "@ai-sdk/gateway";
+import { createGateway, gateway } from "@ai-sdk/gateway";
+import { pageGatewayKey } from "../ai/gatewayKey.js";
 import { experimental_getVideoStatus as getVideoStatus, experimental_startVideo as startVideo, type JSONValue } from "ai";
 import { blobInfo, deleteBlobs, putObject, signedGet, signedPut } from "../batches/media.js";
 import { createBatch, updateBatch } from "../batches/repository.js";
@@ -202,7 +203,11 @@ export interface StartInput {
   clipHeight: number | null;
 }
 
-const model = () => gateway.videoModel(MOTION_MODEL);
+/** The Page's own AI Gateway key when it has one, else the app's sign-in. Start and status checks use the same Page. */
+const model = async (pageId: string) => {
+  const apiKey = await pageGatewayKey(pageId);
+  return (apiKey ? createGateway({ apiKey }) : gateway).videoModel(MOTION_MODEL);
+};
 
 export async function start(id: string, input: StartInput): Promise<MotionVideo> {
   const r = await load(id);
@@ -247,7 +252,7 @@ export async function start(id: string, input: StartInput): Promise<MotionVideo>
     const videoUrl = await signedGet(r.clip_path as string, 2 * 60 * 60);
     const webhookUrl = config.appUrl.startsWith("https://") ? `${config.appUrl}/api/webhooks/motion/${id}` : undefined;
     const started = await startVideo({
-      model: model(),
+      model: await model(pageId),
       prompt: input.prompt ? { image: img.image, text: input.prompt } : { image: img.image },
       providerOptions: {
         klingai: { videoUrl, characterOrientation: input.orientation, mode: input.mode, keepOriginalSound: input.keepSound ? "yes" : "no" },
@@ -283,7 +288,7 @@ export async function refresh(id: string, minGapSec = 8): Promise<MotionVideo | 
   );
   if (!lease) return getMotion(id);
   try {
-    const status = await getVideoStatus(model(), { operation: lease.operation as JSONValue });
+    const status = await getVideoStatus(await model(lease.page_id as string), { operation: lease.operation as JSONValue });
     if (status.status === "pending") return getMotion(id);
     if (status.status === "error") {
       const message = friendlyMotionError((status as { error?: { message?: string } }).error?.message ?? "unknown error");

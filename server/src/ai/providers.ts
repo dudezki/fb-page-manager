@@ -1,9 +1,9 @@
 import Anthropic from "@anthropic-ai/sdk";
-import { getVercelOidcToken } from "@vercel/functions/oidc";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { z } from "zod";
 import { config } from "../config.js";
 import { getSettings } from "../settings.js";
+import { gatewayToken as signIn } from "./gatewayKey.js";
 
 export class AiError extends Error {
   constructor(
@@ -105,18 +105,15 @@ const ollamaProvider = (model: string): AiProvider => ({
 
 const GATEWAY_URL = "https://ai-gateway.vercel.sh/v1";
 
-/** The Gateway accepts an API key, or the short-lived token every Vercel deployment gets for itself. */
-async function gatewayToken(): Promise<string> {
-  if (process.env.AI_GATEWAY_API_KEY) return process.env.AI_GATEWAY_API_KEY;
-  try {
-    return await getVercelOidcToken();
-  } catch {
-    throw new AiError("Vercel AI Gateway isn't available here: it needs the Vercel deployment, or AI_GATEWAY_API_KEY.", 503);
-  }
+/** The Gateway accepts the Page's own key, an app-wide key, or the short-lived token every Vercel deployment gets for itself. */
+async function gatewayToken(pageId?: string | null): Promise<string> {
+  const token = await signIn(pageId);
+  if (!token) throw new AiError("Vercel AI Gateway isn't available here: it needs the Vercel deployment, AI_GATEWAY_API_KEY, or a key in the Page's settings.", 503);
+  return token;
 }
 
 /** Text through Vercel AI Gateway's OpenAI-compatible chat endpoint. One adapter reaches every model the Gateway lists. */
-const gatewayProvider = (model: string): AiProvider => ({
+const gatewayProvider = (model: string, pageId?: string | null): AiProvider => ({
   id: "gateway",
   label: `Vercel AI Gateway (${model || "no model set"})`,
   async generateJson(req) {
@@ -133,12 +130,12 @@ const gatewayProvider = (model: string): AiProvider => ({
     for (let attempt = 1; attempt <= 2; attempt++) {
       let content: string;
       try {
-        content = await gatewayChat(model, messages, structured ? jsonSchema : null, req.signal);
+        content = await gatewayChat(model, messages, structured ? jsonSchema : null, req.signal, pageId);
       } catch (error) {
         // A model that rejects structured output still gets one plain try; the reply is checked either way.
         if (!(structured && error instanceof AiError && error.status === 400)) throw error;
         structured = false;
-        content = await gatewayChat(model, messages, null, req.signal);
+        content = await gatewayChat(model, messages, null, req.signal, pageId);
       }
       const result = parseModelJson(content, req.schema);
       if (result.ok) return result.value as z.infer<typeof req.schema>;
@@ -153,8 +150,8 @@ const gatewayProvider = (model: string): AiProvider => ({
   },
 });
 
-async function gatewayChat(model: string, messages: { role: string; content: string }[], jsonSchema: unknown | null, stop?: AbortSignal): Promise<string> {
-  const token = await gatewayToken();
+async function gatewayChat(model: string, messages: { role: string; content: string }[], jsonSchema: unknown | null, stop?: AbortSignal, pageId?: string | null): Promise<string> {
+  const token = await gatewayToken(pageId);
   let res: Response;
   try {
     res = await fetch(`${GATEWAY_URL}/chat/completions`, {
@@ -173,7 +170,7 @@ async function gatewayChat(model: string, messages: { role: string; content: str
   }
   if (!res.ok) {
     const body = (await res.text()).slice(0, 300);
-    if (res.status === 401 || res.status === 403) throw new AiError("Vercel AI Gateway rejected the credentials. Check AI_GATEWAY_API_KEY.", 401);
+    if (res.status === 401 || res.status === 403) throw new AiError("Vercel AI Gateway rejected the credentials. Check the Page's AI Gateway key in Settings, or AI_GATEWAY_API_KEY.", 401);
     if (res.status === 402) throw new AiError("Vercel AI Gateway needs credit. Add credit in the Vercel dashboard (AI Gateway, Top up), then try again.", 402);
     if (res.status === 404) throw new AiError(`AI Gateway has no model "${model}". Pick one from the list in Settings.`, 400);
     if (res.status === 429) throw new AiError("Vercel AI Gateway rate limit reached. Wait a minute and try again.", 429);
@@ -270,11 +267,12 @@ export interface ProviderOverride {
   aiModel: string;
 }
 
-export async function getProvider(override?: ProviderOverride | null): Promise<AiProvider> {
+/** The provider for this work. `pageId` picks the Page's own AI Gateway key when it has one. */
+export async function getProvider(override?: ProviderOverride | null, pageId?: string | null): Promise<AiProvider> {
   const s = await getSettings();
   const id = override?.aiProvider ?? s.aiProvider;
   const own = override?.aiProvider ? override.aiModel.trim() : "";
-  if (id === "gateway") return gatewayProvider(own || s.gatewayModel);
+  if (id === "gateway") return gatewayProvider(own || s.gatewayModel, pageId);
   return id === "ollama" ? ollamaProvider(own || s.ollamaModel) : anthropicProvider(own || s.anthropicModel);
 }
 
