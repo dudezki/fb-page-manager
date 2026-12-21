@@ -3,6 +3,7 @@
   "installCommand": "npm install",
   "buildCommand": "npm run build",
   "outputDirectory": "web/dist",
+  "ignoreCommand": "[ \"$VERCEL_ENV\" != \"production\" ]",
   "functions": { "api/index.js": { "maxDuration": 300, "includeFiles": "server/dist/**", "supportsCancellation": true } },
   "headers": [
     {

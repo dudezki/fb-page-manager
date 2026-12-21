@@ -39,6 +39,12 @@
    - `npm run owner:invite -w server` (dry run: shows recipient and sender)
    - `npm run owner:invite -w server -- --send`
 
+## How deploys work
+- The Vercel project is linked to the GitHub repository. **A push to `main` deploys production**; that's the only automatic deploy.
+- Other branches and pull requests (Dependabot's and forks' included) **don't build**: `ignoreCommand` in `vercel.json` skips any deployment whose `VERCEL_ENV` isn't `production`. This matters because the Neon variables (`DATABASE_URL` and the rest) also apply to Preview, so a preview would run against the production database and its migrations.
+- To bring previews back safely, first give them their own database (the Neon integration can create a branch per preview deployment), then remove `ignoreCommand`.
+- `vercel deploy --prod` from a local folder still works and ships that folder as it is, committed or not. Prefer pushing to `main`, so production always matches the repository.
+
 ## Local development
 Needs Node 22.12+ and a Postgres database (a Neon dev branch works). Copy `.env.example` to `.env`, then `npm install` and `npm run dev`. App: http://127.0.0.1:5173.
 
