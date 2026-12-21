@@ -91,10 +91,10 @@ async function call(method: string, key: string, init: { query?: Record<string, 
   return store().client.fetch(url.toString(), { method, headers: init.headers, body: init.body });
 }
 
-async function presign(method: "PUT", key: string, query: Record<string, string> = {}) {
+async function presign(method: "PUT" | "GET", key: string, query: Record<string, string> = {}, seconds = UPLOAD_URL_SECONDS) {
   const url = new URL(objectUrl(key));
   for (const [k, v] of Object.entries(query)) url.searchParams.set(k, v);
-  url.searchParams.set("X-Amz-Expires", String(UPLOAD_URL_SECONDS));
+  url.searchParams.set("X-Amz-Expires", String(seconds));
   const signed = await store().client.sign(url.toString(), { method, aws: { signQuery: true } });
   return signed.url;
 }
@@ -164,6 +164,12 @@ export async function deleteBlobs(keys: (string | null)[], opts: { throwOnError?
 
 /** One signed PUT URL for a small file. */
 export const signedPut = (key: string) => presign("PUT", key);
+
+/**
+ * A short-lived signed GET link to one stored file, for a service that must fetch it itself (Kling reads the motion
+ * clip this way). The bucket stays private: the link names one file and expires.
+ */
+export const signedGet = (key: string, seconds: number) => presign("GET", key, {}, seconds);
 
 /** Starts a multipart upload and signs a PUT URL for every part. */
 export async function startMultipart(key: string, contentType: string, size: number) {

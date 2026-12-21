@@ -38,7 +38,7 @@ const PARALLEL_PARTS = 4;
 const PART_TRIES = 3;
 
 /** PUTs bytes to a signed storage URL, reporting bytes sent. Resolves with the ETag storage returns. */
-function putBytes(url: string, body: Blob, contentType: string | null, onSent: (bytes: number) => void): Promise<string> {
+export function putBytes(url: string, body: Blob, contentType: string | null, onSent: (bytes: number) => void): Promise<string> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("PUT", url);

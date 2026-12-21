@@ -5,6 +5,7 @@
 - **Vercel Function** `api/index.js`: the Fastify API (`server/dist`), max 300 s per request.
 - **Neon Postgres**: users, invites, sessions, Pages (tokens AES-256-GCM encrypted), movies, stats, settings.
 - **Cloudflare R2 (private bucket)**: uploaded videos and thumbnails. The API signs a short-lived upload URL per file (6 hours; videos over 64 MB go up in 64 MB parts, 4 at a time), the browser uploads straight to R2, and the API then checks the stored file's type and size. The bucket is never public: files are only readable through the signed-in API. A movie's video is deleted from R2 once it is on Facebook. AI artwork drafts, character images and photo-post images are stored in Postgres, not R2.
+- **Vercel AI Gateway, motion videos** (Upload → Motion): the API starts a Kling motion control job (`klingai/kling-v3.0-motion-control`) with a picture of a character and a signed 2-hour GET link to the clip in R2 (`motion/<id>/`). AI Gateway calls the public webhook `/api/webhooks/motion/<id>` when the job ends; the request is trusted only with a valid `x-ai-gateway-signature` (HMAC-SHA256, per-job secret, 5-minute window) whose job id matches. The open page also checks the status every 10 seconds, so a missed webhook only delays the result. The finished video is copied into R2 and becomes a normal upload with "Save as upload", tagged #AIGenerated.
 - **Vercel Cron**: `/api/cron/sync` once a day (21:00 UTC; Hobby plan allows daily crons only) syncs Page stats, marks stuck uploads failed, and cleans expired sessions. Each Page sync (cron or **Sync now**) also looks up published movies that Facebook did not list, up to 25 per sync; one whose video no longer exists becomes **Removed**, and goes back to Published if Facebook lists it again.
 
 ## Roles
@@ -20,6 +21,7 @@
 | Movie thumbnails: upload, pick a frame, generate AI artwork | ✓ (no limits) | Own movies on assigned Pages; AI artwork shares the Page's 20-a-day cap |
 | Characters (AI personas per Page): create, draft with AI, build each one's reference set | ✓ | – |
 | Photo posts (Post): generate or upload the photo, write the caption with AI, post now | ✓ | – |
+| Motion videos (Upload → Motion): move a character with Kling motion control, save the result as an upload; set the monthly limit in Settings | ✓ | – |
 | Assets: the Page's image library (upload, delete, start a post from an image, add one to a character's set) | ✓ | – |
 | Page data: Bio (saved to Facebook), persona facts and audience notes, AI suggestions and content ideas | ✓ | – |
 | Inbox: read Messenger chats and Page comments, AI reply drafts, send replies, hide or like comments, notes on people | ✓ | Assigned Pages only; each sent reply records who sent it; AI drafts count toward the daily AI limit |
@@ -54,4 +56,5 @@ Needs Node 22.12+ and a Postgres database (a Neon dev branch works). Copy `.env.
 - Facebook allows 30 API-published Reels per Page per 24 hours.
 - Reference images (a character's set; the first 4 go with each prompt) work only with models AI Gateway accepts source images for: GPT Image 2 and Nano Banana 2 (Gemini) in the default list, plus FLUX Kontext Pro and Grok Imagine if added. Other models draw from the written look alone, and the app says so. The list lives in `server/src/facebook/referenceModels.ts`.
 - Photo posts go to the Page's feed at once through `/{page-id}/photos` (JPEG or PNG up to 10 MB). Scheduling photo posts isn't built yet.
+- Motion videos: one JPEG or PNG picture (WebP pictures can't be picked), a clip of 3 to 30 seconds (10 when the pose follows the picture), MP4 or MOV, up to 100 MB, 340 to 3850 pixels a side. Kling charges per second of output, $0.126 at Standard 720p (Dec 2026; the app reads the current rate from AI Gateway's model list). AI Gateway needs at least $10 of credit. Spending counts against the monthly limit in Settings (default $20); the estimate counts until a reported cost arrives. Stop only stops waiting: there is no cancel for these jobs, so Kling may still charge. Clips are deleted 7 days after their attempt ends; unsaved results after 30 days.
 - Rotating `TOKEN_ENCRYPTION_KEY` makes stored Page tokens unreadable; paste them again afterwards.

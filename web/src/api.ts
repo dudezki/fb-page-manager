@@ -185,6 +185,8 @@ export interface Settings {
   ollamaModel: string;
   systemInstruction: string;
   timezone: string;
+  /** Most the Motion tab may spend per calendar month, in US dollars. 0 turns it off. */
+  motionMonthlyCapUsd: number;
 }
 
 /** Owner-only settings of one Page. Null provider or time zone means "follow the workspace default". */
@@ -351,6 +353,58 @@ export const STUDIO_LIMITS = { name: 60, look: 1500, voice: 800, brief: 600, pro
 export type Shot = "portrait" | "three_quarter" | "profile" | "full_body" | "candid";
 export type PhotoStyle = "phone" | "editorial" | "as_written";
 export type ReferenceKind = "clothes" | "background";
+
+export type MotionStatus = "draft" | "running" | "done" | "failed" | "stopped" | "saved" | "deleted";
+export interface MotionVideo {
+  id: string;
+  pageId: string;
+  characterId: string | null;
+  characterName: string | null;
+  imageId: string | null;
+  title: string;
+  format: PostFormat;
+  prompt: string;
+  orientation: "video" | "image";
+  keepSound: boolean;
+  mode: "std" | "pro";
+  clipName: string;
+  clipSec: number | null;
+  status: MotionStatus;
+  model: string;
+  error: string | null;
+  hasResult: boolean;
+  estCostUsd: number | null;
+  costUsd: number | null;
+  batchId: string | null;
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+}
+export interface MotionBudget {
+  capUsd: number;
+  spentUsd: number;
+  prices: { std: number; pro: number };
+}
+export interface MotionPicture {
+  id: string;
+  inSet: boolean;
+  usable: boolean;
+  why: string | null;
+}
+export interface MotionStart {
+  characterId: string;
+  imageId: string;
+  title: string;
+  format: PostFormat;
+  prompt: string;
+  orientation: "video" | "image";
+  keepSound: boolean;
+  mode: "std" | "pro";
+  clipSec: number;
+  clipWidth: number | null;
+  clipHeight: number | null;
+}
+export const motionVideoUrl = (id: string) => `/api/motion/${enc(id)}/video`;
 
 export interface AiImage {
   id: string;
@@ -565,6 +619,15 @@ export const api = {
   continueUpload: (id: string) => request<{ batch: Batch }>("POST", `/api/batches/${enc(id)}/publish/continue`, {}),
 
   // Settings
+  // Upload → Motion (super admin): Kling motion control
+  motion: (pageId: string) => request<{ budget: MotionBudget; open: MotionVideo | null }>("GET", `/api/motion?pageId=${enc(pageId)}`),
+  motionPictures: (characterId: string) => request<{ pictures: MotionPicture[] }>("GET", `/api/characters/${enc(characterId)}/motion-pictures`),
+  motionDraft: (body: { pageId: string; name: string; size: number; contentType: string }) => request<{ id: string; url: string }>("POST", "/api/motion", body),
+  motionStart: (id: string, body: MotionStart) => request<{ motion: MotionVideo }>("POST", `/api/motion/${enc(id)}/start`, body),
+  motionGet: (id: string) => request<{ motion: MotionVideo }>("GET", `/api/motion/${enc(id)}`),
+  motionStop: (id: string) => request<{ motion: MotionVideo }>("POST", `/api/motion/${enc(id)}/stop`),
+  motionSave: (id: string) => request<{ batchId: string }>("POST", `/api/motion/${enc(id)}/save`),
+  motionDelete: (id: string) => request<{ ok: true }>("DELETE", `/api/motion/${enc(id)}`),
   settings: () => request<{ settings: Settings; defaultInstruction: string }>("GET", "/api/settings"),
   saveSettings: (patch: Partial<Settings>) => request<{ settings: Settings }>("PUT", "/api/settings", patch),
   gatewayModels: () => request<{ models: string[] | null }>("GET", "/api/settings/gateway-models"),

@@ -12,6 +12,8 @@ export const SettingsSchema = z.object({
   gatewayModel: z.string().trim().max(100),
   systemInstruction: z.string().trim().min(20).max(12_000),
   timezone: z.string().trim().min(1).max(64).refine(isValidTimeZone, "Unknown time zone"),
+  /** Most the Motion tab (Kling motion control) may spend per calendar month, in US dollars. 0 turns it off. */
+  motionMonthlyCapUsd: z.number().min(0).max(1000),
 });
 export type AppSettings = z.infer<typeof SettingsSchema>;
 
@@ -22,6 +24,7 @@ const defaults = (): AppSettings => ({
   gatewayModel: config.ai.gatewayModel,
   systemInstruction: DEFAULT_SYSTEM_INSTRUCTION,
   timezone: "UTC",
+  motionMonthlyCapUsd: 20,
 });
 
 export async function getSettings(): Promise<AppSettings> {

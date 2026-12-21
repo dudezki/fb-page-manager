@@ -16,7 +16,7 @@ const settings = ref<Settings | null>(null);
 const builtInInstruction = ref("");
 const loadError = ref<string | null>(null);
 const skeleton = useSkeleton(() => !settings.value && !loadError.value);
-const sections = [{ title: "Default AI" }, { title: "Time zone", fields: 1 }, { title: "Default caption instruction", fields: 0, tall: true }];
+const sections = [{ title: "Default AI" }, { title: "Time zone", fields: 1 }, { title: "Motion videos", fields: 1 }, { title: "Default caption instruction", fields: 0, tall: true }];
 const saveBusy = ref(false);
 const saveMsg = ref<{ ok: boolean; text: string } | null>(null);
 const zones = computed(() => {
@@ -119,6 +119,27 @@ async function save() {
             Use {{ browserZone }}
           </button>
         </div>
+      </section>
+
+      <section class="border-t border-line pt-8" aria-labelledby="motion-h">
+        <h2 id="motion-h" class="text-section font-semibold">Motion videos</h2>
+        <p class="mt-1 max-w-[68ch] text-small text-fg-3">
+          Most Upload → Motion may spend each calendar month, charged to your AI Gateway credit. Set 0 to turn it off.
+        </p>
+        <label class="mt-4 flex max-w-[220px] items-center gap-2">
+          <span class="text-body text-fg-3">$</span>
+          <input
+            v-model.number="settings.motionMonthlyCapUsd"
+            type="number"
+            min="0"
+            max="1000"
+            step="1"
+            inputmode="decimal"
+            class="field tnum"
+            aria-label="Monthly limit for motion videos, in US dollars"
+          />
+          <span class="text-small whitespace-nowrap text-fg-3">a month</span>
+        </label>
       </section>
 
       <section class="border-t border-line pt-8" aria-labelledby="si-h">

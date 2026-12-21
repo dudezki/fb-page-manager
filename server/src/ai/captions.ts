@@ -1,3 +1,4 @@
+import { keepAiLabel } from "../motion/rules.js";
 import { z } from "zod";
 import type { Batch } from "../batches/repository.js";
 import { identityBlock, type PageSettings } from "../pageSettingsSchema.js";
@@ -75,8 +76,10 @@ export async function generateCaption(
   });
   return {
     caption: result.caption.trim(),
-    hashtags: normalizeHashtags(result.hashtags),
+    // An AI-made movie keeps its #AIGenerated label through every caption rewrite.
+    hashtags: keepAiLabel(normalizeHashtags(result.hashtags), batch.hashtags),
     checks: result.checks.slice(0, 8),
     provider: provider.label,
   };
 }
+

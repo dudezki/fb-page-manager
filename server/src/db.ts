@@ -2,6 +2,7 @@ import pg from "pg";
 import { attachDatabasePool } from "@vercel/functions";
 import { config } from "./config.js";
 import { inboxAttachmentsMigration, inboxMigration } from "./migrations/inbox.js";
+import { motionMigration } from "./migrations/motion.js";
 import { pageDataMigration } from "./migrations/pageData.js";
 
 export const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 5, idleTimeoutMillis: 10_000, connectionTimeoutMillis: 10_000 });
@@ -343,6 +344,8 @@ const migrations: string[] = [
     ADD COLUMN person_picture    text,
     ADD COLUMN person_picture_at timestamptz;
   `,
+  // Motion videos (Upload → Motion): Kling motion control jobs. See migrations/motion.ts.
+  motionMigration,
 ];
 
 let readyPromise: Promise<void> | null = null;

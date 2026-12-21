@@ -10,12 +10,14 @@ import { recoverStuckUploads, releasePostedVideos } from "./facebook/publish.js"
 import { apiRoutes } from "./routes/api.js";
 import { assetRoutes } from "./routes/assets.js";
 import { inboxRoutes } from "./routes/inbox.js";
+import { motionRoutes } from "./routes/motion.js";
+import { motionCleanup } from "./motion/motion.js";
 import { pageDataRoutes } from "./routes/pageData.js";
 import { studioRoutes } from "./routes/studio.js";
 
 const PUBLIC = new Set(["/api/auth/login", "/api/auth/logout", "/api/auth/forgot", "/api/auth/link", "/api/auth/set-password", "/api/cron/sync"]);
 /** Meta calls each Page's webhook without a session; the route checks that Page's own verify token and app secret. */
-const PUBLIC_PREFIXES = ["/api/webhooks/meta/"];
+const PUBLIC_PREFIXES = ["/api/webhooks/meta/", "/api/webhooks/motion/"];
 
 function sameOrigin(origin: string, host: string | undefined) {
   try {
@@ -59,7 +61,12 @@ export async function runScheduledWork(budgetMs = 240_000) {
     console.warn("Video clean-up failed:", e instanceof Error ? e.message : e);
     return 0;
   });
-  return { ownerInvite, results, videosRemoved };
+  // Motion videos: finish jobs whose webhook never came, and delete motion clips (real people) after 7 days.
+  const motion = await motionCleanup().catch((e) => {
+    console.warn("Motion clean-up failed:", e instanceof Error ? e.message : e);
+    return null;
+  });
+  return { ownerInvite, results, videosRemoved, motion };
 }
 
 export async function buildApp(): Promise<FastifyInstance> {
@@ -93,6 +100,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(assetRoutes);
   await app.register(pageDataRoutes);
   await app.register(inboxRoutes);
+  await app.register(motionRoutes);
   app.setNotFoundHandler((_req, reply) => reply.code(404).send({ error: "Not found." }));
   return app;
 }
