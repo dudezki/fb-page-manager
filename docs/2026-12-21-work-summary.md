@@ -1,6 +1,6 @@
 # Work summary: 21–22 December 2026
 
-The app grew from a video uploader into a persona studio for a Facebook Page. It can now make AI photo posts in a character's voice, keep the Page's image library and profile data, and answer Messenger chats and Page comments. Everything below is deployed to production (fb.dudezkie.app). Each screen was drawn and approved first in the Figma file "Page Manager — Dashboard Concept".
+The app grew from a video uploader into a persona studio for a Facebook Page. It can now make AI photo posts in a character's voice, keep the Page's image library and profile data, and answer Messenger chats and Page comments. Everything below is deployed to production. Each screen was drawn and approved first in the Figma file "Page Manager — Dashboard Concept".
 
 ## What shipped
 

@@ -3,6 +3,7 @@ import { AuthError, inviteOwner, sessionUser } from "./auth.js";
 import { config } from "./config.js";
 import { one, q } from "./db.js";
 import { mailConfigured } from "./mail.js";
+import { sameSecret } from "./sameSecret.js";
 import { syncPage } from "./facebook/insights.js";
 import { listPages } from "./facebook/pages.js";
 import { recoverStuckUploads, releasePostedVideos } from "./facebook/publish.js";
@@ -83,7 +84,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   });
 
   app.get("/api/cron/sync", async (req, reply) => {
-    if (!config.cronSecret || req.headers.authorization !== `Bearer ${config.cronSecret}`) return reply.code(401).send({ error: "Unauthorized." });
+    if (!config.cronSecret || !sameSecret(req.headers.authorization, `Bearer ${config.cronSecret}`)) return reply.code(401).send({ error: "Unauthorized." });
     return await runScheduledWork();
   });
 

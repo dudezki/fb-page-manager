@@ -152,12 +152,14 @@ npm run owner:invite -w server -- --send
 - The storage bucket is never public; files are read only through the signed-in API.
 - Never commit `.env`. Rotate any key that leaks.
 
-Found a vulnerability? Please report it privately to the maintainer rather than opening a public issue.
+Found a vulnerability? Please report it privately; [SECURITY.md](SECURITY.md) explains how.
 
 ## Contributing
 
-Forks are welcome: adapt it to your own Pages freely. Pull requests are reviewed as time allows and may not be merged.
+Forks are welcome: adapt it to your own Pages freely. Changes reach `main` only through a reviewed pull request. Reviews happen as time allows, and not every pull request will be merged.
 
 ## Licence
 
-Code: [MIT](LICENSE). The bundled fonts (Geist, Geist Mono) are under the SIL Open Font License 1.1; their licence texts are in [`web/public/fonts/`](web/public/fonts/).
+Code: [MIT](LICENSE) © 2026 Lucky John Faderon. Use it, change it and share it, commercially too; keep the copyright notice.
+
+The bundled fonts (Geist, Geist Mono) are under the SIL Open Font License 1.1, and the model maker marks come from the MIT-licensed LobeHub icons. Details and trademarks: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
