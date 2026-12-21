@@ -41,7 +41,8 @@ export async function motionRoutes(app: FastifyInstance) {
     "/api/motion",
     route(async (req) => {
       requireOwner(req);
-      const { pageId } = parse(z.object({ pageId: PageId }).strict(), req.query);
+      // Not strict: Vercel's /api rewrite adds ?path= to every request.
+      const { pageId } = parse(z.object({ pageId: PageId }), req.query);
       if (!(await getPage(pageId))) throw new HttpError(404, "Page not found.");
       const open = await openMotion(pageId);
       return { budget: await budget(), open: open?.status === "running" ? await refresh(open.id) : open };
