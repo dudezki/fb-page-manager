@@ -1,0 +1,59 @@
+name: Bug report
+description: Something doesn't work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. **Don't paste tokens, keys, passwords, Page IDs or people's messages.** Security problems go through [SECURITY.md](https://github.com/dudezki/fb-page-manager/blob/main/SECURITY.md), not here.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you saw, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open Posts
+        2. Switch to Masonry
+        3. …
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Uploads and videos
+        - Captions and thumbnails
+        - Characters and photo posts
+        - Posts list
+        - Assets
+        - Page data
+        - Inbox
+        - Home and insights
+        - Settings, people and sign-in
+        - Deploy or setup
+        - Something else
+    validations:
+      required: true
+  - type: input
+    id: where
+    attributes:
+      label: Browser and device
+      placeholder: Chrome 140 on macOS, Safari on iPhone 16…
+  - type: input
+    id: version
+    attributes:
+      label: Commit or version
+      description: The commit your copy runs (git rev-parse --short HEAD), if you know it.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error messages or logs
+      description: Remove anything private before pasting.
+      render: text

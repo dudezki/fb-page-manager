@@ -156,7 +156,7 @@ Found a vulnerability? Please report it privately; [SECURITY.md](SECURITY.md) ex
 
 ## Contributing
 
-Forks are welcome: adapt it to your own Pages freely. Changes reach `main` only through a reviewed pull request. Reviews happen as time allows, and not every pull request will be merged.
+Forks are welcome: adapt it to your own Pages freely. Changes reach `main` only through a reviewed pull request; [CONTRIBUTING.md](CONTRIBUTING.md) explains how, and everyone follows the [Code of Conduct](CODE_OF_CONDUCT.md). Reviews happen as time allows, and not every pull request will be merged.
 
 ## Licence
 
