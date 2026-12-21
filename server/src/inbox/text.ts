@@ -1,0 +1,44 @@
+/** Pure helpers for Inbox replies: limits, unfilled gaps, and Messenger's 24-hour reply window. */
+
+/** Messenger accepts up to 2000 characters per text message; comments allow more, but replies stay short. */
+export const LIMITS = { message: 2000, comment: 8000, notes: 2000, instruction: 400 } as const;
+
+/** Meta's standard messaging window: a Page may answer within 24 hours of the person's last message. */
+export const REPLY_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * A short bracketed gap the AI leaves when it doesn't know a fact, e.g. "[café name]" or "[price]".
+ * Links in markdown style ("[text](url)") and long bracketed asides are not gaps.
+ */
+const GAP = /\[([^[\]\n]{1,40})\](?!\()/gu;
+
+/** The unfilled gaps in a reply, without brackets, in order. */
+export function findGaps(text: string): string[] {
+  return [...text.matchAll(GAP)].map((m) => m[1]!.trim()).filter((g) => g.length > 0);
+}
+
+export const hasGap = (text: string) => findGaps(text).length > 0;
+
+/**
+ * After 24 hours a person (not an automation) may still answer for 7 days with Meta's HUMAN_AGENT message tag.
+ * The app must have Meta's Human Agent permission for Facebook to accept it.
+ */
+export const HUMAN_AGENT_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
+function since(lastFanAt: string | Date | null): number | null {
+  if (!lastFanAt) return null;
+  const t = typeof lastFanAt === "string" ? Date.parse(lastFanAt) : lastFanAt.getTime();
+  return Number.isFinite(t) ? t : null;
+}
+
+/** Milliseconds left in the standard 24-hour window, 0 when it closed or the person never wrote. */
+export function windowLeftMs(lastFanAt: string | Date | null, now = Date.now()): number {
+  const t = since(lastFanAt);
+  return t === null ? 0 : Math.max(0, t + REPLY_WINDOW_MS - now);
+}
+
+/** Milliseconds left in the 7-day human agent window, 0 when it closed or the person never wrote. */
+export function agentWindowLeftMs(lastFanAt: string | Date | null, now = Date.now()): number {
+  const t = since(lastFanAt);
+  return t === null ? 0 : Math.max(0, t + HUMAN_AGENT_WINDOW_MS - now);
+}

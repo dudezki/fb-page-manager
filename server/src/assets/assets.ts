@@ -1,0 +1,163 @@
+import { randomUUID } from "node:crypto";
+import { one, q } from "../db.js";
+import { createDraft, getPhotoPost } from "../studio/photoPosts.js";
+import { getCharacter, getImage, LIMITS, StudioError } from "../studio/studio.js";
+
+/**
+ * Assets: every stored image of a Page in one library (post photos, character images, uploads).
+ * Images live in ai_images; this module only lists and re-uses them. Super admin only, like the studio.
+ */
+export const ASSET_FILTERS = ["all", "post", "character", "upload", "used"] as const;
+export type AssetFilter = (typeof ASSET_FILTERS)[number];
+
+export interface Asset {
+  id: string;
+  purpose: "character" | "post";
+  source: "ai" | "upload";
+  prompt: string;
+  model: string | null;
+  aspect: string | null;
+  refsUsed: number;
+  costUsd: number | null;
+  bytes: number;
+  createdAt: string;
+  characterId: string | null;
+  characterName: string | null;
+  inSet: boolean;
+  /** The photo post on Facebook that used this image, if any. Such images can't be deleted here. */
+  usedIn: { postId: string; caption: string; postedAt: string; permalink: string | null } | null;
+  /** The draft this image belongs to, if any. */
+  draftId: string | null;
+}
+
+const PAGE_SIZE = 60;
+
+/** Matches the filter: kept in one place so the list and the counts agree. */
+const WHERE: Record<AssetFilter, string> = {
+  all: "TRUE",
+  post: "i.purpose = 'post' AND i.source = 'ai'",
+  character: "i.purpose = 'character'",
+  upload: "i.source = 'upload'",
+  used: "u.id IS NOT NULL",
+};
+
+const FROM = `
+  FROM ai_images i
+  LEFT JOIN characters c ON c.id = i.character_id
+  LEFT JOIN LATERAL (
+    SELECT p.id, p.caption, p.posted_at, p.permalink FROM photo_posts p
+    WHERE p.image_id = i.id AND p.status = 'posted' ORDER BY p.posted_at DESC LIMIT 1
+  ) u ON TRUE
+  LEFT JOIN photo_posts d ON d.id = i.post_id AND d.status = 'draft'
+  WHERE i.page_id = $1 AND i.image IS NOT NULL AND i.purpose <> 'reference'`; // clothes/background photos belong to their post
+
+const toAsset = (r: Record<string, unknown>): Asset => ({
+  id: r.id as string,
+  purpose: r.purpose as Asset["purpose"],
+  source: r.source as Asset["source"],
+  prompt: r.prompt as string,
+  model: (r.model as string | null) ?? null,
+  aspect: (r.aspect as string | null) ?? null,
+  refsUsed: Number(r.refs_used ?? 0),
+  costUsd: r.cost_usd == null ? null : Number(r.cost_usd),
+  bytes: Number(r.bytes ?? 0),
+  createdAt: (r.created_at as Date).toISOString(),
+  characterId: (r.character_id as string | null) ?? null,
+  characterName: (r.character_name as string | null) ?? null,
+  inSet: Boolean(r.in_set),
+  usedIn: r.used_id
+    ? { postId: r.used_id as string, caption: (r.used_caption as string) ?? "", postedAt: (r.used_at as Date).toISOString(), permalink: (r.used_permalink as string | null) ?? null }
+    : null,
+  draftId: (r.draft_id as string | null) ?? null,
+});
+
+/** One page of the library, newest first, plus counts per filter and the total size. */
+export async function listAssets(pageId: string, o: { filter: AssetFilter; search?: string; before?: string }) {
+  const params: unknown[] = [pageId];
+  let where = WHERE[o.filter];
+  if (o.search) {
+    params.push(`%${o.search.replace(/[\\%_]/g, (m) => `\\${m}`)}%`);
+    where += ` AND (i.prompt ILIKE $${params.length} OR c.name ILIKE $${params.length})`;
+  }
+  if (o.before) {
+    params.push(o.before);
+    where += ` AND i.created_at < $${params.length}`;
+  }
+  const rows = await q<Record<string, unknown>>(
+    `SELECT i.id, i.purpose, i.source, i.prompt, i.model, i.aspect, i.refs_used, i.cost_usd, octet_length(i.image) AS bytes,
+            i.created_at, i.character_id, c.name AS character_name, i.in_set,
+            u.id AS used_id, u.caption AS used_caption, u.posted_at AS used_at, u.permalink AS used_permalink, d.id AS draft_id
+     ${FROM} AND ${where}
+     ORDER BY i.created_at DESC LIMIT ${PAGE_SIZE + 1}`,
+    params,
+  );
+  const counts = await one<Record<AssetFilter, number> & { bytes: number; month_count: number; month_cost: number | null }>(
+    `SELECT count(*)::int AS all,
+            count(*) FILTER (WHERE ${WHERE.post})::int AS post,
+            count(*) FILTER (WHERE ${WHERE.character})::int AS character,
+            count(*) FILTER (WHERE ${WHERE.upload})::int AS upload,
+            count(*) FILTER (WHERE ${WHERE.used})::int AS used,
+            COALESCE(sum(octet_length(i.image)), 0)::float8 AS bytes,
+            count(*) FILTER (WHERE i.source = 'ai' AND i.created_at >= date_trunc('month', now()))::int AS month_count,
+            sum(i.cost_usd) FILTER (WHERE i.created_at >= date_trunc('month', now()))::float8 AS month_cost
+     ${FROM}`,
+    [pageId],
+  );
+  return {
+    assets: rows.slice(0, PAGE_SIZE).map(toAsset),
+    more: rows.length > PAGE_SIZE,
+    counts: { all: counts!.all, post: counts!.post, character: counts!.character, upload: counts!.upload, used: counts!.used },
+    bytes: Number(counts!.bytes),
+    thisMonth: { images: counts!.month_count, costUsd: counts!.month_cost ?? 0 },
+  };
+}
+
+async function assetImage(id: string, pageId: string) {
+  const img = await getImage(id);
+  if (!img || img.pageId !== pageId) throw new StudioError("Image not found.", 404);
+  return img;
+}
+
+const usedInPost = async (id: string) => !!(await one("SELECT 1 FROM photo_posts WHERE image_id = $1 AND status = 'posted'", [id]));
+
+/** Drops the bytes (the row stays so model ratings still count). Images a post on Facebook used are kept. */
+export async function deleteAsset(id: string, pageId: string) {
+  await assetImage(id, pageId);
+  if (await usedInPost(id)) throw new StudioError("This image is in a post on Facebook, so it stays in the library.", 409);
+  await q("UPDATE ai_images SET image = NULL, in_set = false WHERE id = $1", [id]);
+}
+
+/** Copies the image row (bytes included) with new ownership; the original keeps its place. */
+async function copyImage(id: string, o: { purpose: "post" | "character"; characterId: string | null; postId: string | null; inSet: boolean; userId: string }) {
+  const newId = randomUUID();
+  const r = await one<{ id: string }>(
+    `INSERT INTO ai_images (id, page_id, character_id, purpose, source, image, prompt, model, aspect, refs_used, tokens_in, tokens_out, cost_usd, in_set, created_by, post_id)
+     SELECT $2, page_id, $3, $4, source, image, prompt, model, aspect, refs_used, NULL, NULL, NULL, $5, $6, $7
+     FROM ai_images WHERE id = $1 AND image IS NOT NULL RETURNING id`,
+    [id, newId, o.characterId, o.purpose, o.inSet, o.userId, o.postId],
+  );
+  if (!r) throw new StudioError("Image not found.", 404);
+  return newId;
+}
+
+/**
+ * Starts a new photo-post draft with this image chosen. The draft gets its own copy, so deleting or clearing the draft
+ * never touches the library original. Cost is not copied: it was paid once, by the original.
+ */
+export async function useInNewPost(id: string, pageId: string, userId: string) {
+  const img = await assetImage(id, pageId);
+  const draft = await createDraft(pageId, userId);
+  const copy = await copyImage(id, { purpose: "post", characterId: null, postId: draft.id, inSet: false, userId });
+  await q("UPDATE photo_posts SET image_id = $2, prompt = $3, updated_at = now() WHERE id = $1", [draft.id, copy, img.source === "ai" ? img.prompt : ""]);
+  return (await getPhotoPost(draft.id))!;
+}
+
+/** Adds a copy of the image to a character's reference set on the same Page. */
+export async function addToCharacterSet(id: string, pageId: string, characterId: string, userId: string) {
+  await assetImage(id, pageId);
+  const c = await getCharacter(characterId);
+  if (!c || c.pageId !== pageId) throw new StudioError("Character not found.", 404);
+  if (c.setIds.length >= LIMITS.set) throw new StudioError(`${c.name}'s reference set holds up to ${LIMITS.set} images. Take one out first.`, 409);
+  await copyImage(id, { purpose: "character", characterId, postId: null, inSet: true, userId });
+  return (await getCharacter(characterId))!;
+}

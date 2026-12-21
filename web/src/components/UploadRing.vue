@@ -38,7 +38,15 @@ const C = 2 * Math.PI * R;
 const dash = computed(() => `${(allDone.value ? 1 : shownPct.value / 100) * C} ${C}`);
 
 const stageLabel = (j: UploadJob) =>
-  j.status === "failed" ? "Failed" : j.status === "done" ? (j.stage === "storage" ? "Uploaded" : "Sent to Facebook") : j.stage === "storage" ? "Uploading file" : "Sending to Facebook";
+  j.status === "failed"
+    ? "Failed"
+    : j.status === "done"
+      ? j.stage === "storage"
+        ? "Uploaded"
+        : "Sent to Facebook"
+      : j.stage === "storage"
+        ? "Uploading file"
+        : "Sending to Facebook";
 
 const label = computed(() =>
   allDone.value ? "Uploads finished" : failed.value && !uploads.running.length ? "An upload failed" : `${shownCount.value} uploading, ${shownPct.value}% done`,
@@ -65,7 +73,7 @@ onBeforeUnmount(() => window.removeEventListener("beforeunload", beforeUnload));
     enter-active-class="transition duration-200 ease-out motion-reduce:transition-none"
     leave-active-class="transition duration-150 ease-in motion-reduce:transition-none"
   >
-    <div v-if="visible" ref="root" class="fixed top-3 right-4 z-40">
+    <div v-if="visible" ref="root" class="fixed top-[calc(env(safe-area-inset-top)+0.5rem)] right-3 z-40 md:top-3 md:right-4">
       <button
         type="button"
         data-upload-ring
@@ -111,19 +119,33 @@ onBeforeUnmount(() => window.removeEventListener("beforeunload", beforeUnload));
         <ul>
           <li v-for="j in uploads.jobs" :key="j.id" class="rounded-md px-3 py-2">
             <div class="flex items-center gap-2">
-              <RouterLink :to="{ name: 'batch', params: { id: j.batchId } }" class="min-w-0 flex-1 truncate text-small text-fg hover:underline" @click="open = false">
+              <RouterLink
+                :to="{ name: 'batch', params: { id: j.batchId } }"
+                class="min-w-0 flex-1 truncate text-small text-fg hover:underline"
+                @click="open = false"
+              >
                 {{ j.title }}
               </RouterLink>
               <span class="tnum text-cap" :class="j.status === 'failed' ? 'text-bad' : 'text-fg-3'">
                 {{ j.status === "running" && j.pct !== null ? `${Math.floor(j.pct)}%` : stageLabel(j) }}
               </span>
-              <button v-if="j.status !== 'running'" type="button" class="grid size-5 place-items-center rounded text-fg-3 hover:bg-hover hover:text-fg" :aria-label="`Dismiss ${j.title}`" @click="uploads.dismiss(j.id)">
+              <button
+                v-if="j.status !== 'running'"
+                type="button"
+                class="grid size-5 place-items-center rounded text-fg-3 hover:bg-hover hover:text-fg"
+                :aria-label="`Dismiss ${j.title}`"
+                @click="uploads.dismiss(j.id)"
+              >
                 <Icon name="x" :size="12" />
               </button>
             </div>
-            <p class="mt-0.5 text-cap text-fg-3">{{ j.status === "running" ? stageLabel(j) : j.error ?? "" }}</p>
+            <p class="mt-0.5 text-cap text-fg-3">{{ j.status === "running" ? stageLabel(j) : (j.error ?? "") }}</p>
             <div v-if="j.status === 'running'" class="mt-1.5 h-1 overflow-hidden rounded-full bg-hover">
-              <div v-if="j.pct !== null" class="h-full rounded-full bg-accent transition-[width] duration-500 motion-reduce:transition-none" :style="{ width: `${j.pct}%` }" />
+              <div
+                v-if="j.pct !== null"
+                class="h-full rounded-full bg-accent transition-[width] duration-500 motion-reduce:transition-none"
+                :style="{ width: `${j.pct}%` }"
+              />
               <div v-else class="h-full w-1/3 animate-pulse rounded-full bg-accent/60" />
             </div>
           </li>

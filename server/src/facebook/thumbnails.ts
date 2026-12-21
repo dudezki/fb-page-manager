@@ -210,8 +210,9 @@ Write ONE prompt for an image model to paint the film's thumbnail: a single stri
 Rules:
 - Describe one clear focal subject, the setting, the lighting (dramatic, high contrast), mood and colour palette, and the camera framing.
 - Make it read at small sizes: bold silhouette, strong depth, uncluttered background.
-- A title is added on top later: keep the lower third darker and calm (ground, shadow, mist) with no faces or key details there, and keep the focal subject in the upper two thirds.
-- No text, letters, titles, logos, watermarks or borders anywhere in the image.
+- The film title is lettered across the lower third afterwards: keep the lower third darker and calm (ground, shadow, mist) with no faces or key details there, and keep the focal subject in the upper two thirds.
+- Do not describe any text, lettering, logos, watermarks or borders yourself.
+- When the user gives direction, work it into the picture wherever it doesn't break these rules.
 - No real people, celebrities or recognizable copyrighted characters; invent original characters and creatures.
 - No gore or sexual content.
 - Use only what the title and description support; invent tasteful visual details, not plot facts.
@@ -241,6 +242,15 @@ const ART_COLS =
   "(SELECT nullif(u.name, '') FROM users u WHERE u.id = video_artwork.created_by) AS created_by_name";
 
 /** Poster title from the model: strip hashtags, emoji-like symbols, quotes and trailing punctuation; cap at a word boundary. */
+export const MAX_ART_TITLE = 60;
+export const MAX_ART_INSTRUCTIONS = 600;
+export interface ArtDirection {
+  title?: string;
+  instructions?: string;
+}
+/** The person's own poster title: kept as typed apart from quotes and stray spaces, which would break the lettering request. */
+const posterTitle = (raw: string) => raw.replace(/["“”«»]/g, "").replace(/\s+/g, " ").trim().slice(0, MAX_ART_TITLE);
+
 function cleanTitle(raw: string) {
   let t = raw.replace(/#[\p{L}\p{N}_]+/gu, "").replace(/[\p{Extended_Pictographic}"“”«»]/gu, "").replace(/\s+/g, " ").trim().replace(/[.!,;:]+$/, "");
   if (t.length > 40) t = t.slice(0, 40).replace(/\s+\S*$/, "");
@@ -273,11 +283,12 @@ export async function generateArtwork(
   aspect: Aspect = kind === "reel" ? "9:16" : "16:9",
   unlimited = false,
   stop?: AbortSignal,
+  direction?: ArtDirection,
 ): Promise<Artwork> {
   await checkArtworkCap(pageId, unlimited);
   const token = await tokenFor(pageId);
   const v = await videoOnPage(pageId, videoId, token);
-  return paint({ pageId, videoId, batchId: null, title: v.title ?? "", description: v.description ?? "", kind, userId, modelId, aspect }, stop);
+  return paint({ pageId, videoId, batchId: null, title: v.title ?? "", description: v.description ?? "", kind, userId, modelId, aspect, direction }, stop);
 }
 
 /** The same, for a movie that isn't on Facebook yet: works from its title and description. Counts toward its Page's daily cap. */
@@ -288,9 +299,10 @@ export async function generateMovieArtwork(
   aspect: Aspect,
   unlimited: boolean,
   stop?: AbortSignal,
+  direction?: ArtDirection,
 ): Promise<Artwork> {
   await checkArtworkCap(movie.pageId, unlimited);
-  return paint({ pageId: movie.pageId, videoId: null, batchId: movie.id, title: movie.title, description: movie.description, kind: movie.kind, userId, modelId, aspect }, stop);
+  return paint({ pageId: movie.pageId, videoId: null, batchId: movie.id, title: movie.title, description: movie.description, kind: movie.kind, userId, modelId, aspect, direction }, stop);
 }
 
 /**
@@ -318,10 +330,14 @@ async function paint(o: {
   userId: string;
   modelId: string;
   aspect: Aspect;
+  /** The person's own words for the generator: the title to letter (empty lets the AI pick) and extra direction. */
+  direction?: ArtDirection;
 }, stop?: AbortSignal): Promise<Artwork> {
   const { modelId, aspect, kind } = o;
   const model = await resolveImageModel(modelId); // refuse a removed model before spending on the prompt
   const provider = await getProvider(await getPageSettings(o.pageId));
+  const ownTitle = posterTitle(o.direction?.title ?? "");
+  const notes = (o.direction?.instructions ?? "").replace(/\s+/g, " ").trim().slice(0, MAX_ART_INSTRUCTIONS);
   let prompt: string;
   let artTitle: string;
   try {
@@ -332,25 +348,26 @@ async function paint(o: {
         `Format: ${aspectWords(aspect)} thumbnail for a Facebook ${kind === "reel" ? "Reel" : "video"}. Compose for this frame shape: keep the subject and focal point inside it, with room in the lower third for a title.`,
         "Description:",
         o.description.trim().slice(0, 1500) || "(none; work from the title only)",
+        ...(notes ? ["Direction from the user:", notes] : []),
       ].join("\n"),
       schema: ArtPrompt,
       effort: "low",
       signal: stop,
     });
     prompt = r.prompt.trim().slice(0, 1800); // long prompts add nothing for FLUX; trim instead of rejecting
-    artTitle = cleanTitle(r.title);
+    artTitle = ownTitle || cleanTitle(r.title);
   } catch (e) {
     if (stop?.aborted) throw stopped(false);
     throw new ThumbError(e instanceof AiError ? e.message : `Couldn't write the art prompt: ${friendly(e)}`, 502);
   }
   if (stop?.aborted) throw stopped(false);
 
-  // Models that can letter get the poster title written into the image; FLUX stays text-free.
-  const lettered = model.saved.letters && !!artTitle;
-  const fullPrompt = lettered
-    ? prompt.replace(/[^.]*\b(no|without)\b[^.]*\b(text|letters|titles?|typography)\b[^.]*\.?/gi, "").trim() +
-      `\n\nTypography: letter the film title "${artTitle}" in the lower third as bold, cinematic movie-poster lettering that suits the art (metallic, carved or glowing). Spell it exactly as given, letter for letter. No other text, logos or watermarks anywhere.`
-    : prompt;
+  // Every model letters the poster title into the image; the person's own direction goes last so it has the final word.
+  const lettered = !!artTitle;
+  const fullPrompt =
+    prompt.replace(/[^.]*\b(no|without)\b[^.]*\b(text|letters|titles?|typography)\b[^.]*\.?/gi, "").trim() +
+    (lettered ? `\n\nTypography: letter the film title "${artTitle}" in the lower third as bold, cinematic movie-poster lettering that suits the art (metallic, carved or glowing). Spell it exactly as given, letter for letter. No other text, logos or watermarks anywhere.` : "") +
+    (notes ? `\n\nDirection from the user: ${notes}` : "");
   let drawn;
   try {
     drawn = await drawWith({ gateway: model.saved.gateway, api: model.saved.api, ...model.price }, fullPrompt, aspect, model.label, stop);
@@ -444,10 +461,13 @@ export async function rateArtwork(id: string, rating: number | null): Promise<Ar
   return artRow(r);
 }
 
-/** Average star rating and count per image model, across all Pages. */
+/** Average star rating and count per image model, across all Pages: movie artwork and studio images. */
 export async function modelRatings(): Promise<Record<string, { average: number; count: number }>> {
   const rows = await q<{ model: string; average: string; count: number }>(
-    "SELECT model, avg(rating)::numeric(3,2) AS average, count(*)::int AS count FROM video_artwork WHERE rating IS NOT NULL GROUP BY model",
+    `SELECT model, avg(rating)::numeric(3,2) AS average, count(*)::int AS count FROM (
+       SELECT model, rating FROM video_artwork WHERE rating IS NOT NULL
+       UNION ALL SELECT model, rating FROM ai_images WHERE rating IS NOT NULL AND model IS NOT NULL
+     ) r GROUP BY model`,
   );
   return Object.fromEntries(rows.map((r) => [r.model, { average: Number(r.average), count: r.count }]));
 }

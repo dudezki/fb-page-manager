@@ -1,0 +1,102 @@
+<script setup lang="ts">
+import { computed, ref, watch } from "vue";
+import type { InboxThread, ThreadKind } from "../../lib/inboxApi";
+import Avatar from "../Avatar.vue";
+import { listTime, postTitle } from "./time";
+
+/** The conversation list: filter chips, then one row per thread. The row is the link. */
+const props = defineProps<{ threads: InboxThread[]; kind: ThreadKind; selectedId: string | null; loading: boolean; now: number }>();
+
+type Filter = "all" | "unread" | "needs" | "unanswered" | "hidden";
+const filter = ref<Filter>("all");
+watch(
+  () => props.kind,
+  () => (filter.value = "all"),
+);
+
+const chips = computed(() => {
+  const ts = props.threads;
+  return props.kind === "message"
+    ? [
+        { key: "all" as const, label: "All", n: 0 },
+        { key: "unread" as const, label: "Unread", n: ts.filter((t) => t.unread).length },
+        { key: "needs" as const, label: "Needs reply", n: ts.filter((t) => t.needsReply).length },
+      ]
+    : [
+        { key: "all" as const, label: "All", n: 0 },
+        { key: "unanswered" as const, label: "Unanswered", n: ts.filter((t) => t.needsReply && !t.hidden).length },
+        { key: "hidden" as const, label: "Hidden", n: ts.filter((t) => t.hidden).length },
+      ];
+});
+const rows = computed(() => {
+  const f = filter.value;
+  const ts = props.threads;
+  if (f === "unread") return ts.filter((t) => t.unread);
+  if (f === "needs") return ts.filter((t) => t.needsReply);
+  if (f === "unanswered") return ts.filter((t) => t.needsReply && !t.hidden);
+  if (f === "hidden") return ts.filter((t) => t.hidden);
+  return ts;
+});
+const emptyLine = computed(() => {
+  if (props.threads.length === 0) return props.kind === "message" ? "No messages yet." : "No comments yet.";
+  return { all: "Nothing here.", unread: "Nothing unread.", needs: "Every chat has a reply.", unanswered: "Every comment has a reply.", hidden: "No hidden comments." }[filter.value];
+});
+
+const windowClosed = (t: InboxThread) => t.kind === "message" && t.needsReply && (!t.lastFanAt || props.now - Date.parse(t.lastFanAt) > 7 * 24 * 3600_000);
+const name = (t: InboxThread) => t.personName || (t.kind === "message" ? "Messenger user" : "Facebook user");
+</script>
+
+<template>
+  <div class="flex min-h-0 flex-col">
+    <div role="radiogroup" aria-label="Filter" class="flex gap-2 overflow-x-auto px-4 py-3 [scrollbar-width:none] md:px-4">
+      <button
+        v-for="c in chips"
+        :key="c.key"
+        type="button"
+        role="radio"
+        :aria-checked="filter === c.key"
+        class="flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 text-small font-medium max-md:h-11"
+        :class="filter === c.key ? 'border-accent bg-accent-soft text-fg' : 'border-line text-fg-2 hover:border-line-strong hover:text-fg'"
+        @click="filter = c.key"
+      >
+        {{ c.label }}<span v-if="c.n" class="tnum text-cap font-normal text-fg-3">{{ c.n }}</span>
+      </button>
+    </div>
+
+    <ul v-if="loading && !threads.length" class="divide-y divide-line border-t border-line" aria-hidden="true">
+      <li v-for="i in 5" :key="i" class="flex items-start gap-3 px-4 py-3">
+        <span class="bone size-9 shrink-0 rounded-full" />
+        <span class="flex min-w-0 flex-1 flex-col gap-2 pt-0.5"><span class="bone h-3.5 w-1/3" /><span class="bone h-3 w-4/5" /></span>
+      </li>
+    </ul>
+
+    <ul v-else-if="rows.length" class="min-h-0 flex-1 divide-y divide-line overflow-y-auto border-t border-line [scrollbar-width:thin]">
+      <li v-for="t in rows" :key="t.id" class="relative" :class="selectedId === t.id ? 'bg-raised' : 'hover:bg-raised/60'">
+        <RouterLink
+          :to="{ name: 'inbox-thread', params: { threadId: t.id } }"
+          class="flex items-start gap-3 px-4 py-3 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent max-md:min-h-[64px]"
+          :aria-current="selectedId === t.id ? 'page' : undefined"
+        >
+          <Avatar :name="name(t)" :src="t.personPicture" :size="36" />
+          <span class="min-w-0 flex-1">
+            <span class="flex items-baseline gap-2">
+              <span class="min-w-0 flex-1 truncate text-body" :class="t.unread ? 'font-semibold text-fg' : 'font-medium text-fg'">{{ name(t) }}</span>
+              <span class="tnum shrink-0 text-cap text-fg-3">{{ listTime(t.lastActivityAt, new Date(now)) }}</span>
+            </span>
+            <span class="mt-0.5 flex items-center gap-2">
+              <span class="min-w-0 flex-1 truncate text-small" :class="t.unread ? 'text-fg' : 'text-fg-2'">
+                <span v-if="t.hasDraft" class="text-accent">Draft · </span>
+                <template v-if="t.kind === 'comment'">on “{{ postTitle(t.post?.message) }}”: </template>{{ t.snippet }}
+              </span>
+              <span v-if="t.unread" class="size-2 shrink-0 rounded-full bg-accent"><span class="sr-only">Unread</span></span>
+            </span>
+            <span v-if="windowClosed(t)" class="mt-0.5 block text-cap text-warn">Reply window closed</span>
+            <span v-else-if="t.hidden && filter !== 'hidden'" class="mt-0.5 block text-cap text-fg-3">Hidden</span>
+          </span>
+        </RouterLink>
+      </li>
+    </ul>
+
+    <p v-else class="border-t border-line px-4 py-6 text-small text-fg-3">{{ emptyLine }}</p>
+  </div>
+</template>

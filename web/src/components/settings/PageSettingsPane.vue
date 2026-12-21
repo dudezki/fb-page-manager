@@ -4,19 +4,38 @@ import { onBeforeRouteLeave, onBeforeRouteUpdate } from "vue-router";
 import { api, type Page, type PageSettings, type Settings } from "../../api";
 import { ago } from "../../format";
 import { providerName, useAiModels } from "../../lib/aiModels";
+import { aiOwner } from "../../lib/aiLock";
 import { useAppStore } from "../../stores/app";
+import AiTextBox from "../AiTextBox.vue";
 import Icon from "../Icon.vue";
 import SectionsSkeleton from "../skeletons/SectionsSkeleton.vue";
 import { useSkeleton } from "../../composables/useSkeleton";
 import ChoiceCards from "./ChoiceCards.vue";
 import InstructionField from "./InstructionField.vue";
+import MessengerWebhook from "./MessengerWebhook.vue";
 
 /** Everything that belongs to one Page: persona and role, caption instruction, rules, model and time zone. */
 const props = defineProps<{ page: Page }>();
+
+/** The Page ID and its webhook URL, each copyable: both are pasted into the Page's Meta app. */
+const idRows = computed(() => [
+  { label: "Page ID", value: props.page.id },
+  { label: "Webhook URL", value: `${location.origin}/api/webhooks/meta/${encodeURIComponent(props.page.id)}` },
+]);
+const copiedRow = ref<string | null>(null);
+let copiedTimer: ReturnType<typeof setTimeout> | undefined;
+async function copyRow(row: { label: string; value: string }) {
+  await navigator.clipboard.writeText(row.value);
+  copiedRow.value = row.label;
+  clearTimeout(copiedTimer);
+  copiedTimer = setTimeout(() => (copiedRow.value = null), 1500);
+}
 const store = useAppStore();
 const { modelsFor } = useAiModels();
 
 const MAX_RULES = 10;
+/** Longest single rule; the server checks the same limit (MAX_RULE_CHARS in server/src/ai/polish.ts). */
+const MAX_RULE_CHARS = 1000;
 const CATEGORIES = [
   "AI fantasy films",
   "AI persona and lifestyle",
@@ -70,7 +89,9 @@ const workspaceAi = computed(() => (store.me ? `${providerName[store.me.app.aiPr
 const problem = computed(() => {
   if (!s.value) return null;
   if (rules.value.length > MAX_RULES) return `Remove ${rules.value.length - MAX_RULES} of the rules; a Page can have ${MAX_RULES}.`;
-  if (rules.value.some((r) => r.length > 300)) return "Keep each rule under 300 characters.";
+  const long = rules.value.findIndex((r) => r.length > MAX_RULE_CHARS);
+  if (long >= 0)
+    return `Rule ${long + 1} is ${rules.value[long]!.length.toLocaleString()} characters; keep each rule to ${MAX_RULE_CHARS.toLocaleString()} or fewer.`;
   if (s.value.instructionMode === "custom" && s.value.systemInstruction.trim().length < 20)
     return "Write the custom instruction, generate one with AI, or switch to the workspace default.";
   return null;
@@ -165,8 +186,9 @@ onBeforeUnmount(() => window.removeEventListener("beforeunload", beforeUnload));
 <template>
   <div>
     <header class="flex flex-wrap items-center gap-3">
-      <img v-if="page.pictureUrl" :src="page.pictureUrl" alt="" class="size-10 rounded-md object-cover" />
-      <span v-else class="grid size-10 place-items-center rounded-md bg-raised text-fg-3"><Icon name="play" /></span>
+      <!-- On desktop the avatar spans the name, status, Page ID and webhook rows (20 + 18 + 4 + 28 + 28 px). -->
+      <img v-if="page.pictureUrl" :src="page.pictureUrl" alt="" class="size-10 self-start rounded-md object-cover md:size-[98px] md:rounded-lg" />
+      <span v-else class="grid size-10 place-items-center self-start rounded-md bg-raised text-fg-3 md:size-[98px] md:rounded-lg"><Icon name="play" /></span>
       <div class="min-w-[200px] flex-1">
         <h2 class="text-section font-semibold">{{ page.name }}</h2>
         <p class="flex items-start gap-1.5 text-small" :class="page.connected ? 'text-fg-3' : 'text-warn'">
@@ -177,6 +199,23 @@ onBeforeUnmount(() => window.removeEventListener("beforeunload", beforeUnload));
               : "No token. Connect it again under Workspace defaults."
           }}
         </p>
+        <dl class="mt-1 grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2 text-cap text-fg-3">
+          <template v-for="row in idRows" :key="row.label">
+            <dt>{{ row.label }}</dt>
+            <dd class="flex min-w-0 items-center gap-1">
+              <span class="truncate font-mono text-fg-2">{{ row.value }}</span>
+              <button
+                type="button"
+                class="grid size-7 shrink-0 place-items-center rounded-md text-fg-3 hover:bg-raised hover:text-fg max-md:size-11"
+                :aria-label="copiedRow === row.label ? `${row.label} copied` : `Copy ${row.label.toLowerCase()}`"
+                :title="copiedRow === row.label ? 'Copied' : 'Copy'"
+                @click="copyRow(row)"
+              >
+                <Icon :name="copiedRow === row.label ? 'check' : 'copy'" :size="14" :class="{ 'text-ok': copiedRow === row.label }" />
+              </button>
+            </dd>
+          </template>
+        </dl>
       </div>
       <template v-if="page.connected">
         <button type="button" class="btn btn-secondary" :disabled="pageBusy" @click="pageAction(() => api.sync(page.id), 'Synced.')">
@@ -241,7 +280,9 @@ onBeforeUnmount(() => window.removeEventListener("beforeunload", beforeUnload));
               The system instruction behind every caption on this Page. The persona above and the rules below are added on top.
             </p>
           </div>
-          <button type="button" class="btn btn-ai" :disabled="drafting" @click="generateInstruction"><Icon name="wand" /> Generate with AI</button>
+          <button type="button" class="btn btn-ai" :disabled="drafting || aiOwner !== null" @click="generateInstruction">
+            <Icon name="wand" /> Generate with AI
+          </button>
         </div>
 
         <fieldset class="mt-4 inline-flex gap-0.5 rounded-md bg-raised p-0.5 disabled:opacity-60" :disabled="drafting">
@@ -297,10 +338,18 @@ onBeforeUnmount(() => window.removeEventListener("beforeunload", beforeUnload));
       <section class="border-t border-line pt-8" aria-labelledby="rules-h">
         <h2 id="rules-h" class="text-section font-semibold">Rules for this Page</h2>
         <p class="mt-1 max-w-[68ch] text-small text-fg-3">Short, hard rules the AI must always follow here. One per line, up to {{ MAX_RULES }}.</p>
-        <label class="mt-4 block">
-          <span class="sr-only">Rules, one per line</span>
-          <textarea v-model="rulesText" rows="4" class="field" placeholder="One rule per line, e.g. Always credit the studio as @EmberWorks" />
-        </label>
+        <AiTextBox
+          v-model="rulesText"
+          class="mt-4"
+          label="Rules, one per line"
+          noun="rules"
+          view-key="page-rules"
+          :rows="6"
+          :maxlength="MAX_RULES * (MAX_RULE_CHARS + 1)"
+          placeholder="One rule per line, e.g. Always credit the studio as @EmberWorks"
+          :page-id="page.id"
+          :ai="s"
+        />
         <p class="mt-1.5 text-cap" :class="rules.length > MAX_RULES ? 'text-warn' : 'text-fg-3'">{{ rules.length }} of {{ MAX_RULES }} rules</p>
       </section>
 
@@ -344,6 +393,8 @@ onBeforeUnmount(() => window.removeEventListener("beforeunload", beforeUnload));
           </label>
         </div>
       </section>
+
+      <MessengerWebhook :page-id="page.id" :page-name="page.name" />
 
       <div class="sticky bottom-0 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line bg-app/95 py-3 backdrop-blur-sm">
         <button class="btn btn-primary" :disabled="saveBusy || !dirty || !!problem">{{ saveBusy ? "Saving…" : "Save Page settings" }}</button>

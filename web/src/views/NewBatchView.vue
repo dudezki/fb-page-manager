@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { api, type PostFormat } from "../api";
 import Icon from "../components/Icon.vue";
@@ -23,7 +23,7 @@ const dragging = ref<"video" | "thumb" | null>(null);
 
 const step = ref<"form" | "uploading">("form");
 const jobBatchId = ref<string | null>(null);
-const progress = computed(() => (jobBatchId.value ? uploads.jobFor(jobBatchId.value)?.pct ?? 100 : 0));
+const progress = computed(() => (jobBatchId.value ? (uploads.jobFor(jobBatchId.value)?.pct ?? 100) : 0));
 const error = ref<string | null>(null);
 
 const limitReached = computed(() => !store.isOwner && !!store.me && store.me.usage.uploads >= store.me.user.uploadsPerDay);
@@ -35,6 +35,36 @@ const reelProblem = computed(() => {
   if (d !== null && (d < 3 || d > 90)) return `Reels must be 3 to 90 seconds; this one is ${duration(d)}. Choose Video instead.`;
   if (meta.value.width && !portrait.value) return "This video is landscape. Reels should be vertical 9:16, so Video may suit it better.";
   return null;
+});
+// What the Upload button still waits for. Owners may leave the Page for later, so it's only listed for contributors.
+const checklist = computed(() => [
+  { label: "Video", ok: !!video.value },
+  { label: "Title", ok: title.value.trim().length > 0 },
+  ...(store.isOwner ? [] : [{ label: "Page", ok: !!pageId.value }]),
+]);
+const missing = computed(() => checklist.value.filter((c) => !c.ok).map((c) => c.label.toLowerCase()));
+
+// Bytes sent and a rough time left, from the percentage the upload store reports.
+const totalBytes = computed(() => (video.value?.size ?? 0) + (thumb.value?.size ?? 0));
+const startedAt = ref(0);
+const now = ref(0);
+let tick: ReturnType<typeof setInterval> | undefined;
+watch(
+  () => step.value,
+  (s) => {
+    clearInterval(tick);
+    if (s !== "uploading") return;
+    startedAt.value = now.value = Date.now();
+    tick = setInterval(() => (now.value = Date.now()), 1000);
+  },
+);
+onBeforeUnmount(() => clearInterval(tick));
+const timeLeft = computed(() => {
+  const pct = progress.value ?? 0;
+  const elapsed = (now.value - startedAt.value) / 1000;
+  if (pct < 2 || pct >= 100 || elapsed < 5) return null; // too early to guess
+  const sec = (elapsed / pct) * (100 - pct);
+  return sec < 60 ? "less than a minute left" : `about ${Math.round(sec / 60)} min left`;
 });
 const canSubmit = computed(() => !!video.value && title.value.trim().length > 0 && (store.isOwner || !!pageId.value) && !limitReached.value);
 
@@ -107,11 +137,71 @@ async function submit() {
 </script>
 
 <template>
-  <header class="mb-6">
-    <h1 class="text-page font-semibold">Upload a movie</h1>
-    <p class="mt-1 text-small text-fg-3">One movie: the .mp4 and its thumbnail. You can write the caption on the next screen.</p>
+  <header class="mb-6 max-w-[1120px] border-b border-line bg-app max-md:mb-4">
+    <div class="flex flex-wrap items-end gap-x-6 gap-y-3 pb-4">
+      <div class="min-w-[240px] flex-1">
+        <RouterLink to="/batches" class="-ml-1 mb-1 inline-flex h-11 items-center gap-1 text-body text-accent md:hidden"
+          ><Icon name="chevron-left" :size="18" /> Uploads</RouterLink
+        >
+        <h1 class="text-page font-semibold">Upload a movie</h1>
+        <p class="mt-1 text-small text-fg-3">One movie: the .mp4 and its thumbnail. You can write the caption on the next screen.</p>
+      </div>
+
+      <div v-if="step === 'uploading'" class="ml-auto flex flex-col items-end gap-1.5 max-md:hidden" aria-live="polite">
+        <p class="tnum flex items-center gap-2.5 rounded-lg border border-line-strong bg-raised px-3.5 py-2 text-small font-medium">
+          <svg class="size-[18px] -rotate-90" viewBox="0 0 18 18" aria-hidden="true">
+            <circle cx="9" cy="9" r="7" fill="none" stroke="var(--color-line-strong)" stroke-width="2.5" />
+            <circle
+              cx="9"
+              cy="9"
+              r="7"
+              fill="none"
+              stroke="var(--color-accent)"
+              stroke-width="2.5"
+              stroke-linecap="round"
+              pathLength="100"
+              :stroke-dasharray="`${progress ?? 0} 100`"
+              class="transition-[stroke-dasharray] duration-300 motion-reduce:transition-none"
+            />
+          </svg>
+          Uploading<span class="font-mono text-accent">{{ Math.floor(progress ?? 0) }}%</span>
+        </p>
+        <p class="tnum text-cap text-fg-3">
+          {{ bytes((totalBytes * (progress ?? 0)) / 100) }} of {{ bytes(totalBytes) }}<template v-if="timeLeft"> · {{ timeLeft }}</template>
+        </p>
+      </div>
+      <div v-else class="ml-auto flex flex-col items-end gap-1.5 max-md:hidden">
+        <div class="flex items-center gap-1.5">
+          <RouterLink to="/batches" class="btn btn-ghost">Cancel</RouterLink>
+          <button
+            type="submit"
+            form="upload-form"
+            class="btn btn-primary"
+            :disabled="!canSubmit"
+            :aria-describedby="missing.length ? 'upload-missing' : undefined"
+          >
+            <Icon name="upload" /> Upload movie
+          </button>
+        </div>
+        <ul class="flex gap-3 text-cap" aria-label="Ready to upload">
+          <li v-for="c in checklist" :key="c.label" class="flex items-center gap-1" :class="c.ok ? 'text-fg-2' : 'text-fg-3'">
+            <Icon v-if="c.ok" name="check" :size="13" class="text-ok" />
+            <span v-else class="mx-[3.5px] size-1.5 rounded-full bg-line-strong" aria-hidden="true" />
+            {{ c.label }}<span class="sr-only">{{ c.ok ? ", done" : ", still needed" }}</span>
+          </li>
+        </ul>
+        <p v-if="missing.length" id="upload-missing" class="sr-only">Still needed: {{ missing.join(", ") }}.</p>
+      </div>
+    </div>
+    <!-- The divider doubles as the progress line while uploading. -->
+    <div
+      v-if="step === 'uploading'"
+      class="-mb-px h-0.5 bg-accent transition-[width] duration-300 ease-out-expo motion-reduce:transition-none"
+      :style="{ width: `${progress ?? 0}%` }"
+    />
   </header>
 
+  <p v-if="error" role="alert" class="mb-4 max-w-[1120px] rounded-md bg-bad-soft px-3 py-2 text-small text-bad">{{ error }}</p>
   <p v-if="noPages" role="alert" class="mb-4 rounded-md bg-warn-soft px-3 py-2 text-small text-warn">
     You haven't been assigned to a Page yet. Ask the super admin to add you to one.
   </p>
@@ -122,7 +212,13 @@ async function submit() {
     File storage isn't connected yet, so uploads will fail. The super admin needs to add the R2 storage settings.
   </p>
 
-  <form class="grid max-w-[920px] gap-5 md:grid-cols-[1fr_260px]" @submit.prevent="submit">
+  <form
+    id="upload-form"
+    class="grid max-w-[1120px] grid-cols-[minmax(0,1fr)] gap-6 transition-opacity md:grid-cols-[minmax(0,1fr)_300px]"
+    :class="step === 'uploading' && 'pointer-events-none opacity-55'"
+    :inert="step === 'uploading' || undefined"
+    @submit.prevent="submit"
+  >
     <div class="space-y-5">
       <!-- Video -->
       <label
@@ -140,11 +236,20 @@ async function submit() {
               {{ bytes(video.size) }}<template v-if="meta.durationSec"> · {{ duration(meta.durationSec) }}</template
               ><template v-if="meta.width"> · {{ meta.width }}×{{ meta.height }}</template>
             </template>
-            <template v-else>Drop it here or click to browse. Up to 10 GB (Reels up to 512 MB).</template>
+            <template v-else
+              ><span class="max-md:hidden">Drop it here or click to browse.</span><span class="md:hidden">Tap to choose from Photos or Files.</span> Up to 10 GB
+              (Reels up to 512 MB).</template
+            >
           </span>
         </span>
         <span class="btn btn-secondary pointer-events-none">{{ video ? "Change" : "Browse" }}</span>
-        <input type="file" accept="video/mp4,.mp4" class="sr-only" :disabled="step === 'uploading'" @change="pickVideo(($event.target as HTMLInputElement).files?.[0])" />
+        <input
+          type="file"
+          accept="video/mp4,.mp4"
+          class="sr-only"
+          :disabled="step === 'uploading'"
+          @change="pickVideo(($event.target as HTMLInputElement).files?.[0])"
+        />
       </label>
 
       <label class="block">
@@ -198,28 +303,57 @@ async function submit() {
           <Icon name="image" :size="22" class="mx-auto mb-2" />
           Drop an image or click.<br />JPG, PNG or WebP.
         </span>
-        <input type="file" accept="image/jpeg,image/png,image/webp" class="sr-only" :disabled="step === 'uploading'" @change="pickThumb(($event.target as HTMLInputElement).files?.[0])" />
+        <input
+          type="file"
+          accept="image/jpeg,image/png,image/webp"
+          class="sr-only"
+          :disabled="step === 'uploading'"
+          @change="pickThumb(($event.target as HTMLInputElement).files?.[0])"
+        />
       </label>
       <p class="mt-2 text-cap text-fg-3">Optional. Without one, Facebook picks a frame.</p>
     </div>
 
-    <div class="md:col-span-2">
-      <p v-if="error" role="alert" class="mb-3 rounded-md bg-bad-soft px-3 py-2 text-small text-bad">{{ error }}</p>
-      <div v-if="step === 'uploading'" class="mb-3" aria-live="polite">
-        <p class="tnum mb-1 flex justify-between text-small text-fg-2">
-          <span>Uploading{{ thumb ? " video and thumbnail" : " video" }}</span><span>{{ Math.floor(progress ?? 0) }}%</span>
-        </p>
-        <div class="h-1.5 overflow-hidden rounded-full bg-raised">
-          <div class="h-full rounded-full bg-accent transition-[width] duration-300 ease-out-expo motion-reduce:transition-none" :style="{ width: `${progress ?? 0}%` }" />
-        </div>
-        <p class="mt-1.5 text-cap text-fg-3">You can switch pages; the ring at the top right keeps track. Don't close or reload this tab until it's done.</p>
-      </div>
-      <div class="flex gap-2">
-        <button class="btn btn-primary" :disabled="!canSubmit || step === 'uploading'">
-          <Icon name="upload" /> {{ step === "uploading" ? "Uploading…" : "Upload movie" }}
-        </button>
-        <RouterLink to="/batches" class="btn btn-ghost">Cancel</RouterLink>
-      </div>
-    </div>
+    <p v-if="step === 'uploading'" class="text-cap text-fg-3 md:col-span-2">
+      You can switch pages; the ring at the top right keeps track. Don't close or reload this tab until it's done.
+    </p>
   </form>
+
+  <!-- Phones: the upload action lives in a sticky bar at the thumb, with what is still missing above it. -->
+  <div
+    class="sticky bottom-0 z-20 -mx-4 mt-6 -mb-6 border-t border-line bg-sidebar/95 px-4 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur md:hidden"
+    aria-live="polite"
+  >
+    <template v-if="step === 'uploading'">
+      <p class="tnum mb-2 flex justify-between text-cap text-fg-3">
+        <span>{{ bytes((totalBytes * (progress ?? 0)) / 100) }} of {{ bytes(totalBytes) }}</span
+        ><span v-if="timeLeft">{{ timeLeft }}</span>
+      </p>
+      <div
+        class="relative h-12 overflow-hidden rounded-[10px] bg-raised"
+        role="progressbar"
+        aria-label="Upload"
+        :aria-valuenow="Math.floor(progress ?? 0)"
+        aria-valuemin="0"
+        aria-valuemax="100"
+      >
+        <span
+          class="absolute inset-y-0 left-0 bg-accent-soft transition-[width] duration-300 motion-reduce:transition-none"
+          :style="{ width: `${progress ?? 0}%` }"
+        />
+        <span class="tnum relative grid h-full place-items-center text-body font-medium">Uploading {{ Math.floor(progress ?? 0) }}%</span>
+      </div>
+    </template>
+    <template v-else>
+      <ul v-if="missing.length" class="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-cap text-fg-3" aria-label="Still needed">
+        <li aria-hidden="true">Still needed:</li>
+        <li v-for="m in missing" :key="m" class="flex items-center gap-1.5 font-medium text-fg-2 capitalize">
+          <span class="size-1.5 rounded-full bg-warn" aria-hidden="true" />{{ m }}
+        </li>
+      </ul>
+      <button type="submit" form="upload-form" class="btn btn-primary h-12 w-full" :disabled="!canSubmit">
+        <Icon name="upload" :size="18" /> Upload movie
+      </button>
+    </template>
+  </div>
 </template>

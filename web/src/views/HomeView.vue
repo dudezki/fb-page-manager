@@ -82,7 +82,12 @@ const stats = computed(() => {
   const d = data.value;
   if (!d) return [];
   return [
-    { label: "Followers", value: d.followers?.value ?? null, change: null, note: d.followers ? `${num(d.followers.newFollows.value)} new in 28 days` : "Not available" },
+    {
+      label: "Followers",
+      value: d.followers?.value ?? null,
+      change: null,
+      note: d.followers ? `${num(d.followers.newFollows.value)} new in 28 days` : "Not available",
+    },
     { label: "Reach, 28 days", value: d.reach.value, change: d.reach.change, note: "Unique accounts" },
     { label: "Views, 28 days", value: d.views.value, change: d.views.change, note: "All content views" },
     { label: "Engagements, 28 days", value: d.engagements.value, change: d.engagements.change, note: `${d.postsLast28} posts published` },
@@ -118,7 +123,7 @@ const confidenceLabel = { high: "High confidence", medium: "Medium confidence", 
 
   <HomeSkeleton v-else-if="skeleton" />
   <div v-else-if="data" class="fade-in">
-    <header class="mb-6 flex flex-wrap items-end gap-3">
+    <header class="mb-6 flex items-end gap-3 max-md:mb-4 max-md:items-center">
       <div class="min-w-0 flex-1">
         <h1 class="text-page font-semibold text-balance">{{ data.page.name }}</h1>
         <p class="mt-1 text-small text-fg-3">
@@ -126,8 +131,8 @@ const confidenceLabel = { high: "High confidence", medium: "Medium confidence", 
           <template v-else>Synced {{ ago(data.page.lastSyncedAt) }} · {{ data.postCount }} posts in the last 90 days</template>
         </p>
       </div>
-      <button v-if="store.isOwner && data.page.connected" class="btn btn-secondary" :disabled="syncBusy" @click="sync">
-        <Icon name="refresh" :class="{ 'animate-spin': syncBusy }" /> Sync now
+      <button v-if="store.isOwner && data.page.connected" class="btn btn-secondary max-md:w-11 max-md:px-0" :disabled="syncBusy" @click="sync">
+        <Icon name="refresh" :size="18" :class="{ 'animate-spin': syncBusy }" /> <span class="max-md:sr-only">Sync now</span>
       </button>
     </header>
 
@@ -141,20 +146,23 @@ const confidenceLabel = { high: "High confidence", medium: "Medium confidence", 
     <RouterLink
       v-if="store.isOwner && store.newBatches.length"
       to="/batches"
-      class="mb-6 flex items-center gap-3 rounded-lg border border-accent/30 bg-accent-soft px-4 py-3 hover:border-accent/60"
+      class="mb-6 flex items-center gap-3 rounded-lg border border-accent/30 bg-accent-soft px-4 py-3 hover:border-accent/60 max-md:mb-3 max-md:rounded-[14px]"
     >
       <Icon name="film" :size="18" class="text-accent" />
       <span class="flex-1 text-body">
         <strong class="font-semibold">{{ store.newBatches.length }} new {{ store.newBatches.length === 1 ? "movie" : "movies" }}</strong> waiting for review
         <span v-if="missingThumbs" class="text-fg-2"> · {{ missingThumbs }} without a thumbnail</span>
       </span>
-      <span class="text-small font-medium text-accent">Review uploads</span>
+      <span class="text-small font-medium text-accent max-md:hidden">Review uploads</span>
       <Icon name="chevron-right" class="text-accent" />
     </RouterLink>
 
     <!-- Stat band -->
-    <section aria-label="Page stats" class="panel mb-6 grid grid-cols-2 divide-line lg:grid-cols-4 lg:divide-x max-lg:gap-y-4">
-      <div v-for="s in stats" :key="s.label" class="px-5 py-4">
+    <section
+      aria-label="Page stats"
+      class="panel mb-6 grid grid-cols-2 divide-line lg:grid-cols-4 lg:divide-x max-lg:gap-y-4 max-md:mb-3 max-md:gap-y-0 max-md:py-1"
+    >
+      <div v-for="s in stats" :key="s.label" class="px-5 py-4 max-md:px-4 max-md:py-3">
         <p class="text-small text-fg-2">{{ s.label }}</p>
         <p class="tnum mt-1 flex items-baseline gap-2 text-stat font-semibold">
           {{ num(s.value) }}
@@ -164,10 +172,10 @@ const confidenceLabel = { high: "High confidence", medium: "Medium confidence", 
       </div>
     </section>
 
-    <ContributorsBand v-if="store.isOwner && data.contributors?.length" :people="data.contributors" class="mb-6" />
+    <ContributorsBand v-if="store.isOwner && data.contributors?.length" :people="data.contributors" class="mb-6 max-md:mb-3" />
 
-    <!-- Strategy -->
-    <section class="panel mb-6 p-5" aria-labelledby="strategy-h">
+    <!-- Strategy (desktop only: phones keep Home to the numbers) -->
+    <section class="panel mb-6 p-5 max-md:hidden" aria-labelledby="strategy-h">
       <div class="mb-4 flex flex-wrap items-center gap-3">
         <h2 id="strategy-h" class="flex flex-1 items-center gap-2 text-section font-semibold">
           <Icon name="sparkles" class="text-accent" /> Strategy for this week
@@ -196,8 +204,8 @@ const confidenceLabel = { high: "High confidence", medium: "Medium confidence", 
         <div>
           <p class="text-body font-medium">Not enough history yet</p>
           <p class="mt-0.5 text-small text-fg-2">
-            Recommendations need {{ minPosts }} posts with insights; this Page has {{ data.postsWithInsights }}. Until then, posting times use
-            labelled defaults.
+            Recommendations need {{ minPosts }} posts with insights; this Page has {{ data.postsWithInsights }}. Until then, posting times use labelled
+            defaults.
           </p>
         </div>
       </div>
@@ -225,7 +233,7 @@ const confidenceLabel = { high: "High confidence", medium: "Medium confidence", 
       </ol>
     </section>
 
-    <div class="grid gap-6 lg:grid-cols-[1.4fr_1fr]">
+    <div class="grid grid-cols-[minmax(0,1fr)] gap-6 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
       <!-- Daily series -->
       <section class="panel p-5" aria-labelledby="series-h">
         <h2 id="series-h" class="mb-4 text-section font-semibold">{{ data.series.metric === "reach" ? "Reach" : "Views" }} by day</h2>

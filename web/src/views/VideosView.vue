@@ -1,22 +1,21 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { api, artworkUrl, type Artwork, type Frame, type PageVideo, type VideoKind, type VideoStats } from "../api";
+import ArtDirectionFields from "../components/ArtDirectionFields.vue";
 import AspectPicker from "../components/AspectPicker.vue";
 import Drawer from "../components/Drawer.vue";
-import TitleControls from "../components/TitleControls.vue";
 import GeneratingTiles from "../components/GeneratingTiles.vue";
 import DraftHoverCard from "../components/DraftHoverCard.vue";
 import { useDraftHover } from "../lib/draftHover";
 import { useStopGeneration } from "../lib/stopGeneration";
 import ModelPicker from "../components/ModelPicker.vue";
 import StarRating from "../components/StarRating.vue";
-import type { Aspect } from "../lib/titleArt";
 import { formatCost, modelById, useImageModelChoice } from "../lib/imageModels";
 import Icon, { type IconName } from "../components/Icon.vue";
 import VideosSkeleton from "../components/skeletons/VideosSkeleton.vue";
 import { useSkeleton } from "../composables/useSkeleton";
 import { duration } from "../format";
-import { canvasJpegBase64, drawTitled, isTitleStyle, loadImage, type TitleStyle } from "../lib/titleArt";
+import { canvasJpegBase64, drawCropped, loadImage, type Aspect } from "../lib/cropImage";
 import { useAppStore } from "../stores/app";
 
 /**
@@ -36,21 +35,32 @@ const freshLoading = ref(false);
 const skeleton = useSkeleton(freshLoading);
 const error = ref<string | null>(null);
 
+// Switching Pages (or Videos/Reels) quickly starts several loads; only the newest may change the list.
+let loadRun = 0;
+let loadAbort: AbortController | null = null;
+
 async function load(more = false) {
   if (!page.value) return;
+  const mine = ++loadRun;
+  loadAbort?.abort();
+  const ctrl = (loadAbort = new AbortController());
   loading.value = true;
   freshLoading.value = !more;
   error.value = null;
   try {
-    const r = await api.pageVideos(page.value.id, kind.value, more ? next.value : null);
+    const r = await api.pageVideos(page.value.id, kind.value, more ? next.value : null, ctrl.signal);
+    if (mine !== loadRun) return;
     videos.value = more ? [...videos.value, ...r.videos] : r.videos;
     next.value = r.next;
     void loadStats(r.videos);
   } catch (e) {
+    if (mine !== loadRun) return;
     error.value = e instanceof Error ? e.message : String(e);
   } finally {
-    loading.value = false;
-    freshLoading.value = false;
+    if (mine === loadRun) {
+      loading.value = false;
+      freshLoading.value = false;
+    }
   }
 }
 
@@ -96,6 +106,9 @@ const done = ref<string | null>(null); // video id that just got a new thumbnail
 // The drawer keeps showing the last video and mode while it slides out, so content doesn't vanish mid-animation.
 const shown = ref<{ video: PageVideo; mode: Mode } | null>(null);
 
+// Defined before the Page watcher below, which calls close() during setup.
+const gen = useStopGeneration();
+
 function close() {
   if (busy.value === "applying") return;
   gen.stop(); // closing mid-generation stops it rather than leaving it running
@@ -114,19 +127,19 @@ async function toggle(v: PageVideo, mode: Mode) {
   busy.value = "loading";
   try {
     if (mode === "upload") {
-      showTitle.value = false; // an uploaded image often has its own lettering
-      titleText.value = defaultTitle(v);
       aspect.value = kindAspect(v.kind);
     } else if (mode === "frames") {
       frames.value = (await api.videoFrames(page.value!.id, v.id)).frames;
       chosen.value = null;
     } else {
-      showTitle.value = true;
+      artTitle.value = "";
+      artNotes.value = "";
       resetModel();
       aspect.value = kindAspect(v.kind);
       void loadRatings();
       artworks.value = (await api.videoArtwork(page.value!.id, v.id)).artwork;
       chosen.value = artworks.value[0]?.id ?? null;
+      artTitle.value = artworks.value[0]?.title ?? ""; // carry on with the title of the latest draft
     }
   } catch (e) {
     panelError.value = e instanceof Error ? e.message : String(e);
@@ -147,7 +160,9 @@ async function generate(v: PageVideo) {
   busy.value = "generating";
   panelError.value = null;
   try {
-    const { artwork } = await api.generateArtwork(page.value!.id, v.id, v.kind, imageModel.value, aspect.value, gen.begin());
+    const direction = { title: artTitle.value.trim(), instructions: artNotes.value.trim() };
+    const { artwork } = await api.generateArtwork(page.value!.id, v.id, v.kind, imageModel.value, aspect.value, direction, gen.begin());
+    if (!artTitle.value.trim()) artTitle.value = artwork.title ?? ""; // show the title the AI picked; still editable
     artworks.value = [artwork, ...artworks.value];
     chosen.value = artwork.id;
     revealing.value = true;
@@ -198,8 +213,10 @@ watch(
 
 const chosenArtwork = computed(() => artworks.value.find((a) => a.id === chosen.value) ?? null);
 
-// ---- Title on artwork: drawn in the browser so spelling is exact and editable --------------
-const titleText = ref("");
+// ---- AI artwork: the model paints the title in; nothing is drawn on in the browser ----------------
+// What the art generator is told for the next image: the title to paint and extra direction.
+const artTitle = ref("");
+const artNotes = ref("");
 // Default image model (remembered on this device); every time the artwork drawer opens it starts on it.
 // The pick inside the drawer only applies to that session unless "Use as default" is pressed.
 const { imageModel, defaultModel, currentModel, reset: resetModel } = useImageModelChoice();
@@ -257,36 +274,12 @@ const usageLine = (a: Artwork) => {
   parts.push(c ? `${c}${a.tokensIn == null ? " per image" : ""}` : "cost not reported");
   return parts.join(" · ");
 };
-// Poster style for the title; remembered on this device (not sensitive).
-const savedStyle = localStorage.getItem("titleStyle");
-const titleStyle = ref<TitleStyle>(isTitleStyle(savedStyle) ? savedStyle : "epic");
-watch(titleStyle, (v) => localStorage.setItem("titleStyle", v));
-const showTitle = ref(true);
 const canvasEl = ref<HTMLCanvasElement | null>(null);
 const images = new Map<string, Promise<HTMLImageElement>>();
 const setCanvas = (el: unknown) => (canvasEl.value = (el as HTMLCanvasElement | null) ?? null);
-/** A clean default title: the video title, or the description's first line without hashtags. */
-const defaultTitle = (v: PageVideo) => {
-  const t = (v.title || v.description?.split("\n")[0] || "")
-    .replace(/#[\p{L}\p{N}_]+/gu, "")
-    .replace(/\s+/g, " ")
-    .trim();
-  return t.length > 48 ? t.slice(0, 48).replace(/\s+\S*$/, "") : t; // whole words only
-};
-// Each draft carries the AI's short poster title; picking a draft puts it in the box (still editable).
+// The chosen draft, cropped to its shape.
 watch(
-  () => chosenArtwork.value?.id,
-  () => {
-    const v = shown.value?.video;
-    if (chosenArtwork.value && v) {
-      titleText.value = chosenArtwork.value.title || defaultTitle(v);
-      showTitle.value = !chosenArtwork.value.lettered; // the model already lettered it
-    }
-  },
-);
-
-watch(
-  [chosenArtwork, titleText, showTitle, titleStyle, canvasEl],
+  [chosenArtwork, canvasEl],
   async () => {
     const a = chosenArtwork.value;
     const canvas = canvasEl.value;
@@ -294,7 +287,7 @@ watch(
     if (!a || !canvas || !v) return;
     if (!images.has(a.id)) images.set(a.id, loadImage(artworkUrl(a.id)));
     try {
-      await drawTitled(canvas, await images.get(a.id)!, showTitle.value ? titleText.value : "", v.kind, titleStyle.value, a.aspect ?? kindAspect(v.kind));
+      drawCropped(canvas, await images.get(a.id)!, a.aspect ?? kindAspect(v.kind));
     } catch (e) {
       images.delete(a.id);
       panelError.value = e instanceof Error ? e.message : String(e);
@@ -344,13 +337,13 @@ const onDrop = (e: DragEvent) => {
 };
 
 watch(
-  [uploaded, titleText, showTitle, titleStyle, aspect, canvasEl],
+  [uploaded, aspect, canvasEl],
   async () => {
     const u = uploaded.value;
     const canvas = canvasEl.value;
     const v = shown.value?.video;
     if (open.value?.mode !== "upload" || !u || !canvas || !v) return;
-    await drawTitled(canvas, u.img, showTitle.value ? titleText.value : "", v.kind, titleStyle.value, aspect.value);
+    drawCropped(canvas, u.img, aspect.value);
   },
   { flush: "post" },
 );
@@ -393,7 +386,8 @@ const ACTIONS: { mode: Mode; icon: IconName; short: string; label: string }[] = 
 const CARD_MIN_WIDTH = 240;
 const gridEl = ref<HTMLElement | null>(null);
 const cols = ref(3);
-const fitCols = (width: number) => (cols.value = Math.max(1, Math.min(5, Math.floor(width / CARD_MIN_WIDTH))));
+// Phones always get two columns (cards about 165px wide), like a photo grid.
+const fitCols = (width: number) => (cols.value = Math.max(width >= 300 ? 2 : 1, Math.min(5, Math.floor(width / CARD_MIN_WIDTH))));
 let gridObserver: ResizeObserver | undefined;
 watch(
   gridEl,
@@ -460,6 +454,8 @@ const onOutside = (e: MouseEvent) => {
 };
 onMounted(() => document.addEventListener("mousedown", onOutside));
 onBeforeUnmount(() => {
+  loadRun++;
+  loadAbort?.abort();
   document.removeEventListener("mousedown", onOutside);
   gridObserver?.disconnect();
 });
@@ -480,7 +476,6 @@ const day = (iso: string | null) =>
       })
     : "";
 const draftHover = useDraftHover();
-const gen = useStopGeneration();
 /** Spoken summary of a draft, matching the hover card: model, rating, cost, date, whether it is used. */
 const draftLabel = (a: Artwork) =>
   [
@@ -566,14 +561,13 @@ const draftLabel = (a: Artwork) =>
                 · Facebook <Icon name="arrow-up-right" :size="12" />
               </a>
             </p>
+            <p v-if="counts(v)" class="tnum mt-1.5 flex items-center gap-3 text-cap text-fg-2">
+              <span v-for="c in counts(v)" :key="c.unit" class="inline-flex items-center gap-1" :title="`${c.value.toLocaleString()} ${c.unit}`">
+                <Icon :name="c.icon" :size="14" class="text-fg-3" />
+                {{ compact(c.value) }}<span class="sr-only"> {{ c.unit }}</span>
+              </span>
+            </p>
           </div>
-
-          <p v-if="counts(v)" class="tnum flex shrink-0 items-center gap-3 self-end text-cap text-fg-2">
-            <span v-for="c in counts(v)" :key="c.unit" class="inline-flex items-center gap-1" :title="`${c.value.toLocaleString()} ${c.unit}`">
-              <Icon :name="c.icon" :size="14" class="text-fg-3" />
-              {{ compact(c.value) }}<span class="sr-only"> {{ c.unit }}</span>
-            </span>
-          </p>
 
           <!-- With a mouse the actions lie over the row's right edge and wait for hover or keyboard focus, so titles get the full width.
                Touch screens and narrow windows can't rely on hover, so there they stay in the row, always visible. -->
@@ -596,8 +590,8 @@ const draftLabel = (a: Artwork) =>
       </li>
     </ul>
 
-    <div v-else-if="videos.length" ref="gridEl" role="list" class="fade-in flex items-start gap-4">
-      <div v-for="(col, ci) in columns" :key="ci" role="presentation" class="flex min-w-0 flex-1 flex-col gap-4">
+    <div v-else-if="videos.length" ref="gridEl" role="list" class="fade-in flex items-start gap-4 max-md:gap-2.5">
+      <div v-for="(col, ci) in columns" :key="ci" role="presentation" class="flex min-w-0 flex-1 flex-col gap-4 max-md:gap-2.5">
         <article v-for="v in col" :key="v.id" role="listitem" class="panel relative" :class="menuFor === v.id && 'z-10'">
           <div class="relative overflow-hidden rounded-t-[9px] bg-black">
             <img v-if="v.thumbnail" :src="v.thumbnail" alt="" class="block h-auto min-h-24 w-full object-cover" loading="lazy" />
@@ -605,7 +599,7 @@ const draftLabel = (a: Artwork) =>
             <span v-if="done === v.id" class="absolute inset-x-0 bottom-0 bg-ok-soft/90 py-0.5 text-center text-cap text-ok" role="status">Updated</span>
             <p
               v-if="counts(v)"
-              class="tnum absolute top-2 left-2 flex h-8 max-w-[calc(100%-3.5rem)] items-center gap-2.5 rounded-md border border-line-strong bg-app/85 px-2 text-cap text-fg"
+              class="tnum absolute top-2 left-2 flex h-8 max-w-[calc(100%-3.5rem)] items-center gap-2.5 rounded-md border border-line-strong bg-app/85 px-2 text-cap text-fg max-md:h-7 max-md:gap-2 max-md:px-1.5 max-md:max-w-[calc(100%-4rem)]"
             >
               <span v-for="c in counts(v)" :key="c.unit" class="inline-flex items-center gap-1" :title="`${c.value.toLocaleString()} ${c.unit}`">
                 <Icon :name="c.icon" :size="14" /> {{ compact(c.value) }}<span class="sr-only"> {{ c.unit }}</span>
@@ -629,7 +623,7 @@ const draftLabel = (a: Artwork) =>
           <div data-video-menu class="absolute top-2 right-2">
             <button
               type="button"
-              class="grid size-8 place-items-center rounded-md border border-line-strong bg-app/85 text-fg transition-colors hover:bg-hover"
+              class="grid size-8 place-items-center rounded-md border border-line-strong bg-app/85 text-fg transition-colors hover:bg-hover max-md:size-10"
               :class="menuFor === v.id && 'bg-hover!'"
               aria-haspopup="menu"
               :aria-expanded="menuFor === v.id"
@@ -657,7 +651,7 @@ const draftLabel = (a: Artwork) =>
                   :key="a.mode"
                   type="button"
                   role="menuitem"
-                  class="flex h-8 w-full items-center gap-2 rounded-sm px-2.5 text-left text-small text-fg hover:bg-hover focus-visible:bg-hover focus-visible:outline-none"
+                  class="flex h-8 w-full items-center gap-2 rounded-sm px-2.5 text-left text-small text-fg hover:bg-hover focus-visible:bg-hover focus-visible:outline-none max-md:h-11 max-md:text-body"
                   @click="pick(v, a.mode)"
                 >
                   <Icon :name="a.icon" class="text-fg-2" /> {{ a.label }}
@@ -722,12 +716,7 @@ const draftLabel = (a: Artwork) =>
             <AspectPicker v-model="aspect" :kind="shown.video.kind" :disabled="busy === 'applying'" />
             <div class="w-full">
               <div class="relative grid place-items-center overflow-hidden rounded-md bg-black" :class="FRAME[aspect]">
-                <canvas
-                  :ref="setCanvas"
-                  role="img"
-                  :aria-label="showTitle && titleText.trim() ? `Your image titled ${titleText.trim()}` : 'Your image'"
-                  class="h-auto max-h-full w-auto max-w-full"
-                />
+                <canvas :ref="setCanvas" role="img" aria-label="Your image" class="h-auto max-h-full w-auto max-w-full" />
               </div>
               <div class="mt-2 flex items-center gap-2 text-cap text-fg-3">
                 <span class="min-w-0 truncate">{{ uploaded.name }} · cropped from the centre</span>
@@ -740,7 +729,6 @@ const draftLabel = (a: Artwork) =>
                   Choose another
                 </button>
               </div>
-              <TitleControls v-model:text="titleText" v-model:show="showTitle" v-model:title-style="titleStyle" />
             </div>
           </template>
         </div>
@@ -772,6 +760,8 @@ const draftLabel = (a: Artwork) =>
           <ModelPicker
             v-model="imageModel"
             v-model:default="defaultModel"
+            v-model:aspect="aspect"
+            :kind="shown.video.kind"
             :ratings="ratings"
             :disabled="busy === 'generating'"
             :generate-label="`${artworks.length ? 'Generate another' : 'Generate'} with ${currentModel.label}`"
@@ -780,7 +770,7 @@ const draftLabel = (a: Artwork) =>
             @generate="generate(shown!.video)"
             @stop="gen.stop()"
           />
-          <AspectPicker v-model="aspect" :kind="shown.video.kind" :disabled="busy === 'generating'" />
+          <ArtDirectionFields v-model:title="artTitle" v-model:instructions="artNotes" />
           <div class="w-full">
             <div
               class="relative grid place-items-center overflow-hidden rounded-md bg-black"
@@ -790,13 +780,11 @@ const draftLabel = (a: Artwork) =>
                 v-if="chosenArtwork"
                 :ref="setCanvas"
                 role="img"
-                :aria-label="showTitle && titleText.trim() ? `Generated artwork titled ${titleText.trim()}` : 'Generated artwork'"
+                :aria-label="chosenArtwork.lettered && chosenArtwork.title ? `Generated artwork titled ${chosenArtwork.title}` : 'Generated artwork'"
                 class="h-auto max-h-full w-auto max-w-full"
               />
               <span v-else class="px-6 text-center text-small text-fg-3">
-                AI writes a cinematic art prompt from the title and description, then {{ currentModel.label }} paints it{{
-                  currentModel.letters ? " with the title lettered in" : ""
-                }}.
+                AI writes a cinematic art prompt from the title and description, then {{ currentModel.label }} paints it with the title lettered in.
               </span>
               <Transition
                 enter-from-class="opacity-0"
@@ -829,7 +817,6 @@ const draftLabel = (a: Artwork) =>
             <p v-if="gen.stoppedNote.value" class="mt-2 text-cap text-fg-3">
               If the model had already started painting, its provider may still bill that image.
             </p>
-            <TitleControls v-if="chosenArtwork" v-model:text="titleText" v-model:show="showTitle" v-model:title-style="titleStyle" />
             <details v-if="chosenArtwork" class="mt-2 text-cap text-fg-3">
               <summary class="cursor-pointer hover:text-fg">Prompt</summary>
               <p class="mt-1 leading-relaxed">{{ chosenArtwork.prompt }}</p>

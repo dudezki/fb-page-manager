@@ -132,14 +132,28 @@ export async function strategyFacts(pageId: string, tz: string) {
     medianEngagements: median(list.filter((p) => p.engagements !== null).map((p) => p.engagements!)),
     medianAvgWatchSec: median(list.filter((p) => p.avg_watch_sec !== null).map((p) => p.avg_watch_sec!)),
   });
-  const byFormat = (["reel", "video"] as const).map((f) => groupStats(f, posts.filter((p) => p.format === f))).filter((g) => g.posts);
+  const byFormat = (["reel", "video"] as const)
+    .map((f) =>
+      groupStats(
+        f,
+        posts.filter((p) => p.format === f),
+      ),
+    )
+    .filter((g) => g.posts);
   const lengthBuckets = [
     { label: "under 30 s", test: (s: number) => s < 30 },
     { label: "30–60 s", test: (s: number) => s >= 30 && s < 60 },
     { label: "60–90 s", test: (s: number) => s >= 60 && s <= 90 },
     { label: "over 90 s", test: (s: number) => s > 90 },
   ];
-  const byLength = lengthBuckets.map((b) => groupStats(b.label, posts.filter((p) => p.duration_sec !== null && b.test(p.duration_sec)))).filter((g) => g.posts);
+  const byLength = lengthBuckets
+    .map((b) =>
+      groupStats(
+        b.label,
+        posts.filter((p) => p.duration_sec !== null && b.test(p.duration_sec)),
+      ),
+    )
+    .filter((g) => g.posts);
   const hm = heatmap(posts, tz);
   const slots = hm.cells
     .flatMap((row, d) => row.map((c, b) => ({ when: `${hm.weekdays[d]} ${hm.blocks[b]}h`, posts: c.posts, liftVsMedian: c.lift })))

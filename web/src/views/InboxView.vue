@@ -1,0 +1,288 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { useRoute, useRouter } from "vue-router";
+import Drawer from "../components/Drawer.vue";
+import Icon from "../components/Icon.vue";
+import SkeletonRegion from "../components/SkeletonRegion.vue";
+import PersonPanel from "../components/inbox/PersonPanel.vue";
+import ThreadList from "../components/inbox/ThreadList.vue";
+import ThreadPane from "../components/inbox/ThreadPane.vue";
+import { ago } from "../format";
+import { inboxApi, type InboxList, type ThreadDetail, type ThreadKind } from "../lib/inboxApi";
+import { useAppStore } from "../stores/app";
+
+/**
+ * Inbox: Messenger chats and Page comments for the selected Page. AI drafts a reply from the conversation;
+ * a person edits it and sends it. Nothing is sent automatically. Desktop shows list, thread and person side by
+ * side; phones show the list on /inbox and one thread full screen on /inbox/:threadId.
+ */
+const props = defineProps<{ threadId?: string }>();
+const store = useAppStore();
+const route = useRoute();
+const router = useRouter();
+
+const page = computed(() => store.selectedPage);
+const kindFromRoute = (): ThreadKind => (route.query.kind === "comment" ? "comment" : "message");
+const kind = ref<ThreadKind>(kindFromRoute());
+
+// ---- Clock (reply windows, "5m" labels) ------------------------------------------------------
+const now = ref(Date.now());
+const clockTimer = setInterval(() => (now.value = Date.now()), 30_000);
+
+// ---- Person panel: a column on wide screens, a sheet from the name elsewhere ------------------
+const wideQuery = window.matchMedia("(min-width: 1280px)");
+const wide = ref(wideQuery.matches);
+const onWide = (e: MediaQueryListEvent) => (wide.value = e.matches);
+wideQuery.addEventListener("change", onWide);
+const personOpen = ref(false);
+
+// ---- List -----------------------------------------------------------------------------------
+const list = ref<InboxList | null>(null);
+const listLoading = ref(false);
+const listError = ref<string | null>(null);
+const refreshing = ref(false);
+let listSeq = 0;
+
+async function loadList(o: { force?: boolean; quiet?: boolean } = {}) {
+  const p = page.value;
+  if (!p) return;
+  const seq = ++listSeq;
+  const k = kind.value;
+  if (!o.quiet) listLoading.value = true;
+  if (o.force) refreshing.value = true;
+  try {
+    const r = o.force ? await inboxApi.refresh(p.id, k) : await inboxApi.list(p.id, k);
+    if (seq !== listSeq) return;
+    list.value = r;
+    listError.value = null;
+    // Keep the open thread fresh when something new arrived in it.
+    const row = detail.value && r.threads.find((t) => t.id === detail.value!.thread.id);
+    if (row && detail.value && row.lastActivityAt !== detail.value.thread.lastActivityAt) void loadDetail(row.id, true);
+  } catch (e) {
+    if (seq === listSeq) listError.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    if (seq === listSeq) {
+      listLoading.value = false;
+      refreshing.value = false;
+    }
+  }
+}
+
+const threads = computed(() => (list.value && list.value.kind === kind.value ? list.value.threads : []));
+const counts = computed(() => list.value?.counts ?? { message: 0, comment: 0 });
+const sync = computed(() => list.value?.sync ?? null);
+const permissionBlocked = computed(() => !!sync.value?.permissionMissing && !threads.value.length);
+
+function switchKind(k: ThreadKind) {
+  if (k === kind.value && !props.threadId) return;
+  void router.push({ name: "inbox", query: k === "comment" ? { kind: "comment" } : {} });
+}
+
+// ---- One thread -----------------------------------------------------------------------------
+const detail = ref<ThreadDetail | null>(null);
+const detailLoading = ref(false);
+const detailError = ref<string | null>(null);
+let detailSeq = 0;
+
+async function loadDetail(id: string, quiet = false) {
+  const seq = ++detailSeq;
+  if (!quiet) {
+    detailLoading.value = true;
+    detailError.value = null;
+  }
+  try {
+    const d = await inboxApi.thread(id);
+    if (seq !== detailSeq) return;
+    detail.value = d;
+    const row = list.value?.threads.find((t) => t.id === id);
+    if (row?.unread && list.value) {
+      row.unread = false;
+      if (d.thread.kind === "message") list.value.counts.message = Math.max(0, list.value.counts.message - 1);
+    }
+    if (d.thread.kind !== kind.value) {
+      kind.value = d.thread.kind;
+      void loadList();
+    }
+  } catch (e) {
+    if (seq !== detailSeq) return;
+    if (!quiet) {
+      detail.value = null;
+      detailError.value = e instanceof Error ? e.message : String(e);
+    }
+  } finally {
+    if (seq === detailSeq) detailLoading.value = false;
+  }
+}
+
+function onUpdated(d: ThreadDetail) {
+  detail.value = d;
+  void loadList({ quiet: true });
+}
+function onDraft(has: boolean) {
+  const row = list.value?.threads.find((t) => t.id === detail.value?.thread.id);
+  if (row) row.hasDraft = has;
+}
+
+// ---- Routing and Page changes -----------------------------------------------------------------
+watch(
+  () => props.threadId,
+  (id) => {
+    personOpen.value = false;
+    if (id) void loadDetail(id);
+    else {
+      detailSeq++;
+      detail.value = null;
+      detailError.value = null;
+    }
+  },
+  { immediate: true },
+);
+watch(
+  () => route.query.kind,
+  () => {
+    if (props.threadId) return;
+    const k = kindFromRoute();
+    if (k !== kind.value) {
+      kind.value = k;
+      void loadList();
+    }
+  },
+);
+watch(
+  () => page.value?.id,
+  (id, before) => {
+    if (!id || id === before) return;
+    list.value = null;
+    if (detail.value && detail.value.thread.pageId !== id) void router.replace({ name: "inbox", query: kind.value === "comment" ? { kind: "comment" } : {} });
+    void loadList();
+  },
+);
+
+// Re-check every minute while the Inbox is open and visible; the server syncs with Facebook at most once a minute.
+const poll = setInterval(() => {
+  if (document.visibilityState === "visible") void loadList({ quiet: true });
+}, 60_000);
+onMounted(() => void loadList());
+onBeforeUnmount(() => {
+  clearInterval(poll);
+  clearInterval(clockTimer);
+  wideQuery.removeEventListener("change", onWide);
+});
+
+// ---- Status bar -----------------------------------------------------------------------------
+const statusLine = computed(() => {
+  const parts: string[] = [];
+  if (kind.value === "message" && counts.value.message) parts.push(`${counts.value.message} unread`);
+  if (kind.value === "comment" && counts.value.comment) parts.push(`${counts.value.comment} ${counts.value.comment === 1 ? "comment" : "comments"} without a reply`);
+  if (sync.value?.syncedAt) parts.push(`last synced ${ago(sync.value.syncedAt)}`);
+  return parts.join(" · ");
+});
+const syncProblem = computed(() => (sync.value?.error && !permissionBlocked.value ? sync.value.error : null));
+const pageName = computed(() => page.value?.name ?? "the Page");
+</script>
+
+<template>
+  <div class="-mx-4 -mt-4 flex flex-col md:-mx-6 md:-my-6 md:h-dvh lg:-mx-8">
+    <header class="flex items-center gap-3 border-b border-line px-4 py-3 md:px-6 md:py-4">
+      <h1 class="flex-1 text-page font-semibold">Inbox</h1>
+      <div v-if="page?.connected" role="tablist" aria-label="Inbox" class="flex rounded-md border border-line p-0.5">
+        <button
+          v-for="k in ['message', 'comment'] as const"
+          :key="k"
+          type="button"
+          role="tab"
+          :aria-selected="kind === k"
+          class="flex h-8 items-center gap-1.5 rounded px-3 text-small font-medium max-md:h-10"
+          :class="kind === k ? 'bg-raised text-fg' : 'text-fg-2 hover:text-fg'"
+          @click="switchKind(k)"
+        >
+          {{ k === "message" ? "Messages" : "Comments" }}
+          <span v-if="counts[k]" class="tnum text-cap font-normal text-fg-3">{{ counts[k] }}</span>
+        </button>
+      </div>
+    </header>
+
+    <p v-if="!page" class="px-4 py-6 text-small text-fg-3 md:px-6">Connect a Page in Settings first.</p>
+    <p v-else-if="!page.connected" class="px-4 py-6 text-small text-fg-3 md:px-6">
+      {{ page.name }} has no token, so its Inbox can't load.
+      <RouterLink v-if="store.isOwner" to="/settings" class="text-accent underline underline-offset-2">Connect it in Settings</RouterLink>
+      <template v-else>Ask the super admin to connect it.</template>
+    </p>
+
+    <!-- State C: the token can't read this half of the Inbox yet. -->
+    <section v-else-if="permissionBlocked" class="flex max-w-[620px] flex-1 flex-col items-start gap-3 px-4 py-6 md:px-6" aria-labelledby="perm-h">
+      <h2 id="perm-h" class="text-section font-semibold">Connect {{ kind === "message" ? "Messenger" : "comments" }} for {{ page.name }}</h2>
+      <p class="text-small text-fg-2">
+        The Page token is missing {{ sync!.permissions.join(", ") }}.
+        {{ store.isOwner ? "Paste a token that has them in Settings, then refresh." : "Ask the super admin to add them to the Page token." }}
+      </p>
+      <div class="flex flex-wrap gap-2">
+        <RouterLink v-if="store.isOwner" to="/settings" class="btn btn-primary">Open Settings</RouterLink>
+        <button type="button" class="btn btn-ghost" :disabled="refreshing" @click="loadList({ force: true })">{{ refreshing ? "Checking…" : "Check again" }}</button>
+      </div>
+      <p v-if="kind === 'message'" class="text-cap text-fg-3">Until Meta approves the app (Advanced Access), only people with a role on the app can be messaged.</p>
+    </section>
+
+    <div
+      v-else
+      class="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] md:grid-cols-[300px_minmax(0,1fr)] lg:grid-cols-[320px_minmax(0,1fr)]"
+      :class="{ 'xl:grid-cols-[320px_minmax(0,1fr)_260px]': detail && wide }"
+    >
+      <!-- List -->
+      <aside aria-label="Conversations" class="flex min-h-0 min-w-0 flex-col md:border-r md:border-line" :class="{ 'max-md:hidden': threadId }">
+        <p v-if="listError" role="alert" class="px-4 pt-3 text-small text-bad">{{ listError }}</p>
+        <ThreadList :threads="threads" :kind="kind" :selected-id="threadId ?? null" :loading="listLoading" :now="now" class="min-h-0 flex-1" />
+      </aside>
+
+      <!-- Thread: full screen on phones -->
+      <section
+        aria-label="Conversation"
+        class="flex min-h-0 min-w-0 flex-col bg-app"
+        :class="threadId ? 'max-md:fixed max-md:inset-0 max-md:z-40 max-md:pt-[env(safe-area-inset-top)]' : 'max-md:hidden'"
+      >
+        <SkeletonRegion v-if="detailLoading && !detail" label="Loading the conversation…" class="flex min-h-0 flex-1 flex-col">
+          <div class="flex h-14 items-center border-b border-line px-4 md:px-6"><span class="bone h-4 w-40" /></div>
+          <div class="flex flex-col gap-4 px-4 py-4 md:px-6">
+            <span class="bone h-3 w-16" />
+            <span class="bone h-9 w-2/3 rounded-lg" />
+            <span class="bone h-9 w-1/2 self-end rounded-lg" />
+            <span class="bone h-9 w-3/5 rounded-lg" />
+          </div>
+        </SkeletonRegion>
+        <div v-else-if="detailError" class="flex flex-col items-start gap-3 px-4 py-6 md:px-6">
+          <p role="alert" class="text-small text-bad">{{ detailError }}</p>
+          <RouterLink :to="{ name: 'inbox', query: kind === 'comment' ? { kind: 'comment' } : {} }" class="btn btn-secondary">Back to Inbox</RouterLink>
+        </div>
+        <ThreadPane
+          v-else-if="detail"
+          :detail="detail"
+          :page-name="pageName"
+          :now="now"
+          :person-button="!wide"
+          @updated="onUpdated"
+          @draft="onDraft"
+          @person="personOpen = true"
+        />
+        <p v-else-if="threads.length" class="px-6 py-6 text-small text-fg-3">Choose a conversation.</p>
+      </section>
+
+      <!-- Person -->
+      <aside v-if="detail && wide" aria-label="Person" class="min-h-0 overflow-y-auto border-l border-line [scrollbar-width:thin]">
+        <PersonPanel :detail="detail" :page-name="pageName" />
+      </aside>
+    </div>
+
+    <!-- Docked status bar -->
+    <footer v-if="page?.connected && (statusLine || syncProblem)" class="flex min-h-9 items-center gap-3 border-t border-line px-4 py-1.5 text-cap text-fg-3 md:px-6" :class="{ 'max-md:hidden': threadId }">
+      <span v-if="syncProblem" class="min-w-0 flex-1 truncate text-bad" role="status">Couldn't sync: {{ syncProblem }}</span>
+      <span v-else class="tnum min-w-0 flex-1 truncate">{{ statusLine }}</span>
+      <button type="button" class="flex items-center gap-1 hover:text-fg max-md:min-h-11" :disabled="refreshing" @click="loadList({ force: true })">
+        <Icon name="refresh" :size="14" /> {{ refreshing ? "Syncing…" : "Refresh" }}
+      </button>
+    </footer>
+
+    <Drawer v-if="!wide" :open="personOpen && !!detail" :title="detail?.thread.personName || 'Person'" @close="personOpen = false">
+      <PersonPanel v-if="detail" :detail="detail" :page-name="pageName" in-drawer />
+    </Drawer>
+  </div>
+</template>

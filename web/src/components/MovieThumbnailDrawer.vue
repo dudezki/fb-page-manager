@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { api, mediaUrl, movieArtworkUrl, type Artwork, type Batch, type Preflight } from "../api";
+import ArtDirectionFields from "./ArtDirectionFields.vue";
 import AspectPicker from "./AspectPicker.vue";
 import Drawer from "./Drawer.vue";
 import GeneratingTiles from "./GeneratingTiles.vue";
@@ -10,15 +11,14 @@ import { useDraftHover } from "../lib/draftHover";
 import { useStopGeneration } from "../lib/stopGeneration";
 import ModelPicker from "./ModelPicker.vue";
 import StarRating from "./StarRating.vue";
-import TitleControls from "./TitleControls.vue";
 import { formatCost, modelById, useImageModelChoice } from "../lib/imageModels";
-import { canvasJpegBase64, drawTitled, isTitleStyle, loadImage, type Aspect, type TitleStyle } from "../lib/titleArt";
+import { canvasJpegBase64, drawCropped, loadImage, type Aspect } from "../lib/cropImage";
 import { useAppStore } from "../stores/app";
 
 /**
  * Thumbnail for a movie that isn't on Facebook yet: upload an image, capture a frame of the movie,
- * or generate AI artwork. Every source is cropped to a shape and can get a title, drawn in the
- * browser; the result is saved as the movie's thumbnail (one JPEG) and sent with the post.
+ * or generate AI artwork. Every source is cropped to a shape in the browser; AI artwork has its title
+ * painted in by the model. The result is saved as the movie's thumbnail (one JPEG) and sent with the post.
  */
 export type ThumbMode = "upload" | "frame" | "artwork";
 
@@ -41,11 +41,9 @@ const error = ref<string | null>(null);
 const kind = computed(() => props.batch.format);
 const kindAspect = (): Aspect => (kind.value === "reel" ? "9:16" : "16:9");
 const aspect = ref<Aspect>("16:9");
-const titleText = ref("");
-const showTitle = ref(false);
-const savedStyle = localStorage.getItem("titleStyle");
-const titleStyle = ref<TitleStyle>(isTitleStyle(savedStyle) ? savedStyle : "epic");
-watch(titleStyle, (s) => localStorage.setItem("titleStyle", s));
+// What the art generator is told for the next image: the title to paint and extra direction.
+const artTitle = ref("");
+const artNotes = ref("");
 
 const FRAME: Record<Aspect, string> = {
   "16:9": "aspect-video w-full",
@@ -73,21 +71,21 @@ watch(
     source.value = null;
     chosen.value = null;
     aspect.value = kindAspect();
-    titleText.value = props.batch.title;
-    showTitle.value = m === "frame"; // a frame has no lettering; uploads and lettered art may
+    artTitle.value = "";
+    artNotes.value = "";
     if (m === "artwork") await openArtwork();
   },
 );
 
 watch(
-  [source, titleText, showTitle, titleStyle, aspect, canvasEl, () => chosenArtwork.value?.aspect],
+  [source, aspect, canvasEl, () => chosenArtwork.value?.aspect],
   async () => {
     const s = source.value;
     const c = canvasEl.value;
     if (!s || !c) return;
     const shape = shownMode.value === "artwork" ? (chosenArtwork.value?.aspect ?? kindAspect()) : aspect.value;
     try {
-      await drawTitled(c, s.img, showTitle.value ? titleText.value : "", kind.value, titleStyle.value, shape);
+      drawCropped(c, s.img, shape);
     } catch (e) {
       error.value = e instanceof Error ? e.message : String(e);
     }
@@ -95,6 +93,10 @@ watch(
   { flush: "post" },
 );
 
+const previewLabel = computed(() => {
+  const t = shownMode.value === "artwork" && chosenArtwork.value?.lettered ? chosenArtwork.value.title : "";
+  return t ? `Thumbnail titled ${t}` : "Thumbnail preview";
+});
 const previewShape = computed<Aspect>(() => (shownMode.value === "artwork" ? (chosenArtwork.value?.aspect ?? aspect.value) : aspect.value));
 
 // ---- Upload ----------------------------------------------------------------------------
@@ -168,6 +170,7 @@ async function openArtwork() {
   try {
     artworks.value = (await api.movieArtwork(props.batch.id)).artwork;
     chosen.value = artworks.value[0]?.id ?? null;
+    artTitle.value = artworks.value[0]?.title ?? ""; // carry on with the title of the latest draft
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e);
   } finally {
@@ -178,8 +181,6 @@ async function openArtwork() {
 watch(chosenArtwork, async (a) => {
   if (shownMode.value !== "artwork") return;
   if (!a) return void (source.value = null);
-  titleText.value = a.title || props.batch.title;
-  showTitle.value = !a.lettered; // the model already lettered it
   if (!images.has(a.id)) images.set(a.id, loadImage(movieArtworkUrl(props.batch.id, a.id)));
   try {
     source.value = {
@@ -198,7 +199,9 @@ async function generate() {
   busy.value = "generating";
   error.value = null;
   try {
-    const { artwork } = await api.generateMovieArtwork(props.batch.id, imageModel.value, aspect.value, gen.begin());
+    const direction = { title: artTitle.value.trim(), instructions: artNotes.value.trim() };
+    const { artwork } = await api.generateMovieArtwork(props.batch.id, imageModel.value, aspect.value, direction, gen.begin());
+    if (!artTitle.value.trim()) artTitle.value = artwork.title ?? ""; // show the title the AI picked; still editable
     artworks.value = [artwork, ...artworks.value];
     chosen.value = artwork.id;
     revealing.value = true;
@@ -345,6 +348,8 @@ function close() {
         <ModelPicker
           v-model="imageModel"
           v-model:default="defaultModel"
+          v-model:aspect="aspect"
+          :kind="kind"
           :ratings="ratings"
           :disabled="busy === 'generating'"
           :generate-label="`${artworks.length ? 'Generate another' : 'Generate'} with ${currentModel.label}`"
@@ -353,7 +358,7 @@ function close() {
           @generate="generate"
           @stop="gen.stop()"
         />
-        <AspectPicker v-model="aspect" :kind="kind" :disabled="busy === 'generating'" />
+        <ArtDirectionFields v-model:title="artTitle" v-model:instructions="artNotes" />
       </template>
 
       <!-- Shape (upload and frame; artwork keeps the shape it was painted for) -->
@@ -362,18 +367,10 @@ function close() {
       <!-- Preview -->
       <div v-if="source || shownMode === 'artwork'" class="w-full">
         <div class="relative grid place-items-center overflow-hidden rounded-md bg-black" :class="FRAME[busy === 'generating' ? aspect : previewShape]">
-          <canvas
-            v-if="source"
-            :ref="setCanvas"
-            role="img"
-            :aria-label="showTitle && titleText.trim() ? `Thumbnail titled ${titleText.trim()}` : 'Thumbnail preview'"
-            class="h-auto max-h-full w-auto max-w-full"
-          />
+          <canvas v-if="source" :ref="setCanvas" role="img" :aria-label="previewLabel" class="h-auto max-h-full w-auto max-w-full" />
           <span v-else-if="busy === 'loading'" class="text-small text-fg-3">Loading drafts…</span>
           <span v-else class="px-6 text-center text-small text-fg-3">
-            AI writes a cinematic art prompt from the title and description, then {{ currentModel.label }} paints it{{
-              currentModel.letters ? " with the title lettered in" : ""
-            }}.
+            AI writes a cinematic art prompt from the title and description, then {{ currentModel.label }} paints it with the title lettered in.
           </span>
           <Transition
             enter-from-class="opacity-0"
@@ -416,7 +413,6 @@ function close() {
             Choose another
           </button>
         </div>
-        <TitleControls v-if="source" v-model:text="titleText" v-model:show="showTitle" v-model:title-style="titleStyle" />
         <template v-if="shownMode === 'artwork' && chosenArtwork">
           <details class="mt-2 text-cap text-fg-3">
             <summary class="cursor-pointer hover:text-fg">Prompt</summary>

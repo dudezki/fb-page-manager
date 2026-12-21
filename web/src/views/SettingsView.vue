@@ -3,14 +3,17 @@ import { computed } from "vue";
 import { useRoute } from "vue-router";
 import Icon from "../components/Icon.vue";
 import ArtworkModelsPane from "../components/settings/ArtworkModelsPane.vue";
+import ConnectPagePane from "../components/settings/ConnectPagePane.vue";
 import PageSettingsPane from "../components/settings/PageSettingsPane.vue";
 import WorkspaceSettingsPane from "../components/settings/WorkspaceSettingsPane.vue";
 import { useAppStore } from "../stores/app";
 
-// /settings shows the workspace defaults; /settings/artwork-models the artwork picker's models; /settings/pages/:pageId one Page.
+// /settings shows the workspace defaults; /settings/connect connects a Page; /settings/artwork-models the artwork picker's models;
+// /settings/pages/:pageId one Page.
 const props = defineProps<{ pageId?: string }>();
 const route = useRoute();
 const artwork = computed(() => route.name === "settings-artwork");
+const connecting = computed(() => route.name === "settings-connect");
 const store = useAppStore();
 const page = computed(() => (props.pageId ? (store.pages.find((p) => p.id === props.pageId) ?? null) : null));
 const initials = (name: string) =>
@@ -27,7 +30,9 @@ const rowState = (active: boolean) => (active ? "bg-raised text-fg" : "text-fg-2
 <template>
   <header class="mb-7">
     <h1 class="text-page font-semibold">Settings</h1>
-    <p class="mt-1 max-w-[80ch] text-small text-fg-3">Each Page keeps its own persona, instruction and rules. Workspace defaults apply wherever a Page has not set its own.</p>
+    <p class="mt-1 max-w-[80ch] text-small text-fg-3">
+      Each Page keeps its own persona, instruction and rules. Workspace defaults apply wherever a Page has not set its own.
+    </p>
   </header>
 
   <div class="gap-10 md:grid md:grid-cols-[220px_minmax(0,1fr)]">
@@ -36,7 +41,11 @@ const rowState = (active: boolean) => (active ? "bg-raised text-fg" : "text-fg-2
         <h2 class="px-2 pb-1.5 text-cap font-medium text-fg-3">Pages</h2>
         <ul class="space-y-0.5">
           <li v-for="p in store.pages" :key="p.id">
-            <RouterLink :to="{ name: 'settings-page', params: { pageId: p.id } }" :class="[row, rowState(p.id === pageId)]" :aria-current="p.id === pageId ? 'page' : undefined">
+            <RouterLink
+              :to="{ name: 'settings-page', params: { pageId: p.id } }"
+              :class="[row, rowState(p.id === pageId)]"
+              :aria-current="p.id === pageId ? 'page' : undefined"
+            >
               <img v-if="p.pictureUrl" :src="p.pictureUrl" alt="" class="size-5 rounded-sm object-cover" />
               <span v-else class="grid size-5 place-items-center rounded-sm bg-raised text-[10px] text-fg-2" aria-hidden="true">{{ initials(p.name) }}</span>
               <span class="min-w-0 flex-1 truncate">{{ p.name }}</span>
@@ -45,7 +54,9 @@ const rowState = (active: boolean) => (active ? "bg-raised text-fg" : "text-fg-2
             </RouterLink>
           </li>
           <li>
-            <RouterLink :to="{ name: 'settings', hash: '#connect' }" :class="[row, 'text-fg-2 hover:bg-raised/60 hover:text-fg']"><Icon name="link" class="mx-0.5" /> Connect a Page</RouterLink>
+            <RouterLink :to="{ name: 'settings-connect' }" :class="[row, rowState(connecting)]" :aria-current="connecting ? 'page' : undefined"
+              ><Icon name="link" class="mx-0.5" /> Connect a Page</RouterLink
+            >
           </li>
         </ul>
       </div>
@@ -53,10 +64,17 @@ const rowState = (active: boolean) => (active ? "bg-raised text-fg" : "text-fg-2
         <h2 class="px-2 pb-1.5 text-cap font-medium text-fg-3">Workspace</h2>
         <ul class="space-y-0.5">
           <li>
-            <RouterLink :to="{ name: 'settings' }" :class="[row, rowState(!pageId && !artwork)]" :aria-current="!pageId && !artwork ? 'page' : undefined"><Icon name="settings" class="mx-0.5" /> Defaults</RouterLink>
+            <RouterLink
+              :to="{ name: 'settings' }"
+              :class="[row, rowState(!pageId && !artwork && !connecting)]"
+              :aria-current="!pageId && !artwork && !connecting ? 'page' : undefined"
+              ><Icon name="settings" class="mx-0.5" /> Defaults</RouterLink
+            >
           </li>
           <li>
-            <RouterLink :to="{ name: 'settings-artwork' }" :class="[row, rowState(artwork)]" :aria-current="artwork ? 'page' : undefined"><Icon name="image" class="mx-0.5" /> Artwork models</RouterLink>
+            <RouterLink :to="{ name: 'settings-artwork' }" :class="[row, rowState(artwork)]" :aria-current="artwork ? 'page' : undefined"
+              ><Icon name="image" class="mx-0.5" /> Artwork models</RouterLink
+            >
           </li>
         </ul>
       </div>
@@ -68,6 +86,7 @@ const rowState = (active: boolean) => (active ? "bg-raised text-fg" : "text-fg-2
         <p v-if="store.pages.length">This Page isn't connected here. Pick a Page from the list.</p>
         <p v-else>Loading Pages…</p>
       </div>
+      <ConnectPagePane v-else-if="connecting" />
       <ArtworkModelsPane v-else-if="artwork" />
       <WorkspaceSettingsPane v-else />
     </div>

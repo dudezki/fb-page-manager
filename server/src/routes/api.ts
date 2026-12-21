@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { generateCaption } from "../ai/captions.js";
 import { draftInstruction } from "../ai/instructionDraft.js";
+import { MAX_INSTRUCTION_CHARS, MAX_RULE_CHARS, MAX_RULES, polishText } from "../ai/polish.js";
 import { AiError, listGatewayModels, listOllamaModels } from "../ai/providers.js";
 import { contributorStats } from "../analytics/contributors.js";
 import { dashboard, MIN_POSTS_FOR_STRATEGY, suggestSlots } from "../analytics/stats.js";
@@ -57,7 +58,15 @@ import { syncPage } from "../facebook/insights.js";
 import { ConnectError, connectToken, disconnectPage, getPage, listPages, setCaptionRules } from "../facebook/pages.js";
 import { continueUpload, facebookStatus, preflight, publish, PublishError } from "../facebook/publish.js";
 import { ASPECTS, imageMime } from "../facebook/imageModels.js";
-import { ImageModelListSchema, imageModelCatalog, imageModelsForPicker, imageModelsForSettings, ModelListError, saveImageModelList, setDefaultImageModel } from "../facebook/imageModelList.js";
+import {
+  ImageModelListSchema,
+  imageModelCatalog,
+  imageModelsForPicker,
+  imageModelsForSettings,
+  ModelListError,
+  saveImageModelList,
+  setDefaultImageModel,
+} from "../facebook/imageModelList.js";
 import {
   applyArtwork,
   applyFrame,
@@ -78,11 +87,14 @@ import {
   rateArtwork,
   ThumbError,
   TITLED_MAX_BYTES,
+  MAX_ART_INSTRUCTIONS,
+  MAX_ART_TITLE,
 } from "../facebook/thumbnails.js";
 import { mailConfigured, MailNotConfigured } from "../mail.js";
 import { passwordProblem, sha256 } from "../security.js";
 import { getPageSettings, PageSettingsFormSchema, PageSettingsSchema, savePageSettings, timezoneFor } from "../pageSettings.js";
 import { defaultSystemInstruction, getSettings, saveSettings, SettingsSchema } from "../settings.js";
+import { StudioError } from "../studio/studio.js";
 
 const IdParam = z.object({ id: z.string().min(1).max(120) });
 const UserIdParam = z.object({ id: z.uuid() });
@@ -90,10 +102,15 @@ const LOCKED = ["uploading", "scheduled", "published", "removed"];
 const UPLOAD_LINKS_PER_HOUR = 60;
 
 const ImageModelParam = z.string().trim().min(1).max(100).optional();
+/** The person's own words for the art generator: the title to letter and extra direction. Both optional. */
+const ArtDirectionFields = {
+  title: z.string().trim().max(MAX_ART_TITLE).optional(),
+  instructions: z.string().trim().max(MAX_ART_INSTRUCTIONS).optional(),
+};
 /** The model a request named, or the picker's default when it named none. */
 const pickModel = async (m: string | undefined) => m ?? (await imageModelsForPicker()).defaultId;
 
-class HttpError extends Error {
+export class HttpError extends Error {
   constructor(
     readonly status: number,
     message: string,
@@ -102,14 +119,22 @@ class HttpError extends Error {
   }
 }
 
-function parse<T extends z.ZodType>(schema: T, value: unknown): z.infer<T> {
+export function parse<T extends z.ZodType>(schema: T, value: unknown): z.infer<T> {
   const r = schema.safeParse(value);
   if (!r.success) throw new HttpError(400, r.error.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; "));
   return r.data;
 }
 
-function errorReply(reply: FastifyReply, error: unknown) {
-  if (error instanceof HttpError || error instanceof AuthError || error instanceof AiError || error instanceof PublishError || error instanceof ThumbError || error instanceof ModelListError) {
+export function errorReply(reply: FastifyReply, error: unknown) {
+  if (
+    error instanceof HttpError ||
+    error instanceof AuthError ||
+    error instanceof AiError ||
+    error instanceof PublishError ||
+    error instanceof ThumbError ||
+    error instanceof ModelListError ||
+    error instanceof StudioError
+  ) {
     return reply.code(error.status).send({ error: error.message });
   }
   if (error instanceof ConnectError) return reply.code(400).send({ error: error.message });
@@ -155,36 +180,47 @@ const BatchPatch = z
     format: z.enum(["reel", "video"]),
     pageId: z.string().max(64).nullable(),
     caption: z.string().max(10_000),
-    hashtags: z.array(z.string().regex(/^#[\p{L}\p{N}_]+$/u, "Hashtags start with # and have no spaces").max(80)).max(12),
+    hashtags: z
+      .array(
+        z
+          .string()
+          .regex(/^#[\p{L}\p{N}_]+$/u, "Hashtags start with # and have no spaces")
+          .max(80),
+      )
+      .max(12),
     scheduledFor: z.iso.datetime({ offset: true }).nullable(),
   })
   .partial()
   .strict();
 
 const Dimensions = {
-  durationSec: z.number().min(0).max(4 * 3600).nullable(),
+  durationSec: z
+    .number()
+    .min(0)
+    .max(4 * 3600)
+    .nullable(),
   width: z.number().int().min(1).max(10_000).nullable(),
   height: z.number().int().min(1).max(10_000).nullable(),
 };
 
+/**
+ * Aborts when the browser cancels the request (the Stop button), so long AI calls end early.
+ * Node reports a cancelled request as an "aborted" error on the request, and the response closes unfinished.
+ * On Vercel this needs `supportsCancellation` in vercel.json.
+ */
+export const stopSignal = (req: FastifyRequest, reply: FastifyReply) => {
+  const ac = new AbortController();
+  const stop = () => ac.abort();
+  req.raw.once("aborted", stop);
+  req.raw.once("error", stop);
+  reply.raw.once("close", () => {
+    if (!reply.raw.writableFinished) stop();
+  });
+  return ac.signal;
+};
+
 export async function apiRoutes(app: FastifyInstance) {
   // Every route runs inside this wrapper so errors map to clear JSON responses.
-  /**
-   * Aborts when the browser cancels the request (the Stop button), so long AI calls end early.
-   * Node reports a cancelled request as an "aborted" error on the request, and the response closes unfinished.
-   * On Vercel this needs `supportsCancellation` in vercel.json.
-   */
-  const stopSignal = (req: FastifyRequest, reply: FastifyReply) => {
-    const ac = new AbortController();
-    const stop = () => ac.abort();
-    req.raw.once("aborted", stop);
-    req.raw.once("error", stop);
-    reply.raw.once("close", () => {
-      if (!reply.raw.writableFinished) stop();
-    });
-    return ac.signal;
-  };
-
   const route =
     <T>(fn: (req: FastifyRequest, reply: FastifyReply) => Promise<T>) =>
     async (req: FastifyRequest, reply: FastifyReply) => {
@@ -261,7 +297,8 @@ export async function apiRoutes(app: FastifyInstance) {
         app: {
           graphVersion: config.facebook.graphVersion,
           aiProvider: settings.aiProvider,
-          aiModel: settings.aiProvider === "anthropic" ? settings.anthropicModel : settings.aiProvider === "gateway" ? settings.gatewayModel : settings.ollamaModel,
+          aiModel:
+            settings.aiProvider === "anthropic" ? settings.anthropicModel : settings.aiProvider === "gateway" ? settings.gatewayModel : settings.ollamaModel,
           timezone: settings.timezone,
           minPostsForStrategy: MIN_POSTS_FOR_STRATEGY,
           mailConfigured: mailConfigured(),
@@ -319,7 +356,7 @@ export async function apiRoutes(app: FastifyInstance) {
     route(async (req) => {
       requireOwner(req);
       const p = parse(IdParam, req.params);
-      const body = parse(z.object({ rules: z.array(z.string().trim().min(1).max(300)).max(10) }).strict(), req.body);
+      const body = parse(z.object({ rules: z.array(z.string().trim().min(1).max(MAX_RULE_CHARS)).max(MAX_RULES) }).strict(), req.body);
       if (!(await getPage(p.id))) throw new HttpError(404, "Page not found.");
       await setCaptionRules(p.id, body.rules);
       return getPage(p.id);
@@ -327,7 +364,7 @@ export async function apiRoutes(app: FastifyInstance) {
   );
 
   // Per-Page settings are owner-only and deliberately not part of /api/pages, which contributors can read.
-  const PageRules = z.array(z.string().trim().min(1).max(300)).max(10);
+  const PageRules = z.array(z.string().trim().min(1).max(MAX_RULE_CHARS)).max(MAX_RULES);
 
   app.get(
     "/api/pages/:id/settings",
@@ -377,6 +414,31 @@ export async function apiRoutes(app: FastifyInstance) {
     }),
   );
 
+  // Rewrites a caption instruction or a Page's rules for clarity; nothing is saved here.
+  app.post(
+    "/api/ai/polish",
+    route(async (req, reply) => {
+      requireOwner(req);
+      const body = parse(
+        z
+          .object({
+            kind: z.enum(["instruction", "rules"]),
+            text: z.string().trim().min(1).max(MAX_INSTRUCTION_CHARS),
+            /** The Page whose AI choice to use; the workspace default when left out. */
+            pageId: z.string().min(1).max(120).optional(),
+            ai: z
+              .object({ aiProvider: z.enum(["anthropic", "ollama", "gateway"]).nullable(), aiModel: z.string().trim().max(100) })
+              .strict()
+              .optional(),
+          })
+          .strict(),
+        req.body,
+      );
+      if (body.pageId && !(await getPage(body.pageId))) throw new HttpError(404, "Page not found.");
+      return polishText(body.kind, body.text, body.pageId ? body.ai : null, stopSignal(req, reply));
+    }),
+  );
+
   app.get(
     "/api/pages/:id/dashboard",
     route(async (req) => {
@@ -385,8 +447,8 @@ export async function apiRoutes(app: FastifyInstance) {
       requirePage(user, p.id);
       const page = await getPage(p.id);
       if (!page) throw new HttpError(404, "Page not found.");
-      // Per-person figures compare people by name, so only the super admin gets them.
-      const contributors = user.role === "owner" ? await contributorStats(p.id) : undefined;
+      // Per-person figures compare people by name, so only the super admin gets them. They cover every Page.
+      const contributors = user.role === "owner" ? await contributorStats() : undefined;
       return { page, ...(await dashboard(p.id, await timezoneFor(p.id))), strategy: await getStrategy(p.id), contributors };
     }),
   );
@@ -416,7 +478,14 @@ export async function apiRoutes(app: FastifyInstance) {
     route(async (req) => {
       const user = requireUser(req);
       const body = parse(
-        z.object({ title: z.string().trim().min(1).max(200), format: z.enum(["reel", "video"]), pageId: z.string().max(64).nullable().optional(), ...Dimensions }).strict(),
+        z
+          .object({
+            title: z.string().trim().min(1).max(200),
+            format: z.enum(["reel", "video"]),
+            pageId: z.string().max(64).nullable().optional(),
+            ...Dimensions,
+          })
+          .strict(),
         req.body,
       );
       if (user.role !== "owner" && !user.pageIds.length) throw new HttpError(403, "You haven't been assigned to a Page yet. Ask the super admin.");
@@ -487,7 +556,8 @@ export async function apiRoutes(app: FastifyInstance) {
       const user = requireUser(req);
       if (user.role !== "owner") await throttle(`upload-link:${user.id}`, UPLOAD_LINKS_PER_HOUR, 60, "Too many uploads started. Wait a while and try again.");
       const video = body.kind === "video";
-      if (!(video ? VIDEO_TYPES : IMAGE_TYPES).includes(body.contentType)) throw new HttpError(400, video ? "Upload an MP4 video." : "Upload a JPG, PNG or WebP image.");
+      if (!(video ? VIDEO_TYPES : IMAGE_TYPES).includes(body.contentType))
+        throw new HttpError(400, video ? "Upload an MP4 video." : "Upload a JPG, PNG or WebP image.");
       const max = video ? MAX_VIDEO_BYTES : MAX_THUMB_BYTES;
       if (body.size > max) throw new HttpError(413, `That file is too large (limit ${video ? "10 GB" : "10 MB"}).`);
       const key = newKey(b.id, body.name);
@@ -502,7 +572,10 @@ export async function apiRoutes(app: FastifyInstance) {
     route(async (req) => {
       const body = parse(
         MultipartRef.extend({
-          parts: z.array(z.object({ partNumber: z.number().int().min(1).max(10_000), etag: z.string().min(1).max(200) }).strict()).min(1).max(10_000),
+          parts: z
+            .array(z.object({ partNumber: z.number().int().min(1).max(10_000), etag: z.string().min(1).max(200) }).strict())
+            .min(1)
+            .max(10_000),
         }).strict(),
         req.body,
       );
@@ -529,7 +602,10 @@ export async function apiRoutes(app: FastifyInstance) {
       const user = requireUser(req);
       const p = parse(IdParam, req.params);
       const body = parse(
-        z.object({ kind: z.enum(["video", "thumbnail"]), pathname: z.string().min(1).max(400), name: z.string().trim().max(200), ...Dimensions }).partial({ durationSec: true, width: true, height: true }).strict(),
+        z
+          .object({ kind: z.enum(["video", "thumbnail"]), pathname: z.string().min(1).max(400), name: z.string().trim().max(200), ...Dimensions })
+          .partial({ durationSec: true, width: true, height: true })
+          .strict(),
         req.body,
       );
       const b = await batchFor(user, p.id, { edit: true });
@@ -709,10 +785,10 @@ export async function apiRoutes(app: FastifyInstance) {
     route(async (req, reply) => {
       const user = requireUser(req);
       const b = await batchFor(user, parse(IdParam, req.params).id, { edit: true });
-      const body = parse(z.object({ model: ImageModelParam, aspect: z.enum(ASPECTS) }).strict(), req.body);
+      const body = parse(z.object({ model: ImageModelParam, aspect: z.enum(ASPECTS), ...ArtDirectionFields }).strict(), req.body);
       if (!b.pageId) throw new HttpError(400, "Choose the Facebook Page for this movie first.");
       const movie = { id: b.id, pageId: b.pageId, title: b.title, description: b.description.trim() || b.caption || "", kind: b.format };
-      return { artwork: await generateMovieArtwork(movie, user.id, await pickModel(body.model), body.aspect, user.role === "owner", stopSignal(req, reply)) };
+      return { artwork: await generateMovieArtwork(movie, user.id, await pickModel(body.model), body.aspect, user.role === "owner", stopSignal(req, reply), body) };
     }),
   );
 
@@ -747,7 +823,11 @@ export async function apiRoutes(app: FastifyInstance) {
       const body = parse(
         z
           .object({
-            jpeg: z.string().min(100).max(4_000_000).regex(/^[A-Za-z0-9+/=]+$/),
+            jpeg: z
+              .string()
+              .min(100)
+              .max(4_000_000)
+              .regex(/^[A-Za-z0-9+/=]+$/),
             source: z.enum(["upload", "frame", "artwork"]),
             artworkId: z.string().uuid().optional(),
           })
@@ -822,7 +902,18 @@ export async function apiRoutes(app: FastifyInstance) {
     route(async (req) => {
       await ownedPage(req);
       const p = parse(VideoParams, req.params);
-      const body = parse(z.object({ jpeg: z.string().min(100).max(4_000_000).regex(/^[A-Za-z0-9+/=]+$/) }).strict(), req.body);
+      const body = parse(
+        z
+          .object({
+            jpeg: z
+              .string()
+              .min(100)
+              .max(4_000_000)
+              .regex(/^[A-Za-z0-9+/=]+$/),
+          })
+          .strict(),
+        req.body,
+      );
       return applyUploaded(p.id, p.videoId, Buffer.from(body.jpeg, "base64"));
     }),
   );
@@ -842,8 +933,20 @@ export async function apiRoutes(app: FastifyInstance) {
       const user = requireOwner(req);
       await ownedPage(req);
       const p = parse(VideoParams, req.params);
-      const body = parse(z.object({ kind: z.enum(["video", "reel"]), model: ImageModelParam, aspect: z.enum(ASPECTS).optional() }).strict(), req.body);
-      return { artwork: await generateArtwork(p.id, p.videoId, body.kind, user.id, await pickModel(body.model), body.aspect, user.role === "owner", stopSignal(req, reply)) };
+      const body = parse(z.object({ kind: z.enum(["video", "reel"]), model: ImageModelParam, aspect: z.enum(ASPECTS).optional(), ...ArtDirectionFields }).strict(), req.body);
+      return {
+        artwork: await generateArtwork(
+          p.id,
+          p.videoId,
+          body.kind,
+          user.id,
+          await pickModel(body.model),
+          body.aspect,
+          user.role === "owner",
+          stopSignal(req, reply),
+          body,
+        ),
+      };
     }),
   );
 
@@ -897,7 +1000,18 @@ export async function apiRoutes(app: FastifyInstance) {
     route(async (req) => {
       requireOwner(req);
       const p = parse(z.object({ id: z.string().uuid() }), req.params);
-      const body = parse(z.object({ titledJpeg: z.string().max(4_000_000).regex(/^[A-Za-z0-9+/=]+$/).optional() }).strict(), req.body ?? {});
+      const body = parse(
+        z
+          .object({
+            titledJpeg: z
+              .string()
+              .max(4_000_000)
+              .regex(/^[A-Za-z0-9+/=]+$/)
+              .optional(),
+          })
+          .strict(),
+        req.body ?? {},
+      );
       return applyArtwork(p.id, body.titledJpeg ? Buffer.from(body.titledJpeg, "base64") : undefined);
     }),
   );
@@ -997,7 +1111,10 @@ export async function apiRoutes(app: FastifyInstance) {
     route(async (req) => {
       const owner = requireOwner(req);
       const body = parse(
-        z.object({ email: z.email().max(254), name: z.string().trim().max(80), pageIds: PageIds, ...Limits }).partial({ uploadsPerDay: true, aiPerDay: true }).strict(),
+        z
+          .object({ email: z.email().max(254), name: z.string().trim().max(80), pageIds: PageIds, ...Limits })
+          .partial({ uploadsPerDay: true, aiPerDay: true })
+          .strict(),
         req.body,
       );
       return inviteUser({ ...body, role: "contributor" }, owner);
@@ -1009,7 +1126,13 @@ export async function apiRoutes(app: FastifyInstance) {
     route(async (req) => {
       requireOwner(req);
       const p = parse(UserIdParam, req.params);
-      const body = parse(z.object({ name: z.string().trim().max(80), status: z.enum(["active", "disabled"]), pageIds: PageIds, ...Limits }).partial().strict(), req.body);
+      const body = parse(
+        z
+          .object({ name: z.string().trim().max(80), status: z.enum(["active", "disabled"]), pageIds: PageIds, ...Limits })
+          .partial()
+          .strict(),
+        req.body,
+      );
       return updateUser(p.id, body);
     }),
   );

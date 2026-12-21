@@ -41,7 +41,7 @@ function fill(b: Batch) {
     title: b.title,
     description: b.description,
     format: b.format,
-    pageId: b.pageId ?? (store.pages.length === 1 ? store.pages[0]!.id : store.selectedPage?.id ?? null),
+    pageId: b.pageId ?? (store.pages.length === 1 ? store.pages[0]!.id : (store.selectedPage?.id ?? null)),
     caption: b.caption,
     hashtagText: b.hashtags.join(" "),
   };
@@ -240,7 +240,12 @@ async function flyToRing() {
   const fly = dlg.animate(
     [
       { transform: "translate(0, 0) scale(1)", clipPath: "polygon(0 0, 100% 0, 100% 100%, 0 100%)", opacity: 1 },
-      { offset: 0.35, transform: `translate(${dx * 0.12}px, ${dy * 0.08}px) scale(0.78, 0.92)`, clipPath: "polygon(4% 0, 100% 0, 100% 100%, 38% 100%)", opacity: 1 },
+      {
+        offset: 0.35,
+        transform: `translate(${dx * 0.12}px, ${dy * 0.08}px) scale(0.78, 0.92)`,
+        clipPath: "polygon(4% 0, 100% 0, 100% 100%, 38% 100%)",
+        opacity: 1,
+      },
       { transform: `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})`, clipPath: "polygon(30% 0, 100% 0, 100% 70%, 70% 100%)", opacity: 0.15 },
     ],
     { duration: 560, easing: "cubic-bezier(0.55, 0, 0.8, 0.35)", fill: "forwards" },
@@ -256,7 +261,7 @@ async function publish() {
   error.value = null;
   // Runs in the shared store: the upload job (and the ring) appear at once, and a regular video
   // keeps sending in rounds while you move around the app.
-  const started = uploads.publish(batch.value, mode.value, mode.value === "schedule" ? scheduledIso.value ?? undefined : undefined);
+  const started = uploads.publish(batch.value, mode.value, mode.value === "schedule" ? (scheduledIso.value ?? undefined) : undefined);
   started.catch(() => undefined); // handled below, after the animation
   await flyToRing();
   confirmOpen.value = false;
@@ -335,19 +340,29 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
 
   <template v-else-if="batch">
     <nav class="mb-3 text-small text-fg-3" aria-label="Breadcrumb">
-      <RouterLink to="/batches" class="inline-flex items-center gap-1 hover:text-fg"><Icon name="chevron-left" /> Uploads</RouterLink>
+      <RouterLink to="/batches" class="inline-flex items-center gap-1 hover:text-fg max-md:-ml-1 max-md:h-11 max-md:text-body max-md:text-accent"
+        ><Icon name="chevron-left" :size="18" /> Uploads</RouterLink
+      >
     </nav>
-    <header class="mb-6 flex flex-wrap items-center gap-3">
-      <h1 class="min-w-0 flex-1 truncate text-page font-semibold">{{ batch.title }}</h1>
+    <!-- Phones: the status sits above a title that wraps instead of truncating. -->
+    <header class="mb-6 flex flex-wrap items-center gap-3 max-md:mb-4 max-md:gap-x-2 max-md:gap-y-1.5">
+      <h1 class="min-w-0 flex-1 truncate text-page font-semibold max-md:order-2 max-md:basis-full max-md:whitespace-normal">{{ batch.title }}</h1>
       <StatusBadge :status="batch.status" />
-      <span v-if="batch.uploadedByName" class="text-cap text-fg-3">Uploaded by {{ batch.uploadedByName }}</span>
+      <span v-if="batch.uploadedByName" class="text-cap text-fg-3 max-md:order-3 max-md:basis-full">Uploaded by {{ batch.uploadedByName }}</span>
     </header>
 
-    <p v-if="error" role="alert" class="mb-4 flex items-start gap-2 rounded-md bg-bad-soft px-3 py-2 text-small text-bad"><Icon name="alert" class="mt-0.5" />{{ error }}</p>
+    <p v-if="error" role="alert" class="mb-4 flex items-start gap-2 rounded-md bg-bad-soft px-3 py-2 text-small text-bad">
+      <Icon name="alert" class="mt-0.5" />{{ error }}
+    </p>
     <div v-if="storageJob" class="mb-4 rounded-md bg-raised px-4 py-3 text-small" aria-live="polite">
-      <p class="tnum flex justify-between"><span>Uploading the files, {{ Math.floor(storageJob.pct ?? 0) }}%</span></p>
+      <p class="tnum flex justify-between">
+        <span>Uploading the files, {{ Math.floor(storageJob.pct ?? 0) }}%</span>
+      </p>
       <span class="mt-2 block h-1.5 overflow-hidden rounded-full bg-hover">
-        <span class="block h-full rounded-full bg-accent transition-[width] duration-500 motion-reduce:transition-none" :style="{ width: `${storageJob.pct ?? 0}%` }" />
+        <span
+          class="block h-full rounded-full bg-accent transition-[width] duration-500 motion-reduce:transition-none"
+          :style="{ width: `${storageJob.pct ?? 0}%` }"
+        />
       </span>
     </div>
     <p v-if="batch.status === 'failed' && batch.error" role="alert" class="mb-4 rounded-md bg-bad-soft px-3 py-2 text-small text-bad">
@@ -357,8 +372,8 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
       <Icon :name="batch.status === 'uploading' ? 'upload' : batch.status === 'scheduled' ? 'clock' : 'check'" class="text-accent" />
       <span class="flex-1">
         <template v-if="batch.status === 'uploading' && batch.format === 'video'">
-          Sending to Facebook<template v-if="batch.uploadProgress !== null">, {{ Math.floor(batch.uploadProgress * 100) }}%</template>. You can switch pages; keep
-          the tab open. If you close it, reopen the app within 20 minutes to resume.
+          Sending to Facebook<template v-if="batch.uploadProgress !== null">, {{ Math.floor(batch.uploadProgress * 100) }}%</template>. You can switch pages;
+          keep the tab open. If you close it, reopen the app within 20 minutes to resume.
           <span
             class="mt-2 block h-1.5 overflow-hidden rounded-full bg-hover"
             role="progressbar"
@@ -367,18 +382,28 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
             aria-valuemin="0"
             aria-valuemax="100"
           >
-            <span class="block h-full rounded-full bg-accent transition-[width] duration-500 motion-reduce:transition-none" :style="{ width: `${(batch.uploadProgress ?? 0) * 100}%` }" />
+            <span
+              class="block h-full rounded-full bg-accent transition-[width] duration-500 motion-reduce:transition-none"
+              :style="{ width: `${(batch.uploadProgress ?? 0) * 100}%` }"
+            />
           </span>
         </template>
         <template v-else-if="batch.status === 'uploading'">Uploading the Reel to Facebook.</template>
-        <template v-else-if="batch.status === 'scheduled'">Scheduled on Facebook for {{ when(batch.scheduledFor) }}. Change or cancel it in Meta Business Suite.</template>
+        <template v-else-if="batch.status === 'scheduled'"
+          >Scheduled on Facebook for {{ when(batch.scheduledFor) }}. Change or cancel it in Meta Business Suite.</template
+        >
         <template v-else-if="batch.status === 'removed'">Facebook no longer has this video. It was deleted or taken down after posting.</template>
         <template v-else>Sent to Facebook.</template>
         <span v-if="fbStatus || fbChecking" class="mt-1 block text-cap" aria-live="polite">
           <template v-if="!fbStatus">Checking with Facebook…</template>
-          <span v-else-if="fbStatus.state === 'ready'" class="text-ok">Facebook has finished processing it{{ batch.status === "published" ? " and it is live" : "" }}.</span>
+          <span v-else-if="fbStatus.state === 'ready'" class="text-ok"
+            >Facebook has finished processing it{{ batch.status === "published" ? " and it is live" : "" }}.</span
+          >
           <template v-else-if="fbStatus.state === 'processing'">
-            <span class="text-fg-2">Facebook is still processing the video{{ fbStatus.progress !== null ? `, ${fbStatus.progress}%` : "" }}. Long movies can take an hour or more; it appears on the Page when done. Checking every 30 seconds.</span>
+            <span class="text-fg-2"
+              >Facebook is still processing the video{{ fbStatus.progress !== null ? `, ${fbStatus.progress}%` : "" }}. Long movies can take an hour or more; it
+              appears on the Page when done. Checking every 30 seconds.</span
+            >
           </template>
           <span v-else-if="fbStatus.state === 'error' || fbStatus.state === 'missing'" class="text-bad">{{ fbStatus.message }}</span>
           <span v-else class="text-fg-3">{{ fbStatus.message }}</span>
@@ -386,17 +411,20 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
           <button v-if="fbStatus && !fbChecking" type="button" class="ml-1 font-medium text-accent hover:underline" @click="checkFacebook">Check again</button>
         </span>
       </span>
-      <a v-if="batch.fbPermalink" :href="batch.fbPermalink" target="_blank" rel="noopener noreferrer" class="btn btn-ghost">Open <Icon name="arrow-up-right" /></a>
+      <a v-if="batch.fbPermalink" :href="batch.fbPermalink" target="_blank" rel="noopener noreferrer" class="btn btn-ghost"
+        >Open <Icon name="arrow-up-right"
+      /></a>
     </div>
     <ul v-if="batch.warnings.length" class="mb-4 space-y-1 rounded-md bg-warn-soft px-3 py-2 text-small text-warn">
       <li v-for="w in batch.warnings" :key="w">{{ w }}</li>
     </ul>
 
-    <div class="grid gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
+    <!-- One column below lg, capped at the screen: a long file name truncates instead of widening the page. -->
+    <div class="grid grid-cols-[minmax(0,1fr)] gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
       <!-- Composer -->
-      <form class="space-y-5" @submit.prevent>
-        <fieldset :disabled="locked" class="panel space-y-5 p-5">
-          <div class="grid gap-4 sm:grid-cols-[1fr_auto]">
+      <form class="min-w-0 space-y-5" @submit.prevent>
+        <fieldset :disabled="locked" class="panel min-w-0 space-y-5 p-5">
+          <div class="grid gap-4 sm:grid-cols-[minmax(0,1fr)_auto]">
             <div>
               <label for="title" class="label">Title</label>
               <input id="title" v-model="form.title" class="field" maxlength="200" @blur="save" />
@@ -404,16 +432,23 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
             </div>
             <div>
               <span class="label" id="fmt-l">Post as</span>
-              <div role="radiogroup" aria-labelledby="fmt-l" class="flex h-[38px] rounded-md bg-app p-1 ring-1 ring-line-strong">
+              <div
+                role="radiogroup"
+                aria-labelledby="fmt-l"
+                class="flex h-[38px] rounded-md bg-app p-1 ring-1 ring-line-strong max-md:h-12 max-md:rounded-[10px]"
+              >
                 <button
                   v-for="f in ['reel', 'video'] as const"
                   :key="f"
                   type="button"
                   role="radio"
                   :aria-checked="form.format === f"
-                  class="rounded px-3 text-small"
+                  class="rounded px-3 text-small max-md:flex-1 max-md:rounded-lg max-md:text-body"
                   :class="form.format === f ? 'bg-raised font-medium text-fg' : 'text-fg-2 hover:text-fg'"
-                  @click="form.format = f; save()"
+                  @click="
+                    form.format = f;
+                    save();
+                  "
                 >
                   {{ f === "reel" ? "Reel" : "Video" }}
                 </button>
@@ -455,22 +490,39 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
           </div>
         </fieldset>
 
-        <fieldset :disabled="locked" class="panel space-y-4 p-5">
+        <fieldset :disabled="locked" class="panel min-w-0 space-y-4 p-5">
           <div class="flex flex-wrap items-center gap-2">
             <label for="caption" class="label mb-0 flex-1">Caption</label>
-            <button type="button" class="btn btn-ghost" :disabled="!batch.caption || !!generating" @click="generate('shorter')">
-              Shorter
-            </button>
-            <button type="button" class="btn btn-ghost" :disabled="!batch.caption || !!generating" @click="generate('stronger_hook')">
-              Stronger hook
-            </button>
+            <button type="button" class="btn btn-ghost" :disabled="!batch.caption || !!generating" @click="generate('shorter')">Shorter</button>
+            <button type="button" class="btn btn-ghost" :disabled="!batch.caption || !!generating" @click="generate('stronger_hook')">Stronger hook</button>
           </div>
           <!-- While the AI writes, ghost lines fill the box; the new caption fades in from a slight blur. -->
           <div v-if="generating" class="field min-h-[200px] space-y-3 py-4" aria-hidden="true">
-            <span v-for="(w, i) in ['w-[94%]', 'w-[86%]', 'w-[60%]', '', 'w-[90%]', 'w-[72%]', 'w-[40%]']" :key="i" :class="w ? ['ai-ghost', w] : 'block h-1'" />
+            <span
+              v-for="(w, i) in ['w-[94%]', 'w-[86%]', 'w-[60%]', '', 'w-[90%]', 'w-[72%]', 'w-[40%]']"
+              :key="i"
+              :class="w ? ['ai-ghost', w] : 'block h-1'"
+            />
           </div>
-          <textarea v-else id="caption" :key="captionReveal" v-model="form.caption" class="field min-h-[200px] resize-y leading-relaxed" :class="{ 'ai-reveal': captionReveal > 0 }" maxlength="10000" @blur="save" />
-          <AiStatus v-if="captionJob.state" class="-mt-2" :state="captionJob.state" :steps="captionJob.steps" :label="captionJob.label" :started-at="captionJob.startedAt" @retry="generate(lastRefinement)" />
+          <textarea
+            v-else
+            id="caption"
+            :key="captionReveal"
+            v-model="form.caption"
+            class="field min-h-[200px] resize-y leading-relaxed"
+            :class="{ 'ai-reveal': captionReveal > 0 }"
+            maxlength="10000"
+            @blur="save"
+          />
+          <AiStatus
+            v-if="captionJob.state"
+            class="-mt-2"
+            :state="captionJob.state"
+            :steps="captionJob.steps"
+            :label="captionJob.label"
+            :started-at="captionJob.startedAt"
+            @retry="generate(lastRefinement)"
+          />
           <p v-else class="tnum -mt-2 text-cap text-fg-3">
             {{ charCount }} characters
             <template v-if="batch.captionProvider"> · draft {{ batch.captionDraft }} by {{ batch.captionProvider }}</template>
@@ -487,7 +539,9 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
             <ul class="space-y-1.5">
               <li v-for="c in batch.checks" :key="c.label" class="flex items-start gap-2 text-small">
                 <Icon :name="c.passed ? 'check' : 'alert'" class="mt-0.5" :class="c.passed ? 'text-ok' : 'text-warn'" />
-                <span><span class="font-medium">{{ c.label }}.</span> <span class="text-fg-2">{{ c.note }}</span></span>
+                <span
+                  ><span class="font-medium">{{ c.label }}.</span> <span class="text-fg-2">{{ c.note }}</span></span
+                >
               </li>
             </ul>
             <p class="mt-2 text-cap text-fg-3">The AI's self-review. Read the caption yourself before posting.</p>
@@ -496,7 +550,7 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
       </form>
 
       <!-- Side column -->
-      <aside class="space-y-5">
+      <aside class="min-w-0 space-y-5">
         <section class="panel p-4" aria-labelledby="files-h">
           <h2 id="files-h" class="mb-3 text-section font-semibold">Files</h2>
           <video
@@ -537,9 +591,40 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
           <div v-if="canEdit && !locked" class="mt-3">
             <p class="label mb-1.5">{{ batch.thumbPath ? "Change thumbnail" : "Add a thumbnail" }}</p>
             <div class="grid grid-cols-3 gap-1.5">
-              <button type="button" class="btn btn-secondary h-8 justify-center px-2 text-small whitespace-nowrap" aria-haspopup="dialog" aria-label="Upload an image" title="Upload an image" :disabled="!!fileBusy" @click="thumbMode = 'upload'"><Icon name="upload" /> Upload</button>
-              <button type="button" class="btn btn-secondary h-8 justify-center px-2 text-small whitespace-nowrap" aria-haspopup="dialog" aria-label="Pick a frame from the movie" title="Pick a frame from the movie" :disabled="!!fileBusy || !batch.videoPath" @click="thumbMode = 'frame'"><Icon name="film" /> Frame</button>
-              <button type="button" class="btn h-8 justify-center px-2 text-small whitespace-nowrap" :class="batch.thumbPath ? 'btn-secondary' : 'btn-primary'" aria-haspopup="dialog" aria-label="Generate AI artwork" title="Generate AI artwork" :disabled="!!fileBusy" @click="thumbMode = 'artwork'"><Icon name="sparkles" /> AI art</button>
+              <button
+                type="button"
+                class="btn btn-secondary h-8 justify-center px-2 text-small whitespace-nowrap"
+                aria-haspopup="dialog"
+                aria-label="Upload an image"
+                title="Upload an image"
+                :disabled="!!fileBusy"
+                @click="thumbMode = 'upload'"
+              >
+                <Icon name="upload" /> Upload
+              </button>
+              <button
+                type="button"
+                class="btn btn-secondary h-8 justify-center px-2 text-small whitespace-nowrap"
+                aria-haspopup="dialog"
+                aria-label="Pick a frame from the movie"
+                title="Pick a frame from the movie"
+                :disabled="!!fileBusy || !batch.videoPath"
+                @click="thumbMode = 'frame'"
+              >
+                <Icon name="film" /> Frame
+              </button>
+              <button
+                type="button"
+                class="btn h-8 justify-center px-2 text-small whitespace-nowrap"
+                :class="batch.thumbPath ? 'btn-secondary' : 'btn-primary'"
+                aria-haspopup="dialog"
+                aria-label="Generate AI artwork"
+                title="Generate AI artwork"
+                :disabled="!!fileBusy"
+                @click="thumbMode = 'artwork'"
+              >
+                <Icon name="sparkles" /> AI art
+              </button>
             </div>
           </div>
           <p v-if="fileBusy" class="tnum mt-2 text-cap text-fg-2" aria-live="polite">Uploading {{ fileBusy }}… {{ Math.round(fileProgress) }}%</p>
@@ -552,12 +637,12 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
           <h2 id="sched-h" class="text-section font-semibold">When to post</h2>
           <div role="radiogroup" aria-label="When to post" class="mt-3 grid grid-cols-2 gap-1 rounded-md bg-raised p-1">
             <button
-              v-for="m in (['schedule', 'now'] as const)"
+              v-for="m in ['schedule', 'now'] as const"
               :key="m"
               type="button"
               role="radio"
               :aria-checked="mode === m"
-              class="h-8 rounded text-small font-medium"
+              class="h-8 rounded text-small font-medium max-md:h-10 max-md:text-body"
               :class="mode === m ? 'bg-accent-soft text-fg' : 'text-fg-3 hover:text-fg-2'"
               @click="mode = m"
             >
@@ -601,22 +686,44 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
     </div>
 
     <!-- Sticky action bar -->
-    <div v-if="!locked" class="sticky bottom-0 -mx-6 mt-6 flex flex-wrap items-center gap-3 border-t border-line bg-app/95 px-6 py-3 backdrop-blur lg:-mx-8 lg:px-8">
-      <span class="flex-1 text-cap text-fg-3" aria-live="polite">
+    <div
+      v-if="!locked"
+      class="sticky bottom-0 z-20 -mx-4 mt-6 flex flex-wrap items-center gap-3 border-t border-line bg-app/95 px-4 py-3 backdrop-blur max-md:-mb-6 max-md:gap-x-2.5 max-md:gap-y-2 max-md:bg-sidebar/95 max-md:pb-[max(0.75rem,env(safe-area-inset-bottom))] md:-mx-6 md:px-6 lg:-mx-8 lg:px-8"
+    >
+      <span class="flex-1 text-cap text-fg-3 max-md:basis-full" aria-live="polite">
         <template v-if="saving">Saving…</template>
         <template v-else-if="dirty">Unsaved changes</template>
         <template v-else-if="savedAt">Draft saved</template>
       </span>
-      <button type="button" class="btn btn-secondary" :disabled="saving || !dirty" @click="save">Save draft</button>
-      <button v-if="store.isOwner" type="button" class="btn btn-primary" :disabled="publishing || !!generating || !form.caption.trim()" @click="openConfirm">
+      <button type="button" class="btn btn-secondary max-md:flex-1" :disabled="saving || !dirty" @click="save">Save draft</button>
+      <button
+        v-if="store.isOwner"
+        type="button"
+        class="btn btn-primary max-md:flex-[1.4]"
+        :disabled="publishing || !!generating || !form.caption.trim()"
+        @click="openConfirm"
+      >
         <Icon :name="mode === 'now' ? 'upload' : 'calendar'" /> {{ mode === "now" ? "Review and post" : "Review and schedule" }}
       </button>
     </div>
 
     <!-- Confirmation: publishing is never automatic -->
-    <div v-if="confirmOpen" class="fixed inset-0 z-40 grid place-items-center p-4" @click.self="!publishing && (confirmOpen = false)">
+    <!-- Phones: a bottom sheet with a grab handle; larger screens keep the centred dialog. -->
+    <div
+      v-if="confirmOpen"
+      class="fixed inset-0 z-40 grid place-items-center p-4 max-md:place-items-end max-md:p-0"
+      @click.self="!publishing && (confirmOpen = false)"
+    >
       <div ref="backdropEl" class="pointer-events-none absolute inset-0 bg-black/60" aria-hidden="true"></div>
-      <div ref="dialogEl" role="dialog" aria-modal="true" aria-labelledby="confirm-h" class="panel relative w-full max-w-[520px] bg-raised p-5 shadow-2xl" @keydown.esc="confirmOpen = false">
+      <div
+        ref="dialogEl"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="confirm-h"
+        class="panel relative max-h-[92dvh] w-full max-w-[520px] overflow-y-auto bg-raised p-5 shadow-2xl max-md:max-w-none max-md:rounded-b-none max-md:rounded-t-[20px] max-md:pt-3 max-md:pb-[max(1.25rem,env(safe-area-inset-bottom))]"
+        @keydown.esc="confirmOpen = false"
+      >
+        <span class="mx-auto mb-3 block h-[5px] w-9 rounded-full bg-line-strong md:hidden" aria-hidden="true" />
         <h2 id="confirm-h" class="text-section font-semibold">Post to {{ pageName }}?</h2>
         <dl class="mt-4 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-small">
           <dt class="text-fg-3">Movie</dt>
@@ -630,7 +737,9 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
             <span v-else class="text-bad">Pick a time first</span>
           </dd>
           <dt class="text-fg-3">Caption</dt>
-          <dd class="text-fg-2">{{ foldPreview }}<template v-if="form.caption.length > 125">… <span class="text-fg-3">(See more)</span></template></dd>
+          <dd class="text-fg-2">
+            {{ foldPreview }}<template v-if="form.caption.length > 125">… <span class="text-fg-3">(See more)</span></template>
+          </dd>
         </dl>
         <ul v-if="preflight.errors.length" class="mt-4 space-y-1 rounded-md bg-bad-soft px-3 py-2 text-small text-bad">
           <li v-for="e in preflight.errors" :key="e">{{ e }}</li>
@@ -638,13 +747,17 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
         <ul v-if="preflight.warnings.length" class="mt-3 space-y-1 rounded-md bg-warn-soft px-3 py-2 text-small text-warn">
           <li v-for="w in preflight.warnings" :key="w">{{ w }}</li>
         </ul>
-        <p class="mt-4 text-cap text-fg-3">Posts are public. The server sends the video and thumbnail to Facebook; keep this tab open until it finishes (up to a few minutes).</p>
-        <div class="mt-5 flex justify-end gap-2">
+        <p class="mt-4 text-cap text-fg-3">
+          Posts are public. The server sends the video and thumbnail to Facebook; keep this tab open until it finishes (up to a few minutes).
+        </p>
+        <div class="mt-5 flex justify-end gap-2 max-md:flex-col-reverse">
           <button type="button" class="btn btn-ghost" @click="confirmOpen = false">Cancel</button>
           <button
             type="button"
             class="btn btn-primary"
-            :disabled="publishing || (mode === 'schedule' && !pickedTime) || preflight.errors.some((e) => !e.startsWith('Schedule') && !e.includes('scheduled'))"
+            :disabled="
+              publishing || (mode === 'schedule' && !pickedTime) || preflight.errors.some((e) => !e.startsWith('Schedule') && !e.includes('scheduled'))
+            "
             @click="publish"
           >
             {{ publishing ? "Uploading to Facebook…" : mode === "now" ? "Publish now" : "Schedule post" }}

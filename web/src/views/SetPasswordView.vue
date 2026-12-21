@@ -56,11 +56,7 @@ async function submit() {
   <AuthShell v-if="linkError" title="This link doesn't work" :lead="linkError">
     <RouterLink to="/login" class="btn btn-secondary">Go to sign in</RouterLink>
   </AuthShell>
-  <AuthShell
-    v-else-if="info"
-    :title="info.purpose === 'invite' ? 'Set up your account' : 'Choose a new password'"
-    :lead="`For ${info.email}`"
-  >
+  <AuthShell v-else-if="info" :title="info.purpose === 'invite' ? 'Set up your account' : 'Choose a new password'" :lead="`For ${info.email}`">
     <form class="space-y-4" @submit.prevent="submit">
       <label v-if="info.purpose === 'invite'" class="block">
         <span class="label">Your name</span>

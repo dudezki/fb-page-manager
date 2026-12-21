@@ -5,6 +5,7 @@ import { shapeContributors, type ContributorRow } from "./contributorShape.js";
 const row = (over: Partial<ContributorRow>): ContributorRow => ({
   id: "u",
   name: "Someone",
+  role: "contributor",
   published: 0,
   scheduled: 0,
   waiting: 0,
@@ -12,6 +13,7 @@ const row = (over: Partial<ContributorRow>): ContributorRow => ({
   removed: 0,
   views: null,
   movies_with_views: 0,
+  spend_usd: null,
   ...over,
 });
 
@@ -44,4 +46,10 @@ test("most uploads first, ties by name, people with no uploads last", () => {
     out.map((c) => c.id),
     ["top", "a", "b", "idle"],
   );
+});
+
+test("AI spend comes back as a number, and no spend reads as zero", () => {
+  const [a, b] = shapeContributors([row({ id: "a", name: "A", spend_usd: "1.84000" }), row({ id: "b", name: "B" })]);
+  assert.equal(a!.spendUsd, 1.84);
+  assert.equal(b!.spendUsd, 0);
 });

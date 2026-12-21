@@ -3,6 +3,7 @@ import { computed, nextTick, onUnmounted, ref, watch } from "vue";
 import { RouterLink, RouterView, useRoute, useRouter } from "vue-router";
 import { api } from "./api";
 import Avatar from "./components/Avatar.vue";
+import Drawer from "./components/Drawer.vue";
 import Icon, { type IconName } from "./components/Icon.vue";
 import SkeletonRegion from "./components/SkeletonRegion.vue";
 import UploadRing from "./components/UploadRing.vue";
@@ -27,10 +28,43 @@ const nav = computed(() => {
   const items: { to: string; label: string; icon: IconName }[] = [
     { to: "/", label: "Home", icon: "home" },
     { to: "/batches", label: "Uploads", icon: "film" },
+    { to: "/inbox", label: "Inbox", icon: "inbox" },
   ];
-  if (store.isOwner) items.push({ to: "/videos", label: "Videos", icon: "image" }, { to: "/users", label: "People", icon: "users" }, { to: "/settings", label: "Settings", icon: "settings" });
+  if (store.isOwner)
+    items.push(
+      { to: "/posts", label: "Posts", icon: "square-plus" },
+      { to: "/assets", label: "Assets", icon: "image" },
+      { to: "/page-data", label: "Page data", icon: "chart" },
+      { to: "/characters", label: "Characters", icon: "user" },
+      { to: "/videos", label: "Videos", icon: "image" },
+      { to: "/users", label: "People", icon: "users" },
+      { to: "/settings", label: "Settings", icon: "settings" },
+    );
   return items;
 });
+/** Phones (under 768px): bottom tabs. Detail screens hide them; they have their own sticky action bar. */
+const tabs = computed(() => {
+  const items: { to: string; label: string; icon: IconName; primary?: boolean }[] = [
+    { to: "/", label: "Home", icon: "home" },
+    { to: "/batches", label: "Uploads", icon: "film" },
+    { to: "/batches/new", label: "Upload", icon: "upload", primary: true },
+    { to: "/inbox", label: "Inbox", icon: "inbox" },
+  ];
+  if (store.isOwner) items.push({ to: "/posts", label: "Posts", icon: "square-plus" }, { to: "/videos", label: "Videos", icon: "image" });
+  return items;
+});
+const showTabs = computed(() => route.name !== "batch" && route.name !== "new-batch" && route.name !== "post" && route.name !== "inbox-thread");
+/** Settings, People and Characters are desktop tools; phones get a short note instead. */
+const desktopOnly = computed(() => typeof route.name === "string" && (route.name === "users" || route.name === "characters" || route.name === "assets" || route.name === "page-data" || route.name.startsWith("settings")));
+const sheetOpen = ref(false);
+watch(
+  () => route.fullPath,
+  () => (sheetOpen.value = false),
+);
+function chooseFromSheet(id: string) {
+  store.selectPage(id);
+  sheetOpen.value = false;
+}
 const isActive = (to: string) => route.path === to || (to !== "/" && route.path.startsWith(to) && route.path !== "/batches/new");
 const accountName = computed(() => store.me?.user.name || store.me?.user.email || "");
 const pageLabel = computed(() => store.selectedPage?.name ?? (!store.batchesLoaded ? "Loading" : store.isOwner ? "No Page connected" : "No Page assigned"));
@@ -143,12 +177,9 @@ function choose(id: string) {
           <span class="min-w-0 flex-1">
             <span v-if="!store.selectedPage && !store.batchesLoaded" class="bone h-3 w-28" aria-hidden="true" />
             <span v-else class="block truncate text-small font-medium text-fg">{{ pageLabel }}</span>
-            <span
-              v-if="pageMeta(store.selectedPage)"
-              class="tnum block truncate text-cap"
-              :class="store.selectedPage?.connected ? 'text-fg-3' : 'text-warn'"
-              >{{ pageMeta(store.selectedPage) }}</span
-            >
+            <span v-if="pageMeta(store.selectedPage)" class="tnum block truncate text-cap" :class="store.selectedPage?.connected ? 'text-fg-3' : 'text-warn'">{{
+              pageMeta(store.selectedPage)
+            }}</span>
           </span>
           <Icon name="chevrons-up-down" class="text-fg-3" />
         </button>
@@ -245,20 +276,128 @@ function choose(id: string) {
       </div>
     </aside>
 
-    <!-- Narrow screens: top bar -->
     <div class="flex min-w-0 flex-1 flex-col">
-      <nav aria-label="Main" class="flex gap-1 border-b border-line bg-sidebar px-3 py-2 md:hidden">
-        <RouterLink v-for="item in nav" :key="item.to" :to="item.to" class="flex h-9 items-center gap-2 rounded-md px-2.5 text-small text-fg-2 hover:bg-hover">
-          <Icon :name="item.icon" />{{ item.label }}
-        </RouterLink>
-        <RouterLink to="/batches/new" class="ml-auto flex h-9 items-center gap-2 rounded-md px-2.5 text-small text-accent hover:bg-hover"><Icon name="upload" />Upload</RouterLink>
+      <!-- Phones: Page and account in the top bar, main sections as tabs at the bottom. Clear of the upload ring. -->
+      <header
+        class="sticky top-0 z-30 border-b border-line bg-sidebar/95 px-3 pt-[env(safe-area-inset-top)] backdrop-blur md:hidden"
+        :class="{ 'pr-16': uploads.jobs.length }"
+      >
+        <div class="flex h-14 items-center gap-2">
+          <button
+            type="button"
+            class="flex h-11 min-w-0 items-center gap-2 rounded-full border border-line bg-surface pr-3 pl-1.5 text-left active:bg-hover"
+            aria-haspopup="dialog"
+            :aria-label="`Page: ${pageLabel}. Switch Page or sign out`"
+            @click="sheetOpen = true"
+          >
+            <Avatar v-if="store.selectedPage" :name="store.selectedPage.name" :src="store.selectedPage.pictureUrl" :size="32" />
+            <span v-else class="grid size-8 shrink-0 place-items-center rounded-full bg-accent-soft text-accent"><Icon name="play" :size="14" /></span>
+            <span class="min-w-0">
+              <span class="block truncate text-small font-semibold text-fg">{{ pageLabel }}</span>
+              <span
+                v-if="pageMeta(store.selectedPage)"
+                class="tnum block truncate text-[11px] leading-4"
+                :class="store.selectedPage?.connected ? 'text-fg-3' : 'text-warn'"
+                >{{ pageMeta(store.selectedPage) }}</span
+              >
+            </span>
+            <Icon name="chevrons-up-down" class="text-fg-3" />
+          </button>
+          <span class="flex-1" />
+          <button
+            type="button"
+            class="grid size-11 shrink-0 place-items-center rounded-full"
+            aria-haspopup="dialog"
+            aria-label="Account and sign out"
+            @click="sheetOpen = true"
+          >
+            <Avatar :name="accountName" :size="36" />
+          </button>
+        </div>
+      </header>
+      <nav
+        v-if="showTabs"
+        aria-label="Main"
+        class="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-sidebar/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden"
+      >
+        <div class="mx-auto flex h-[60px] max-w-[560px] items-stretch px-2">
+          <RouterLink
+            v-for="t in tabs"
+            :key="t.to"
+            :to="t.to"
+            :aria-current="isActive(t.to) ? 'page' : undefined"
+            class="flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 text-[11px] leading-4"
+            :class="t.primary ? 'font-medium text-accent' : isActive(t.to) ? 'font-semibold text-fg' : 'font-medium text-fg-3'"
+          >
+            <span
+              class="relative grid h-8 w-[52px] place-items-center rounded-2xl transition-colors motion-reduce:transition-none"
+              :class="t.primary ? 'bg-accent text-accent-on' : isActive(t.to) ? 'bg-accent-soft text-accent' : ''"
+            >
+              <Icon :name="t.icon" :size="22" />
+              <span
+                v-if="store.isOwner && t.to === '/batches' && store.newBatches.length"
+                class="tnum absolute -top-1 right-0.5 grid h-[18px] min-w-[18px] place-items-center rounded-full bg-accent px-1 text-[11px] font-semibold text-accent-on"
+                :aria-label="`${store.newBatches.length} new`"
+                >{{ store.newBatches.length }}</span
+              >
+            </span>
+            {{ t.label }}
+          </RouterLink>
+        </div>
       </nav>
-      <div v-if="store.loadError" role="alert" class="mx-6 mt-4 flex items-center gap-2 rounded-md bg-bad-soft px-3 py-2 text-small text-bad">
+      <Drawer :open="sheetOpen" title="Pages and account" @close="sheetOpen = false">
+        <p class="mb-2 text-cap font-medium text-fg-3">Pages</p>
+        <div class="space-y-1.5" role="radiogroup" aria-label="Page">
+          <button
+            v-for="p in store.pages"
+            :key="p.id"
+            type="button"
+            role="radio"
+            :aria-checked="p.id === store.selectedPage?.id"
+            class="flex min-h-14 w-full items-center gap-3 rounded-xl px-3 py-2 text-left"
+            :class="p.id === store.selectedPage?.id ? 'bg-accent-soft' : 'bg-surface active:bg-hover'"
+            @click="chooseFromSheet(p.id)"
+          >
+            <Avatar :name="p.name" :src="p.pictureUrl" :size="36" />
+            <span class="min-w-0 flex-1">
+              <span class="block truncate text-body font-medium text-fg">{{ p.name }}</span>
+              <span v-if="pageMeta(p)" class="tnum block truncate text-cap" :class="p.connected ? 'text-fg-3' : 'text-warn'">{{ pageMeta(p) }}</span>
+            </span>
+            <Icon v-if="p.id === store.selectedPage?.id" name="check" :size="20" class="text-accent" />
+          </button>
+          <p v-if="!store.pages.length" class="rounded-xl bg-surface px-3 py-3 text-small text-fg-3">{{ pageLabel }}</p>
+        </div>
+        <div class="my-4 h-px bg-line" role="separator"></div>
+        <div class="flex items-center gap-3">
+          <Avatar :name="accountName" :size="36" />
+          <span class="min-w-0 flex-1">
+            <span class="block truncate text-body font-medium text-fg">{{ accountName }}</span>
+            <span class="block text-cap text-fg-3">{{ store.isOwner ? "Super admin" : "Contributor" }}</span>
+          </span>
+        </div>
+        <p v-if="!store.isOwner && store.me" class="tnum mt-3 rounded-xl bg-surface px-3 py-2.5 text-small text-fg-2">
+          Today: {{ store.me.usage.uploads }}/{{ store.me.user.uploadsPerDay }} uploads · {{ store.me.usage.ai }}/{{ store.me.user.aiPerDay }} AI
+        </p>
+        <p v-if="store.isOwner" class="mt-3 flex items-center gap-2.5 rounded-xl bg-surface px-3 py-2.5 text-small text-fg-2">
+          <Icon name="settings" :size="18" class="text-fg-3" /> Settings, People and the AI strategy are on the desktop site.
+        </p>
+        <button type="button" class="btn btn-secondary mt-4 h-12 w-full justify-center" @click="signOut"><Icon name="log-out" /> Sign out</button>
+      </Drawer>
+      <div v-if="store.loadError" role="alert" class="mx-4 mt-4 flex items-center gap-2 rounded-md bg-bad-soft md:mx-6 px-3 py-2 text-small text-bad">
         <Icon name="alert" /> {{ store.loadError }}
       </div>
       <!-- While the upload ring shows, keep page headers clear of it. -->
-      <main class="mx-auto w-full max-w-[1240px] px-6 py-6 lg:px-8" :class="{ '!pr-20': uploads.jobs.length }">
-        <RouterView />
+      <main
+        class="mx-auto w-full max-w-[1240px] min-w-0 px-4 pt-4 md:px-6 md:py-6 lg:px-8"
+        :class="[showTabs ? 'max-md:pb-[calc(84px+env(safe-area-inset-bottom))]' : 'max-md:pb-6', { 'md:!pr-20': uploads.jobs.length, '!max-w-none': route.name === 'inbox' || route.name === 'inbox-thread' }]"
+      >
+        <section v-if="desktopOnly" class="panel mx-auto max-w-[420px] p-6 text-center md:hidden">
+          <span class="mx-auto grid size-12 place-items-center rounded-xl bg-raised text-fg-2"><Icon name="settings" :size="22" /></span>
+          <h1 class="mt-4 text-section font-semibold">{{ route.meta.title }} is on the desktop site</h1>
+          <p class="mt-1.5 text-small text-fg-2">Open Page Manager on a computer to change settings, Pages and people.</p>
+          <RouterLink to="/" class="btn btn-secondary mt-5 h-11 w-full justify-center">Back to Home</RouterLink>
+        </section>
+        <div :class="{ 'max-md:hidden': desktopOnly }"><RouterView /></div>
       </main>
       <UploadRing />
     </div>

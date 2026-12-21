@@ -7,8 +7,14 @@ import { syncPage } from "./facebook/insights.js";
 import { listPages } from "./facebook/pages.js";
 import { recoverStuckUploads, releasePostedVideos } from "./facebook/publish.js";
 import { apiRoutes } from "./routes/api.js";
+import { assetRoutes } from "./routes/assets.js";
+import { inboxRoutes } from "./routes/inbox.js";
+import { pageDataRoutes } from "./routes/pageData.js";
+import { studioRoutes } from "./routes/studio.js";
 
 const PUBLIC = new Set(["/api/auth/login", "/api/auth/logout", "/api/auth/forgot", "/api/auth/link", "/api/auth/set-password", "/api/cron/sync"]);
+/** Meta calls each Page's webhook without a session; the route checks that Page's own verify token and app secret. */
+const PUBLIC_PREFIXES = ["/api/webhooks/meta/"];
 
 function sameOrigin(origin: string, host: string | undefined) {
   try {
@@ -71,7 +77,7 @@ export async function buildApp(): Promise<FastifyInstance> {
       return reply.code(403).send({ error: "Cross-site request blocked." });
     }
     const path = req.url.split("?")[0]!;
-    if (PUBLIC.has(path)) return;
+    if (PUBLIC.has(path) || PUBLIC_PREFIXES.some((p) => path.startsWith(p))) return;
     req.user = await sessionUser(req);
     if (!req.user) return reply.code(401).send({ error: new AuthError("Sign in to continue.").message });
   });
@@ -82,6 +88,10 @@ export async function buildApp(): Promise<FastifyInstance> {
   });
 
   await app.register(apiRoutes);
+  await app.register(studioRoutes);
+  await app.register(assetRoutes);
+  await app.register(pageDataRoutes);
+  await app.register(inboxRoutes);
   app.setNotFoundHandler((_req, reply) => reply.code(404).send({ error: "Not found." }));
   return app;
 }

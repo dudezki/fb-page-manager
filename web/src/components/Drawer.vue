@@ -3,7 +3,8 @@ import { nextTick, onBeforeUnmount, ref, useId, watch } from "vue";
 import Icon from "./Icon.vue";
 
 /**
- * Side drawer that slides in from the right over a dimmed backdrop.
+ * Side drawer that slides in from the right over a dimmed backdrop; on phones (under 768px) it is a
+ * bottom sheet that slides up, with a grab handle, up to 92% of the screen.
  * Esc, the backdrop and the close button dismiss it (unless `locked`); focus stays inside while
  * open and returns to whatever opened it. Motion is skipped for people who prefer reduced motion.
  */
@@ -71,8 +72,8 @@ onBeforeUnmount(() => (document.documentElement.style.overflow = ""));
       <div v-if="open" class="fixed inset-0 z-50 bg-black/60" aria-hidden="true" @click="dismiss" />
     </Transition>
     <Transition
-      enter-from-class="translate-x-full"
-      leave-to-class="translate-x-full"
+      enter-from-class="max-md:translate-y-full md:translate-x-full"
+      leave-to-class="max-md:translate-y-full md:translate-x-full"
       enter-active-class="transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
       leave-active-class="transition-transform duration-200 ease-[cubic-bezier(0.4,0,1,1)] motion-reduce:transition-none"
     >
@@ -83,19 +84,24 @@ onBeforeUnmount(() => (document.documentElement.style.overflow = ""));
         aria-modal="true"
         :aria-labelledby="titleId"
         tabindex="-1"
-        class="fixed inset-y-0 right-0 z-50 flex w-full max-w-[600px] flex-col border-l border-line-strong bg-raised shadow-[-16px_0_40px_-12px_rgb(0_0_0/0.6)] outline-none"
+        class="fixed z-50 flex w-full flex-col border-line-strong bg-raised shadow-[-16px_0_40px_-12px_rgb(0_0_0/0.6)] outline-none max-md:inset-x-0 max-md:bottom-0 max-md:max-h-[92dvh] max-md:rounded-t-[20px] max-md:border-t md:inset-y-0 md:right-0 md:max-w-[600px] md:border-l"
         @keydown="onKeydown"
       >
+        <span class="mx-auto mt-2 mb-[-4px] h-[5px] w-9 shrink-0 rounded-full bg-line-strong md:hidden" aria-hidden="true" />
         <header class="flex items-start gap-3 border-b border-line px-5 py-4">
+          <slot name="lead" />
           <div class="min-w-0 flex-1">
             <h2 :id="titleId" class="text-section font-semibold">{{ title }}</h2>
             <p v-if="subtitle" class="mt-0.5 truncate text-small text-fg-3">{{ subtitle }}</p>
           </div>
-          <button class="btn btn-ghost -mr-2 size-8 p-0" aria-label="Close" :disabled="locked" @click="dismiss">
+          <button class="btn btn-ghost -mr-2 size-8 p-0 max-md:size-11" aria-label="Close" :disabled="locked" @click="dismiss">
             <Icon name="x" />
           </button>
         </header>
-        <div class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+        <div
+          class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4"
+          :class="{ 'max-md:pb-[max(1rem,env(safe-area-inset-bottom))]': !$slots.footer }"
+        >
           <slot />
         </div>
         <footer v-if="$slots.footer" class="flex flex-wrap gap-2 border-t border-line px-5 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">

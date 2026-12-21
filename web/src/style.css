@@ -1,45 +1,14 @@
 @import "tailwindcss";
 
-/* Poster display fonts (SIL Open Font License), used only for thumbnail titles drawn on canvas. */
-@font-face {
-  font-family: "Cinzel";
-  font-style: normal;
-  font-weight: 600 900;
-  font-display: swap;
-  src: url("/fonts/cinzel-latin.woff2") format("woff2");
-  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
-}
-@font-face {
-  font-family: "Cinzel";
-  font-style: normal;
-  font-weight: 600 900;
-  font-display: swap;
-  src: url("/fonts/cinzel-latin-ext.woff2") format("woff2");
-  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
-}
-@font-face {
-  font-family: "Bebas Neue";
-  font-style: normal;
-  font-weight: 400;
-  font-display: swap;
-  src: url("/fonts/bebas-neue-latin.woff2") format("woff2");
-  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
-}
-@font-face {
-  font-family: "Bebas Neue";
-  font-style: normal;
-  font-weight: 400;
-  font-display: swap;
-  src: url("/fonts/bebas-neue-latin-ext.woff2") format("woff2");
-  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
-}
 @font-face {
   font-family: "Geist";
   font-style: normal;
   font-weight: 100 900;
   font-display: swap;
   src: url("/fonts/geist-latin.woff2") format("woff2");
-  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215,
+    U+FEFF, U+FFFD;
 }
 @font-face {
   font-family: "Geist";
@@ -47,7 +16,9 @@
   font-weight: 100 900;
   font-display: swap;
   src: url("/fonts/geist-latin-ext.woff2") format("woff2");
-  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+  unicode-range:
+    U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB,
+    U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
 }
 @font-face {
   font-family: "Geist Mono";
@@ -55,7 +26,9 @@
   font-weight: 100 900;
   font-display: swap;
   src: url("/fonts/geist-mono-latin.woff2") format("woff2");
-  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215,
+    U+FEFF, U+FFFD;
 }
 
 /* A pointer that can hover, on a screen wide enough to lay controls over a row. */
@@ -162,9 +135,20 @@
     font-size: 13px;
     font-weight: 500;
     white-space: nowrap;
-    transition: background-color 120ms var(--ease-out-expo), border-color 120ms var(--ease-out-expo), color 120ms;
+    transition:
+      background-color 120ms var(--ease-out-expo),
+      border-color 120ms var(--ease-out-expo),
+      color 120ms;
     cursor: pointer;
+  } /* Phones: every button is at least a 44px tap target (Apple HIG; Android asks 48dp spacing). */
+  @media (max-width: 767px) {
+    .btn {
+      min-height: 44px;
+      font-size: 15px;
+      border-radius: 10px;
+    }
   }
+
   .btn:disabled {
     opacity: 0.5;
     cursor: not-allowed;
@@ -222,6 +206,12 @@
     border: 1px solid var(--color-line);
     border-radius: var(--radius-lg);
   }
+  /* Phones: sections read as stacked cards. */
+  @media (max-width: 767px) {
+    .panel {
+      border-radius: 14px;
+    }
+  }
   .label {
     display: block;
     font-size: 13px;
@@ -235,11 +225,17 @@
    Bones take the shape of the content they stand in for. One light band sweeps across the whole
    screen at once: the gradient is fixed to the viewport, so every bone shows the same slice of it. */
 @keyframes bone-sweep {
-  from { background-position: -170vw 0; }
-  to { background-position: -30vw 0; }
+  from {
+    background-position: -170vw 0;
+  }
+  to {
+    background-position: -30vw 0;
+  }
 }
 @keyframes fade-in {
-  from { opacity: 0; }
+  from {
+    opacity: 0;
+  }
 }
 @layer components {
   .bone {
@@ -261,30 +257,55 @@
     animation: fade-in 180ms ease-out;
   }
   @media (prefers-reduced-motion: reduce) {
-    .bone::after { display: none; }
+    .bone::after {
+      display: none;
+    }
   }
 }
 
 /* ---- AI at work ------------------------------------------------------------------------------ */
 @keyframes ai-orbit {
-  to { transform: rotate(360deg); }
+  to {
+    transform: rotate(360deg);
+  }
 }
 @keyframes ai-ghost {
-  from { background-position: 100% 0; }
-  to { background-position: -100% 0; }
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -100% 0;
+  }
 }
 /* Generate button: the sparkle twinkles and tilts once on hover. */
 @keyframes gen-pop {
-  0% { transform: rotate(0) scale(1); }
-  45% { transform: rotate(12deg) scale(1.18); opacity: 0.75; }
-  100% { transform: rotate(12deg) scale(1); opacity: 1; }
+  0% {
+    transform: rotate(0) scale(1);
+  }
+  45% {
+    transform: rotate(12deg) scale(1.18);
+    opacity: 0.75;
+  }
+  100% {
+    transform: rotate(12deg) scale(1);
+    opacity: 1;
+  }
 }
 @keyframes ai-twinkle {
-  from { opacity: 0.6; transform: scale(0.85); }
-  to { opacity: 1; transform: scale(1); }
+  from {
+    opacity: 0.6;
+    transform: scale(0.85);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
 }
 @keyframes ai-reveal {
-  from { opacity: 0; filter: blur(4px); }
+  from {
+    opacity: 0;
+    filter: blur(4px);
+  }
 }
 @layer components {
   /* Placeholder lines inside an area the AI is writing into. */
@@ -292,10 +313,13 @@
     display: block;
     height: 10px;
     border-radius: var(--radius-sm);
-    background: linear-gradient(90deg,
-      color-mix(in srgb, var(--color-ai-1) 10%, transparent),
-      color-mix(in srgb, var(--color-ai-2) 24%, transparent),
-      color-mix(in srgb, var(--color-ai-1) 10%, transparent)) 0 0 / 200% 100%;
+    background: linear-gradient(
+        90deg,
+        color-mix(in srgb, var(--color-ai-1) 10%, transparent),
+        color-mix(in srgb, var(--color-ai-2) 24%, transparent),
+        color-mix(in srgb, var(--color-ai-1) 10%, transparent)
+      )
+      0 0 / 200% 100%;
     animation: ai-ghost 1.8s ease-in-out infinite;
   }
   .gen-spark {
@@ -315,8 +339,79 @@
     animation: ai-reveal 240ms var(--ease-out-expo);
   }
   @media (prefers-reduced-motion: reduce) {
-    .ai-orbit { display: none; }
-    .ai-twinkle { animation: none; }
-    .gen-btn:not(:disabled):hover .gen-spark { animation: none; }
+    .ai-orbit {
+      display: none;
+    }
+    .ai-twinkle {
+      animation: none;
+    }
+    .gen-btn:not(:disabled):hover .gen-spark {
+      animation: none;
+    }
+  }
+}
+
+@layer components {
+  /* Formatted preview of a prompt (see lib/markdown.ts). */
+  .md-preview {
+    line-height: 1.65;
+    color: var(--color-fg-2);
+    cursor: text;
+  }
+  .md-preview :where(p, ul, ol, h3, h4, h5, h6) + :where(p, ul, ol, h3, h4, h5, h6) {
+    margin-top: 0.75em;
+  }
+  .md-preview :where(h3, h4, h5, h6) {
+    color: var(--color-fg);
+    font-weight: 600;
+  }
+  .md-preview h3 {
+    font-size: 1.05em;
+  }
+  .md-preview ul {
+    list-style: disc;
+    padding-left: 1.25em;
+  }
+  .md-preview ol {
+    list-style: decimal;
+    padding-left: 1.4em;
+  }
+  .md-preview li + li {
+    margin-top: 0.25em;
+  }
+  .md-preview li::marker {
+    color: var(--color-fg-3);
+  }
+  .md-preview strong {
+    color: var(--color-fg);
+    font-weight: 600;
+  }
+  .md-preview em {
+    font-style: italic;
+  }
+  .md-preview code {
+    font-family: var(--font-mono);
+    font-size: 0.88em;
+    padding: 0.05em 0.35em;
+    border-radius: var(--radius-sm);
+    background: var(--color-raised);
+    color: var(--color-fg);
+  }
+  .md-preview .md-link {
+    color: var(--color-accent);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+}
+
+/* Phones: 16px form text so iOS Safari does not zoom in on focus; no grey flash on tap. */
+html {
+  -webkit-tap-highlight-color: transparent;
+}
+@media (max-width: 767px) {
+  input:not([type="checkbox"], [type="radio"], [type="range"]),
+  select,
+  textarea {
+    font-size: 16px;
   }
 }

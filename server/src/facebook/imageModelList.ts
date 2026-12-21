@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { takesReferences } from "./referenceModels.js";
 
 /**
  * The artwork picker's model list, kept in Settings (owner-only) instead of in code.
@@ -39,8 +40,6 @@ export interface SavedModel {
   gateway: string;
   /** Shown name; empty means "use the Gateway's name". */
   label: string;
-  /** Asks the model to letter the title into the art. False keeps the art clean and the app adds the title. */
-  letters: boolean;
   /** Remembered when added, so drawing works even when the catalog can't be read. */
   api: "images" | "chat";
 }
@@ -58,27 +57,67 @@ export interface ImageModelView extends SavedModel {
   price: string | null;
   /** False when the Gateway no longer lists it (only known while the catalog is readable). */
   available: boolean;
+  /** Can be given reference images (a character's set). */
+  references: boolean;
 }
+
+/**
+ * Models taken out of the picker for good: every model now letters the title into the art, and FLUX 3.1
+ * can't. Dropped from saved lists on read and not offered under "Add a model". Old drafts keep their name.
+ */
+const RETIRED = new Set(["bfl/flux-3.1-image"]);
 
 /** The original hand-written list, used until the owner saves their own. */
 const SEED: (SavedModel & { description: string })[] = [
-  { id: "flux-3.1", gateway: "bfl/flux-3.1-image", label: "FLUX 3.1", letters: false, api: "images", description: "Black Forest Labs. Painterly cinematic art with no text; the app adds your styled title." },
-  { id: "gpt-image-2", gateway: "openai/gpt-image-2", label: "GPT Image 2", letters: true, api: "images", description: "OpenAI. Strong at in-image text; letters the title into the art." },
-  { id: "nano-banana-2", gateway: "google/gemini-3.1-flash-image", label: "Nano Banana 2", letters: true, api: "chat", description: "Google Gemini 3.1 Flash Image. Fast, letters the title into the art." },
-  { id: "kling-4", gateway: "klingai/kling-image-4.0", label: "Kling 4.0", letters: true, api: "images", description: "Kling AI. Cinematic detail; letters the title into the art." },
-  { id: "muse-2", gateway: "meta/muse-image-2.0", label: "Muse 2.0", letters: true, api: "images", description: "Meta. Lowest-cost option that letters the title." },
-  { id: "mai-image-2.7", gateway: "microsoft/mai-image-2.7", label: "MAI Image 2.7", letters: true, api: "images", description: "Microsoft. Detailed, realistic rendering; letters the title into the art." },
-  { id: "minimax-h3", gateway: "minimax/minimax-h3-image", label: "MiniMax H3", letters: true, api: "images", description: "MiniMax. Low token prices; letters the title into the art." },
+  {
+    id: "gpt-image-2",
+    gateway: "openai/gpt-image-2",
+    label: "GPT Image 2",
+    api: "images",
+    description: "OpenAI. Strong at in-image text; letters the title into the art.",
+  },
+  {
+    id: "nano-banana-2",
+    gateway: "google/gemini-3.1-flash-image",
+    label: "Nano Banana 2",
+    api: "chat",
+    description: "Google Gemini 3.1 Flash Image. Fast, letters the title into the art.",
+  },
+  {
+    id: "kling-4",
+    gateway: "klingai/kling-image-4.0",
+    label: "Kling 4.0",
+    api: "images",
+    description: "Kling AI. Cinematic detail; letters the title into the art.",
+  },
+  { id: "muse-2", gateway: "meta/muse-image-2.0", label: "Muse 2.0", api: "images", description: "Meta. Lowest-cost option that letters the title." },
+  {
+    id: "mai-image-2.7",
+    gateway: "microsoft/mai-image-2.7",
+    label: "MAI Image 2.7",
+    api: "images",
+    description: "Microsoft. Detailed, realistic rendering; letters the title into the art.",
+  },
+  {
+    id: "minimax-h3",
+    gateway: "minimax/minimax-h3-image",
+    label: "MiniMax H3",
+    api: "images",
+    description: "MiniMax. Low token prices; letters the title into the art.",
+  },
 ];
 const SEED_NOTES = new Map(SEED.map((s) => [s.gateway, s.description]));
 
-const GatewayId = z.string().trim().regex(/^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/i, "Not an AI Gateway model id").max(100);
+const GatewayId = z
+  .string()
+  .trim()
+  .regex(/^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/i, "Not an AI Gateway model id")
+  .max(100);
 
 const SavedModelSchema = z.object({
   id: z.string().trim().min(1).max(100),
   gateway: GatewayId,
   label: z.string().trim().max(60),
-  letters: z.boolean(),
   api: z.enum(["images", "chat"]),
 });
 
@@ -100,7 +139,11 @@ const usd = (v: unknown) => {
 
 /** First sentence of a Gateway description, kept short for a list row. */
 function shortDescription(text: string): string {
-  const first = text.replace(/\s+/g, " ").trim().split(/(?<=[.!?])\s/)[0] ?? "";
+  const first =
+    text
+      .replace(/\s+/g, " ")
+      .trim()
+      .split(/(?<=[.!?])\s/)[0] ?? "";
   return first.length > 150 ? `${first.slice(0, 147).trimEnd()}…` : first;
 }
 
@@ -169,12 +212,21 @@ export function priceLabel(c: Pick<CatalogModel, "perImage" | "perToken"> | unde
 
 // ---- Saved list -------------------------------------------------------------------------------
 
-const seedList = (): ImageModelList => ({ models: SEED.map(({ description: _d, ...m }) => m), defaultId: "flux-3.1" });
+const seedList = (): ImageModelList => ({ models: SEED.map(({ description: _d, ...m }) => m), defaultId: SEED[0]!.id });
+
+/** Drops retired models from a saved list; the default moves to the first model left. */
+function withoutRetired(list: ImageModelList): ImageModelList {
+  const models = list.models.filter((m) => !RETIRED.has(m.gateway));
+  if (models.length === list.models.length) return list;
+  if (!models.length) return seedList();
+  return { models, defaultId: models.some((m) => m.id === list.defaultId) ? list.defaultId : models[0]!.id };
+}
 
 export async function getImageModelList(): Promise<ImageModelList> {
   const row = await (await db()).one<{ value: unknown }>("SELECT value FROM settings WHERE key = 'image_models'");
+  // Saved lists may still carry the old per-model "letters" switch; the schema drops it.
   const parsed = ImageModelListSchema.safeParse(row?.value);
-  return parsed.success ? parsed.data : seedList();
+  return parsed.success ? withoutRetired(parsed.data) : seedList();
 }
 
 /** "Nano Banana Pro (Gemini 3 Pro Image)" → "Nano Banana Pro": short enough for a button. */
@@ -189,6 +241,7 @@ function view(m: SavedModel, catalog: Map<string, CatalogModel> | null): ImageMo
     description: SEED_NOTES.get(m.gateway) ?? c?.description ?? "",
     price: priceLabel(c),
     available: catalog ? !!c : true,
+    references: takesReferences(m.gateway, m.api),
   };
 }
 
@@ -211,6 +264,7 @@ export async function imageModelCatalog() {
   const catalog = await imageCatalog();
   if (!catalog) throw new HttpError(503, "Couldn't read AI Gateway's model list right now. Try again in a minute.");
   return [...catalog.values()]
+    .filter((c) => !RETIRED.has(c.gateway))
     .sort((a, b) => a.gateway.localeCompare(b.gateway))
     .map((c) => ({ gateway: c.gateway, name: c.name, owner: c.owner, description: c.description, api: c.api, price: priceLabel(c) }));
 }
@@ -224,13 +278,19 @@ export async function saveImageModelList(input: ImageModelList): Promise<ImageMo
   const [current, catalog] = await Promise.all([getImageModelList(), imageCatalog()]);
   const known = new Map(current.models.map((m) => [m.gateway, m]));
   for (const m of next.models) {
+    if (RETIRED.has(m.gateway)) throw new HttpError(400, `${m.label || m.gateway} can't letter titles and is no longer offered.`);
     const c = catalog?.get(m.gateway);
     if (!c && !known.has(m.gateway)) {
-      throw new HttpError(400, catalog ? `${m.gateway} isn't an image model on AI Gateway.` : "Couldn't check new models with AI Gateway right now. Try again in a minute.");
+      throw new HttpError(
+        400,
+        catalog ? `${m.gateway} isn't an image model on AI Gateway.` : "Couldn't check new models with AI Gateway right now. Try again in a minute.",
+      );
     }
-    if (c) m.api = c.api; // trust the Gateway, not the browser, on how to call it
+    if (c)
+      m.api = c.api; // trust the Gateway, not the browser, on how to call it
     else m.api = known.get(m.gateway)!.api;
-    if (known.has(m.gateway)) m.id = known.get(m.gateway)!.id; // ids never change once drafts may point at them
+    if (known.has(m.gateway))
+      m.id = known.get(m.gateway)!.id; // ids never change once drafts may point at them
     else if (SEED.some((s) => s.gateway === m.gateway)) m.id = SEED.find((s) => s.gateway === m.gateway)!.id;
     else m.id = m.gateway;
   }
@@ -240,7 +300,9 @@ export async function saveImageModelList(input: ImageModelList): Promise<ImageMo
     next.defaultId = byGateway?.id ?? next.models[0]!.id;
   }
   const value = ImageModelListSchema.parse(next);
-  await (await db()).q("INSERT INTO settings (key, value) VALUES ('image_models', $1) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [JSON.stringify(value)]);
+  await (
+    await db()
+  ).q("INSERT INTO settings (key, value) VALUES ('image_models', $1) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [JSON.stringify(value)]);
   return value;
 }
 
@@ -248,7 +310,11 @@ export async function saveImageModelList(input: ImageModelList): Promise<ImageMo
 export async function setDefaultImageModel(id: string): Promise<void> {
   const list = await getImageModelList();
   if (!list.models.some((m) => m.id === id)) throw new HttpError(400, "That image model isn't in the picker any more.");
-  await (await db()).q("INSERT INTO settings (key, value) VALUES ('image_models', $1) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [JSON.stringify({ ...list, defaultId: id })]);
+  await (
+    await db()
+  ).q("INSERT INTO settings (key, value) VALUES ('image_models', $1) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [
+    JSON.stringify({ ...list, defaultId: id }),
+  ]);
 }
 
 /** Resolves a picker id for drawing. Unknown or removed models are refused. */
@@ -262,4 +328,4 @@ export async function resolveImageModel(id: string): Promise<{ saved: SavedModel
 }
 
 /** For tests. */
-export const __test = { shortName, toCatalog, priceLabel, shortDescription, seedList, resetCache: () => (cache = null) };
+export const __test = { shortName, toCatalog, priceLabel, shortDescription, seedList, withoutRetired, resetCache: () => (cache = null) };

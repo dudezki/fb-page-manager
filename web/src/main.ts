@@ -15,11 +15,36 @@ const router = createRouter({
     { path: "/batches", name: "batches", component: () => import("./views/BatchesView.vue"), meta: { title: "Uploads" } },
     { path: "/batches/new", name: "new-batch", component: () => import("./views/NewBatchView.vue"), meta: { title: "Upload a movie" } },
     { path: "/batches/:id", name: "batch", component: () => import("./views/BatchView.vue"), props: true, meta: { title: "Movie" } },
+    { path: "/posts", name: "posts", component: () => import("./views/PostsView.vue"), meta: { title: "Posts", owner: true } },
+    { path: "/posts/:id", name: "post", component: () => import("./views/PostView.vue"), props: true, meta: { title: "Post", owner: true } },
+    { path: "/post", redirect: "/posts" }, // the first link to this page
+    { path: "/characters", name: "characters", component: () => import("./views/CharactersView.vue"), meta: { title: "Characters", owner: true } },
+    { path: "/assets", name: "assets", component: () => import("./views/AssetsView.vue"), meta: { title: "Assets", owner: true } },
+    { path: "/inbox", name: "inbox", component: () => import("./views/InboxView.vue"), meta: { title: "Inbox" } },
+    { path: "/inbox/:threadId", name: "inbox-thread", component: () => import("./views/InboxView.vue"), props: true, meta: { title: "Inbox" } },
+    { path: "/page-data", name: "page-data", component: () => import("./views/PageDataView.vue"), meta: { title: "Page data", owner: true } },
     { path: "/videos", name: "videos", component: () => import("./views/VideosView.vue"), meta: { title: "Videos", owner: true } },
     { path: "/users", name: "users", component: () => import("./views/UsersView.vue"), meta: { title: "People", owner: true } },
     { path: "/settings", name: "settings", component: () => import("./views/SettingsView.vue"), meta: { title: "Settings", owner: true } },
-    { path: "/settings/artwork-models", name: "settings-artwork", component: () => import("./views/SettingsView.vue"), meta: { title: "Artwork models", owner: true } },
-    { path: "/settings/pages/:pageId", name: "settings-page", component: () => import("./views/SettingsView.vue"), props: true, meta: { title: "Page settings", owner: true } },
+    {
+      path: "/settings/connect",
+      name: "settings-connect",
+      component: () => import("./views/SettingsView.vue"),
+      meta: { title: "Connect a Page", owner: true },
+    },
+    {
+      path: "/settings/artwork-models",
+      name: "settings-artwork",
+      component: () => import("./views/SettingsView.vue"),
+      meta: { title: "Artwork models", owner: true },
+    },
+    {
+      path: "/settings/pages/:pageId",
+      name: "settings-page",
+      component: () => import("./views/SettingsView.vue"),
+      props: true,
+      meta: { title: "Page settings", owner: true },
+    },
     { path: "/:rest(.*)*", redirect: "/" },
   ],
   scrollBehavior: (to) => (to.hash ? { el: to.hash, top: 16 } : { top: 0 }),
@@ -32,10 +57,12 @@ const safeNext = (n: unknown) => (typeof n === "string" && n.startsWith("/") && 
 
 router.beforeEach(async (to) => {
   // Already signed in (e.g. a reload right after signing in): skip the sign-in screen.
-  if (to.name === "login") return (store.me || (await store.loadMe())) ? safeNext(to.query.next) : true;
+  if (to.name === "login") return store.me || (await store.loadMe()) ? safeNext(to.query.next) : true;
   if (to.meta.public) return true;
   if (!store.me && !(await store.loadMe())) return { name: "login", query: to.fullPath !== "/" ? { next: to.fullPath } : {} };
   if (to.meta.owner && !store.isOwner) return { name: "home" };
+  // Connecting a Page used to be a section of the defaults; keep old links working.
+  if (to.name === "settings" && to.hash === "#connect") return { name: "settings-connect" };
   return true;
 });
 router.afterEach((to) => {
@@ -57,7 +84,9 @@ function reloadForNewVersion(path?: string) {
   return true;
 }
 const isStaleChunk = (e: unknown) =>
-  /dynamically imported module|Importing a module script failed|error loading dynamically imported|Failed to fetch/i.test(e instanceof Error ? e.message : String(e));
+  /dynamically imported module|Importing a module script failed|error loading dynamically imported|Failed to fetch/i.test(
+    e instanceof Error ? e.message : String(e),
+  );
 router.onError((error, to) => {
   if (isStaleChunk(error)) reloadForNewVersion(to.fullPath);
 });

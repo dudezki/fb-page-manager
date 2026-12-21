@@ -80,12 +80,14 @@ const made = computed(() => {
         <dl class="mt-3 grid grid-cols-[58px_1fr] gap-x-2 gap-y-1.5 text-cap">
           <dt class="text-fg-3">Rating</dt>
           <dd v-if="artwork.rating" class="tnum text-[#f5b942]">
-            <span class="tracking-[0.1em]">{{ "★".repeat(artwork.rating) }}<span class="text-fg-3">{{ "☆".repeat(5 - artwork.rating) }}</span></span>
+            <span class="tracking-[0.1em]"
+              >{{ "★".repeat(artwork.rating) }}<span class="text-fg-3">{{ "☆".repeat(5 - artwork.rating) }}</span></span
+            >
             {{ artwork.rating }} of 5
           </dd>
           <dd v-else class="text-fg-3">Not rated</dd>
           <dt class="text-fg-3">Title</dt>
-          <dd class="text-fg">{{ artwork.lettered ? "Lettered by the model" : "App adds your title" }}</dd>
+          <dd class="truncate text-fg">{{ artwork.lettered && artwork.title ? artwork.title : "None painted" }}</dd>
           <dt class="text-fg-3">Shape</dt>
           <dd class="text-fg">{{ SHAPE[artwork.aspect ?? "16:9"] }}</dd>
           <dt class="text-fg-3">Cost</dt>

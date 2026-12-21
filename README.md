@@ -11,6 +11,8 @@ You run your own copy with your own Facebook Page tokens, storage and AI keys. N
 - **Uploads:** large MP4s go from the browser straight to a private Cloudflare R2 bucket, in resumable parts.
 - **Captions:** AI writes a caption and hashtags from your short description, using an instruction and rules you set per Page. Works with Anthropic, Ollama or Vercel AI Gateway.
 - **Thumbnails:** upload an image, pick a video frame, or generate AI artwork, then crop and title it in the browser.
+- **Characters:** fictional AI personas per Page, each with a look, a caption voice and a reference set of images that keeps the same person in every picture.
+- **Photo posts:** generate a realistic photo from a prompt (with a character) or upload one, have AI write the caption in the character's voice, and post it to the Page.
 - **Publishing:** post now or schedule, as a Reel or a regular video, with suggested time slots based on past performance.
 - **Insights:** per-Page stats and an AI strategy that cites the posts it is based on.
 - **Team:** a super admin invites contributors by email, assigns them Pages and sets daily limits. Only the super admin publishes.
@@ -84,4 +86,4 @@ Forks are welcome: adapt it to your own Pages freely. Pull requests are reviewed
 
 ## Licence
 
-Code: [MIT](LICENSE). The bundled fonts (Geist, Geist Mono, Cinzel, Bebas Neue) are under the SIL Open Font License 1.1; their licence texts are in [`web/public/fonts/`](web/public/fonts/).
+Code: [MIT](LICENSE). The bundled fonts (Geist, Geist Mono) are under the SIL Open Font License 1.1; their licence texts are in [`web/public/fonts/`](web/public/fonts/).

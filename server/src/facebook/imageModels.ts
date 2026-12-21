@@ -1,9 +1,12 @@
 import { timeoutOr } from "../ai/providers.js";
 import { getVercelOidcToken } from "@vercel/functions/oidc";
+import { CHARACTER_REFERENCES, MAX_REFERENCES, takesReferences } from "./referenceModels.js";
+
+export { CHARACTER_REFERENCES, MAX_REFERENCES, takesReferences };
 
 /**
- * Draws artwork through Vercel AI Gateway. Which models are offered, and how each handles the title,
- * live in Settings (imageModelList.ts); this file only knows how to call a Gateway image model.
+ * Draws artwork through Vercel AI Gateway. Which models are offered lives in Settings (imageModelList.ts);
+ * this file only knows how to call a Gateway image model.
  * Token-priced models report usage per call, which is stored with each draft so the real cost is visible.
  */
 
@@ -23,6 +26,12 @@ export class ImageModelError extends Error {
   ) {
     super(message);
   }
+}
+
+/** An image sent with the prompt so the model keeps a character's face, hair and build. */
+export interface ReferenceImage {
+  bytes: Buffer;
+  mime: string;
 }
 
 export interface DrawResult {
@@ -145,10 +154,43 @@ async function viaImages(spec: ModelSpec, prompt: string, aspect: Aspect, label:
   return { image, ...usageOf(json.usage) };
 }
 
-/** Chat Completions with image output (Gemini / Nano Banana). The aspect ratio is asked for in the prompt. */
-async function viaChat(spec: ModelSpec, prompt: string, aspect: Aspect, label: string, stop?: AbortSignal) {
+/** OpenAI-compatible /images/edits: the prompt plus source images, sent as a form. Drops `size` if the model rejects it. */
+async function viaEdits(spec: ModelSpec, prompt: string, aspect: Aspect, label: string, refs: ReferenceImage[], stop?: AbortSignal) {
   const auth = await gatewayAuth();
-  const content = `${prompt}\n\nOutput one image only, aspect ratio ${ASPECT_INFO[aspect].words}.`;
+  let res: Response | undefined;
+  let text = "";
+  for (const withSize of [true, false]) {
+    const form = new FormData();
+    form.set("model", spec.gateway);
+    form.set("prompt", prompt);
+    form.set("n", "1");
+    if (withSize) form.set("size", ASPECT_INFO[aspect].size);
+    const field = refs.length > 1 ? "image[]" : "image";
+    refs.forEach((r, i) => form.append(field, new Blob([new Uint8Array(r.bytes)], { type: r.mime }), `reference-${i + 1}.${r.mime.split("/")[1]}`));
+    res = await fetch(`${GATEWAY}/images/edits`, { method: "POST", headers: { authorization: `Bearer ${auth}` }, body: form, signal: timeoutOr(TIMEOUT, stop) });
+    text = await res.text();
+    if (res.status !== 400) break;
+  }
+  if (!res!.ok) throw failure(res!.status, text, label);
+  let json: { data?: { b64_json?: string; url?: string }[]; usage?: Usage };
+  try {
+    json = JSON.parse(text);
+  } catch {
+    throw new ImageModelError(`${label} returned an unreadable reply. Try again.`);
+  }
+  const d = json.data?.[0];
+  const image = d?.b64_json ? Buffer.from(d.b64_json, "base64") : d?.url ? await fromUrl(d.url, stop) : null;
+  if (!image) throw new ImageModelError(`${label} returned no image. Try again.`);
+  return { image, ...usageOf(json.usage) };
+}
+
+/** Chat Completions with image output (Gemini / Nano Banana). The aspect ratio is asked for in the prompt. */
+async function viaChat(spec: ModelSpec, prompt: string, aspect: Aspect, label: string, stop?: AbortSignal, refs: ReferenceImage[] = []) {
+  const auth = await gatewayAuth();
+  const ask = `${prompt}\n\nOutput one image only, aspect ratio ${ASPECT_INFO[aspect].words}.`;
+  const content = refs.length
+    ? [{ type: "text", text: ask }, ...refs.map((r) => ({ type: "image_url", image_url: { url: `data:${r.mime};base64,${r.bytes.toString("base64")}` } }))]
+    : ask;
   const res = await fetch(`${GATEWAY}/chat/completions`, {
     method: "POST",
     headers: { authorization: `Bearer ${auth}`, "content-type": "application/json" },
@@ -168,8 +210,15 @@ async function viaChat(spec: ModelSpec, prompt: string, aspect: Aspect, label: s
   return { image: await fromUrl(url, stop), ...usageOf(json.usage) };
 }
 
-export async function drawWith(spec: ModelSpec, prompt: string, aspect: Aspect, label: string, stop?: AbortSignal): Promise<DrawResult> {
-  const r = spec.api === "chat" ? await viaChat(spec, prompt, aspect, label, stop) : await viaImages(spec, prompt, aspect, label, stop);
+/** Draws one image. `refs` are used only by models that take references; check takesReferences before passing them. */
+export async function drawWith(spec: ModelSpec, prompt: string, aspect: Aspect, label: string, stop?: AbortSignal, refs: ReferenceImage[] = []): Promise<DrawResult> {
+  const useRefs = refs.length > 0 && takesReferences(spec.gateway, spec.api) ? refs.slice(0, MAX_REFERENCES) : [];
+  const r =
+    spec.api === "chat"
+      ? await viaChat(spec, prompt, aspect, label, stop, useRefs)
+      : useRefs.length
+        ? await viaEdits(spec, prompt, aspect, label, useRefs, stop)
+        : await viaImages(spec, prompt, aspect, label, stop);
   if (r.image.length > 12 * 1024 * 1024) throw new ImageModelError(`${label} returned an image over 12 MB. Try again.`);
   const mime = imageMime(r.image);
   if (!mime) throw new ImageModelError(`${label} returned a file that isn't a JPEG, PNG or WebP image.`);

@@ -1,6 +1,8 @@
 import pg from "pg";
 import { attachDatabasePool } from "@vercel/functions";
 import { config } from "./config.js";
+import { inboxAttachmentsMigration, inboxMigration } from "./migrations/inbox.js";
+import { pageDataMigration } from "./migrations/pageData.js";
 
 export const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 5, idleTimeoutMillis: 10_000, connectionTimeoutMillis: 10_000 });
 if (config.isVercel) attachDatabasePool(pool);
@@ -245,6 +247,101 @@ const migrations: string[] = [
   ALTER TABLE batches DROP CONSTRAINT batches_status_check;
   ALTER TABLE batches ADD CONSTRAINT batches_status_check
     CHECK (status IN ('new','in_progress','uploading','scheduled','published','failed','removed'));
+  `,
+  // AI personas (characters) per Page, the images made for them and for photo posts, and the photo posts sent.
+  // A character's reference set is its images with in_set; they go with each prompt so the person stays the same.
+  `
+  CREATE TABLE characters (
+    id         uuid PRIMARY KEY,
+    page_id    text NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+    name       text NOT NULL,
+    look       text NOT NULL DEFAULT '',
+    voice      text NOT NULL DEFAULT '',
+    created_by uuid REFERENCES users(id) ON DELETE SET NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+  );
+  CREATE INDEX characters_page ON characters (page_id, created_at);
+
+  CREATE TABLE ai_images (
+    id           uuid PRIMARY KEY,
+    page_id      text NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+    character_id uuid REFERENCES characters(id) ON DELETE SET NULL,
+    purpose      text NOT NULL CHECK (purpose IN ('character','post')),
+    source       text NOT NULL DEFAULT 'ai' CHECK (source IN ('ai','upload')),
+    image        bytea,
+    prompt       text NOT NULL DEFAULT '',
+    model        text,
+    aspect       text CHECK (aspect IN ('16:9', '9:16', '1:1', '4:5')),
+    refs_used    smallint NOT NULL DEFAULT 0,
+    tokens_in    integer,
+    tokens_out   integer,
+    cost_usd     numeric(10,5),
+    rating       smallint CHECK (rating BETWEEN 1 AND 5),
+    in_set       boolean NOT NULL DEFAULT false,
+    created_by   uuid REFERENCES users(id) ON DELETE SET NULL,
+    created_at   timestamptz NOT NULL DEFAULT now()
+  );
+  CREATE INDEX ai_images_page_created ON ai_images (page_id, created_at);
+  CREATE INDEX ai_images_character ON ai_images (character_id, created_at) WHERE character_id IS NOT NULL;
+  CREATE INDEX ai_images_model_rating ON ai_images (model) WHERE rating IS NOT NULL;
+
+  CREATE TABLE photo_posts (
+    id           uuid PRIMARY KEY,
+    page_id      text NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+    character_id uuid REFERENCES characters(id) ON DELETE SET NULL,
+    image_id     uuid REFERENCES ai_images(id) ON DELETE SET NULL,
+    message      text NOT NULL,
+    fb_post_id   text NOT NULL,
+    permalink    text,
+    created_by   uuid REFERENCES users(id) ON DELETE SET NULL,
+    created_at   timestamptz NOT NULL DEFAULT now()
+  );
+  CREATE INDEX photo_posts_page ON photo_posts (page_id, created_at);
+  `,
+  // Photo posts start as drafts that save as you work; each draft keeps the images made for it.
+  `
+  ALTER TABLE photo_posts
+    ADD COLUMN status     text NOT NULL DEFAULT 'posted' CHECK (status IN ('draft','posted')),
+    ADD COLUMN prompt     text NOT NULL DEFAULT '',
+    ADD COLUMN style      text NOT NULL DEFAULT 'phone',
+    ADD COLUMN model      text,
+    ADD COLUMN aspect     text NOT NULL DEFAULT '4:5' CHECK (aspect IN ('16:9', '9:16', '1:1', '4:5')),
+    ADD COLUMN notes      text NOT NULL DEFAULT '',
+    ADD COLUMN caption    text NOT NULL DEFAULT '',
+    ADD COLUMN tags_text  text NOT NULL DEFAULT '',
+    ADD COLUMN ai_label   boolean NOT NULL DEFAULT true,
+    ADD COLUMN updated_at timestamptz NOT NULL DEFAULT now(),
+    ADD COLUMN posted_at  timestamptz;
+  UPDATE photo_posts SET posted_at = created_at, updated_at = created_at, caption = message;
+  ALTER TABLE photo_posts ALTER COLUMN message DROP NOT NULL, ALTER COLUMN fb_post_id DROP NOT NULL;
+  ALTER TABLE photo_posts ADD CONSTRAINT photo_posts_posted_has_post
+    CHECK (status = 'draft' OR (fb_post_id IS NOT NULL AND message IS NOT NULL));
+  CREATE INDEX photo_posts_page_status ON photo_posts (page_id, status, updated_at);
+
+  ALTER TABLE ai_images ADD COLUMN post_id uuid REFERENCES photo_posts(id) ON DELETE SET NULL;
+  UPDATE ai_images i SET post_id = p.id FROM photo_posts p WHERE p.image_id = i.id;
+  CREATE INDEX ai_images_post ON ai_images (post_id, created_at) WHERE post_id IS NOT NULL;
+  `,
+  pageDataMigration,
+  inboxMigration,
+  inboxAttachmentsMigration,
+  // Clothes and background photos for a photo post ("reference" images), and, on each generated image,
+  // exactly which images went with its prompt.
+  `
+  ALTER TABLE ai_images DROP CONSTRAINT ai_images_purpose_check;
+  ALTER TABLE ai_images ADD CONSTRAINT ai_images_purpose_check CHECK (purpose IN ('character','post','reference'));
+  ALTER TABLE ai_images ADD COLUMN ref_ids uuid[] NOT NULL DEFAULT '{}';
+  ALTER TABLE photo_posts
+    ADD COLUMN clothes_id    uuid REFERENCES ai_images(id) ON DELETE SET NULL,
+    ADD COLUMN background_id uuid REFERENCES ai_images(id) ON DELETE SET NULL;
+  `,
+  // The person's Facebook profile picture for the Inbox. Facebook's links expire, so the sync looks it up again
+  // every couple of days; picture_at is when it last tried, so a refusal isn't asked again on every sync.
+  `
+  ALTER TABLE inbox_threads
+    ADD COLUMN person_picture    text,
+    ADD COLUMN person_picture_at timestamptz;
   `,
 ];
 

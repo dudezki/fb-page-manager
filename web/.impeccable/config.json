@@ -14,6 +14,15 @@
         "value": "geist mono",
         "createdAt": "2026-12-18T23:00:37.526Z",
         "reason": "Typeface specified in the Figma concept the user approved (Page Manager — Dashboard Concept)"
+      },
+      {
+        "rule": "border-accent-on-rounded",
+        "value": "*",
+        "files": [
+          "src/views/BatchesView.vue"
+        ],
+        "createdAt": "2026-12-21T05:55:15.436Z",
+        "reason": "Claude triage: accent border-b-2 is the desktop tab underline (md: only, no radius); rounded-full applies only below md with a 1px neutral border. Same ignore exists in the root config."
       }
     ]
   }

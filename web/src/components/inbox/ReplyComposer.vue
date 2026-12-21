@@ -1,0 +1,517 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
+import AiStatus from "../AiStatus.vue";
+import Drawer from "../Drawer.vue";
+import Icon, { type IconName } from "../Icon.vue";
+import { textDiff } from "../pageData/textDiff";
+import { useAiJob } from "../../composables/useAiJob";
+import { ApiError, findGaps, gapParts, INBOX_LIMITS, inboxApi, type ThreadDetail } from "../../lib/inboxApi";
+
+/**
+ * The reply box (concept 27d): one text box with a wand and Send, like Teams. The wand opens the AI: say what to
+ * write or pick an action. A draft lands in the box as plain text; a rewrite of your text shows as a diff first
+ * (Keep or Undo). Nothing is sent without pressing Send. The text saves as a draft while typing.
+ *
+ * mode (messages only): "open" sends normally. "agent" and "closed" are past Facebook's 24 hours: until Meta
+ * approves this app's Human Agent permission the reply is copied and sent from Facebook.
+ * Mount one per thread (keyed by thread id).
+ */
+const props = defineProps<{ detail: ThreadDetail; pageName: string; mode: "open" | "agent" | "closed" | null }>();
+const emit = defineEmits<{ sent: [ThreadDetail]; draft: [boolean] }>();
+
+/** Flip when Meta approves Human Agent: replies from 24 hours to 7 days then send from here again. */
+const HUMAN_AGENT_APPROVED = false;
+
+const uid = useId();
+const thread = computed(() => props.detail.thread);
+const isMessage = computed(() => thread.value.kind === "message");
+const max = computed(() => (isMessage.value ? INBOX_LIMITS.message : INBOX_LIMITS.comment));
+const first = computed(() => (thread.value.personName || "them").split(/\s+/)[0]!);
+const copyMode = computed(() => props.mode === "closed" || (props.mode === "agent" && !HUMAN_AGENT_APPROVED));
+
+const text = ref(props.detail.draft?.text ?? "");
+const provider = ref<string | null>(props.detail.draft?.provider ?? null);
+const error = ref<string | null>(null);
+const sending = ref(false);
+const copied = ref(false);
+
+// ---- Draft auto-save -------------------------------------------------------------------------
+let saved = text.value;
+let timer: ReturnType<typeof setTimeout> | undefined;
+const saveFailed = ref(false);
+async function save() {
+  clearTimeout(timer);
+  const body = text.value;
+  if (body === saved) return;
+  try {
+    await inboxApi.saveDraft(thread.value.id, body);
+    saved = body;
+    saveFailed.value = false;
+    emit("draft", !!body.trim());
+  } catch {
+    saveFailed.value = true;
+  }
+}
+function onInput() {
+  error.value = null;
+  if (!text.value.trim()) provider.value = null; // an emptied box is no longer an AI draft
+  clearTimeout(timer);
+  timer = setTimeout(save, 800);
+}
+function onUnload() {
+  if (text.value === saved) return;
+  void fetch(`/api/inbox/threads/${encodeURIComponent(thread.value.id)}/draft`, {
+    method: "PUT",
+    credentials: "same-origin",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ text: text.value }),
+    keepalive: true,
+  });
+}
+
+// ---- The wand menu -----------------------------------------------------------------------------
+interface Action {
+  label: string;
+  icon: IconName;
+  /** Added to the AI's prompt; empty means "draft from the conversation". */
+  instruction: string;
+  /** Rewrite the text in the box (true) or write a fresh reply (false). */
+  rewrite: boolean;
+}
+const actions = computed<{ section: string | null; items: Action[] }[]>(() =>
+  text.value.trim()
+    ? [
+        {
+          section: "Change the draft",
+          items: [
+            { label: "Shorter", icon: "edit", instruction: "Make it shorter. Keep the meaning and the voice.", rewrite: true },
+            { label: "Warmer", icon: "heart", instruction: "Make it warmer and friendlier.", rewrite: true },
+            { label: `More playful, as ${props.pageName}`, icon: "sparkles", instruction: `Make it more playful, in ${props.pageName}'s voice.`, rewrite: true },
+            { label: "Fix spelling and grammar", icon: "check", instruction: "Fix spelling and grammar only. Change nothing else.", rewrite: true },
+            {
+              label: `Match ${first.value}'s language`,
+              icon: "user",
+              instruction: `Write it in the same language, or mix of languages (for example Taglish), that ${first.value} writes in.`,
+              rewrite: true,
+            },
+          ],
+        },
+        { section: null, items: [{ label: "Start over from the chat", icon: "refresh", instruction: "", rewrite: false }] },
+      ]
+    : [
+        {
+          section: "Start from this chat",
+          items: [
+            { label: "Draft a reply", icon: "sparkles", instruction: "", rewrite: false },
+            { label: `Answer ${first.value}'s question`, icon: "edit", instruction: `Answer ${first.value}'s latest question directly.`, rewrite: false },
+            { label: `Thank ${first.value}`, icon: "check", instruction: `Thank ${first.value} warmly and personally.`, rewrite: false },
+          ],
+        },
+      ],
+);
+const flat = computed(() => actions.value.flatMap((s) => s.items));
+const menuOpen = ref(false);
+const active = ref(0);
+const instruction = ref("");
+const wandBtn = ref<HTMLButtonElement | null>(null);
+const menuEl = ref<HTMLElement | null>(null);
+const menuInput = ref<HTMLInputElement | null>(null);
+const root = ref<HTMLElement | null>(null);
+
+async function openMenu() {
+  if (working.value || review.value) return;
+  menuOpen.value = true;
+  active.value = 0;
+  await nextTick();
+  menuInput.value?.focus();
+}
+function closeMenu(focusWand = true) {
+  menuOpen.value = false;
+  instruction.value = "";
+  if (focusWand) wandBtn.value?.focus();
+}
+const toggleMenu = () => (menuOpen.value ? closeMenu() : openMenu());
+function onMenuKey(e: KeyboardEvent) {
+  if (e.key === "Escape") {
+    e.preventDefault();
+    closeMenu();
+  } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault();
+    const n = flat.value.length;
+    active.value = (active.value + (e.key === "ArrowDown" ? 1 : n - 1)) % n;
+  } else if (e.key === "Enter" && !e.isComposing && (e.target as HTMLElement).tagName === "INPUT") {
+    e.preventDefault();
+    submitMenu();
+  }
+}
+/** Enter or ↑: a typed instruction wins; otherwise the highlighted action. */
+function submitMenu() {
+  const typed = instruction.value.trim();
+  if (typed) void run({ label: typed, icon: "wand", instruction: typed, rewrite: !!text.value.trim() });
+  else void run(flat.value[active.value]!);
+}
+function onDocDown(e: PointerEvent) {
+  if (!menuOpen.value) return;
+  const t = e.target as Node;
+  if (menuEl.value?.contains(t) || wandBtn.value?.contains(t)) return;
+  closeMenu(false);
+}
+function onKeyShortcut(e: KeyboardEvent) {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "j" && root.value?.contains(document.activeElement)) {
+    e.preventDefault();
+    toggleMenu();
+  }
+}
+onMounted(() => {
+  window.addEventListener("pagehide", onUnload);
+  document.addEventListener("pointerdown", onDocDown);
+  document.addEventListener("keydown", onKeyShortcut);
+});
+onBeforeUnmount(() => {
+  window.removeEventListener("pagehide", onUnload);
+  document.removeEventListener("pointerdown", onDocDown);
+  document.removeEventListener("keydown", onKeyShortcut);
+  ctl?.abort();
+  void save();
+});
+
+// ---- Running the AI ----------------------------------------------------------------------------
+const job = useAiJob();
+const working = computed(() => job.state.value === "working");
+let ctl: AbortController | null = null;
+const stoppedNote = ref(false);
+/** A rewrite waiting for Keep or Undo: the text before and after, and what was asked. */
+const review = ref<{ before: string; after: string; label: string } | null>(null);
+
+async function run(a: Action) {
+  if (working.value) return;
+  closeMenu(false);
+  ctl = new AbortController();
+  error.value = null;
+  stoppedNote.value = false;
+  const before = text.value;
+  const rewrite = a.rewrite && !!before.trim();
+  const fanItems = props.detail.items.filter((i) => !i.fromPage).length;
+  job.start(
+    rewrite
+      ? [`${a.label}…`]
+      : [
+          `Reading ${fanItems} ${isMessage.value ? "message" : "comment"}${fanItems === 1 ? "" : "s"}${props.detail.notes.trim() ? ", your notes" : ""} and ${props.pageName}'s persona…`,
+          `Writing as ${props.pageName}…`,
+        ],
+  );
+  await save();
+  try {
+    const r = await inboxApi.aiDraft(thread.value.id, { instruction: a.instruction || undefined, current: rewrite ? before : undefined }, ctl.signal);
+    provider.value = r.provider;
+    job.clear();
+    if (rewrite && r.text !== before) {
+      // The server saved the new text as the draft; Undo saves the old one back.
+      review.value = { before, after: r.text, label: a.label };
+      text.value = saved = r.text;
+    } else {
+      text.value = saved = r.text;
+      await nextTick();
+      box.value?.focus();
+    }
+    emit("draft", true);
+  } catch (e) {
+    if (ctl?.signal.aborted || (e instanceof ApiError && e.status === 499)) {
+      job.fail("Stopped · nothing kept");
+      stoppedNote.value = true;
+    } else job.fail(e instanceof Error ? e.message : String(e));
+  } finally {
+    ctl = null;
+  }
+}
+const diff = computed(() => (review.value ? textDiff(review.value.before, review.value.after) : []));
+async function keep() {
+  review.value = null;
+  await nextTick();
+  box.value?.focus();
+}
+async function undo() {
+  if (!review.value) return;
+  text.value = review.value.before;
+  review.value = null;
+  await save();
+  await nextTick();
+  box.value?.focus();
+}
+
+// ---- Show prompt -------------------------------------------------------------------------------
+const promptOpen = ref(false);
+const promptText = ref<{ system: string; prompt: string; provider: string } | null>(null);
+const promptError = ref<string | null>(null);
+const menuModel = ref<string | null>(props.detail.draft?.provider ?? null);
+watch(provider, (p) => {
+  if (p) menuModel.value = p;
+});
+async function showPrompt() {
+  const typed = instruction.value.trim();
+  closeMenu(false);
+  promptOpen.value = true;
+  promptText.value = null;
+  promptError.value = null;
+  try {
+    promptText.value = await inboxApi.draftPrompt(thread.value.id, { instruction: typed || undefined, current: text.value.trim() || undefined });
+    menuModel.value = promptText.value.provider;
+  } catch (e) {
+    promptError.value = e instanceof Error ? e.message : String(e);
+  }
+}
+
+// ---- Gaps, discard and sending -----------------------------------------------------------------
+const gaps = computed(() => findGaps(text.value));
+const parts = computed(() => gapParts(text.value));
+const gapLine = computed(() => {
+  const g = gaps.value;
+  if (!g.length) return "";
+  const list = g.length === 1 ? `the ${g[0]}` : `${g.slice(0, -1).map((x) => `the ${x}`).join(", ")} and the ${g[g.length - 1]}`;
+  return `Fill in ${list} before sending.`;
+});
+const canSend = computed(() => !!text.value.trim() && !gaps.value.length && !sending.value && !working.value && !review.value);
+
+async function discard() {
+  clearTimeout(timer);
+  text.value = "";
+  provider.value = null;
+  job.clear();
+  stoppedNote.value = false;
+  try {
+    await inboxApi.discardDraft(thread.value.id);
+    saved = "";
+    emit("draft", false);
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : String(e);
+  }
+}
+
+async function send() {
+  if (!canSend.value) return;
+  if (copyMode.value) return copyAndOpen();
+  sending.value = true;
+  error.value = null;
+  clearTimeout(timer);
+  try {
+    const d = await inboxApi.send(thread.value.id, text.value.trim());
+    text.value = saved = "";
+    provider.value = null;
+    emit("draft", false);
+    emit("sent", d);
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : String(e); // the text stays in the box
+  } finally {
+    sending.value = false;
+  }
+}
+
+async function copy() {
+  try {
+    await navigator.clipboard.writeText(text.value);
+    copied.value = true;
+    setTimeout(() => (copied.value = false), 2000);
+  } catch {
+    error.value = "Couldn't copy. Select the text and copy it yourself.";
+  }
+}
+const openUrl = computed(() =>
+  isMessage.value ? `https://www.facebook.com/${encodeURIComponent(thread.value.pageId)}/inbox` : (thread.value.permalink ?? thread.value.post?.permalink ?? null),
+);
+/** Past 24 hours: copy the reply and open the Page's inbox on Facebook to paste it. */
+async function copyAndOpen() {
+  if (!canSend.value) return;
+  await copy();
+  if (openUrl.value) window.open(openUrl.value, "_blank", "noopener");
+}
+
+// The highlight layer scrolls with the textarea.
+const box = ref<HTMLTextAreaElement | null>(null);
+const layer = ref<HTMLElement | null>(null);
+const syncScroll = () => {
+  if (layer.value && box.value) layer.value.scrollTop = box.value.scrollTop;
+};
+function onBoxKey(e: KeyboardEvent) {
+  if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+    e.preventDefault();
+    void send();
+  }
+}
+</script>
+
+<template>
+  <!-- Floats over the chat: the empty band on top lets clicks through to the messages behind it. -->
+  <div ref="root" class="pointer-events-none relative flex flex-col gap-2 px-4 pt-12 *:pointer-events-auto pb-[calc(12px+env(safe-area-inset-bottom))] md:px-6 md:pb-4">
+    <!-- Wand menu: floats above the box on desktop, a bottom sheet on phones. -->
+    <template v-if="menuOpen">
+      <div class="fixed inset-0 z-30 bg-black/40 md:hidden" aria-hidden="true" @click="closeMenu(false)" />
+      <div
+        ref="menuEl"
+        role="dialog"
+        :aria-label="text.trim() ? 'Change the draft with AI' : 'Write with AI'"
+        class="z-40 flex flex-col overflow-hidden border border-line-strong bg-raised shadow-2xl max-md:fixed max-md:inset-x-0 max-md:bottom-0 max-md:rounded-t-2xl max-md:pb-[env(safe-area-inset-bottom)] md:absolute md:bottom-[calc(100%-28px)] md:left-6 md:w-[380px] md:rounded-xl"
+        @keydown="onMenuKey"
+      >
+        <span class="mx-auto mt-2 mb-1 h-1 w-9 rounded-full bg-line-strong md:hidden" aria-hidden="true" />
+        <form class="flex items-center gap-2 border-b border-line py-1.5 pr-1.5 pl-3" @submit.prevent="submitMenu">
+          <Icon name="wand" :size="16" class="shrink-0 text-accent" />
+          <label class="min-w-0 flex-1">
+            <span class="sr-only">{{ text.trim() ? "Tell the AI what to change" : "Tell the AI what to say" }}</span>
+            <input
+              ref="menuInput"
+              v-model="instruction"
+              :maxlength="INBOX_LIMITS.instruction"
+              class="h-9 w-full bg-transparent text-[14px] outline-none placeholder:text-fg-3 max-md:h-11 max-md:text-[16px]"
+              :placeholder="text.trim() ? 'Tell the AI what to change…' : 'Tell the AI what to say…'"
+              :aria-activedescendant="instruction.trim() ? undefined : `${uid}-act-${active}`"
+              :aria-controls="`${uid}-acts`"
+            />
+          </label>
+          <button type="submit" class="grid size-7 shrink-0 place-items-center rounded-md bg-accent text-on-accent max-md:size-11" aria-label="Run">
+            <Icon name="arrow-up" :size="16" />
+          </button>
+        </form>
+        <div :id="`${uid}-acts`" role="listbox" :aria-label="text.trim() ? 'Quick changes' : 'Quick starts'">
+          <div v-for="(s, si) in actions" :key="si" class="py-1.5" :class="{ 'border-t border-line': si > 0 }">
+            <p v-if="s.section" class="px-3 py-1 text-cap text-fg-3" aria-hidden="true">{{ s.section }}</p>
+            <button
+              v-for="a in s.items"
+              :id="`${uid}-act-${flat.indexOf(a)}`"
+              :key="a.label"
+              type="button"
+              role="option"
+              :aria-selected="flat.indexOf(a) === active && !instruction.trim()"
+              class="flex w-full items-center gap-2.5 px-3 py-2 text-left text-small max-md:min-h-11 max-md:text-[16px]"
+              :class="flat.indexOf(a) === active && !instruction.trim() ? 'bg-hover' : 'hover:bg-hover'"
+              @pointerenter="active = flat.indexOf(a)"
+              @click="run(a)"
+            >
+              <Icon :name="a.icon" :size="16" class="shrink-0 text-fg-2" />
+              <span class="min-w-0 flex-1 truncate">{{ a.label }}</span>
+              <span v-if="flat.indexOf(a) === active && !instruction.trim()" class="text-cap text-fg-3 max-md:hidden" aria-hidden="true">↵</span>
+            </button>
+          </div>
+        </div>
+        <div class="flex items-center gap-2 border-t border-line px-3 py-2 text-cap">
+          <span class="min-w-0 flex-1 truncate text-fg-3">{{ menuModel ? `${menuModel} · ` : "" }}reads this chat, your notes and {{ pageName }}'s persona</span>
+          <button type="button" class="shrink-0 font-medium text-fg-2 hover:text-fg max-md:min-h-11" @click="showPrompt">Show prompt</button>
+        </div>
+      </div>
+    </template>
+
+    <!-- The box: text, then one toolbar row. -->
+    <div data-reply-box class="rounded-lg border bg-surface" :class="menuOpen ? 'border-accent' : 'border-line-strong focus-within:border-accent'">
+      <!-- AI writing: lines the shape of a reply hold the place. -->
+      <div v-if="working && !text" class="flex min-h-14 flex-col gap-2 px-3 pt-3 pb-2" aria-hidden="true">
+        <span class="bone h-2.5 w-11/12" /><span class="bone h-2.5 w-4/5" /><span class="bone h-2.5 w-1/2" />
+      </div>
+      <!-- A rewrite: what changed, before it counts. Clicking the text keeps it and lets you edit. -->
+      <button
+        v-else-if="review"
+        type="button"
+        class="block max-h-[40vh] w-full overflow-y-auto px-3 pt-2.5 pb-1.5 text-left text-[14px] leading-5 break-words whitespace-pre-wrap max-md:text-[16px]"
+        :aria-label="`AI change: ${review.label}. Activate to keep it and edit.`"
+        @click="keep"
+      >
+        <template v-for="(d, i) in diff" :key="i"
+          ><del v-if="d.kind === 'removed'" class="text-fg-3">{{ d.text }}</del
+          ><ins v-else-if="d.kind === 'added'" class="text-accent underline underline-offset-2">{{ d.text }}</ins
+          ><template v-else>{{ d.text }}</template></template
+        >
+      </button>
+      <!-- Plain text. Gaps like [café name] are highlighted by a layer drawn behind the transparent textarea. -->
+      <div v-else class="relative">
+        <div
+          ref="layer"
+          aria-hidden="true"
+          class="pointer-events-none absolute inset-0 overflow-hidden px-3 pt-2.5 pb-1.5 text-[14px] leading-5 break-words whitespace-pre-wrap text-transparent max-md:text-[16px]"
+        >
+          <template v-for="(p, i) in parts" :key="i"
+            ><mark v-if="p.gap" class="rounded-sm bg-warn-soft text-transparent underline decoration-warn underline-offset-2">{{ p.text }}</mark
+            ><template v-else>{{ p.text }}</template></template
+          >&#8203;
+        </div>
+        <label class="sr-only" :for="`${uid}-box`">{{ isMessage ? `Reply to ${thread.personName || "them"}` : "Public reply" }}</label>
+        <textarea
+          :id="`${uid}-box`"
+          ref="box"
+          v-model="text"
+          rows="2"
+          class="relative block max-h-[40vh] min-h-14 w-full resize-none bg-transparent px-3 pt-2.5 pb-1.5 text-[14px] leading-5 outline-none placeholder:text-fg-3 max-md:text-[16px]"
+          :maxlength="max"
+          :disabled="working"
+          :placeholder="isMessage ? `Reply to ${thread.personName || 'them'}…` : 'Write a public reply…'"
+          :aria-describedby="gaps.length ? `${uid}-gap` : undefined"
+          @input="onInput"
+          @scroll="syncScroll"
+          @keydown="onBoxKey"
+        />
+      </div>
+
+      <div class="flex items-center gap-1.5 p-1.5">
+        <button
+          ref="wandBtn"
+          type="button"
+          class="grid size-8 shrink-0 place-items-center rounded-md text-accent hover:bg-accent-soft disabled:opacity-40 max-md:size-11"
+          :class="{ 'bg-accent-soft': menuOpen }"
+          :disabled="working || !!review"
+          :aria-expanded="menuOpen"
+          aria-haspopup="dialog"
+          aria-label="Write with AI"
+          title="Write with AI (⌘J)"
+          @click="toggleMenu"
+        >
+          <Icon name="wand" :size="16" />
+        </button>
+        <AiStatus v-if="working" state="working" :steps="job.steps.value" :started-at="job.startedAt.value" class="min-w-0 flex-1" />
+        <span v-else-if="review" class="min-w-0 flex-1 truncate text-cap text-fg-3">{{ review.label }}{{ provider ? ` · ${provider}` : "" }}</span>
+        <span v-else-if="text && provider" class="min-w-0 flex-1 truncate text-cap text-fg-3">AI draft · {{ provider }}</span>
+        <span v-else class="flex-1" />
+
+        <button v-if="working" type="button" class="btn shrink-0 bg-bad text-app max-md:min-h-11" @click="ctl?.abort()">Stop</button>
+        <template v-else-if="review">
+          <button type="button" class="btn btn-ghost max-md:min-h-11" @click="undo">Undo</button>
+          <button type="button" class="btn btn-primary max-md:min-h-11" @click="keep">Keep <Icon name="check" :size="14" /></button>
+        </template>
+        <template v-else>
+          <button v-if="text" type="button" class="btn btn-ghost max-md:min-h-11" :disabled="sending" @click="discard">Discard</button>
+          <button
+            type="button"
+            class="btn btn-primary max-md:min-h-11"
+            :disabled="!canSend"
+            :title="gaps.length ? 'Fill in the highlighted gaps first' : undefined"
+            @click="send"
+          >
+            <template v-if="copyMode">{{ copied ? "Copied" : "Copy and open Facebook" }} <Icon name="arrow-up-right" :size="14" /></template>
+            <template v-else>{{ sending ? "Sending…" : isMessage ? "Send" : "Reply publicly" }} <Icon name="send" :size="14" /></template>
+          </button>
+        </template>
+      </div>
+    </div>
+
+    <p v-if="review" class="text-cap text-fg-3">Send comes back once you keep or undo.</p>
+    <AiStatus v-if="job.state.value === 'failed'" state="failed" :label="job.label.value" class="min-w-0" @retry="openMenu" />
+    <p v-if="stoppedNote" class="text-cap text-fg-3">The provider may still charge for this draft.</p>
+    <p v-if="gapLine" :id="`${uid}-gap`" class="flex items-start gap-1.5 text-small text-warn"><Icon name="alert" class="mt-0.5 shrink-0" /> {{ gapLine }}</p>
+    <p v-if="saveFailed" class="text-cap text-bad">Draft not saved</p>
+    <template v-if="error">
+      <p role="alert" class="flex items-start gap-1.5 text-small text-bad"><Icon name="alert" class="mt-0.5 shrink-0" /> {{ error }}</p>
+      <div v-if="!copyMode" class="flex flex-wrap items-center gap-2">
+        <button type="button" class="btn btn-secondary" @click="copy">{{ copied ? "Copied" : "Copy text" }}</button>
+        <a v-if="openUrl" :href="openUrl" target="_blank" rel="noopener" class="btn btn-ghost">Open in Facebook <Icon name="arrow-up-right" /></a>
+      </div>
+    </template>
+
+    <Drawer :open="promptOpen" title="The AI's prompt" :subtitle="promptText?.provider" @close="promptOpen = false">
+      <p v-if="promptError" role="alert" class="text-small text-bad">{{ promptError }}</p>
+      <div v-else-if="!promptText" class="flex flex-col gap-2" aria-hidden="true"><span class="bone h-3 w-full" /><span class="bone h-3 w-4/5" /><span class="bone h-3 w-2/3" /></div>
+      <template v-else>
+        <h3 class="text-cap font-medium text-fg-2">Instructions</h3>
+        <pre class="mt-1 mb-5 font-sans text-cap whitespace-pre-wrap text-fg-2">{{ promptText.system }}</pre>
+        <h3 class="text-cap font-medium text-fg-2">This chat</h3>
+        <pre class="mt-1 font-sans text-cap whitespace-pre-wrap text-fg-2">{{ promptText.prompt }}</pre>
+      </template>
+    </Drawer>
+  </div>
+</template>
+

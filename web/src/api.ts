@@ -151,10 +151,11 @@ export interface Dashboard {
   contributors?: ContributorStat[];
 }
 
-/** One contributor's uploads for a Page over the last 28 days. */
+/** One person's uploads across every Page over the last 28 days (the super admin included). */
 export interface ContributorStat {
   id: string;
   name: string;
+  role: "owner" | "contributor";
   uploads: number;
   published: number;
   scheduled: number;
@@ -164,6 +165,8 @@ export interface ContributorStat {
   removed: number;
   views: number | null;
   viewsPerMovie: number | null;
+  /** US dollars spent on AI artwork in the same 28 days. */
+  spendUsd: number;
 }
 
 export interface Slots {
@@ -223,7 +226,8 @@ export const setSignedOutHandler = (fn: () => void) => (onSignedOut = fn);
 /** Status of an ApiError raised because the caller aborted the request (the Stop button). */
 export const STOPPED = 499;
 
-async function request<T>(method: string, url: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+/** JSON request to the API. Feature clients in web/src/lib/*Api.ts use it too. */
+export async function request<T>(method: string, url: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   let res: Response;
   try {
     res = await fetch(url, {
@@ -280,13 +284,14 @@ export interface ImageModel {
   gateway: string;
   /** Owner's name for it; empty means the Gateway's name. */
   label: string;
-  letters: boolean;
   api: "images" | "chat";
   name: string;
   owner: string;
   description: string;
   price: string | null;
   available: boolean;
+  /** Can be given reference images (a character's set). */
+  references: boolean;
 }
 export interface CatalogImageModel {
   gateway: string;
@@ -296,7 +301,17 @@ export interface CatalogImageModel {
   api: "images" | "chat";
   price: string | null;
 }
-export type SavedImageModel = Pick<ImageModel, "id" | "gateway" | "label" | "letters" | "api">;
+export type SavedImageModel = Pick<ImageModel, "id" | "gateway" | "label" | "api">;
+
+/** The person's own words for the art generator. Limits match MAX_ART_TITLE and MAX_ART_INSTRUCTIONS on the server. */
+export interface ArtDirection {
+  /** Title the model letters into the image; empty lets the AI pick a short one. */
+  title: string;
+  /** Added to the prompt the AI writes from the movie. */
+  instructions: string;
+}
+export const ART_TITLE_MAX = 60;
+export const ART_INSTRUCTIONS_MAX = 600;
 
 export interface Artwork {
   id: string;
@@ -318,6 +333,103 @@ export const artworkUrl = (id: string) => `/api/artwork/${enc(id)}/image`;
 export const movieArtworkUrl = (batchId: string, artId: string) => `/api/batches/${enc(batchId)}/artwork/${enc(artId)}/image`;
 type BatchResult = { batch: Batch; preflight: Preflight };
 
+/** A fictional persona kept per Page. Its reference set goes with each prompt so the same person appears every time. */
+export interface Character {
+  id: string;
+  pageId: string;
+  name: string;
+  look: string;
+  voice: string;
+  setIds: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+export type CharacterFields = Pick<Character, "name" | "look" | "voice">;
+/** Limits match LIMITS in server/src/studio/studio.ts. */
+export const STUDIO_LIMITS = { name: 60, look: 1500, voice: 800, brief: 600, prompt: 1500, notes: 600, caption: 5000, set: 8, references: 4 } as const;
+
+export type Shot = "portrait" | "three_quarter" | "profile" | "full_body" | "candid";
+export type PhotoStyle = "phone" | "editorial" | "as_written";
+export type ReferenceKind = "clothes" | "background";
+
+export interface AiImage {
+  id: string;
+  characterId: string | null;
+  postId: string | null;
+  /** "reference": a clothes or background photo attached to a post. */
+  purpose: "character" | "post" | "reference";
+  source: "ai" | "upload";
+  prompt: string;
+  model: string | null;
+  aspect: Artwork["aspect"];
+  refsUsed: number;
+  tokensIn: number | null;
+  tokensOut: number | null;
+  costUsd: number | null;
+  rating: number | null;
+  inSet: boolean;
+  /** The images that went with the prompt, in the order sent: character images, then clothes, then background. */
+  refIds: string[];
+  createdAt: string;
+}
+export const aiImageUrl = (id: string) => `/api/ai-images/${enc(id)}/image`;
+
+/** A photo post: a draft that saves as you work, or one already on Facebook. */
+export interface PhotoPost {
+  id: string;
+  pageId: string;
+  status: "draft" | "posted";
+  characterId: string | null;
+  imageId: string | null;
+  /** Clothes and background photos sent with the prompt. */
+  clothesId: string | null;
+  backgroundId: string | null;
+  prompt: string;
+  style: PhotoStyle;
+  model: string | null;
+  aspect: NonNullable<Artwork["aspect"]>;
+  notes: string;
+  caption: string;
+  tagsText: string;
+  aiLabel: boolean;
+  permalink: string | null;
+  createdAt: string;
+  updatedAt: string;
+  postedAt: string | null;
+}
+/** What went into a post, for the Posts list. Matches PostSummary in server/src/studio/postSummary.ts. */
+export interface PostSummary {
+  characterName: string | null;
+  byName: string | null;
+  /** The chosen image's model; null when there's no image or it was uploaded. */
+  model: string | null;
+  uploaded: boolean;
+  /** AI images made for the post, kept or not. */
+  imagesMade: number;
+  /** Sum of the reported image costs; null when none was reported. */
+  costUsd: number | null;
+  models: { model: string; count: number; costUsd: number | null }[];
+}
+export type PhotoPostListItem = PhotoPost & { summary: PostSummary };
+/** A posted post's exact Facebook text and who made it. */
+export interface PostedMeta {
+  message: string;
+  byName: string | null;
+}
+/** Live numbers for a posted post, read from Facebook when it's opened. Null: Facebook didn't give that one. */
+export interface PostStats {
+  gone: boolean;
+  reactions: number | null;
+  comments: number | null;
+  shares: number | null;
+  views: number | null;
+  viewers: number | null;
+  checkedAt: string;
+}
+export type DraftPatch = Partial<
+  Pick<PhotoPost, "characterId" | "imageId" | "prompt" | "style" | "model" | "aspect" | "notes" | "caption" | "tagsText" | "aiLabel">
+>;
+
 export const api = {
   // Auth
   login: (email: string, password: string) => request<{ ok: true }>("POST", "/api/auth/login", { email, password }),
@@ -336,10 +448,19 @@ export const api = {
   pageSettings: (id: string) => request<{ settings: PageSettings }>("GET", `/api/pages/${enc(id)}/settings`),
   savePageSettings: (id: string, settings: PageSettings, rules: string[]) =>
     request<{ settings: PageSettings; page: Page }>("PUT", `/api/pages/${enc(id)}/settings`, { settings, rules }),
+  polish: (
+    body: { kind: "instruction" | "rules"; text: string; pageId?: string; ai?: { aiProvider: PageSettings["aiProvider"]; aiModel: string } },
+    signal?: AbortSignal,
+  ) => request<{ text: string; provider: string }>("POST", "/api/ai/polish", body, signal),
   draftInstruction: (id: string, body: { settings: PageSettings; rules: string[]; withoutInsights?: boolean; feedback?: string; previous?: string }) =>
     request<InstructionDraft>("POST", `/api/pages/${enc(id)}/instruction-draft`, body),
-  pageVideos: (pageId: string, kind: VideoKind, after?: string | null) =>
-    request<{ videos: PageVideo[]; next: string | null }>("GET", `/api/pages/${enc(pageId)}/videos?kind=${kind}${after ? `&after=${enc(after)}` : ""}`),
+  pageVideos: (pageId: string, kind: VideoKind, after?: string | null, signal?: AbortSignal) =>
+    request<{ videos: PageVideo[]; next: string | null }>(
+      "GET",
+      `/api/pages/${enc(pageId)}/videos?kind=${kind}${after ? `&after=${enc(after)}` : ""}`,
+      undefined,
+      signal,
+    ),
   videoStats: (pageId: string, kind: VideoKind, ids: string[]) =>
     request<{ stats: Record<string, VideoStats> }>("GET", `/api/pages/${enc(pageId)}/video-stats?kind=${kind}&ids=${ids.map(enc).join(",")}`),
   videoFrames: (pageId: string, videoId: string) => request<{ frames: Frame[] }>("GET", `/api/pages/${enc(pageId)}/videos/${enc(videoId)}/frames`),
@@ -348,8 +469,15 @@ export const api = {
   useImage: (pageId: string, videoId: string, jpeg: string) =>
     request<{ thumbnail: string | null }>("POST", `/api/pages/${enc(pageId)}/videos/${enc(videoId)}/image`, { jpeg }),
   videoArtwork: (pageId: string, videoId: string) => request<{ artwork: Artwork[] }>("GET", `/api/pages/${enc(pageId)}/videos/${enc(videoId)}/artwork`),
-  generateArtwork: (pageId: string, videoId: string, kind: VideoKind, model: string, aspect: NonNullable<Artwork["aspect"]>, signal?: AbortSignal) =>
-    request<{ artwork: Artwork }>("POST", `/api/pages/${enc(pageId)}/videos/${enc(videoId)}/artwork`, { kind, model, aspect }, signal),
+  generateArtwork: (
+    pageId: string,
+    videoId: string,
+    kind: VideoKind,
+    model: string,
+    aspect: NonNullable<Artwork["aspect"]>,
+    direction: ArtDirection,
+    signal?: AbortSignal,
+  ) => request<{ artwork: Artwork }>("POST", `/api/pages/${enc(pageId)}/videos/${enc(videoId)}/artwork`, { kind, model, aspect, ...direction }, signal),
   rateArtwork: (id: string, rating: number | null) => request<{ artwork: Artwork }>("POST", `/api/artwork/${enc(id)}/rating`, { rating }),
   deleteArtwork: (id: string) => request<{ ok: true }>("DELETE", `/api/artwork/${enc(id)}`),
   imageModels: () => request<{ models: ImageModel[]; defaultId: string }>("GET", "/api/image-models"),
@@ -363,13 +491,50 @@ export const api = {
     request<{ thumbnail: string | null }>("POST", `/api/artwork/${enc(id)}/apply`, titledJpeg ? { titledJpeg } : {}),
   facebookStatus: (id: string) => request<{ status: FacebookStatus }>("GET", `/api/batches/${enc(id)}/facebook-status`),
   movieArtwork: (id: string) => request<{ artwork: Artwork[] }>("GET", `/api/batches/${enc(id)}/artwork`),
-  generateMovieArtwork: (id: string, model: string, aspect: NonNullable<Artwork["aspect"]>, signal?: AbortSignal) =>
-    request<{ artwork: Artwork }>("POST", `/api/batches/${enc(id)}/artwork`, { model, aspect }, signal),
+  generateMovieArtwork: (id: string, model: string, aspect: NonNullable<Artwork["aspect"]>, direction: ArtDirection, signal?: AbortSignal) =>
+    request<{ artwork: Artwork }>("POST", `/api/batches/${enc(id)}/artwork`, { model, aspect, ...direction }, signal),
   deleteMovieArtwork: (id: string, artId: string) => request<{ ok: true }>("DELETE", `/api/batches/${enc(id)}/artwork/${enc(artId)}`),
   setMovieThumbnail: (id: string, body: { jpeg: string; source: "upload" | "frame" | "artwork"; artworkId?: string }) =>
     request<{ batch: Batch; preflight: Preflight }>("POST", `/api/batches/${enc(id)}/thumbnail-image`, body),
   dashboard: (id: string) => request<Dashboard>("GET", `/api/pages/${enc(id)}/dashboard`),
   strategy: (id: string) => request<Strategy>("POST", `/api/pages/${enc(id)}/strategy`),
+
+  // Persona studio: characters, their reference sets, and photo posts (super admin)
+  characters: (pageId: string) => request<{ characters: Character[] }>("GET", `/api/pages/${enc(pageId)}/characters`),
+  createCharacter: (pageId: string, fields: CharacterFields) => request<{ character: Character }>("POST", `/api/pages/${enc(pageId)}/characters`, fields),
+  draftPersona: (pageId: string, brief: string, signal?: AbortSignal) =>
+    request<{ draft: CharacterFields & { provider: string } }>("POST", `/api/pages/${enc(pageId)}/characters/draft`, { brief }, signal),
+  updateCharacter: (id: string, fields: Partial<CharacterFields>) => request<{ character: Character }>("PATCH", `/api/characters/${enc(id)}`, fields),
+  deleteCharacter: (id: string) => request<{ ok: true }>("DELETE", `/api/characters/${enc(id)}`),
+  characterImages: (id: string) => request<{ images: AiImage[] }>("GET", `/api/characters/${enc(id)}/images`),
+  generateCharacterImage: (id: string, body: { shot: Shot; model: string; aspect: NonNullable<Artwork["aspect"]>; notes?: string }, signal?: AbortSignal) =>
+    request<{ image: AiImage; character: Character }>("POST", `/api/characters/${enc(id)}/images`, body, signal),
+  uploadCharacterImage: (id: string, jpeg: string) => request<{ image: AiImage; character: Character }>("POST", `/api/characters/${enc(id)}/uploads`, { jpeg }),
+  patchAiImage: (id: string, patch: { inSet?: boolean; rating?: number | null }) =>
+    request<{ image: AiImage; character: Character | null }>("PATCH", `/api/ai-images/${enc(id)}`, patch),
+  deleteAiImage: (id: string) => request<{ ok: true; character: Character | null }>("DELETE", `/api/ai-images/${enc(id)}`),
+  photoPosts: (pageId: string) => request<{ posts: PhotoPostListItem[] }>("GET", `/api/pages/${enc(pageId)}/photo-posts`),
+  createDraft: (pageId: string) => request<{ post: PhotoPost }>("POST", `/api/pages/${enc(pageId)}/photo-posts`, {}),
+  photoPostStats: (id: string) => request<{ stats: PostStats }>("GET", `/api/photo-posts/${enc(id)}/stats`),
+  photoPost: (id: string) => request<{ post: PhotoPost; images: AiImage[]; posted: PostedMeta | null }>("GET", `/api/photo-posts/${enc(id)}`),
+  saveDraft: (id: string, patch: DraftPatch) => request<{ post: PhotoPost }>("PATCH", `/api/photo-posts/${enc(id)}`, patch),
+  clearDraft: (id: string) => request<{ post: PhotoPost }>("POST", `/api/photo-posts/${enc(id)}/clear`, {}),
+  deleteDraft: (id: string) => request<{ ok: true }>("DELETE", `/api/photo-posts/${enc(id)}`),
+  generatePostImage: (
+    id: string,
+    body: { characterId: string | null; prompt: string; style: PhotoStyle; model: string; aspect: NonNullable<Artwork["aspect"]> },
+    signal?: AbortSignal,
+  ) => request<{ image: AiImage; post: PhotoPost }>("POST", `/api/photo-posts/${enc(id)}/images`, body, signal),
+  setPostReference: (id: string, kind: ReferenceKind, jpeg: string) =>
+    request<{ post: PhotoPost }>("PUT", `/api/photo-posts/${enc(id)}/references/${kind}`, { jpeg }),
+  removePostReference: (id: string, kind: ReferenceKind) => request<{ post: PhotoPost }>("DELETE", `/api/photo-posts/${enc(id)}/references/${kind}`),
+  uploadPostImage: (id: string, jpeg: string) => request<{ image: AiImage; post: PhotoPost }>("POST", `/api/photo-posts/${enc(id)}/uploads`, { jpeg }),
+  postCaption: (
+    pageId: string,
+    body: { characterId: string | null; scene: string; notes?: string; refinement?: "shorter" | "stronger_hook"; current?: string },
+    signal?: AbortSignal,
+  ) => request<{ caption: string; hashtags: string[]; provider: string }>("POST", `/api/pages/${enc(pageId)}/post-caption`, body, signal),
+  publishPost: (id: string, hashtags: string[]) => request<{ post: PhotoPost }>("POST", `/api/photo-posts/${enc(id)}/publish`, { hashtags }),
 
   // Batches
   batches: () => request<Batch[]>("GET", "/api/batches"),

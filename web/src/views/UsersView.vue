@@ -78,7 +78,11 @@ const saveEdit = (u: User) =>
     if (rowMsg.value?.ok) editing.value = null;
   });
 const toggleStatus = (u: User) =>
-  run(u, () => api.updateUser(u.id, { status: u.status === "disabled" ? "active" : "disabled" }), u.status === "disabled" ? "Access restored." : "Access removed and signed out.");
+  run(
+    u,
+    () => api.updateUser(u.id, { status: u.status === "disabled" ? "active" : "disabled" }),
+    u.status === "disabled" ? "Access restored." : "Access removed and signed out.",
+  );
 const resend = (u: User) => run(u, () => api.resendInvite(u.id), u.status === "invited" ? "New invite sent." : "Password reset link sent.");
 </script>
 
@@ -119,7 +123,9 @@ const resend = (u: User) => run(u, () => api.resendInvite(u.id), u.status === "i
           <input v-model.number="invite.aiPerDay" type="number" min="0" max="2000" required class="field tnum mt-1.5 w-full" />
         </label>
       </div>
-      <p v-if="inviteMsg" role="status" class="rounded-md px-3 py-2 text-small" :class="inviteMsg.ok ? 'bg-ok-soft text-ok' : 'bg-bad-soft text-bad'">{{ inviteMsg.text }}</p>
+      <p v-if="inviteMsg" role="status" class="rounded-md px-3 py-2 text-small" :class="inviteMsg.ok ? 'bg-ok-soft text-ok' : 'bg-bad-soft text-bad'">
+        {{ inviteMsg.text }}
+      </p>
       <div class="flex flex-wrap items-center gap-3">
         <button class="btn btn-primary" :disabled="inviteBusy || !invite.pageIds.length">{{ inviteBusy ? "Sending…" : "Send invite" }}</button>
         <span v-if="!invite.pageIds.length" class="text-cap text-fg-3">Pick at least one Page.</span>
@@ -139,7 +145,15 @@ const resend = (u: User) => run(u, () => api.resendInvite(u.id), u.status === "i
             <span class="text-body font-medium">{{ u.name || u.email }}</span>
             <span
               class="rounded-full px-2 py-0.5 text-cap"
-              :class="u.role === 'owner' ? 'bg-accent-soft text-accent' : u.status === 'invited' ? 'bg-warn-soft text-warn' : u.status === 'disabled' ? 'bg-bad-soft text-bad' : 'bg-raised text-fg-2'"
+              :class="
+                u.role === 'owner'
+                  ? 'bg-accent-soft text-accent'
+                  : u.status === 'invited'
+                    ? 'bg-warn-soft text-warn'
+                    : u.status === 'disabled'
+                      ? 'bg-bad-soft text-bad'
+                      : 'bg-raised text-fg-2'
+              "
             >
               {{ u.role === "owner" ? "Super admin" : u.status === "invited" ? "Invite pending" : u.status === "disabled" ? "No access" : "Contributor" }}
             </span>
@@ -154,10 +168,21 @@ const resend = (u: User) => run(u, () => api.resendInvite(u.id), u.status === "i
         </div>
         <div v-if="u.role === 'contributor' && editing !== u.id" class="flex flex-wrap gap-1.5">
           <button class="btn btn-secondary h-8 text-small" :disabled="rowBusy === u.id" @click="startEdit(u)"><Icon name="edit" /> Pages and limits</button>
-          <button v-if="u.status !== 'disabled'" class="btn btn-ghost h-8 text-small" :disabled="rowBusy === u.id || !store.me?.app.mailConfigured" @click="resend(u)">
+          <button
+            v-if="u.status !== 'disabled'"
+            class="btn btn-ghost h-8 text-small"
+            :disabled="rowBusy === u.id || !store.me?.app.mailConfigured"
+            @click="resend(u)"
+          >
             {{ u.status === "invited" ? "Resend invite" : "Send reset link" }}
           </button>
-          <button v-if="u.status !== 'invited'" class="btn btn-ghost h-8 text-small" :class="u.status === 'disabled' ? '' : 'text-bad'" :disabled="rowBusy === u.id" @click="toggleStatus(u)">
+          <button
+            v-if="u.status !== 'invited'"
+            class="btn btn-ghost h-8 text-small"
+            :class="u.status === 'disabled' ? '' : 'text-bad'"
+            :disabled="rowBusy === u.id"
+            @click="toggleStatus(u)"
+          >
             {{ u.status === "disabled" ? "Restore access" : "Remove access" }}
           </button>
         </div>

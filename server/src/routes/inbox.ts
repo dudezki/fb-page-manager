@@ -1,0 +1,309 @@
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { z } from "zod";
+import { canUsePage, consume, requireOwner, requirePage, requireUser } from "../auth.js";
+import { config } from "../config.js";
+import { graphPost } from "../facebook/graph.js";
+import { getPage, getPageToken } from "../facebook/pages.js";
+import { draftPromptPreview, draftReply } from "../inbox/draft.js";
+import { likeComment, replyToComment, sendMessage, setCommentHidden } from "../inbox/send.js";
+import {
+  applyEvents,
+  clearDraft,
+  getDraft,
+  getItem,
+  getNotes,
+  getThread,
+  inboxCounts,
+  listItems,
+  listThreads,
+  markRead,
+  personStats,
+  saveDraft,
+  saveNotes,
+  syncState,
+  type Thread,
+  type ThreadKind,
+} from "../inbox/store.js";
+import { friendlyError, InboxError, isPermissionError, NEEDED_PERMISSIONS, syncInbox } from "../inbox/sync.js";
+import { agentWindowLeftMs, LIMITS, windowLeftMs } from "../inbox/text.js";
+import { parseWebhook, verifyChallenge, verifySignature } from "../inbox/webhook.js";
+import { setAppSecret, webhookSecrets, webhookSetup } from "../inbox/webhookConfig.js";
+import type { User } from "../auth.js";
+import { errorReply, HttpError, parse, stopSignal } from "./api.js";
+
+/**
+ * The Inbox: Messenger chats and Page comments for one Page, with AI-drafted replies a person edits and sends.
+ * The owner can use every Page; contributors only the Pages assigned to them (checked on every route, including
+ * by thread or item id). Nothing is ever sent without a person pressing Send or Reply.
+ */
+const PageParam = z.object({ id: z.string().min(1).max(64) });
+const Uuid = z.object({ id: z.uuid() });
+const Kind = z.enum(["message", "comment"]);
+
+export async function inboxRoutes(app: FastifyInstance) {
+  const route =
+    <T>(fn: (req: FastifyRequest, reply: FastifyReply) => Promise<T>) =>
+    async (req: FastifyRequest, reply: FastifyReply) => {
+      try {
+        return await fn(req, reply);
+      } catch (error) {
+        if (error instanceof InboxError) return reply.code(error.status).send({ error: error.message });
+        return errorReply(reply, error);
+      }
+    };
+
+  /** A signed-in person and a Page they may use. */
+  const pageFor = async (req: FastifyRequest) => {
+    const user = requireUser(req);
+    const { id } = parse(PageParam, req.params);
+    requirePage(user, id);
+    const page = await getPage(id);
+    if (!page) throw new HttpError(404, "Page not found.");
+    return { user, page };
+  };
+  /** A thread on a Page the person may use. Others' threads look missing, not forbidden. */
+  const threadFor = async (req: FastifyRequest): Promise<{ user: User; thread: Thread }> => {
+    const user = requireUser(req);
+    const thread = await getThread(parse(Uuid, req.params).id);
+    if (!thread || !canUsePage(user, thread.pageId)) throw new HttpError(404, "Conversation not found.");
+    return { user, thread };
+  };
+  const itemFor = async (req: FastifyRequest) => {
+    const user = requireUser(req);
+    const item = await getItem(parse(Uuid, req.params).id);
+    const thread = item ? await getThread(item.threadId) : null;
+    if (!item || !thread || !canUsePage(user, thread.pageId)) throw new HttpError(404, "Comment not found.");
+    if (thread.kind !== "comment") throw new HttpError(400, "Only comments can be liked or hidden.");
+    if (item.fromPage) throw new HttpError(400, "This is the Page's own comment.");
+    return { user, item, thread };
+  };
+
+  const listing = async (pageId: string, connected: boolean, kind: ThreadKind) => {
+    const [threads, counts, sync] = await Promise.all([listThreads(pageId, kind), inboxCounts(pageId), syncState(pageId, kind)]);
+    return { kind, threads, counts, connected, sync: { ...sync, permissions: NEEDED_PERMISSIONS[kind] } };
+  };
+
+  /** Runs a sync, logging (not failing the request) when our own side breaks; Facebook problems are in the sync state. */
+  const trySync = async (req: FastifyRequest, pageId: string, kind: ThreadKind, force: boolean) => {
+    try {
+      await syncInbox(pageId, kind, { force });
+    } catch (e) {
+      req.log.error(e);
+    }
+  };
+
+  const threadDetail = async (thread: Thread) => {
+    const [items, draft, notes, person] = await Promise.all([
+      listItems(thread.id),
+      getDraft(thread.id),
+      getNotes(thread.pageId, thread.personId),
+      personStats(thread.pageId, thread.personId),
+    ]);
+    return { thread, items, draft, notes, person, replyWindowMs: thread.kind === "message" ? windowLeftMs(thread.lastFanAt) : null,
+      agentWindowMs: thread.kind === "message" ? agentWindowLeftMs(thread.lastFanAt) : null };
+  };
+
+  // ---- Lists ------------------------------------------------------------------------------
+  app.get(
+    "/api/pages/:id/inbox",
+    route(async (req) => {
+      const { page } = await pageFor(req);
+      const { kind } = parse(z.object({ kind: Kind.default("message") }), req.query);
+      if (page.connected) await trySync(req, page.id, kind, false); // skips itself when synced in the last minute
+      return listing(page.id, page.connected, kind);
+    }),
+  );
+
+  app.post(
+    "/api/pages/:id/inbox/refresh",
+    route(async (req) => {
+      const { page } = await pageFor(req);
+      const { kind } = parse(z.object({ kind: Kind }).strict(), req.body);
+      if (page.connected) await trySync(req, page.id, kind, true);
+      return listing(page.id, page.connected, kind);
+    }),
+  );
+
+  // ---- One thread -------------------------------------------------------------------------
+  app.get(
+    "/api/inbox/threads/:id",
+    route(async (req) => {
+      const { thread } = await threadFor(req);
+      if (thread.unread) await markRead(thread.id);
+      return threadDetail({ ...thread, unread: false });
+    }),
+  );
+
+  app.put(
+    "/api/inbox/threads/:id/draft",
+    route(async (req) => {
+      const { user, thread } = await threadFor(req);
+      const { text } = parse(z.object({ text: z.string().max(LIMITS.comment) }).strict(), req.body);
+      return { draft: await saveDraft(thread.id, text, user.id) };
+    }),
+  );
+
+  app.delete(
+    "/api/inbox/threads/:id/draft",
+    route(async (req) => {
+      const { thread } = await threadFor(req);
+      await clearDraft(thread.id);
+      return { ok: true };
+    }),
+  );
+
+  app.post(
+    "/api/inbox/threads/:id/draft",
+    route(async (req, reply) => {
+      const { user, thread } = await threadFor(req);
+      const body = parse(
+        z
+          .object({
+            instruction: z.string().trim().max(LIMITS.instruction).optional(),
+            current: z.string().max(LIMITS.comment).optional(),
+          })
+          .strict(),
+        req.body,
+      );
+      await consume(user, "ai");
+      return draftReply(thread, user.id, body, stopSignal(req, reply));
+    }),
+  );
+
+  // "Show prompt": the instructions the AI would get, so nothing about a draft is hidden. Free: no AI call.
+  app.post(
+    "/api/inbox/threads/:id/draft/prompt",
+    route(async (req) => {
+      const { thread } = await threadFor(req);
+      const body = parse(
+        z.object({ instruction: z.string().trim().max(LIMITS.instruction).optional(), current: z.string().max(LIMITS.comment).optional() }).strict(),
+        req.body,
+      );
+      return draftPromptPreview(thread, body);
+    }),
+  );
+
+  app.put(
+    "/api/inbox/threads/:id/notes",
+    route(async (req) => {
+      const { user, thread } = await threadFor(req);
+      const { notes } = parse(z.object({ notes: z.string().max(LIMITS.notes) }).strict(), req.body);
+      if (!thread.personId) throw new HttpError(409, "Facebook didn't say who this is, so notes can't be kept for them.");
+      await saveNotes(thread.pageId, thread.personId, notes, user.id);
+      return { ok: true };
+    }),
+  );
+
+  app.post(
+    "/api/inbox/threads/:id/send",
+    route(async (req) => {
+      const { user, thread } = await threadFor(req);
+      const max = thread.kind === "message" ? LIMITS.message : LIMITS.comment;
+      const { text } = parse(z.object({ text: z.string().trim().min(1, "Write a reply first.").max(max) }).strict(), req.body);
+      if (thread.kind === "message") await sendMessage(thread, text, user);
+      else await replyToComment(thread, text, user);
+      return threadDetail((await getThread(thread.id))!);
+    }),
+  );
+
+  // ---- Comment actions -------------------------------------------------------------------
+  app.post(
+    "/api/inbox/items/:id/hide",
+    route(async (req) => {
+      const { item, thread } = await itemFor(req);
+      const { hidden } = parse(z.object({ hidden: z.boolean() }).strict(), req.body);
+      await setCommentHidden(thread.pageId, item, hidden);
+      return threadDetail((await getThread(thread.id))!);
+    }),
+  );
+
+  app.post(
+    "/api/inbox/items/:id/like",
+    route(async (req) => {
+      const { item, thread } = await itemFor(req);
+      if (!item.liked) await likeComment(thread.pageId, item);
+      return threadDetail(thread);
+    }),
+  );
+
+  // ---- Webhook setup per Page (owner): each Page may come from its own Meta app ----------------
+  app.get(
+    "/api/pages/:id/inbox/webhook",
+    route(async (req) => {
+      requireOwner(req);
+      const { page } = await pageFor(req);
+      const setup = await webhookSetup(page.id);
+      if (!setup) throw new HttpError(404, "Page not found.");
+      return { callbackUrl: `${config.appUrl}/api/webhooks/meta/${encodeURIComponent(page.id)}`, ...setup };
+    }),
+  );
+
+  app.put(
+    "/api/pages/:id/inbox/webhook",
+    route(async (req) => {
+      requireOwner(req);
+      const { page } = await pageFor(req);
+      // Meta app secrets are 32 hex characters; allow some slack but nothing that isn't a plain token.
+      const { appSecret } = parse(z.object({ appSecret: z.string().trim().regex(/^[A-Za-z0-9]{16,128}$/, "That doesn't look like a Meta app secret.").nullable() }).strict(), req.body);
+      await setAppSecret(page.id, appSecret);
+      return { ok: true, hasAppSecret: !!appSecret };
+    }),
+  );
+
+  // ---- Webhook subscription (owner) ------------------------------------------------------
+  app.post(
+    "/api/pages/:id/inbox/subscribe",
+    route(async (req) => {
+      requireOwner(req);
+      const { page } = await pageFor(req);
+      const token = await getPageToken(page.id);
+      if (!token) throw new HttpError(409, "This Page has no token. Connect it in Settings.");
+      try {
+        await graphPost(`${page.id}/subscribed_apps`, token, { subscribed_fields: "messages,message_echoes,feed" });
+      } catch (e) {
+        if (isPermissionError(e)) throw new HttpError(403, "Facebook refused: the Page token needs pages_manage_metadata.");
+        throw new HttpError(502, friendlyError(e));
+      }
+      return { ok: true };
+    }),
+  );
+
+  // ---- Meta webhook (public; see PUBLIC in app.ts) ------------------------------------------
+  // Its own plugin so the raw-body JSON parser applies to the webhook only: the signature covers the exact bytes.
+  await app.register(async (hook) => {
+    hook.addContentTypeParser("application/json", { parseAs: "buffer" }, (_req, body, done) => done(null, body));
+
+    const PageParam = z.object({ pageId: z.string().regex(/^\d{1,32}$/) });
+
+    hook.get("/api/webhooks/meta/:pageId", async (req, reply) => {
+      const p = PageParam.safeParse(req.params);
+      const secrets = p.success ? await webhookSecrets(p.data.pageId) : null;
+      const challenge = verifyChallenge((req.query ?? {}) as Record<string, unknown>, secrets?.verifyToken ?? undefined);
+      if (challenge === null) return reply.code(403).send({ error: "Forbidden." });
+      return reply.type("text/plain").send(challenge);
+    });
+
+    hook.post("/api/webhooks/meta/:pageId", async (req, reply) => {
+      const p = PageParam.safeParse(req.params);
+      const secrets = p.success ? await webhookSecrets(p.data.pageId) : null;
+      const raw = Buffer.isBuffer(req.body) ? req.body : null;
+      if (!p.success || !raw || !verifySignature(raw, req.headers["x-hub-signature-256"], secrets?.appSecret ?? undefined)) {
+        return reply.code(403).send({ error: "Forbidden." });
+      }
+      let body: unknown;
+      try {
+        body = JSON.parse(raw.toString("utf8"));
+      } catch {
+        return reply.code(400).send({ error: "Invalid JSON." });
+      }
+      // Meta retries and eventually disables a webhook that keeps failing, so a storage problem is logged, not returned.
+      try {
+        // A Page's secret vouches for that Page only: events for any other Page in the payload are ignored.
+        await applyEvents(parseWebhook(body).filter((e) => e.pageId === p.data.pageId));
+      } catch (e) {
+        req.log.error(e);
+      }
+      return reply.code(200).send("EVENT_RECEIVED");
+    });
+  });
+}

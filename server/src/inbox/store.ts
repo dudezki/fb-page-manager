@@ -1,0 +1,480 @@
+import type { Attachment } from "./attachments.js";
+import { one, q } from "../db.js";
+import type { CommentEvent, InboxEvent, MessageEvent } from "./webhook.js";
+
+/** Inbox storage: threads, their items, per-person notes, one saved draft per thread, and sync state. */
+
+export type ThreadKind = "message" | "comment";
+
+export interface Thread {
+  id: string;
+  pageId: string;
+  kind: ThreadKind;
+  fbId: string;
+  personId: string;
+  personName: string;
+  /** The person's Facebook profile picture; null until a sync finds one (initials show meanwhile). */
+  personPicture: string | null;
+  post: { id: string; message: string | null; permalink: string | null; picture: string | null; createdAt: string | null } | null;
+  permalink: string | null;
+  snippet: string;
+  lastFanAt: string | null;
+  lastActivityAt: string;
+  unread: boolean;
+  needsReply: boolean;
+  hidden: boolean;
+  hasDraft: boolean;
+}
+
+export interface Item {
+  id: string;
+  fbId: string;
+  fromPage: boolean;
+  senderName: string;
+  text: string;
+  hidden: boolean;
+  liked: boolean;
+  attachments: Attachment[];
+  sentByName: string | null;
+  createdAt: string;
+}
+
+export interface Draft {
+  text: string;
+  provider: string | null;
+  updatedAt: string;
+  updatedByName: string | null;
+}
+
+const iso = (d: unknown) => (d instanceof Date ? d.toISOString() : null);
+
+const THREAD_COLS = `t.id, t.page_id, t.kind, t.fb_id, t.person_id, t.person_name, t.person_picture, t.post_id, t.post_message, t.post_permalink, t.post_picture,
+  t.post_created_at, t.permalink, t.snippet, t.last_fan_at, t.last_activity_at, t.unread, t.needs_reply, t.hidden,
+  EXISTS (SELECT 1 FROM inbox_drafts d WHERE d.thread_id = t.id) AS has_draft`;
+
+const threadFromRow = (r: Record<string, unknown>): Thread => ({
+  id: r.id as string,
+  pageId: r.page_id as string,
+  kind: r.kind as ThreadKind,
+  fbId: r.fb_id as string,
+  personId: r.person_id as string,
+  personName: r.person_name as string,
+  personPicture: (r.person_picture as string) ?? null,
+  post: r.post_id
+    ? {
+        id: r.post_id as string,
+        message: (r.post_message as string) ?? null,
+        permalink: (r.post_permalink as string) ?? null,
+        picture: (r.post_picture as string) ?? null,
+        createdAt: iso(r.post_created_at),
+      }
+    : null,
+  permalink: (r.permalink as string) ?? null,
+  snippet: r.snippet as string,
+  lastFanAt: iso(r.last_fan_at),
+  lastActivityAt: iso(r.last_activity_at)!,
+  unread: r.unread as boolean,
+  needsReply: r.needs_reply as boolean,
+  hidden: r.hidden as boolean,
+  hasDraft: r.has_draft as boolean,
+});
+
+// ---- Reading -----------------------------------------------------------------------------
+
+export async function listThreads(pageId: string, kind: ThreadKind, limit = 200): Promise<Thread[]> {
+  const rows = await q(`SELECT ${THREAD_COLS} FROM inbox_threads t WHERE t.page_id = $1 AND t.kind = $2 ORDER BY t.last_activity_at DESC LIMIT $3`, [
+    pageId,
+    kind,
+    limit,
+  ]);
+  return rows.map(threadFromRow);
+}
+
+/** The figures on the Messages / Comments switch: unread chats, and comments still waiting for a reply. */
+export async function inboxCounts(pageId: string): Promise<{ message: number; comment: number }> {
+  const r = await one<{ m: string; c: string }>(
+    `SELECT count(*) FILTER (WHERE kind = 'message' AND unread) AS m,
+            count(*) FILTER (WHERE kind = 'comment' AND needs_reply AND NOT hidden) AS c
+     FROM inbox_threads WHERE page_id = $1`,
+    [pageId],
+  );
+  return { message: Number(r?.m ?? 0), comment: Number(r?.c ?? 0) };
+}
+
+export async function getThread(id: string): Promise<Thread | null> {
+  const r = await one(`SELECT ${THREAD_COLS} FROM inbox_threads t WHERE t.id = $1`, [id]);
+  return r ? threadFromRow(r) : null;
+}
+
+export async function listItems(threadId: string, limit = 200): Promise<Item[]> {
+  const rows = await q<Record<string, unknown>>(
+    `SELECT * FROM (
+       SELECT i.id, i.fb_id, i.from_page, i.sender_name, i.text, i.hidden, i.liked, i.created_at, i.attachments, NULLIF(u.name, '') AS sent_by_name, u.email AS sent_by_email
+       FROM inbox_items i LEFT JOIN users u ON u.id = i.sent_by
+       WHERE i.thread_id = $1 ORDER BY i.created_at DESC LIMIT $2
+     ) x ORDER BY created_at`,
+    [threadId, limit],
+  );
+  return rows.map((r) => ({
+    id: r.id as string,
+    fbId: r.fb_id as string,
+    fromPage: r.from_page as boolean,
+    senderName: r.sender_name as string,
+    text: r.text as string,
+    hidden: r.hidden as boolean,
+    liked: r.liked as boolean,
+    attachments: (r.attachments as Attachment[] | null) ?? [],
+    sentByName: (r.sent_by_name as string) ?? (r.sent_by_email as string) ?? null,
+    createdAt: iso(r.created_at)!,
+  }));
+}
+
+export async function getItem(id: string): Promise<{ id: string; threadId: string; fbId: string; fromPage: boolean; hidden: boolean; liked: boolean } | null> {
+  const r = await one<{ id: string; thread_id: string; fb_id: string; from_page: boolean; hidden: boolean; liked: boolean }>(
+    "SELECT id, thread_id, fb_id, from_page, hidden, liked FROM inbox_items WHERE id = $1",
+    [id],
+  );
+  return r ? { id: r.id, threadId: r.thread_id, fbId: r.fb_id, fromPage: r.from_page, hidden: r.hidden, liked: r.liked } : null;
+}
+
+export async function markRead(threadId: string) {
+  await q("UPDATE inbox_threads SET unread = false WHERE id = $1 AND unread", [threadId]);
+}
+
+/** What the person panel shows: only figures we actually have. */
+export async function personStats(pageId: string, personId: string) {
+  if (!personId) return { messages: 0, firstMessageAt: null, lastMessageAt: null, comments: 0, hiddenComments: 0 };
+  const r = await one<Record<string, unknown>>(
+    `SELECT count(*) FILTER (WHERE t.kind = 'message') AS messages,
+            min(i.created_at) FILTER (WHERE t.kind = 'message') AS first_message,
+            max(i.created_at) FILTER (WHERE t.kind = 'message') AS last_message,
+            count(*) FILTER (WHERE t.kind = 'comment') AS comments,
+            count(*) FILTER (WHERE t.kind = 'comment' AND i.hidden) AS hidden_comments
+     FROM inbox_items i JOIN inbox_threads t ON t.id = i.thread_id
+     WHERE t.page_id = $1 AND NOT i.from_page AND i.sender_id = $2`,
+    [pageId, personId],
+  );
+  return {
+    messages: Number(r?.messages ?? 0),
+    firstMessageAt: iso(r?.first_message),
+    lastMessageAt: iso(r?.last_message),
+    comments: Number(r?.comments ?? 0),
+    hiddenComments: Number(r?.hidden_comments ?? 0),
+  };
+}
+
+// ---- Notes and drafts --------------------------------------------------------------------
+
+export async function getNotes(pageId: string, personId: string): Promise<string> {
+  if (!personId) return "";
+  return (await one<{ notes: string }>("SELECT notes FROM inbox_person_notes WHERE page_id = $1 AND person_id = $2", [pageId, personId]))?.notes ?? "";
+}
+
+export async function saveNotes(pageId: string, personId: string, notes: string, userId: string) {
+  await q(
+    `INSERT INTO inbox_person_notes (page_id, person_id, notes, updated_by) VALUES ($1, $2, $3, $4)
+     ON CONFLICT (page_id, person_id) DO UPDATE SET notes = EXCLUDED.notes, updated_by = EXCLUDED.updated_by, updated_at = now()`,
+    [pageId, personId, notes, userId],
+  );
+}
+
+export async function getDraft(threadId: string): Promise<Draft | null> {
+  const r = await one<Record<string, unknown>>(
+    `SELECT d.text, d.provider, d.updated_at, COALESCE(NULLIF(u.name, ''), u.email) AS by_name
+     FROM inbox_drafts d LEFT JOIN users u ON u.id = d.updated_by WHERE d.thread_id = $1`,
+    [threadId],
+  );
+  return r ? { text: r.text as string, provider: (r.provider as string) ?? null, updatedAt: iso(r.updated_at)!, updatedByName: (r.by_name as string) ?? null } : null;
+}
+
+/** Saves the draft; `provider` undefined keeps the stored one (a person editing an AI draft). Empty text removes it. */
+export async function saveDraft(threadId: string, text: string, userId: string, provider?: string | null): Promise<Draft | null> {
+  if (!text.trim()) {
+    await clearDraft(threadId);
+    return null;
+  }
+  await q(
+    `INSERT INTO inbox_drafts (thread_id, text, provider, updated_by) VALUES ($1, $2, $3, $4)
+     ON CONFLICT (thread_id) DO UPDATE SET text = EXCLUDED.text, updated_by = EXCLUDED.updated_by, updated_at = now(),
+       provider = CASE WHEN $5::boolean THEN EXCLUDED.provider ELSE inbox_drafts.provider END`,
+    [threadId, text, provider ?? null, userId, provider !== undefined],
+  );
+  return getDraft(threadId);
+}
+
+export async function clearDraft(threadId: string) {
+  await q("DELETE FROM inbox_drafts WHERE thread_id = $1", [threadId]);
+}
+
+// ---- Writing threads and items (sync, webhook, sending) ------------------------------------
+
+export interface ThreadInput {
+  pageId: string;
+  kind: ThreadKind;
+  fbId: string;
+  personId: string;
+  personName: string;
+  conversationId?: string | null;
+  post?: { id: string; message: string | null; permalink: string | null; picture: string | null; createdAt: string | null } | null;
+  permalink?: string | null;
+  hidden?: boolean;
+}
+
+export interface ItemInput {
+  fbId: string;
+  fromPage: boolean;
+  senderId: string;
+  senderName: string;
+  text: string;
+  createdAt: Date;
+  hidden?: boolean;
+  liked?: boolean;
+  attachments?: Attachment[];
+}
+
+/** Inserts or updates a thread; values that aren't known (empty) never erase what's stored. */
+export async function upsertThread(t: ThreadInput): Promise<{ id: string; created: boolean }> {
+  const r = await one<{ id: string; created: boolean }>(
+    `INSERT INTO inbox_threads (page_id, kind, fb_id, person_id, person_name, conversation_id, post_id, post_message, post_permalink, post_picture,
+                                post_created_at, permalink, hidden)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, COALESCE($13, false))
+     ON CONFLICT (page_id, kind, fb_id) DO UPDATE SET
+       person_id = COALESCE(NULLIF(EXCLUDED.person_id, ''), inbox_threads.person_id),
+       person_name = COALESCE(NULLIF(EXCLUDED.person_name, ''), inbox_threads.person_name),
+       conversation_id = COALESCE(EXCLUDED.conversation_id, inbox_threads.conversation_id),
+       post_id = COALESCE(EXCLUDED.post_id, inbox_threads.post_id),
+       post_message = COALESCE(EXCLUDED.post_message, inbox_threads.post_message),
+       post_permalink = COALESCE(EXCLUDED.post_permalink, inbox_threads.post_permalink),
+       post_picture = COALESCE(EXCLUDED.post_picture, inbox_threads.post_picture),
+       post_created_at = COALESCE(EXCLUDED.post_created_at, inbox_threads.post_created_at),
+       permalink = COALESCE(EXCLUDED.permalink, inbox_threads.permalink),
+       hidden = COALESCE($13, inbox_threads.hidden)
+     RETURNING id, (xmax = 0) AS created`,
+    [
+      t.pageId,
+      t.kind,
+      t.fbId,
+      t.personId,
+      t.personName,
+      t.conversationId ?? null,
+      t.post?.id ?? null,
+      t.post?.message ?? null,
+      t.post?.permalink ?? null,
+      t.post?.picture ?? null,
+      t.post?.createdAt ?? null,
+      t.permalink ?? null,
+      t.hidden ?? null,
+    ],
+  );
+  return { id: r!.id, created: r!.created };
+}
+
+/**
+ * People whose picture is due a lookup: never tried, found but older than two days (Facebook's links expire),
+ * or refused more than six hours ago (so a permission granted later shows up the same day). One row per person.
+ */
+export async function peopleNeedingPictures(pageId: string, kind: ThreadKind, limit: number): Promise<string[]> {
+  const rows = await q<{ person_id: string }>(
+    `SELECT person_id FROM inbox_threads
+      WHERE page_id = $1 AND kind = $2 AND person_id <> ''
+      GROUP BY person_id
+     HAVING bool_or(person_picture_at IS NULL)
+         OR max(person_picture_at) < now() - CASE WHEN bool_or(person_picture IS NOT NULL) THEN interval '2 days' ELSE interval '6 hours' END
+      ORDER BY max(last_activity_at) DESC
+      LIMIT $3`,
+    [pageId, kind, limit],
+  );
+  return rows.map((r) => r.person_id);
+}
+
+/** Records a lookup for every thread of that person. A failed lookup (null) keeps the picture already stored. */
+export async function setPersonPicture(pageId: string, kind: ThreadKind, personId: string, url: string | null) {
+  await q(
+    `UPDATE inbox_threads SET person_picture = COALESCE($4, person_picture), person_picture_at = now()
+      WHERE page_id = $1 AND kind = $2 AND person_id = $3`,
+    [pageId, kind, personId, url],
+  );
+}
+
+/**
+ * Upserts items in one statement. Returns how many new items came from the fan. `sent_by` is never overwritten;
+ * hidden and liked are only updated when the caller read them from Facebook (`flagsKnown`).
+ */
+export async function upsertItems(threadId: string, items: ItemInput[], flagsKnown = false): Promise<number> {
+  if (!items.length) return 0;
+  const rows = await q<{ inserted: boolean; from_page: boolean }>(
+    `INSERT INTO inbox_items (thread_id, fb_id, from_page, sender_id, sender_name, text, hidden, liked, created_at, attachments)
+     SELECT $1, x.fb_id, x.from_page, x.sender_id, x.sender_name, x.text, x.hidden, x.liked, x.created_at, x.attachments::jsonb
+     FROM unnest($2::text[], $3::bool[], $4::text[], $5::text[], $6::text[], $7::bool[], $8::bool[], $9::timestamptz[], $11::text[])
+       AS x(fb_id, from_page, sender_id, sender_name, text, hidden, liked, created_at, attachments)
+     ON CONFLICT (thread_id, fb_id) DO UPDATE SET
+       text = EXCLUDED.text,
+       -- Facebook's media links expire: a fresh read replaces them, an empty one never erases them.
+       attachments = CASE WHEN EXCLUDED.attachments = '[]'::jsonb THEN inbox_items.attachments ELSE EXCLUDED.attachments END,
+       hidden = CASE WHEN $10::boolean THEN EXCLUDED.hidden ELSE inbox_items.hidden END,
+       liked = CASE WHEN $10::boolean THEN EXCLUDED.liked ELSE inbox_items.liked END,
+       sender_name = COALESCE(NULLIF(EXCLUDED.sender_name, ''), inbox_items.sender_name)
+     RETURNING (xmax = 0) AS inserted, from_page`,
+    [
+      threadId,
+      items.map((i) => i.fbId),
+      items.map((i) => i.fromPage),
+      items.map((i) => i.senderId),
+      items.map((i) => i.senderName),
+      items.map((i) => i.text),
+      items.map((i) => i.hidden ?? false),
+      items.map((i) => i.liked ?? false),
+      items.map((i) => i.createdAt.toISOString()),
+      flagsKnown,
+      items.map((i) => JSON.stringify(i.attachments ?? [])),
+    ],
+  );
+  return rows.filter((r) => r.inserted && !r.from_page).length;
+}
+
+/**
+ * Recomputes a thread's summary from its items. A new thread starts as `initialUnread`; an existing one
+ * turns unread when new fan items arrived, and stays read otherwise (opening it in the app marks it read).
+ */
+export async function refreshThread(threadId: string, o: { created: boolean; initialUnread: boolean; newFanItems: number }) {
+  await q(
+    `UPDATE inbox_threads t SET
+       last_activity_at = COALESCE(s.last_at, t.last_activity_at),
+       last_fan_at = s.last_fan,
+       snippet = COALESCE(s.snippet, ''),
+       needs_reply = COALESCE(NOT s.last_from_page, false),
+       unread = CASE WHEN $2::boolean THEN $3::boolean ELSE t.unread OR $4::boolean END
+     FROM (
+       SELECT max(created_at) AS last_at, max(created_at) FILTER (WHERE NOT from_page) AS last_fan,
+              (SELECT text FROM inbox_items WHERE thread_id = $1 ORDER BY created_at DESC LIMIT 1) AS snippet,
+              (SELECT from_page FROM inbox_items WHERE thread_id = $1 ORDER BY created_at DESC LIMIT 1) AS last_from_page
+       FROM inbox_items WHERE thread_id = $1
+     ) s
+     WHERE t.id = $1`,
+    [threadId, o.created, o.initialUnread, o.newFanItems > 0],
+  );
+}
+
+/** Stores a reply a person sent from the app, with who sent it. */
+export async function addSentItem(threadId: string, fbId: string, text: string, userId: string, pageId: string) {
+  await q(
+    `INSERT INTO inbox_items (thread_id, fb_id, from_page, sender_id, text, sent_by, created_at) VALUES ($1, $2, true, $3, $4, $5, now())
+     ON CONFLICT (thread_id, fb_id) DO UPDATE SET sent_by = EXCLUDED.sent_by`,
+    [threadId, fbId, pageId, text, userId],
+  );
+  await refreshThread(threadId, { created: false, initialUnread: false, newFanItems: 0 });
+  await q("UPDATE inbox_threads SET unread = false WHERE id = $1", [threadId]);
+}
+
+export async function setItemFlags(itemId: string, flags: { hidden?: boolean; liked?: boolean }) {
+  await q("UPDATE inbox_items SET hidden = COALESCE($2, hidden), liked = COALESCE($3, liked) WHERE id = $1", [itemId, flags.hidden ?? null, flags.liked ?? null]);
+  // Hiding the top-level comment hides the thread.
+  if (flags.hidden !== undefined) {
+    await q("UPDATE inbox_threads t SET hidden = $2 FROM inbox_items i WHERE i.id = $1 AND t.id = i.thread_id AND t.fb_id = i.fb_id", [itemId, flags.hidden]);
+  }
+}
+
+// ---- Sync state -----------------------------------------------------------------------------
+
+export interface SyncState {
+  syncedAt: string | null;
+  error: string | null;
+  permissionMissing: boolean;
+}
+
+/** Claims the right to sync, so two requests don't sync the same Page at once. False when synced (or started) recently. */
+export async function claimSync(pageId: string, kind: ThreadKind, minSeconds: number): Promise<boolean> {
+  const r = await one(
+    `INSERT INTO inbox_sync (page_id, kind, started_at) VALUES ($1, $2, now())
+     ON CONFLICT (page_id, kind) DO UPDATE SET started_at = now()
+     WHERE inbox_sync.started_at < now() - make_interval(secs => $3)
+     RETURNING 1 AS ok`,
+    [pageId, kind, minSeconds],
+  );
+  return !!r;
+}
+
+export async function finishSync(pageId: string, kind: ThreadKind, o: { error: string | null; permissionMissing: boolean }) {
+  await q(
+    `UPDATE inbox_sync SET synced_at = CASE WHEN $3::text IS NULL THEN now() ELSE synced_at END, error = $3, permission_missing = $4
+     WHERE page_id = $1 AND kind = $2`,
+    [pageId, kind, o.error, o.permissionMissing],
+  );
+}
+
+export async function syncState(pageId: string, kind: ThreadKind): Promise<SyncState> {
+  const r = await one<{ synced_at: Date | null; error: string | null; permission_missing: boolean }>(
+    "SELECT synced_at, error, permission_missing FROM inbox_sync WHERE page_id = $1 AND kind = $2",
+    [pageId, kind],
+  );
+  return { syncedAt: iso(r?.synced_at), error: r?.error ?? null, permissionMissing: r?.permission_missing ?? false };
+}
+
+// ---- Webhook events -------------------------------------------------------------------------
+
+async function applyMessage(ev: MessageEvent) {
+  const t = await upsertThread({ pageId: ev.pageId, kind: "message", fbId: ev.personId, personId: ev.personId, personName: "" });
+  const fresh = await upsertItems(t.id, [
+    { fbId: ev.mid, fromPage: ev.fromPage, senderId: ev.fromPage ? ev.pageId : ev.personId, senderName: "", text: ev.text, createdAt: ev.at, attachments: ev.attachments },
+  ]);
+  await refreshThread(t.id, { created: t.created, initialUnread: !ev.fromPage, newFanItems: fresh });
+}
+
+async function applyComment(ev: CommentEvent) {
+  const fromPage = ev.fromId === ev.pageId;
+  if (ev.verb === "remove") {
+    await q("DELETE FROM inbox_threads WHERE page_id = $1 AND kind = 'comment' AND fb_id = $2", [ev.pageId, ev.commentId]);
+    const gone = await q<{ thread_id: string }>(
+      `DELETE FROM inbox_items i USING inbox_threads t WHERE t.id = i.thread_id AND t.page_id = $1 AND i.fb_id = $2 RETURNING i.thread_id`,
+      [ev.pageId, ev.commentId],
+    );
+    for (const g of gone) await refreshThread(g.thread_id, { created: false, initialUnread: false, newFanItems: 0 });
+    return;
+  }
+  if (ev.verb === "hide" || ev.verb === "unhide") {
+    const hidden = ev.verb === "hide";
+    await q("UPDATE inbox_threads SET hidden = $3 WHERE page_id = $1 AND kind = 'comment' AND fb_id = $2", [ev.pageId, ev.commentId, hidden]);
+    await q(`UPDATE inbox_items i SET hidden = $3 FROM inbox_threads t WHERE t.id = i.thread_id AND t.page_id = $1 AND i.fb_id = $2`, [ev.pageId, ev.commentId, hidden]);
+    return;
+  }
+
+  // add or edited
+  let threadId: string;
+  let created = false;
+  if (!ev.parentId) {
+    if (fromPage) return; // the Page's own top-level comments aren't conversations to answer
+    const t = await upsertThread({ pageId: ev.pageId, kind: "comment", fbId: ev.commentId, personId: ev.fromId, personName: ev.fromName, post: { id: ev.postId, message: null, permalink: null, picture: null, createdAt: null } });
+    threadId = t.id;
+    created = t.created;
+  } else {
+    const found = await one<{ id: string }>(
+      `SELECT t.id FROM inbox_threads t WHERE t.page_id = $1 AND t.kind = 'comment' AND t.fb_id = $2
+       UNION ALL
+       SELECT i.thread_id FROM inbox_items i JOIN inbox_threads t ON t.id = i.thread_id WHERE t.page_id = $1 AND t.kind = 'comment' AND i.fb_id = $2
+       LIMIT 1`,
+      [ev.pageId, ev.parentId],
+    );
+    if (!found) return; // the comment it answers isn't stored yet; the next sync brings the whole thread
+    threadId = found.id;
+  }
+  const fresh = await upsertItems(threadId, [
+    { fbId: ev.commentId, fromPage, senderId: ev.fromId, senderName: ev.fromName, text: ev.text, createdAt: ev.at },
+  ]);
+  await refreshThread(threadId, { created, initialUnread: !fromPage, newFanItems: fresh });
+}
+
+/** Stores webhook events for Pages we manage; events for other Pages are ignored. */
+export async function applyEvents(events: InboxEvent[]): Promise<number> {
+  if (!events.length) return 0;
+  const known = new Set(
+    (await q<{ id: string }>("SELECT id FROM pages WHERE id = ANY($1::text[])", [[...new Set(events.map((e) => e.pageId))]])).map((r) => r.id),
+  );
+  let applied = 0;
+  for (const ev of events) {
+    if (!known.has(ev.pageId)) continue;
+    if (ev.type === "message") await applyMessage(ev);
+    else await applyComment(ev);
+    applied++;
+  }
+  return applied;
+}

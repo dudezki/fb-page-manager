@@ -4,7 +4,16 @@ const fmtCache = new Map<string, Intl.DateTimeFormat>();
 function fmt(tz: string) {
   let f = fmtCache.get(tz);
   if (!f) {
-    f = new Intl.DateTimeFormat("en-US", { timeZone: tz, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", weekday: "short" });
+    f = new Intl.DateTimeFormat("en-US", {
+      timeZone: tz,
+      hourCycle: "h23",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      weekday: "short",
+    });
     fmtCache.set(tz, f);
   }
   return f;
@@ -22,7 +31,11 @@ export function isValidTimeZone(tz: string) {
 const WD: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
 
 export function zonedParts(date: Date, tz: string) {
-  const p = Object.fromEntries(fmt(tz).formatToParts(date).map((x) => [x.type, x.value]));
+  const p = Object.fromEntries(
+    fmt(tz)
+      .formatToParts(date)
+      .map((x) => [x.type, x.value]),
+  );
   return { year: +p.year!, month: +p.month!, day: +p.day!, hour: +p.hour!, minute: +p.minute!, weekday: WD[p.weekday!]! };
 }
 

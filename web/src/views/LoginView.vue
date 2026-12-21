@@ -68,7 +68,7 @@ async function submit() {
     </form>
     <button
       class="mt-5 text-small text-fg-2 underline underline-offset-4 hover:text-fg"
-      @click="(mode = mode === 'login' ? 'forgot' : 'login'), (error = null)"
+      @click="((mode = mode === 'login' ? 'forgot' : 'login'), (error = null))"
     >
       {{ mode === "login" ? "Forgot your password?" : "Back to sign in" }}
     </button>

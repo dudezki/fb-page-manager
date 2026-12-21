@@ -10,7 +10,7 @@ import SectionsSkeleton from "../skeletons/SectionsSkeleton.vue";
 
 /**
  * Settings → Artwork models: which AI Gateway image models the artwork picker offers, in what order,
- * how each handles the title, and which one is the default. Nothing changes until "Save models".
+ * and which one is the default. Nothing changes until "Save models".
  */
 type Row = ImageModel & { added?: boolean };
 
@@ -26,7 +26,7 @@ const saveMsg = ref<{ ok: boolean; text: string } | null>(null);
 const fingerprint = () =>
   JSON.stringify({
     d: defaultId.value,
-    m: rows.value?.map((r) => [r.gateway, r.letters]),
+    m: rows.value?.map((r) => r.gateway),
   });
 const dirty = computed(
   () => rows.value !== null && fingerprint() !== saved.value,
@@ -67,26 +67,133 @@ function remove(r: Row) {
       rows.value.find((x) => x.available)?.id ?? rows.value[0]?.id ?? "";
   saveMsg.value = null;
 }
-function setLetters(r: Row, letters: boolean) {
-  r.letters = letters;
-  saveMsg.value = null;
-}
 
 // Pointer drag to reorder; the grip is also a keyboard handle (arrow keys).
-const dragFrom = ref<number | null>(null);
-const dragOver = ref<number | null>(null);
+// The grabbed row lifts and follows the pointer; the rows it passes slide aside to open its slot.
+// The order only changes once the row has settled into that slot, so nothing jumps.
+const listEl = ref<HTMLUListElement | null>(null);
+const rowEls: HTMLElement[] = [];
+type Drag = {
+  from: number;
+  to: number;
+  dy: number;
+  startY: number;
+  tops: number[];
+  heights: number[];
+  min: number;
+  max: number;
+  pointerId: number;
+  settling: boolean;
+};
+const drag = ref<Drag | null>(null);
+const instant = ref(false); // no transitions for the frame the new order is committed
+const SETTLE_MS = 200;
+
+const focusGrip = (i: number) =>
+  requestAnimationFrame(() =>
+    document.querySelector<HTMLButtonElement>(`[data-grip="${i}"]`)?.focus(),
+  );
+const relY = (e: PointerEvent) =>
+  e.clientY - listEl.value!.getBoundingClientRect().top;
+
 function onGripKey(e: KeyboardEvent, i: number) {
-  if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+  if (e.key === "Escape" && drag.value && !drag.value.settling) {
+    e.preventDefault();
+    settle(drag.value.from);
+    return;
+  }
+  if (drag.value || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
   e.preventDefault();
   const to = e.key === "ArrowUp" ? i - 1 : i + 1;
   move(i, to);
-  requestAnimationFrame(() =>
-    document.querySelector<HTMLButtonElement>(`[data-grip="${to}"]`)?.focus(),
+  focusGrip(to);
+}
+function onGripDown(e: PointerEvent, i: number) {
+  if (e.button !== 0 || drag.value || !listEl.value || !rows.value) return;
+  const top0 = listEl.value.getBoundingClientRect().top;
+  const rects = rows.value.map((_, k) => rowEls[k]!.getBoundingClientRect());
+  const tops = rects.map((r) => r.top - top0);
+  const heights = rects.map((r) => r.height);
+  const last = tops.length - 1;
+  const grip = e.currentTarget as HTMLElement;
+  grip.setPointerCapture(e.pointerId);
+  grip.focus();
+  e.preventDefault(); // no text selection while dragging
+  drag.value = {
+    from: i,
+    to: i,
+    dy: 0,
+    startY: relY(e),
+    tops,
+    heights,
+    // keep the row inside the list
+    min: tops[0]! - tops[i]!,
+    max: tops[last]! + heights[last]! - heights[i]! - tops[i]!,
+    pointerId: e.pointerId,
+    settling: false,
+  };
+}
+function onGripMove(e: PointerEvent) {
+  const d = drag.value;
+  if (!d || d.settling || e.pointerId !== d.pointerId) return;
+  d.dy = Math.min(d.max, Math.max(d.min, relY(e) - d.startY));
+  // A row makes way once the grabbed row's leading edge passes its middle.
+  const top = d.tops[d.from]! + d.dy;
+  const bottom = top + d.heights[d.from]!;
+  let to = d.from;
+  d.tops.forEach((t, k) => {
+    const mid = t + d.heights[k]! / 2;
+    if (k < d.from && top < mid) to--;
+    if (k > d.from && bottom > mid) to++;
+  });
+  d.to = to;
+}
+function onGripUp(e: PointerEvent) {
+  const d = drag.value;
+  if (!d || d.settling || e.pointerId !== d.pointerId) return;
+  settle(e.type === "pointercancel" ? d.from : d.to);
+}
+/** Glide the row into slot `to`, then commit the order. */
+function settle(to: number) {
+  const d = drag.value!;
+  const h = d.heights[d.from]!;
+  d.to = to;
+  d.settling = true;
+  d.dy = (to > d.from ? d.tops[to]! + d.heights[to]! - h : d.tops[to]!) - d.tops[d.from]!;
+  const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  setTimeout(
+    () => {
+      instant.value = true;
+      const from = d.from;
+      drag.value = null;
+      move(from, to);
+      focusGrip(to);
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() => (instant.value = false)),
+      );
+    },
+    reduce ? 0 : SETTLE_MS,
   );
 }
-function onDrop(i: number) {
-  if (dragFrom.value !== null) move(dragFrom.value, i);
-  dragFrom.value = dragOver.value = null;
+function rowStyle(k: number) {
+  const d = drag.value;
+  if (!d) return undefined;
+  if (k === d.from)
+    return {
+      transform: `translateY(${d.dy}px) scale(${d.settling ? 1 : 1.015})`,
+      zIndex: 10,
+    };
+  const h = d.heights[d.from]!;
+  if (d.from < k && k <= d.to) return { transform: `translateY(${-h}px)` };
+  if (d.to <= k && k < d.from) return { transform: `translateY(${h}px)` };
+  return undefined;
+}
+function rowMotion(k: number) {
+  const d = drag.value;
+  if (instant.value || !d) return "";
+  // the grabbed row tracks the pointer 1:1 and only animates when it settles
+  if (k === d.from && !d.settling) return "";
+  return "transition-transform duration-200 ease-out motion-reduce:transition-none";
 }
 
 // ---- Add a model ----
@@ -113,18 +220,17 @@ const results = computed(() => {
     .slice(0, 12);
 });
 function add(c: CatalogImageModel) {
-  // FLUX paints clean art best; every other model is asked to letter the title, as before.
   rows.value!.push({
     id: c.gateway,
     gateway: c.gateway,
     label: "",
-    letters: !c.gateway.startsWith("bfl/"),
     api: c.api,
     name: c.name.replace(/\s*\([^)]*\)\s*$/, "") || c.name,
     owner: c.owner,
     description: c.description,
     price: c.price,
     available: true,
+    references: false, // the server works this out once the list is saved
     added: true,
   });
   saveMsg.value = null;
@@ -137,11 +243,10 @@ async function save() {
   saveMsg.value = null;
   try {
     const r = await api.saveImageModelSettings({
-      models: rows.value.map(({ id, gateway, label, letters, api: how }) => ({
+      models: rows.value.map(({ id, gateway, label, api: how }) => ({
         id,
         gateway,
         label,
-        letters,
         api: how,
       })),
       defaultId: defaultId.value,
@@ -174,7 +279,7 @@ onBeforeRouteLeave(
       <p class="mt-0.5 max-w-[68ch] text-small text-fg-3">
         The image models in the artwork picker, all through Vercel AI Gateway.
         Names, descriptions and prices come from AI Gateway; you choose which
-        ones appear and how each handles the title.
+        ones appear and in what order.
       </p>
     </header>
 
@@ -199,10 +304,7 @@ onBeforeRouteLeave(
         <h2 id="picker-h" class="text-section font-semibold">In the picker</h2>
         <p class="mt-1 max-w-[68ch] text-small text-fg-3">
           Shown in this order; drag a row, or focus its handle and use the arrow
-          keys. <strong class="font-medium text-fg-2">Letters it</strong> asks
-          the model to paint the title into the art.
-          <strong class="font-medium text-fg-2">App adds it</strong> keeps the
-          art clean and the app letters your styled title on top.
+          keys. Every model paints the film title into the art.
         </p>
         <p
           v-if="!catalogReadable"
@@ -214,31 +316,36 @@ onBeforeRouteLeave(
         </p>
 
         <ul
-          class="mt-4 overflow-hidden rounded-lg border border-line bg-surface"
+          ref="listEl"
+          class="mt-4 rounded-lg border border-line bg-surface"
+          :class="drag ? 'cursor-grabbing select-none' : 'overflow-hidden'"
           aria-label="Models in the picker"
         >
           <li
             v-for="(r, i) in rows"
             :key="r.gateway"
-            class="flex flex-wrap items-center gap-x-3.5 gap-y-2 py-3 pr-3 pl-2 transition-colors"
+            :ref="(el) => (rowEls[i] = el as HTMLElement)"
+            class="relative flex flex-wrap items-center gap-x-3.5 gap-y-2 py-3 pr-3 pl-2"
             :class="[
               i ? 'border-t border-line' : '',
-              dragOver === i && dragFrom !== i ? 'bg-hover' : '',
-              dragFrom === i ? 'opacity-50' : '',
+              rowMotion(i),
+              drag?.from === i
+                ? 'rounded-lg bg-raised shadow-[0_14px_36px_-10px_rgb(0_0_0/0.7)] ring-1 ring-line-strong'
+                : '',
             ]"
-            @dragover.prevent="dragOver = i"
-            @dragleave="dragOver = dragOver === i ? null : dragOver"
-            @drop.prevent="onDrop(i)"
+            :style="rowStyle(i)"
           >
             <button
               type="button"
               :data-grip="i"
-              draggable="true"
-              class="grid h-9 w-6 shrink-0 cursor-grab place-items-center rounded text-fg-3 hover:text-fg-2 focus-visible:text-fg active:cursor-grabbing"
+              class="grid h-9 w-6 shrink-0 cursor-grab touch-none place-items-center rounded text-fg-3 hover:text-fg-2 focus-visible:text-fg active:cursor-grabbing"
               :aria-label="`Move ${label(r)}, position ${i + 1} of ${rows.length}. Use the up and down arrow keys.`"
               @keydown="onGripKey($event, i)"
-              @dragstart="dragFrom = i"
-              @dragend="dragFrom = dragOver = null"
+              @pointerdown="onGripDown($event, i)"
+              @pointermove="onGripMove"
+              @pointerup="onGripUp"
+              @pointercancel="onGripUp"
+              @dragstart.prevent
             >
               <svg
                 width="10"
@@ -294,35 +401,6 @@ onBeforeRouteLeave(
             </div>
 
             <div class="ml-auto flex shrink-0 items-center gap-3">
-              <div v-if="r.available" class="flex items-center gap-2">
-                <span :id="`title-${i}`" class="text-cap text-fg-3">Title</span>
-                <div
-                  role="radiogroup"
-                  :aria-labelledby="`title-${i}`"
-                  class="flex rounded-md bg-raised p-0.5"
-                >
-                  <button
-                    v-for="opt in [
-                      { v: true, t: 'Letters it' },
-                      { v: false, t: 'App adds it' },
-                    ]"
-                    :key="opt.t"
-                    type="button"
-                    role="radio"
-                    :aria-checked="r.letters === opt.v"
-                    class="rounded px-2.5 py-1 text-cap font-medium transition-colors"
-                    :class="
-                      r.letters === opt.v
-                        ? 'bg-hover text-fg'
-                        : 'text-fg-3 hover:text-fg-2'
-                    "
-                    @click="setLetters(r, opt.v)"
-                  >
-                    {{ opt.t }}
-                  </button>
-                </div>
-              </div>
-
               <div class="flex shrink-0 items-center">
                 <button
                   v-if="r.available && r.id !== defaultId"

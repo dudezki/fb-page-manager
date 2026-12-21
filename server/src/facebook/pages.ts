@@ -117,11 +117,17 @@ export async function connectToken(rawToken: string): Promise<Page[]> {
   return [(await getPage(me.id))!];
 }
 
+/**
+ * The Page's profile picture at 400×400. Facebook's default is 50×50, which blurs anywhere it's shown larger
+ * than a thumbnail. Its links expire, so the Page sync fetches it again.
+ */
+export const PAGE_PICTURE_FIELD = "picture.width(400).height(400)";
+
 /** Adds follower count and picture when the token can read them; never fails the connect. */
 async function withExtras(info: PageInfo, token: string): Promise<PageInfo> {
   const [followers, picture] = await Promise.allSettled([
     graphGet<{ followers_count?: number }>(info.id, token, { fields: "followers_count" }),
-    graphGet<{ picture?: PageInfo["picture"] }>(info.id, token, { fields: "picture{url}" }),
+    graphGet<{ picture?: PageInfo["picture"] }>(info.id, token, { fields: PAGE_PICTURE_FIELD }),
   ]);
   return {
     ...info,

@@ -1,6 +1,6 @@
 import { q } from "../db.js";
 import { GraphError, graphGet, graphList } from "./graph.js";
-import { getPage, getPageToken } from "./pages.js";
+import { getPage, getPageToken, PAGE_PICTURE_FIELD } from "./pages.js";
 
 /**
  * Page metrics that are current after Meta's Nov 2025 and Jun 2026 deprecations (checked Dec 2026).
@@ -65,6 +65,14 @@ async function syncPageDaily(pageId: string, token: string, problems: string[]) 
     }
   } catch (e) {
     problems.push(`followers_count: ${msg(e)}`);
+  }
+  // Refresh the Page picture (its link expires). Best effort: on failure the stored one stays and the sync isn't marked.
+  try {
+    const info = await graphGet<{ picture?: { data?: { url?: string } } }>(pageId, token, { fields: PAGE_PICTURE_FIELD });
+    const url = info.picture?.data?.url;
+    if (url) await q("UPDATE pages SET picture_url = $2 WHERE id = $1", [pageId, url]);
+  } catch (e) {
+    if (fatal(e)) throw e;
   }
 }
 

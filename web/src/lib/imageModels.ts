@@ -16,10 +16,11 @@ export interface ImageModelOption {
   provider: string;
   description: string;
   price: string;
-  letters: boolean;
+  /** Can be given reference images (a character's set). */
+  references: boolean;
 }
 
-/** Names for drafts whose model is no longer in the list (the seven models the app started with). */
+/** Names for drafts whose model is no longer in the list (the seven models the app started with; FLUX 3.1 is retired). */
 const LEGACY: Record<string, string> = {
   "flux-3.1": "FLUX 3.1",
   "gpt-image-2": "GPT Image 2",
@@ -31,7 +32,7 @@ const LEGACY: Record<string, string> = {
 };
 
 const list = ref<ImageModelOption[]>([]);
-const workspaceDefault = ref<string>("flux-3.1");
+const workspaceDefault = ref<string>("");
 const loaded = ref(false);
 const loadError = ref<string | null>(null);
 let loading: Promise<void> | null = null;
@@ -43,7 +44,7 @@ export const toOption = (m: ImageModel): ImageModelOption => ({
   provider: m.owner,
   description: m.description,
   price: m.price ?? "Price not listed",
-  letters: m.letters,
+  references: m.references,
 });
 
 function apply(r: { models: ImageModel[]; defaultId: string }) {
@@ -66,9 +67,12 @@ export const setImageModels = apply;
 
 export const IMAGE_MODELS = list;
 export const modelById = (id: string): ImageModelOption | undefined =>
-  list.value.find((m) => m.id === id) ?? (LEGACY[id] || id.includes("/") ? { id, label: LEGACY[id] ?? id.split("/")[1]!, gateway: id.includes("/") ? id : "", provider: id.split("/")[0] ?? "", description: "", price: "", letters: false } : undefined);
+  list.value.find((m) => m.id === id) ??
+  (LEGACY[id] || id.includes("/")
+    ? { id, label: LEGACY[id] ?? id.split("/")[1]!, gateway: id.includes("/") ? id : "", provider: id.split("/")[0] ?? "", description: "", price: "", references: false }
+    : undefined);
 
-const PLACEHOLDER: ImageModelOption = { id: "", label: "Image model", gateway: "", provider: "", description: "", price: "", letters: false };
+const PLACEHOLDER: ImageModelOption = { id: "", label: "Image model", gateway: "", provider: "", description: "", price: "", references: false };
 
 /**
  * The model chosen for the next generation, starting on the workspace default. Making a model the
@@ -87,7 +91,8 @@ export function useImageModelChoice() {
   });
   // Once the list arrives (or changes), keep the choice on a model that's still offered.
   watch([list, workspaceDefault], () => {
-    if (!list.value.some((m) => m.id === imageModel.value)) imageModel.value = list.value.some((m) => m.id === workspaceDefault.value) ? workspaceDefault.value : (list.value[0]?.id ?? "");
+    if (!list.value.some((m) => m.id === imageModel.value))
+      imageModel.value = list.value.some((m) => m.id === workspaceDefault.value) ? workspaceDefault.value : (list.value[0]?.id ?? "");
   });
   const currentModel = computed(() => list.value.find((m) => m.id === imageModel.value) ?? PLACEHOLDER);
   const reset = () => {
