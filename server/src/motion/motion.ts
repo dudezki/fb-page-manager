@@ -249,11 +249,16 @@ export async function start(id: string, input: StartInput): Promise<MotionVideo>
   if (!claimed) throw new MotionError("This video was already started.", 409);
 
   try {
+    // Both go as signed links: AI Gateway refuses job requests over 300 KB, so pictures can't travel inline.
+    const pictureKey = `motion/${id}/picture-${crypto.randomBytes(6).toString("hex")}.${mime === "image/png" ? "png" : "jpg"}`;
+    await putObject(pictureKey, img.image, mime!);
+    await q(`UPDATE motion_videos SET picture_path = $2 WHERE id = $1`, [id, pictureKey]);
+    const imageUrl = await signedGet(pictureKey, 2 * 60 * 60);
     const videoUrl = await signedGet(r.clip_path as string, 2 * 60 * 60);
     const webhookUrl = config.appUrl.startsWith("https://") ? `${config.appUrl}/api/webhooks/motion/${id}` : undefined;
     const started = await startVideo({
       model: await model(pageId),
-      prompt: input.prompt ? { image: img.image, text: input.prompt } : { image: img.image },
+      prompt: input.prompt ? { image: imageUrl, text: input.prompt } : { image: imageUrl },
       providerOptions: {
         klingai: { videoUrl, characterOrientation: input.orientation, mode: input.mode, keepOriginalSound: input.keepSound ? "yes" : "no" },
       },
@@ -337,8 +342,8 @@ export async function remove(id: string) {
   if (!r) return;
   if (r.status === "saved") throw new MotionError("This video is an upload now. Delete it from Uploads.", 409);
   if (r.status === "running") throw new MotionError("Stop the video first.", 409);
-  await deleteBlobs([r.result_path as string | null, r.clip_path as string | null]);
-  await q(`UPDATE motion_videos SET status = 'deleted', result_path = NULL, clip_path = NULL, finished_at = coalesce(finished_at, now()) WHERE id = $1`, [id]);
+  await deleteBlobs([r.result_path as string | null, r.clip_path as string | null, r.picture_path as string | null]);
+  await q(`UPDATE motion_videos SET status = 'deleted', result_path = NULL, clip_path = NULL, picture_path = NULL, finished_at = coalesce(finished_at, now()) WHERE id = $1`, [id]);
 }
 
 /** Turns a finished video into a normal upload (a batch) on the same Page, then the usual caption and posting flow applies. */
@@ -386,13 +391,14 @@ export async function motionCleanup() {
   for (const r of await q<{ id: string }>(`SELECT id FROM motion_videos WHERE status = 'running' LIMIT 20`)) await refresh(r.id, 0);
   await q(`UPDATE motion_videos SET status = 'failed', error = 'Kling didn''t finish within a day.', finished_at = now()
            WHERE status = 'running' AND started_at < now() - interval '1 day'`);
-  const clips = await q<{ id: string; clip_path: string }>(
-    `SELECT id, clip_path FROM motion_videos WHERE clip_path IS NOT NULL AND (
+  // The clip and the copy of the picture sent with it go together.
+  const clips = await q<{ id: string; clip_path: string | null; picture_path: string | null }>(
+    `SELECT id, clip_path, picture_path FROM motion_videos WHERE (clip_path IS NOT NULL OR picture_path IS NOT NULL) AND (
        (status = 'draft' AND created_at < now() - interval '1 day') OR
        (status NOT IN ('draft','running') AND coalesce(finished_at, created_at) < now() - interval '7 days'))`,
   );
-  await deleteBlobs(clips.map((c) => c.clip_path));
-  if (clips.length) await q(`UPDATE motion_videos SET clip_path = NULL WHERE id = ANY($1)`, [clips.map((c) => c.id)]);
+  await deleteBlobs(clips.flatMap((c) => [c.clip_path, c.picture_path]));
+  if (clips.length) await q(`UPDATE motion_videos SET clip_path = NULL, picture_path = NULL WHERE id = ANY($1)`, [clips.map((c) => c.id)]);
   await q(`DELETE FROM motion_videos WHERE status = 'draft' AND created_at < now() - interval '1 day'`);
   const stale = await q<{ id: string; result_path: string }>(
     `SELECT id, result_path FROM motion_videos WHERE status IN ('done','stopped','failed') AND result_path IS NOT NULL AND finished_at < now() - interval '30 days'`,

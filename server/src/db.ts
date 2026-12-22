@@ -348,6 +348,8 @@ const migrations: string[] = [
   motionMigration,
   // A Page's own AI Gateway key (encrypted like Page tokens). Empty means the app's own sign-in, as before.
   `ALTER TABLE pages ADD COLUMN ai_gateway_key_enc text;`,
+  // The character picture sent to Kling as a signed link (inline pictures pass AI Gateway's 300 KB job limit). Deleted with the clip.
+  `ALTER TABLE motion_videos ADD COLUMN picture_path text;`,
 ];
 
 let readyPromise: Promise<void> | null = null;
