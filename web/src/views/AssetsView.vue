@@ -5,6 +5,7 @@ import { aiImageUrl, api, MAX_PHOTOS, type Character } from "../api";
 import AssetGenerator from "../components/AssetGenerator.vue";
 import Drawer from "../components/Drawer.vue";
 import Icon from "../components/Icon.vue";
+import IconButton from "../components/IconButton.vue";
 import { bytes, usd, when } from "../format";
 import { assetsApi, type Asset, type AssetFilter, type AssetList } from "../lib/assetsApi";
 import { formatCost, modelById } from "../lib/imageModels";
@@ -135,6 +136,13 @@ const remove = (a: Asset) =>
     await load();
   });
 
+// Characters this image can join (not one whose set already holds it).
+const setTargets = computed(() => (selected.value ? characters.value.filter((c) => !(selected.value!.characterId === c.id && selected.value!.inSet)) : []));
+const setMenu = ref(false);
+watch(selectedId, () => (setMenu.value = false));
+function onMenuBlur(e: FocusEvent) {
+  if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node | null)) setMenu.value = false;
+}
 const useInMotion = (a: Asset) => router.push({ name: "new-batch", query: { tab: "motion", asset: a.id } });
 
 // ---- Select several for one post (Figma 34) ------------------------------------------------
@@ -308,8 +316,70 @@ function onKey(e: KeyboardEvent, a: Asset) {
 
       <!-- The selected image: where it came from and what you can do with it. -->
       <aside v-if="selected && !selecting" class="flex flex-col gap-3.5 lg:sticky lg:top-6 lg:self-start" aria-label="Selected image">
+        <!-- Actions on top, icons with tooltips (one group; Delete stands apart). -->
+        <div class="flex items-center gap-2">
+          <div role="toolbar" aria-label="Image actions" class="flex divide-x divide-line rounded-md border border-line">
+            <IconButton label="Use in new post" :disabled="!!busy" @click="useInPost(selected)">
+              <Icon :name="busy === 'post' ? 'refresh' : 'square-plus'" :class="{ 'animate-spin motion-reduce:animate-none': busy === 'post' }" />
+            </IconButton>
+            <IconButton v-if="store.isOwner" label="Use in Motion" :disabled="!!busy" @click="useInMotion(selected)">
+              <Icon name="film" />
+            </IconButton>
+            <div v-if="setTargets.length" class="relative" @focusout="onMenuBlur" @keydown.esc="setMenu = false">
+              <IconButton
+                v-if="setTargets.length === 1"
+                :label="setTargets[0]!.setIds.length >= 8 ? `${setTargets[0]!.name}'s set is full (8)` : `Add to ${setTargets[0]!.name}'s set`"
+                :disabled="!!busy || setTargets[0]!.setIds.length >= 8"
+                @click="addToSet(selected, setTargets[0]!)"
+              >
+                <Icon :name="busy?.startsWith('set:') ? 'refresh' : 'user'" :class="{ 'animate-spin motion-reduce:animate-none': busy?.startsWith('set:') }" />
+              </IconButton>
+              <template v-else>
+                <IconButton label="Add to a character's set" :disabled="!!busy" :pressed="setMenu" @click="setMenu = !setMenu">
+                  <Icon :name="busy?.startsWith('set:') ? 'refresh' : 'user'" :class="{ 'animate-spin motion-reduce:animate-none': busy?.startsWith('set:') }" />
+                </IconButton>
+                <ul v-if="setMenu" class="absolute top-full left-0 z-30 mt-1.5 min-w-48 rounded-md bg-raised py-1 shadow-lg ring-1 ring-line-strong" aria-label="Add to a character's set">
+                  <li v-for="c in setTargets" :key="c.id">
+                    <button
+                      type="button"
+                      class="flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-small hover:bg-hover disabled:opacity-40"
+                      :disabled="c.setIds.length >= 8"
+                      @click="((setMenu = false), addToSet(selected, c))"
+                    >
+                      {{ c.name }} <span class="tnum text-cap text-fg-3">{{ c.setIds.length >= 8 ? "Full" : `${c.setIds.length}/8` }}</span>
+                    </button>
+                  </li>
+                </ul>
+              </template>
+            </div>
+            <a
+              class="group/tip relative grid size-10 place-items-center text-fg-2 hover:bg-hover hover:text-fg"
+              :href="aiImageUrl(selected.id)"
+              :download="`asset-${selected.id.slice(0, 8)}.jpg`"
+              aria-label="Download"
+            >
+              <Icon name="download" />
+              <span
+                class="pointer-events-none absolute top-full left-1/2 z-30 mt-1.5 -translate-x-1/2 rounded-md bg-raised px-2 py-1 text-cap whitespace-nowrap text-fg opacity-0 shadow-lg ring-1 ring-line-strong transition-opacity duration-150 group-hover/tip:opacity-100 group-focus-visible/tip:opacity-100 motion-reduce:transition-none"
+                aria-hidden="true"
+                >Download</span
+              >
+            </a>
+          </div>
+          <span class="ml-auto rounded-md border border-line">
+            <IconButton
+              :label="selected.usedIn ? 'In a post on Facebook, so it stays' : 'Delete'"
+              :disabled="!!busy || !!selected.usedIn"
+              danger
+              align="end"
+              @click="remove(selected)"
+            >
+              <Icon name="trash" />
+            </IconButton>
+          </span>
+        </div>
+
         <img :src="aiImageUrl(selected.id)" alt="" class="w-full rounded-lg bg-raised object-contain" />
-        <p v-if="selected.prompt" class="text-small">{{ selected.prompt }}</p>
         <p class="text-cap text-fg-3">{{ details(selected) }}</p>
         <a
           v-if="selected.usedIn"
@@ -324,25 +394,7 @@ function onKey(e: KeyboardEvent, a: Asset) {
         <RouterLink v-else-if="selected.draftId" :to="{ name: 'post', params: { id: selected.draftId } }" class="text-cap font-medium text-fg-2 hover:text-fg">
           In a draft · open it
         </RouterLink>
-        <div class="flex flex-wrap gap-2">
-          <button class="btn btn-secondary" :disabled="!!busy" @click="useInPost(selected)">{{ busy === "post" ? "Starting…" : "Use in new post" }}</button>
-          <button v-if="store.isOwner" class="btn btn-secondary" :disabled="!!busy" @click="useInMotion(selected)">Use in Motion</button>
-          <a class="btn btn-ghost" :href="aiImageUrl(selected.id)" :download="`asset-${selected.id.slice(0, 8)}.jpg`"><Icon name="download" /> Download</a>
-        </div>
-        <div class="flex flex-wrap gap-2">
-          <button
-            v-for="c in characters.filter((c) => !(selected!.characterId === c.id && selected!.inSet))"
-            :key="c.id"
-            class="btn btn-ghost"
-            :disabled="!!busy || c.setIds.length >= 8"
-            :title="c.setIds.length >= 8 ? `${c.name}'s set is full (8)` : undefined"
-            @click="addToSet(selected, c)"
-          >
-            <Icon name="user" /> {{ busy === `set:${c.id}` ? "Adding…" : `Add to ${c.name}'s set` }}
-          </button>
-          <button v-if="!selected.usedIn" class="btn btn-ghost hover:text-bad" :disabled="!!busy" @click="remove(selected)"><Icon name="x" /> Delete</button>
-        </div>
-        <p v-if="selected.usedIn" class="text-cap text-fg-3">Images used in a post can't be deleted here.</p>
+        <p v-if="selected.prompt" class="text-small text-fg-2">{{ selected.prompt }}</p>
       </aside>
     </div>
 
