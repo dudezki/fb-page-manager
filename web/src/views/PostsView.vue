@@ -80,11 +80,16 @@ async function remove(p: PhotoPost) {
   if (!confirm("Delete this draft and its images? This can't be undone.")) return;
   try {
     await api.deleteDraft(p.id);
+    hover.value = null;
     posts.value = posts.value.filter((x) => x.id !== p.id);
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e);
   }
 }
+
+/** On a tile's top right corner: on hover or keyboard focus, always there on touch screens. Beside the link, not inside it. */
+const DELETE_ON_TILE =
+  "group/del absolute top-1 right-1 z-10 grid size-10 place-items-center rounded-full transition-opacity focus-visible:opacity-100 max-md:size-[44px] md:opacity-0 md:group-hover:opacity-100 [@media(hover:none)]:!opacity-100";
 
 /** The post's one line: the caption, else what the photo shows, else that it's empty. */
 const line = (p: PhotoPost) => (p.caption.trim() || p.prompt.trim() || "Empty draft").split("\n")[0];
@@ -261,10 +266,10 @@ const columns = computed(() => {
 
     <!-- Grid: equal 4:5 tiles; details on hover or focus. -->
     <ul v-else-if="view === 'grid'" class="grid grid-cols-2 gap-3 pt-3 sm:grid-cols-3 sm:gap-4 lg:grid-cols-4 xl:grid-cols-5">
-      <li v-for="p in rows" :key="p.id" class="min-w-0">
+      <li v-for="p in rows" :key="p.id" class="group relative min-w-0">
         <RouterLink
           :to="{ name: 'post', params: { id: p.id } }"
-          class="group block rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+          class="block rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
           :aria-label="describe(p)"
           @mouseenter="show(p, $event)"
           @mouseleave="hide"
@@ -286,16 +291,19 @@ const columns = computed(() => {
             <span v-if="cost(p)" class="tnum font-medium text-fg">{{ cost(p) }}</span>
           </p>
         </RouterLink>
+        <button v-if="p.status === 'draft'" type="button" :class="DELETE_ON_TILE" :aria-label="`Delete draft: ${line(p)}`" @click="remove(p)">
+          <span class="grid size-8 place-items-center rounded-full bg-black/65 text-white transition-colors group-hover/del:bg-black/90"><Icon name="x" :size="16" /></span>
+        </button>
       </li>
     </ul>
 
     <!-- Masonry: cards at each image's own shape. -->
     <div v-else ref="masonryEl" class="flex items-start gap-3 pt-3 sm:gap-4">
       <ul v-for="(col, ci) in columns" :key="ci" class="flex min-w-0 flex-1 flex-col gap-3 sm:gap-4">
-        <li v-for="p in col" :key="p.id">
+        <li v-for="p in col" :key="p.id" class="group relative">
           <RouterLink
             :to="{ name: 'post', params: { id: p.id } }"
-            class="group block overflow-hidden rounded-md bg-surface ring-accent transition-shadow hover:ring-2 focus-visible:ring-2"
+            class="block overflow-hidden rounded-md bg-surface ring-accent transition-shadow group-hover:ring-2 focus-visible:ring-2"
             :aria-label="describe(p)"
             @mouseenter="show(p, $event)"
             @mouseleave="hide"
@@ -332,6 +340,9 @@ const columns = computed(() => {
               </p>
             </div>
           </RouterLink>
+          <button v-if="p.status === 'draft'" type="button" :class="DELETE_ON_TILE" :aria-label="`Delete draft: ${line(p)}`" @click="remove(p)">
+            <span class="grid size-8 place-items-center rounded-full bg-black/65 text-white transition-colors group-hover/del:bg-black/90"><Icon name="x" :size="16" /></span>
+          </button>
         </li>
       </ul>
     </div>
