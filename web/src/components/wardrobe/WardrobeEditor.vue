@@ -133,7 +133,7 @@ function close() {
 const file = ref<HTMLInputElement | null>(null);
 const pictured = props.type === "outfits" ? "outfits" : "items";
 const keepPhoto = (e: WardrobeItem | WardrobeOutfit) => (props.type === "items" ? keepEntry("items", e as WardrobeItem) : keepEntry("outfits", e as WardrobeOutfit));
-const store = async (src: string) => keepPhoto((await wardrobeApi.setImage(pictured, props.id!, await cardJpeg(await loadImage(src)))).entry);
+const store = async (src: string, whole = false) => keepPhoto((await wardrobeApi.setImage(pictured, props.id!, await cardJpeg(await loadImage(src), whole))).entry);
 function upload(f: File | undefined) {
   if (file.value) file.value.value = "";
   if (!f) return;
@@ -162,7 +162,7 @@ async function generate() {
     const { entry: made } = await wardrobeApi.generateImage(pictured, props.id!, currentModel.value.id || undefined, gen.begin());
     keepPhoto(made);
     // The full-size picture is already kept; a small copy makes the lists quick. Losing this step costs nothing.
-    if (made.image) await store(made.image).catch(() => {});
+    if (made.image) await store(made.image, true).catch(() => {});
     job.done("Photo added");
   } catch (e) {
     if (gen.handled(e)) job.fail("Stopped · nothing saved");

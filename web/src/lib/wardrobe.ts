@@ -94,12 +94,51 @@ export function layerOf(id: string, o: CustomOutfit, all: Map<string, WardrobeIt
   return over.id === id ? "Worn on top" : under.some((u) => u.id === id) ? "Worn underneath" : null;
 }
 
-/** A small 4:5 JPEG for a card, cropped from the middle. */
-export async function cardJpeg(img: HTMLImageElement): Promise<string> {
+/** One column of plain background read at `sx`, for filling a card's side. Anything touching the edge is blended over. */
+function backdrop(img: HTMLImageElement, sx: number, H: number) {
   const c = document.createElement("canvas");
-  [c.width, c.height] = [480, 600];
-  const s = Math.max(480 / img.naturalWidth, 600 / img.naturalHeight);
-  const [w, h] = [img.naturalWidth * s, img.naturalHeight * s];
-  c.getContext("2d")!.drawImage(img, (480 - w) / 2, (600 - h) / 2, w, h);
+  [c.width, c.height] = [1, H];
+  const x = c.getContext("2d")!;
+  x.drawImage(img, sx, 0, 2, img.naturalHeight, 0, 0, 1, H);
+  const strip = x.getImageData(0, 0, 1, H);
+  const d = strip.data;
+  const RGB = [0, 1, 2];
+  const middle = RGB.map((ch) => Array.from({ length: H }, (_, y) => d[y * 4 + ch]!).sort((a, b) => a - b)[H >> 1]!);
+  const object = Array.from({ length: H }, (_, y) => RGB.some((ch) => Math.abs(d[y * 4 + ch]! - middle[ch]!) > 24));
+  const plain = object.map((_, y) => !object.slice(Math.max(0, y - 14), y + 15).includes(true));
+  if (plain.includes(true)) {
+    for (let y = 0; y < H; y++) {
+      if (plain[y]) continue;
+      const above = plain.lastIndexOf(true, y);
+      const below = plain.indexOf(true, y);
+      const [a, b] = [above < 0 ? below : above, below < 0 ? above : below];
+      const t = a === b ? 0 : (y - a) / (b - a);
+      for (const ch of RGB) d[y * 4 + ch] = d[a * 4 + ch]! * (1 - t) + d[b * 4 + ch]! * t;
+    }
+  }
+  x.putImageData(strip, 0, 0);
+  return c;
+}
+
+/**
+ * A small 4:5 JPEG for a card. An uploaded photo fills the card, cropped from the middle. A generated one is kept
+ * `whole`: some models draw taller than 4:5, so its plain background is extended to the sides instead of cutting the
+ * clothes off.
+ */
+export async function cardJpeg(img: HTMLImageElement, whole = false): Promise<string> {
+  const [W, H] = [480, 600];
+  const c = document.createElement("canvas");
+  [c.width, c.height] = [W, H];
+  const x = c.getContext("2d")!;
+  const [nw, nh] = [img.naturalWidth, img.naturalHeight];
+  const extend = whole && nw / nh < W / H;
+  const s = extend ? H / nh : Math.max(W / nw, H / nh);
+  const [w, h] = [Math.round(nw * s), Math.round(nh * s)];
+  const left = Math.floor((W - w) / 2);
+  if (extend && left > 0) {
+    x.drawImage(backdrop(img, 2, H), 0, 0, left + 1, H);
+    x.drawImage(backdrop(img, nw - 4, H), left + w - 1, 0, W - left - w + 1, H);
+  }
+  x.drawImage(img, left, (H - h) / 2, w, h);
   return c.toDataURL("image/jpeg", 0.86).split(",")[1]!;
 }
