@@ -128,7 +128,7 @@ const addToSet = (a: Asset, c: Character) =>
   });
 const remove = (a: Asset) =>
   act("delete", async () => {
-    if (!confirm("Delete this image? It can't be brought back.")) return;
+    if (!confirm(a.draftId ? "Delete this image? The draft using it keeps its own copy, which then shows here." : "Delete this image? It can't be brought back.")) return;
     await assetsApi.remove(page.value!.id, a.id);
     const list = data.value!.assets;
     const i = list.findIndex((x) => x.id === a.id);

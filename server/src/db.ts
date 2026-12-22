@@ -359,6 +359,21 @@ const migrations: string[] = [
   `ALTER TABLE photo_posts ADD COLUMN outfit text, ADD COLUMN outfit_colour text;`,
   // Place preset and its time or weather (studio/presets.ts ids).
   `ALTER TABLE photo_posts ADD COLUMN place text, ADD COLUMN environment text;`,
+  // A post keeps its own copy of a library image; copied_from lets Assets list the image once. Copies made before this
+  // are found by identical bytes and linked to the oldest one.
+  `
+  ALTER TABLE ai_images ADD COLUMN copied_from uuid REFERENCES ai_images(id) ON DELETE SET NULL;
+  CREATE INDEX ai_images_copied_from ON ai_images (copied_from) WHERE copied_from IS NOT NULL;
+  WITH h AS (
+    SELECT id, page_id, purpose, post_id, cost_usd, created_at, md5(image) AS hash
+    FROM ai_images WHERE image IS NOT NULL AND purpose <> 'reference'
+  ), linked AS (
+    SELECT c.id, (SELECT o.id FROM h o WHERE o.page_id = c.page_id AND o.hash = c.hash AND o.created_at < c.created_at
+                  ORDER BY o.created_at, o.id LIMIT 1) AS original
+    FROM h c WHERE c.purpose = 'post' AND c.post_id IS NOT NULL AND c.cost_usd IS NULL
+  )
+  UPDATE ai_images i SET copied_from = l.original FROM linked l WHERE l.id = i.id AND l.original IS NOT NULL;
+  `,
 ];
 
 let readyPromise: Promise<void> | null = null;

@@ -45,15 +45,23 @@ const WHERE: Record<AssetFilter, string> = {
   used: "u.id IS NOT NULL",
 };
 
+/** The image and the copies posts made of it, as one list of ids. */
+const SELF_AND_COPIES = "ARRAY(SELECT i.id UNION ALL SELECT k.id FROM ai_images k WHERE k.copied_from = i.id)";
+
+// A post's copy of a library image is not listed while the original is there: the original shows where it was used.
 const FROM = `
   FROM ai_images i
   LEFT JOIN characters c ON c.id = i.character_id
   LEFT JOIN LATERAL (
     SELECT p.id, p.caption, p.posted_at, p.permalink FROM photo_posts p
-    WHERE i.id = ANY(p.image_ids) AND p.status = 'posted' ORDER BY p.posted_at DESC LIMIT 1
+    WHERE p.image_ids && ${SELF_AND_COPIES} AND p.status = 'posted' ORDER BY p.posted_at DESC LIMIT 1
   ) u ON TRUE
-  LEFT JOIN photo_posts d ON d.id = i.post_id AND d.status = 'draft'
-  WHERE i.page_id = $1 AND i.image IS NOT NULL AND i.purpose <> 'reference'`; // clothes/background photos belong to their post
+  LEFT JOIN LATERAL (
+    SELECT p.id FROM photo_posts p
+    WHERE (p.id = i.post_id OR p.id IN (SELECT k.post_id FROM ai_images k WHERE k.copied_from = i.id AND k.image IS NOT NULL)) AND p.status = 'draft' ORDER BY p.updated_at DESC LIMIT 1
+  ) d ON TRUE
+  WHERE i.page_id = $1 AND i.image IS NOT NULL AND i.purpose <> 'reference' -- clothes/background photos belong to their post
+    AND NOT EXISTS (SELECT 1 FROM ai_images o WHERE o.id = i.copied_from AND o.image IS NOT NULL)`;
 
 const toAsset = (r: Record<string, unknown>): Asset => ({
   id: r.id as string,
@@ -103,7 +111,7 @@ export async function listAssets(pageId: string, o: { filter: AssetFilter; searc
             count(*) FILTER (WHERE ${WHERE.character})::int AS character,
             count(*) FILTER (WHERE ${WHERE.upload})::int AS upload,
             count(*) FILTER (WHERE ${WHERE.used})::int AS used,
-            COALESCE(sum(octet_length(i.image)), 0)::float8 AS bytes,
+            (SELECT COALESCE(sum(octet_length(image)), 0) FROM ai_images WHERE page_id = $1 AND purpose <> 'reference')::float8 AS bytes,
             count(*) FILTER (WHERE i.source = 'ai' AND i.created_at >= date_trunc('month', now()))::int AS month_count,
             sum(i.cost_usd) FILTER (WHERE i.created_at >= date_trunc('month', now()))::float8 AS month_cost
      ${FROM}`,
@@ -124,9 +132,12 @@ async function assetImage(id: string, pageId: string) {
   return img;
 }
 
-const usedInPost = async (id: string) => !!(await one("SELECT 1 FROM photo_posts WHERE $1::uuid = ANY(image_ids) AND status = 'posted'", [id]));
+const usedInPost = async (id: string) => !!(await one(
+    `SELECT 1 FROM ai_images i JOIN photo_posts p ON p.image_ids && ${SELF_AND_COPIES} AND p.status = 'posted' WHERE i.id = $1 LIMIT 1`,
+    [id],
+  ));
 
-/** Drops the bytes (the row stays so model ratings still count). Images a post on Facebook used are kept. */
+/** Drops the bytes (the row stays so model ratings still count). Images a post on Facebook used, or used a copy of, are kept. */
 export async function deleteAsset(id: string, pageId: string) {
   await assetImage(id, pageId);
   if (await usedInPost(id)) throw new StudioError("This image is in a post on Facebook, so it stays in the library.", 409);
@@ -158,12 +169,12 @@ export async function dropOldLooseReferences() {
   return r.length;
 }
 
-/** Copies the image row (bytes included) with new ownership; the original keeps its place. */
+/** Copies the image row (bytes included) with new ownership; the original keeps its place, and a post's copy points back to it. */
 async function copyImage(id: string, o: { purpose: "post" | "character"; characterId: string | null; postId: string | null; inSet: boolean; userId: string }) {
   const newId = randomUUID();
   const r = await one<{ id: string }>(
-    `INSERT INTO ai_images (id, page_id, character_id, purpose, source, image, prompt, model, aspect, refs_used, tokens_in, tokens_out, cost_usd, in_set, created_by, post_id)
-     SELECT $2, page_id, $3, $4, source, image, prompt, model, aspect, refs_used, NULL, NULL, NULL, $5, $6, $7
+    `INSERT INTO ai_images (id, page_id, character_id, purpose, source, image, prompt, model, aspect, refs_used, tokens_in, tokens_out, cost_usd, in_set, created_by, post_id, copied_from)
+     SELECT $2, page_id, $3, $4, source, image, prompt, model, aspect, refs_used, NULL, NULL, NULL, $5, $6, $7::uuid, CASE WHEN $7::uuid IS NOT NULL THEN id END
      FROM ai_images WHERE id = $1 AND image IS NOT NULL RETURNING id`,
     [id, newId, o.characterId, o.purpose, o.inSet, o.userId, o.postId],
   );
