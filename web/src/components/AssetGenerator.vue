@@ -179,6 +179,7 @@ async function upload(file: File | undefined) {
         v-model:default="defaultModel"
         v-model:aspect="aspect"
         kind="photo"
+        :needs-references="!!character?.setIds.length || !!refs.clothes || !!refs.background"
         :disabled="generating"
         :generate-label="`${made.length ? 'Generate another' : 'Generate'} with ${currentModel.label}`"
         :generating="generating"

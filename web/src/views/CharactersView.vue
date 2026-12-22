@@ -389,6 +389,7 @@ watch(
               v-model:default="defaultModel"
               v-model:aspect="aspect"
               kind="character"
+              :needs-references="!!selected.setIds.length"
               :disabled="generating"
               :generate-label="`Generate ${SHOT_LABELS[shot].toLowerCase()} with ${currentModel.label}`"
               :generating="generating"

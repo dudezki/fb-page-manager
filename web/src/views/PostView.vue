@@ -534,6 +534,7 @@ const preview = computed(() => {
             v-model:default="defaultModel"
             v-model:aspect="aspect"
             kind="photo"
+            :needs-references="!!character?.setIds.length || !!post?.clothesId || !!post?.backgroundId"
             :disabled="generating"
             :generate-label="`${images.length ? 'Generate another' : 'Generate'} with ${currentModel.label}`"
             :generating="generating"

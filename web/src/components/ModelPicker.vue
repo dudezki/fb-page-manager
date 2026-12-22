@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
 import { IMAGE_MODELS, modelById, type ImageModelId } from "../lib/imageModels";
 import { bestShape, shapeNote, SHAPES } from "../lib/shapes";
 import type { Aspect } from "../lib/cropImage";
@@ -27,6 +27,11 @@ const props = defineProps<{
   generateLabel?: string;
   generating?: boolean;
   canGenerate?: boolean;
+  /**
+   * Reference images go with this generation (a character's set, clothes or background). Models that can't take
+   * them stay listed but can't be picked, so the character isn't silently dropped.
+   */
+  needsReferences?: boolean;
 }>();
 const emit = defineEmits<{ generate: []; stop: [] }>();
 const gradientId = `${useId()}-g`;
@@ -77,7 +82,28 @@ function makeDefault(m: ImageModelId) {
   if (store.isOwner && m !== defaultModel.value) defaultModel.value = m;
 }
 
+const unusable = (m: { references: boolean }) => !!props.needsReferences && !m.references;
+
+/** The model swapped out because it can't use reference images (shown as one line under the bar). */
+const switchedFrom = ref<string | null>(null);
+watch(
+  [() => props.needsReferences, model, () => IMAGE_MODELS.value.length],
+  () => {
+    const now = modelById(model.value);
+    if (!props.needsReferences || !now?.id) return void (switchedFrom.value = null);
+    if (!unusable(now)) return;
+    const fallback = [modelById(defaultModel.value), ...IMAGE_MODELS.value].find((m) => m?.id && !unusable(m));
+    if (!fallback) return; // none can: the view's own warning explains
+    switchedFrom.value = now.label;
+    model.value = fallback.id;
+  },
+  { immediate: true },
+);
+
 function pick(m: ImageModelId) {
+  const option = modelById(m);
+  if (option && unusable(option)) return;
+  switchedFrom.value = null;
   model.value = m;
   close(true);
 }
@@ -337,14 +363,15 @@ onBeforeUnmount(() => document.removeEventListener("mousedown", onOutside));
             :key="m.id"
             role="option"
             :aria-selected="m.id === model"
-            class="flex cursor-pointer items-center gap-3 rounded-md px-2 py-2"
-            :class="i === active ? 'bg-hover' : ''"
+            :aria-disabled="unusable(m) || undefined"
+            class="flex items-center gap-3 rounded-md px-2 py-2"
+            :class="[i === active ? 'bg-hover' : '', unusable(m) ? 'cursor-not-allowed' : 'cursor-pointer']"
             @mouseenter="active = i"
             @mousedown.prevent
             @click="pick(m.id)"
           >
-            <ModelLogo :provider="m.provider" :size="30" />
-            <span class="min-w-0 flex-1">
+            <ModelLogo :provider="m.provider" :size="30" :class="unusable(m) && 'opacity-40'" />
+            <span class="min-w-0 flex-1" :class="unusable(m) && 'opacity-50'">
               <span class="flex items-baseline justify-between gap-2">
                 <span class="flex items-center gap-2">
                   <span class="text-small font-medium text-fg">{{ m.label }}</span>
@@ -361,7 +388,8 @@ onBeforeUnmount(() => document.removeEventListener("mousedown", onOutside));
                 </span>
                 <span class="tnum shrink-0 text-cap text-fg-3">{{ m.price }}</span>
               </span>
-              <span class="mt-0.5 block text-cap leading-snug text-fg-3">{{ m.description }}</span>
+              <span v-if="unusable(m)" class="mt-0.5 block text-cap leading-snug text-fg-3">Can't use reference images, so your character and photos wouldn't be sent.</span>
+              <span v-else class="mt-0.5 block text-cap leading-snug text-fg-3">{{ m.description }}</span>
             </span>
             <Icon v-if="m.id === model" name="check" :size="16" class="shrink-0 text-accent" />
             <span v-else class="w-4 shrink-0" aria-hidden="true" />
@@ -396,6 +424,9 @@ onBeforeUnmount(() => document.removeEventListener("mousedown", onOutside));
         </p>
       </div>
     </div>
+    <p v-if="switchedFrom" role="status" class="mt-1.5 text-cap text-fg-3">
+      Switched to {{ current.label }}: {{ switchedFrom }} can't use reference images.
+    </p>
     <p v-if="aspect && aspect !== best && shapeNote(kind)" class="mt-1.5 text-cap text-fg-3">{{ shapeNote(kind) }}</p>
   </div>
 </template>
