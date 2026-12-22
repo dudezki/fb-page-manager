@@ -586,7 +586,7 @@ const preview = computed(() => {
         <a v-if="post.permalink && !gone" :href="post.permalink" target="_blank" rel="noopener" class="btn btn-secondary max-md:hidden">View on Facebook <Icon name="arrow-up-right" /></a>
         <button class="btn btn-ghost" @click="newPost">New post</button>
       </div>
-      <div v-else-if="post" class="flex flex-wrap items-end gap-2">
+      <div v-else-if="post" class="flex flex-wrap items-start gap-2">
         <button class="btn btn-ghost" :disabled="generating || posting" @click="clearAll">Clear draft</button>
         <button class="btn btn-ghost" :disabled="posting" @click="newPost">New post</button>
         <div class="flex flex-col items-end gap-1.5 max-md:hidden">

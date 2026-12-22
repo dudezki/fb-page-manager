@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { one, q } from "../db.js";
 import { createDraft, getPhotoPost, MAX_PHOTOS, type PhotoPost } from "../studio/photoPosts.js";
-import { getCharacter, getImage, LIMITS, StudioError, uploadImage } from "../studio/studio.js";
+import { getCharacter, getImage, LIMITS, sceneOf, StudioError, uploadImage } from "../studio/studio.js";
 
 /**
  * Assets: every stored image of a Page in one library (post photos, character images, uploads).
@@ -198,7 +198,7 @@ export async function useInNewPost(ids: string[], pageId: string, userId: string
     draft.id,
     copies[0],
     copies,
-    first.source === "ai" ? first.prompt : "",
+    first.source === "ai" ? sceneOf(first.prompt) : "",
   ]);
   return (await getPhotoPost(draft.id))!;
 }

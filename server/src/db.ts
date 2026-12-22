@@ -374,6 +374,17 @@ const migrations: string[] = [
   )
   UPDATE ai_images i SET copied_from = l.original FROM linked l WHERE l.id = i.id AND l.original IS NOT NULL;
   `,
+  // Drafts started from a library image got its full built prompt as their description, often too long to save again.
+  // Keep only the person's own words (its Scene line), as sceneOf in studio.ts does.
+  `
+  UPDATE photo_posts SET prompt = CASE WHEN prompt ~ '(^|\n)Scene: ' THEN
+      left(btrim(split_part(split_part(split_part(
+        substr(E'\n' || prompt, strpos(E'\n' || prompt, E'\nScene: ') + 8),
+        E'\nCandid smartphone photo, like an influencer', 1), E'\nPolished editorial photo: professional lighting', 1), E'\nPhotorealistic, natural skin texture', 1), E' \n'), 1500)
+    ELSE '' END
+  WHERE status = 'draft'
+    AND strpos(prompt, 'Photorealistic, natural skin texture and realistic proportions, sharp focus. No text, captions, logos or watermarks.') > 0;
+  `,
 ];
 
 let readyPromise: Promise<void> | null = null;

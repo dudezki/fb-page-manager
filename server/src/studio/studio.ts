@@ -351,6 +351,18 @@ export const STYLES = {
 } as const;
 export type Style = keyof typeof STYLES;
 
+/**
+ * The person's own words from a stored post-photo prompt: its Scene line, without the appearance, presets, style and
+ * reference note around it. Empty when they wrote nothing (a preset-only photo, a character image).
+ */
+export function sceneOf(prompt: string) {
+  const start = /(?:^|\n)Scene: /.exec(prompt);
+  if (!start) return "";
+  const rest = prompt.slice(start.index + start[0].length);
+  const ends = [REAL, ...Object.values(STYLES).filter(Boolean)].map((line) => rest.indexOf(`\n${line}`)).filter((i) => i >= 0);
+  return rest.slice(0, ends.length ? Math.min(...ends) : undefined).trim().slice(0, LIMITS.prompt);
+}
+
 /** A photo for a post: the person's own scene, with the character (and its reference set) when one is chosen. */
 export async function generatePostImage(
   pageId: string,
