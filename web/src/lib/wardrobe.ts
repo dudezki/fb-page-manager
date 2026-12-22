@@ -1,6 +1,6 @@
 import { computed, ref, shallowRef } from "vue";
 import type { IconName } from "../components/Icon.vue";
-import { wardrobeApi, type CustomOutfit, type OutfitPiece, type Wardrobe, type WardrobeAttribute, type WardrobeItem } from "./wardrobeApi";
+import { wardrobeApi, type CustomOutfit, type OutfitPiece, type Wardrobe, type WardrobeAttribute, type WardrobeHair, type WardrobeItem } from "./wardrobeApi";
 
 /** The catalog, loaded once per visit and shared by the picker and Settings. */
 const catalog = shallowRef<Wardrobe | null>(null);
@@ -22,10 +22,11 @@ export function loadWardrobe(force = false) {
 const items = computed(() => new Map(catalog.value?.items.map((i) => [i.id, i]) ?? []));
 const outfits = computed(() => new Map(catalog.value?.outfits.map((o) => [o.id, o]) ?? []));
 const attributes = computed(() => new Map(catalog.value?.attributes.map((a) => [a.id, a]) ?? []));
-export const useWardrobe = () => ({ catalog, loadError, items, outfits, attributes });
+const hairs = computed(() => new Map(catalog.value?.hair.map((h) => [h.id, h]) ?? []));
+export const useWardrobe = () => ({ catalog, loadError, items, outfits, attributes, hairs });
 
 /** Puts a saved entry into the shared list, so every open screen shows it. */
-export function keepEntry<K extends "items" | "outfits" | "attributes">(type: K, entry: Wardrobe[K][number]) {
+export function keepEntry<K extends "items" | "outfits" | "attributes" | "hair">(type: K, entry: Wardrobe[K][number]) {
   const now = catalog.value;
   if (!now) return;
   const list = now[type] as { id: string }[];
@@ -41,6 +42,11 @@ export const SPOT_LABELS: Record<string, string> = { bag: "Bag", hat: "Hat", gla
 /** Whether a fit, material or pattern makes sense on this piece. The server applies the same rule. */
 export const suits = (i: WardrobeItem, a: WardrobeAttribute) =>
   i.canChange.includes(a.kind as never) && (!a.categories.length || a.categories.includes(i.category)) && !a.excludes.some((t) => i.tags.includes(t));
+
+/** A hat worn over a style that sits high on the head. */
+export const hatOver = (h: WardrobeHair | null | undefined, worn: WardrobeItem[]) => (h?.tags.includes("high") ? worn.find((i) => i.spot === "hat") : undefined);
+/** A hair clip picked for a style that already has one. The server sends it once. */
+export const spareClip = (h: WardrobeHair | null | undefined, worn: WardrobeItem[]) => !!h?.tags.includes("clip") && worn.some((i) => i.spot === "hair" && i.tags.includes("clip"));
 
 export const listNames = (names: string[]) => (names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : (names[0] ?? ""));
 

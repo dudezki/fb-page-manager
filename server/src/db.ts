@@ -1,6 +1,7 @@
 import pg from "pg";
 import { attachDatabasePool } from "@vercel/functions";
 import { config } from "./config.js";
+import { hairMigration } from "./migrations/hair.js";
 import { inboxAttachmentsMigration, inboxMigration } from "./migrations/inbox.js";
 import { motionMigration } from "./migrations/motion.js";
 import { pageDataMigration } from "./migrations/pageData.js";
@@ -399,6 +400,8 @@ const migrations: string[] = [
   spendMigration,
   // Wardrobe catalog and custom outfits on photo posts. See migrations/wardrobe.ts.
   wardrobeMigration,
+  // Hairstyles, and the one a photo post uses. See migrations/hair.ts.
+  hairMigration,
 ];
 
 let readyPromise: Promise<void> | null = null;

@@ -4,11 +4,13 @@ import { one, q } from "../db.js";
 import { resolveImageModel } from "../facebook/imageModelList.js";
 import { drawWith, ImageModelError, imageMime } from "../facebook/imageModels.js";
 import { recordSpend } from "../spend/spend.js";
-import { type Catalog, CustomOutfit, customOutfitLine, KEEP_PERSON, outfitProblem, presetOutfitLine } from "./wardrobePrompt.js";
+import { type HairPick, HAIR_BANGS, HAIR_COLOURS, type HairText, hairText } from "./hairPrompt.js";
+import { HAIR_CHANGES, HAIR_GROUPS } from "./hairSeed.js";
+import { type Catalog, CustomOutfit, customOutfitLine, keepPerson, outfitProblem, presetOutfitLine } from "./wardrobePrompt.js";
 import { CATEGORIES, CHANGES, SPOTS, slug, type AttributeKind } from "./wardrobeSeed.js";
 
 /**
- * The wardrobe catalog (Figma 43): clothing pieces, whole outfits and their attributes, kept in the database and edited
+ * The wardrobe catalog (Figma 43, 44): clothing pieces, whole outfits, their attributes and hairstyles, kept in the database and edited
  * in Settings → Wardrobe. It belongs to the workspace, not to a Page or a character. Entries are archived, never
  * deleted, because drafts and posts store their ids. wardrobePrompt.ts writes the prompt text.
  */
@@ -60,8 +62,19 @@ export interface WardrobeAttribute {
   archived: boolean;
 }
 
+export interface WardrobeHair {
+  id: string;
+  name: string;
+  group: string;
+  prompt: string;
+  tags: string[];
+  canChange: string[];
+  image: string | null;
+  archived: boolean;
+}
+
 type Row = Record<string, unknown>;
-const imageUrl = (type: "items" | "outfits", r: Row) => (r.image_at ? `/api/wardrobe/${type}/${encodeURIComponent(r.id as string)}/image?v=${(r.image_at as Date).getTime()}` : null);
+const imageUrl = (type: Pictured, r: Row) => (r.image_at ? `/api/wardrobe/${type}/${encodeURIComponent(r.id as string)}/image?v=${(r.image_at as Date).getTime()}` : null);
 
 const ITEM_COLS = "id, name, category, prompt, tags, aesthetics, occasions, materials, can_change, spot, image_at, archived_at";
 const itemRow = (r: Row): WardrobeItem => ({
@@ -102,15 +115,36 @@ const attributeRow = (r: Row): WardrobeAttribute => ({
   excludes: r.excludes as string[],
   archived: !!r.archived_at,
 });
+const HAIR_COLS = "id, name, group_name, prompt, tags, can_change, sample, image_at, archived_at";
+const hairRow = (r: Row): WardrobeHair => ({
+  id: r.id as string,
+  name: r.name as string,
+  group: r.group_name as string,
+  prompt: r.prompt as string,
+  tags: r.tags as string[],
+  canChange: r.can_change as string[],
+  image: imageUrl("hair", r) ?? (r.sample as string | null) ?? null,
+  archived: !!r.archived_at,
+});
 
 /** The whole catalog, archived entries included and marked: old drafts still show and use them. */
 export async function readWardrobe() {
-  const [items, outfits, attributes] = await Promise.all([
+  const [items, outfits, attributes, hair] = await Promise.all([
     q<Row>(`SELECT ${ITEM_COLS} FROM wardrobe_items ORDER BY sort, name`),
     q<Row>(`SELECT ${OUTFIT_COLS} FROM wardrobe_outfits ORDER BY kind = 'saved' DESC, kind = 'aesthetic' DESC, sort, name`),
     q<Row>(`SELECT ${ATTRIBUTE_COLS} FROM wardrobe_attributes ORDER BY sort, label`),
+    q<Row>(`SELECT ${HAIR_COLS} FROM wardrobe_hair ORDER BY sort, name`),
   ]);
-  return { categories: CATEGORIES, items: items.map(itemRow), outfits: outfits.map(outfitRow), attributes: attributes.map(attributeRow) };
+  return {
+    categories: CATEGORIES,
+    items: items.map(itemRow),
+    outfits: outfits.map(outfitRow),
+    attributes: attributes.map(attributeRow),
+    hair: hair.map(hairRow),
+    hairGroups: HAIR_GROUPS,
+    hairColours: HAIR_COLOURS.map(({ id, label, hex }) => ({ id, label, hex })),
+    hairBangs: HAIR_BANGS.map(({ id, label }) => ({ id, label })),
+  };
 }
 
 // ---- What a photo wears --------------------------------------------------------------------
@@ -132,10 +166,22 @@ async function promptCatalog(custom: CustomOutfit | null): Promise<Catalog> {
 }
 
 /**
- * The outfit's part of the image prompt, built here from ids and checked, whatever the browser showed. Null when no
- * outfit is picked. Throws when the picks contradict each other, before any money is spent.
+ * The outfit's and the hairstyle's parts of the image prompt, built here from ids and checked, whatever the browser
+ * showed. Null for what isn't picked. Throws when the picks contradict each other, before any money is spent.
  */
-export async function outfitText(pick: OutfitPick): Promise<{ line: string; keep: string } | null> {
+export async function lookText(pick: OutfitPick & HairPick, hasCharacter: boolean): Promise<{ outfit: { line: string; keep: string } | null; hair: HairText | null }> {
+  let style: WardrobeHair | null = null;
+  if (pick.hair) {
+    const r = await one<Row>(`SELECT ${HAIR_COLS} FROM wardrobe_hair WHERE id = $1`, [pick.hair]);
+    if (!r) throw new WardrobeError(UNKNOWN_HAIR);
+    style = hairRow(r);
+  }
+  return { outfit: await outfitText(pick, style), hair: style && hairText(style, pick, hasCharacter) };
+}
+const UNKNOWN_HAIR = "That hairstyle isn't in the wardrobe. Pick another one.";
+
+async function outfitText(pick: OutfitPick, hair: WardrobeHair | null): Promise<{ line: string; keep: string } | null> {
+  const keep = keepPerson(!!hair);
   let custom = pick.outfitCustom ?? null;
   let prompt: string | null = null;
   if (!custom) {
@@ -148,13 +194,19 @@ export async function outfitText(pick: OutfitPick): Promise<{ line: string; keep
   if (custom) {
     const problem = outfitProblem(custom, cat);
     if (problem) throw new WardrobeError(problem);
-    return { line: customOutfitLine(custom, pick.outfitOccasion, cat), keep: KEEP_PERSON };
+    // A style that comes with a claw clip: the wardrobe's own clip would ask for a second one.
+    if (hair?.tags.includes("clip")) {
+      custom = { ...custom, pieces: custom.pieces.filter((p) => !(cat.items.get(p.id)?.spot === "hair" && cat.items.get(p.id)?.tags.includes("clip"))) };
+      if (!custom.pieces.length) return null;
+    }
+    return { line: customOutfitLine(custom, pick.outfitOccasion, cat), keep };
   }
-  return { line: presetOutfitLine(prompt ?? "", pick.outfitColour, pick.outfitOccasion, cat), keep: KEEP_PERSON };
+  return { line: presetOutfitLine(prompt ?? "", pick.outfitColour, pick.outfitOccasion, cat), keep };
 }
 
-/** Refuses ids that aren't in the catalog, so a draft can only store an outfit that can be shown again. */
-export async function assertKnown(pick: OutfitPick) {
+/** Refuses ids that aren't in the catalog, so a draft can only store a look that can be shown again. */
+export async function assertKnown(pick: OutfitPick & HairPick) {
+  if (pick.hair && !(await one("SELECT 1 FROM wardrobe_hair WHERE id = $1", [pick.hair]))) throw new WardrobeError(UNKNOWN_HAIR);
   if (pick.outfit && !(await one("SELECT 1 FROM wardrobe_outfits WHERE id = $1", [pick.outfit]))) throw new WardrobeError("That outfit isn't in the wardrobe. Pick another one.");
   if (pick.outfitOccasion && !(await one("SELECT 1 FROM wardrobe_attributes WHERE id = $1 AND kind = 'occasion'", [pick.outfitOccasion]))) throw new WardrobeError("That occasion isn't in the wardrobe.");
   if (pick.outfitCustom) {
@@ -215,18 +267,20 @@ export const OutfitFields = z.object({ name: Name, group: Name, prompt: Words, t
 export const AttributeFields = z
   .object({ kind: z.enum(["fit", "material", "pattern", "occasion"]), label: Name, words: z.string().trim().min(1).max(120).regex(/^[^\r\n]*$/), categories: z.array(z.enum(CATEGORY_IDS)), excludes: Tags })
   .strict();
+export const HairFields = z.object({ name: Name, group: z.enum(HAIR_GROUPS), prompt: Words, tags: Tags, canChange: z.array(z.enum(HAIR_CHANGES)).max(2) }).strict();
 const archived = { archived: z.boolean() };
 export const ItemPatch = ItemFields.extend(archived).partial();
+export const HairPatch = HairFields.extend(archived).partial();
 export const OutfitPatch = OutfitFields.extend(archived).partial();
 /** An attribute's kind is fixed: drafts store its id under that kind. */
 export const AttributePatch = AttributeFields.omit({ kind: true }).extend(archived).partial();
 
-const TABLES = { items: "wardrobe_items", outfits: "wardrobe_outfits", attributes: "wardrobe_attributes" } as const;
+const TABLES = { items: "wardrobe_items", outfits: "wardrobe_outfits", attributes: "wardrobe_attributes", hair: "wardrobe_hair" } as const;
 type Table = keyof typeof TABLES;
 
 /** An id from the name that isn't taken. Ids never change afterwards, even when the name does. */
 async function newId(table: Table, name: string) {
-  const base = slug(name).slice(0, 60) || table.slice(0, -1);
+  const base = slug(name).slice(0, 60) || (table === "hair" ? table : table.slice(0, -1));
   const taken = new Set((await q<{ id: string }>(`SELECT id FROM ${TABLES[table]} WHERE id = $1 OR id LIKE $1 || '-%'`, [base])).map((r) => r.id));
   if (!taken.has(base)) return base;
   for (let n = 2; ; n++) if (!taken.has(`${base}-${n}`)) return `${base}-${n}`;
@@ -318,11 +372,22 @@ export async function createAttribute(f: z.infer<typeof AttributeFields>) {
 }
 export const updateAttribute = async (id: string, patch: z.infer<typeof AttributePatch>) => attributeRow(await update("attributes", id, patch, ATTRIBUTE_COLS));
 
+export async function createHair(f: z.infer<typeof HairFields>) {
+  const r = await one<Row>(
+    `INSERT INTO wardrobe_hair (id, name, group_name, prompt, tags, can_change, sort) VALUES ($1,$2,$3,$4,$5,$6,${nextSort("hair")}) RETURNING ${HAIR_COLS}`,
+    [await newId("hair", f.name), f.name, f.group, f.prompt, f.tags, f.canChange],
+  );
+  return hairRow(r!);
+}
+export const updateHair = async (id: string, patch: z.infer<typeof HairPatch>) => hairRow(await update("hair", id, patch, HAIR_COLS));
+
 // ---- Thumbnails ----------------------------------------------------------------------------
 
-export type Pictured = "items" | "outfits";
+export type Pictured = "items" | "outfits" | "hair";
+const COLS: Record<Pictured, string> = { items: ITEM_COLS, outfits: OUTFIT_COLS, hair: HAIR_COLS };
+const entryOf = (type: Pictured, r: Row) => (type === "items" ? itemRow(r) : type === "outfits" ? outfitRow(r) : hairRow(r));
 const pictured = async (type: Pictured, id: string) => {
-  const r = await one<Row>(`SELECT ${type === "items" ? ITEM_COLS : OUTFIT_COLS} FROM ${TABLES[type]} WHERE id = $1`, [id]);
+  const r = await one<Row>(`SELECT ${COLS[type]} FROM ${TABLES[type]} WHERE id = $1`, [id]);
   if (!r) throw new WardrobeError("That isn't in the wardrobe any more.", 404);
   return r;
 };
@@ -330,23 +395,30 @@ export const wardrobeImage = async (type: Pictured, id: string) => (await one<{ 
 
 export async function setWardrobeImage(type: Pictured, id: string, image: Buffer) {
   if (!imageMime(image)) throw new WardrobeError("That isn't a JPEG, PNG or WebP image.");
-  const r = await one<Row>(`UPDATE ${TABLES[type]} SET image = $2, image_at = now(), updated_at = now() WHERE id = $1 RETURNING ${type === "items" ? ITEM_COLS : OUTFIT_COLS}`, [id, image]);
+  const r = await one<Row>(`UPDATE ${TABLES[type]} SET image = $2, image_at = now(), updated_at = now() WHERE id = $1 RETURNING ${COLS[type]}`, [id, image]);
   if (!r) throw new WardrobeError("That isn't in the wardrobe any more.", 404);
-  return type === "items" ? itemRow(r) : outfitRow(r);
+  return entryOf(type, r);
 }
 
-/** One product photo, clothes only. Paid: goes through the same budget check and spend record as every other image. */
+/** One product photo, clothes only, or a studio portrait of a made-up person for a hairstyle. Paid: goes through the same budget check and spend record as every other image. */
 export async function generateWardrobeImage(type: Pictured, id: string, modelId: string, stop?: AbortSignal) {
   const r = await pictured(type, id);
   let clothes = (r.prompt as string | null) ?? "";
   if (r.custom) clothes = customOutfitLine(r.custom as CustomOutfit, null, await promptCatalog(r.custom as CustomOutfit)).replace(/ The person wears exactly this.*$/, "");
   const model = await resolveImageModel(modelId);
-  const prompt = [
+  const portrait = [
+    "Studio portrait of a fictional adult woman in her mid-twenties (not a real person), to show a hairstyle.",
+    `Hair: ${clothes.trim()}`,
+    "Head to upper chest, head centred, with empty space above the head and at both sides so no hair is cut off. Turned slightly so the style is easy to see, face visible, soft smile.",
+    "Plain white crew-neck top, plain light-grey background, soft even light. Photorealistic. No text, no logos, no watermark.",
+  ];
+  const product = [
     `Product photo for a clothing catalog: ${clothes.trim()}`,
     `${type === "items" ? "Only this one item" : "The whole outfit"}, laid flat and neatly arranged, seen from directly above, centred with even space around it.`,
     "Plain light warm-grey background, soft even light, true colours, sharp fabric detail.",
     "No person, no mannequin, no body, no hanger, no text, no logos, no watermark.",
-  ].join("\n");
+  ];
+  const prompt = (type === "hair" ? portrait : product).join("\n");
   let drawn;
   try {
     drawn = await drawWith({ gateway: model.saved.gateway, api: model.saved.api, ...model.price }, prompt, "4:5", model.label, stop);

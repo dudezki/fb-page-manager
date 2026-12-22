@@ -23,7 +23,7 @@
 | Photo posts (Post): generate or upload the photo, write the caption with AI, post now | ✓ | – |
 | Motion videos (Upload → Motion): move a character with Kling motion control, save the result as an upload; set the monthly limit in Settings | ✓ | – |
 | Assets: the Page's image library (generate or upload an image, delete, start a post from an image, add one to a character's set) | ✓ | – |
-| Wardrobe: dress a photo from the catalog and save outfits as presets; add, edit, archive and photograph its pieces (Settings → Wardrobe) | ✓ | – |
+| Wardrobe: dress a photo from the catalog, pick its hairstyle and save outfits as presets; add, edit, archive and photograph its pieces and hairstyles (Settings → Wardrobe) | ✓ | – |
 | Page data: Bio (saved to Facebook), persona facts and audience notes, AI suggestions and content ideas | ✓ | – |
 | Inbox: read Messenger chats and Page comments, AI reply drafts, send replies, hide or like comments, notes on people | ✓ | Assigned Pages only; each sent reply records who sent it; AI drafts count toward the daily AI limit |
 | Inbox: subscribe a Page to Meta webhooks | ✓ | – |

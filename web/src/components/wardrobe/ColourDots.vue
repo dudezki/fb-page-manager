@@ -2,17 +2,17 @@
 import { computed } from "vue";
 import type { OutfitColour } from "../../api";
 
-/** One colour out of the outfit colours, or none ("As described"). */
+/** One colour out of a list, or none ("As described" unless `none` says otherwise). */
 const model = defineModel<string | null>({ required: true });
-const props = defineProps<{ colours: OutfitColour[]; label: string }>();
-const current = computed(() => props.colours.find((c) => c.id === model.value)?.label ?? "As described");
+const props = defineProps<{ colours: OutfitColour[]; label: string; none?: string }>();
+const current = computed(() => props.colours.find((c) => c.id === model.value)?.label ?? props.none ?? "As described");
 </script>
 
 <template>
   <div>
     <div class="flex min-h-6 items-center justify-between gap-3 text-cap">
       <span class="font-medium text-fg-2">{{ label }} · {{ current }}</span>
-      <button v-if="model" type="button" class="font-medium text-accent hover:underline max-md:min-h-[44px]" @click="model = null">As described</button>
+      <button v-if="model" type="button" class="font-medium text-accent hover:underline max-md:min-h-[44px]" @click="model = null">{{ none ?? "As described" }}</button>
     </div>
     <div class="mt-1 grid grid-cols-12 max-md:grid-cols-6" role="group" :aria-label="label">
       <button

@@ -57,6 +57,9 @@ export const assetsApi = {
       outfitColour: string | null;
       outfitCustom: CustomOutfit | null;
       outfitOccasion: string | null;
+      hair: string | null;
+      hairColour: string | null;
+      hairBangs: string | null;
       place: string | null;
       environment: string | null;
       model?: string;

@@ -7,20 +7,21 @@ import Dropdown from "../Dropdown.vue";
 import Icon, { type IconName } from "../Icon.vue";
 import WardrobeEditor, { type EntryType } from "../wardrobe/WardrobeEditor.vue";
 
-/** Settings → Wardrobe: every piece, outfit and attribute offered when dressing someone in a photo (Figma 43 K). */
-const { catalog, loadError, items, outfits, attributes } = useWardrobe();
+/** Settings → Wardrobe: every piece, outfit, hairstyle and attribute offered for someone in a photo (Figma 43 K, 44 H). */
+const { catalog, loadError, items, outfits, attributes, hairs } = useWardrobe();
 void loadWardrobe();
 const skeleton = useSkeleton(() => !catalog.value && !loadError.value);
 
 const TABS: { id: EntryType; label: string; one: string; many: string }[] = [
   { id: "items", label: "Pieces", one: "piece", many: "pieces" },
   { id: "outfits", label: "Outfits", one: "outfit", many: "outfits" },
+  { id: "hair", label: "Hair", one: "hairstyle", many: "hairstyles" },
   { id: "attributes", label: "Attributes", one: "attribute", many: "attributes" },
 ];
 const tab = ref<EntryType>("items");
 const words = computed(() => TABS.find((t) => t.id === tab.value)!);
 const query = ref("");
-const kind = ref<Record<EntryType, string>>({ items: "", outfits: "", attributes: "" });
+const kind = ref<Record<EntryType, string>>({ items: "", outfits: "", hair: "", attributes: "" });
 const show = ref<"active" | "archived">("active");
 const SHOW = [
   { value: "active", label: "Active" },
@@ -67,6 +68,8 @@ const rows = computed<Row[]>(() => {
       icon: "hanger",
       archived: o.archived,
     }));
+  if (tab.value === "hair")
+    return c.hair.map((h) => ({ id: h.id, name: h.name, kind: h.group, kindLabel: h.group, detail: h.tags.join(", "), text: `${h.name} ${h.prompt} ${h.tags.join(" ")}`, image: h.image, icon: "hair", archived: h.archived }));
   return c.attributes.map((a) => ({ id: a.id, name: a.label, kind: a.kind, kindLabel: KIND_LABEL[a.kind] ?? a.kind, detail: a.words, text: `${a.label} ${a.words}`, image: null, icon: null, archived: a.archived }));
 });
 const kinds = computed(() => {
@@ -80,7 +83,7 @@ const shown = computed(() => {
 });
 const filtered = computed(() => !!query.value.trim() || !!kind.value[tab.value]);
 const noPhoto = computed(() => (tab.value === "attributes" ? 0 : shown.value.filter((r) => !r.image).length));
-const DETAIL: Record<EntryType, string> = { items: "Aesthetics and tags", outfits: "Wording", attributes: "Wording" };
+const DETAIL: Record<EntryType, string> = { items: "Aesthetics and tags", outfits: "Wording", hair: "Tags", attributes: "Wording" };
 
 // ---- Editing ----
 const editing = ref<{ type: EntryType; id: string | null } | null>(null);
@@ -93,6 +96,7 @@ async function setArchived(r: Row) {
   try {
     if (tab.value === "items") keepEntry("items", (await wardrobeApi.updateItem(r.id, { archived })).item);
     else if (tab.value === "outfits") keepEntry("outfits", (await wardrobeApi.updateOutfit(r.id, { archived })).outfit);
+    else if (tab.value === "hair") keepEntry("hair", (await wardrobeApi.updateHair(r.id, { archived })).hair);
     else keepEntry("attributes", (await wardrobeApi.updateAttribute(r.id, { archived })).attribute);
   } catch (e) {
     note.value = e instanceof Error ? e.message : String(e);
@@ -104,7 +108,7 @@ function clear() {
   query.value = "";
   kind.value = { ...kind.value, [tab.value]: "" };
 }
-const exists = computed(() => editing.value?.id == null || { items, outfits, attributes }[editing.value.type].value.has(editing.value.id));
+const exists = computed(() => editing.value?.id == null || { items, outfits, hair: hairs, attributes }[editing.value.type].value.has(editing.value.id));
 </script>
 
 <template>
@@ -134,7 +138,7 @@ const exists = computed(() => editing.value?.id == null || { items, outfits, att
         <input v-model="query" type="search" class="field h-9 pl-9" :placeholder="tab === 'attributes' ? 'Search name or wording' : 'Search name, tag or prompt'" />
       </label>
       <div class="flex divide-x divide-line-strong rounded-md border border-line-strong">
-        <Dropdown v-model="kind[tab]" :options="kinds" :label="tab === 'items' ? 'Category' : tab === 'outfits' ? 'Group' : 'Kind'" label-at="before" grouped />
+        <Dropdown v-model="kind[tab]" :options="kinds" :label="tab === 'items' ? 'Category' : tab === 'attributes' ? 'Kind' : 'Group'" label-at="before" grouped />
         <Dropdown v-model="show" :options="SHOW" label="Show" label-at="before" grouped />
       </div>
     </div>
@@ -158,7 +162,7 @@ const exists = computed(() => editing.value?.id == null || { items, outfits, att
           <thead class="border-y border-line text-cap text-fg-2">
             <tr>
               <th scope="col" class="w-[30%] py-2.5 pr-3 font-normal" :class="{ 'pl-[40px]': tab !== 'attributes' }">Name</th>
-              <th scope="col" class="w-[16%] py-2.5 pr-3 font-normal">{{ tab === "items" ? "Category" : tab === "outfits" ? "Group" : "Kind" }}</th>
+              <th scope="col" class="w-[16%] py-2.5 pr-3 font-normal">{{ tab === "items" ? "Category" : tab === "attributes" ? "Kind" : "Group" }}</th>
               <th scope="col" class="py-2.5 pr-3 font-normal">{{ DETAIL[tab] }}</th>
               <th scope="col" class="w-[70px]"><span class="sr-only">Actions</span></th>
             </tr>

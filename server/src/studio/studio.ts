@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { moodLine, placeLine, shotLine } from "./presets.js";
-import { type OutfitPick, outfitText } from "./wardrobe.js";
+import type { HairPick } from "./hairPrompt.js";
+import { lookText, type OutfitPick } from "./wardrobe.js";
 import { z } from "zod";
 import { AiError, getProvider } from "../ai/providers.js";
 import { leaksPersonaNotes } from "./captionCheck.js";
@@ -281,6 +282,8 @@ async function draw(o: {
   modelId: string;
   aspect: Aspect;
   prompt: string;
+  /** A picked hairstyle, which the reference photos must not override. */
+  hair?: { colour: boolean } | null;
   postId?: string | null;
 }, stop?: AbortSignal): Promise<AiImage> {
   const model = await resolveImageModel(o.modelId);
@@ -288,7 +291,7 @@ async function draw(o: {
   let note = "";
   if (takesReferences(model.saved.gateway, model.saved.api)) {
     sent = await loadRefs(o.character?.setIds.slice(0, CHARACTER_REFERENCES) ?? []);
-    note = referenceNote(sent.length);
+    note = referenceNote(sent.length, o.hair);
   }
   const refs = sent.map((s) => s.ref);
   const prompt = note ? `${o.prompt}\n\n${note}` : o.prompt;
@@ -362,11 +365,11 @@ export function sceneOf(prompt: string) {
 export async function generatePostImage(
   pageId: string,
   userId: string,
-  o: { character: Character | null; prompt: string; style: Style; modelId: string; aspect: Aspect; postId: string | null; shot?: string | null; mood?: string | null; place?: string | null; environment?: string | null } & OutfitPick,
+  o: { character: Character | null; prompt: string; style: Style; modelId: string; aspect: Aspect; postId: string | null; shot?: string | null; mood?: string | null; place?: string | null; environment?: string | null } & OutfitPick & HairPick,
   stop?: AbortSignal,
 ) {
   const c = o.character;
-  const outfit = await outfitText(o);
+  const { outfit, hair } = await lookText(o, !!c);
   const place = placeLine(o.place, o.environment);
   const prompt = [
     c ? `Photograph of ${c.name}, a fictional adult (not a real person).` : "",
@@ -375,6 +378,8 @@ export async function generatePostImage(
     moodLine(o.mood) ? `Mood: ${moodLine(o.mood)}` : "",
     outfit ? `Outfit: ${outfit.line}` : "",
     outfit?.keep ?? "",
+    hair ? `Hair: ${hair.line}` : "",
+    hair?.keep ?? "",
     place ? `Place: ${place}` : "",
     o.prompt.trim() ? `Scene: ${o.prompt.trim()}` : "",
     STYLES[o.style],
@@ -382,7 +387,7 @@ export async function generatePostImage(
   ]
     .filter(Boolean)
     .join("\n");
-  return draw({ pageId, userId, purpose: "post", character: c, modelId: o.modelId, aspect: o.aspect, prompt, postId: o.postId }, stop);
+  return draw({ pageId, userId, purpose: "post", character: c, modelId: o.modelId, aspect: o.aspect, prompt, hair, postId: o.postId }, stop);
 }
 
 // ---- Captions --------------------------------------------------------------------------

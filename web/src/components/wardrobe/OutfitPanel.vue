@@ -165,6 +165,7 @@ const link = "shrink-0 text-small font-medium text-accent hover:underline max-md
             <p class="wrap-anywhere">Outfit: {{ preview.line }}</p>
             <p class="text-fg-3">{{ preview.keep }}</p>
           </template>
+          <p v-else-if="!previewing" class="text-fg-3">Nothing to add. The hairstyle already includes a clip.</p>
           <template v-else>
             <span v-for="w in ['w-full', 'w-11/12', 'w-2/3']" :key="w" class="bone block h-2.5 rounded" :class="w" />
           </template>

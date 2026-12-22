@@ -48,6 +48,9 @@ const ROUTES: [Method, string][] = [
   ["PATCH", "/api/wardrobe/outfits/y2k"],
   ["POST", "/api/wardrobe/attributes"],
   ["PATCH", "/api/wardrobe/attributes/fitted"],
+  ["POST", "/api/wardrobe/hair"],
+  ["PATCH", "/api/wardrobe/hair/long-waves"],
+  ["POST", "/api/wardrobe/hair/long-waves/generate-image"],
   ["GET", "/api/wardrobe/items/baby-tee/image"],
   ["PUT", "/api/wardrobe/items/baby-tee/image"],
   ["POST", "/api/wardrobe/items/baby-tee/generate-image"],
@@ -145,6 +148,51 @@ test("the catalog on a real database", { skip: !TEST_DB }, async (t) => {
     const attr = (await call("POST", "/api/wardrobe/attributes", { kind: "fit", label: `Boxy ${stamp}`, words: "boxy", categories: ["tops"], excludes: ["fitted"] })).body.attribute;
     assert.equal((await call("PATCH", `/api/wardrobe/attributes/${attr.id}`, { archived: true })).body.attribute.archived, true);
     assert.equal((await call("PATCH", `/api/wardrobe/attributes/${attr.id}`, { kind: "material" })).status, 400);
+  });
+
+  await t.test("hairstyles: listed, kept on a draft, refused when unknown, cleared", async () => {
+    const { body } = await call("GET", "/api/wardrobe");
+    assert.ok(body.hair.length >= 35 && body.hairColours.length === 10 && body.hairBangs.length === 5);
+    assert.equal(body.hair[0].image, "/presets/hair/long-waves.jpg");
+    const id = await draft();
+    const a = (await call("PATCH", `/api/photo-posts/${id}`, { hair: "space-buns", hairColour: "copper", hairBangs: "wispy" })).body.post;
+    assert.deepEqual([a.hair, a.hairColour, a.hairBangs], ["space-buns", "copper", "wispy"]);
+    assert.equal((await call("PATCH", `/api/photo-posts/${id}`, { caption: "hi" })).body.post.hair, "space-buns");
+    assert.equal((await call("PATCH", `/api/photo-posts/${id}`, { hair: "nope" })).status, 400);
+    assert.equal((await call("PATCH", `/api/photo-posts/${id}`, { hairColour: "nope" })).status, 400);
+    const off = (await call("PATCH", `/api/photo-posts/${id}`, { hair: null })).body.post;
+    assert.deepEqual([off.hair, off.hairColour, off.hairBangs], [null, null, null]);
+    await call("PATCH", `/api/photo-posts/${id}`, { hair: "space-buns" });
+    assert.equal((await call("POST", `/api/photo-posts/${id}/clear`)).body.post.hair, null);
+  });
+
+  await t.test("a hairstyle and an outfit never argue, and a clip is sent once", async () => {
+    const preview = async (b: object) => (await call("POST", "/api/wardrobe/preview", b)).body;
+    const both = await preview({ outfit: "y2k", hair: "messy-bun", hairColour: "copper", character: true });
+    assert.doesNotMatch(both.text.keep, /hairstyle/);
+    assert.match(both.hair.line, /undone bun.*Hair colour: copper red/);
+    assert.match(both.hair.keep, /replaces any hair described above/);
+    assert.match((await preview({ outfit: "y2k" })).text.keep, /same face, hairstyle,/);
+    assert.equal((await preview({ hair: "messy-bun" })).hair.keep, null);
+    const custom = { pieces: [{ id: "baby-tee" }, { id: "claw-clip" }], layered: false };
+    assert.match((await preview({ outfitCustom: custom, hair: "messy-bun" })).text.line, /claw clip/i);
+    assert.doesNotMatch((await preview({ outfitCustom: custom, hair: "claw-clip-updo" })).text.line, /claw clip/i);
+    assert.equal((await preview({ outfitCustom: { pieces: [{ id: "claw-clip" }], layered: false }, hair: "claw-clip-updo" })).text, null);
+    assert.equal((await call("POST", "/api/wardrobe/preview", { hair: "nope" })).status, 400);
+  });
+
+  await t.test("adds, edits, archives and pictures a hairstyle", async () => {
+    const fields = { name: `Test Mullet ${stamp}`, group: "Short and medium", prompt: "A soft modern mullet.", tags: ["Edgy"], canChange: ["colour"] };
+    const made = (await call("POST", "/api/wardrobe/hair", fields)).body.hair;
+    assert.deepEqual([made.id, made.tags, made.image], [`test-mullet-${stamp}`, ["edgy"], null]);
+    const edited = (await call("PATCH", `/api/wardrobe/hair/${made.id}`, { group: "Down", canChange: [], archived: true })).body.hair;
+    assert.deepEqual([edited.group, edited.canChange, edited.archived], ["Down", [], true]);
+    assert.equal((await call("POST", "/api/wardrobe/preview", { hair: made.id, hairColour: "copper" })).body.hair.line, "A soft modern mullet.");
+    assert.equal((await call("PATCH", `/api/wardrobe/hair/${made.id}`, { group: "Nope" })).status, 400);
+    assert.equal((await call("PATCH", "/api/wardrobe/hair/nope", { name: "x" })).status, 404);
+    const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(200, 7), Buffer.from([0xff, 0xd9])]);
+    const { entry } = (await call("PUT", `/api/wardrobe/hair/${made.id}/image`, { jpeg: jpeg.toString("base64") })).body;
+    assert.ok(jpeg.equals((await call("GET", entry.image)).body as Buffer));
   });
 
   await t.test("keeps a thumbnail and serves it", async () => {

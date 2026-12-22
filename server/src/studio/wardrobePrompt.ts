@@ -58,7 +58,9 @@ export const OutfitPickFields = {
   outfitOccasion: z.string().min(1).max(80).nullable().optional(),
 };
 
-export const KEEP_PERSON = "Change only the clothes. Keep the same face, hairstyle, body proportions and identity. A clearly adult person, tasteful everyday styling.";
+/** With a hairstyle picked, the outfit must not ask to keep the old one. */
+export const keepPerson = (newHair: boolean) =>
+  `Change only the clothes${newHair ? " and hair" : ""}. Keep the same face, ${newHair ? "" : "hairstyle, "}body proportions and identity. A clearly adult person, tasteful everyday styling.`;
 const WEARS = "The person wears exactly this, unless the scene says otherwise.";
 const ATTRIBUTES = ["fit", "material", "pattern"] as const;
 

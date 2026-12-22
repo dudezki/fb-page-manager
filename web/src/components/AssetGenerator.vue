@@ -33,6 +33,9 @@ const outfit = ref<string | null>(null);
 const outfitColour = ref<string | null>(null);
 const outfitCustom = ref<CustomOutfit | null>(null);
 const outfitOccasion = ref<string | null>(null);
+const hair = ref<string | null>(null);
+const hairColour = ref<string | null>(null);
+const hairBangs = ref<string | null>(null);
 const place = ref<string | null>(null);
 const environment = ref<string | null>(null);
 const STYLE_LABELS: Record<PhotoStyle, string> = { phone: "Phone photo", editorial: "Editorial", as_written: "As written" };
@@ -104,6 +107,9 @@ async function generate() {
         outfitColour: outfitColour.value,
         outfitCustom: outfitCustom.value,
         outfitOccasion: outfitOccasion.value,
+        hair: hair.value,
+        hairColour: hairColour.value,
+        hairBangs: hairBangs.value,
         place: place.value,
         environment: environment.value,
         model: imageModel.value || undefined,
@@ -187,7 +193,7 @@ async function upload(file: File | undefined) {
         @generate="generate"
         @stop="gen.stop()"
       />
-      <PresetPicker v-model:shot="shot" v-model:mood="mood" v-model:outfit="outfit" v-model:colour="outfitColour" v-model:custom="outfitCustom" v-model:occasion="outfitOccasion" v-model:place="place" v-model:environment="environment" :disabled="generating" />
+      <PresetPicker v-model:shot="shot" v-model:mood="mood" v-model:outfit="outfit" v-model:colour="outfitColour" v-model:custom="outfitCustom" v-model:occasion="outfitOccasion" v-model:hair="hair" v-model:hair-colour="hairColour" v-model:hair-bangs="hairBangs" :person="character?.name" :photos-skipped="!!character?.setIds.length && !!currentModel.id && !currentModel.references" v-model:place="place" v-model:environment="environment" :disabled="generating" />
       <label class="block">
         <span class="label">{{ shot ? "Add details" : "Describe the photo" }}<span v-if="shot" class="font-normal text-fg-3"> (optional)</span></span>
         <textarea

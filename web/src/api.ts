@@ -457,6 +457,10 @@ export interface PhotoPost {
   /** An outfit built from pieces, instead of a whole one. */
   outfitCustom: CustomOutfit | null;
   outfitOccasion: string | null;
+  /** A hairstyle from /api/wardrobe; null keeps the character's own hair. */
+  hair: string | null;
+  hairColour: string | null;
+  hairBangs: string | null;
   place: string | null;
   environment: string | null;
   model: string | null;
@@ -502,7 +506,7 @@ export interface PostStats {
   checkedAt: string;
 }
 export type DraftPatch = Partial<
-  Pick<PhotoPost, "characterId" | "imageId" | "imageIds" | "prompt" | "style" | "shot" | "mood" | "outfit" | "outfitColour" | "outfitCustom" | "outfitOccasion" | "place" | "environment" | "model" | "aspect" | "notes" | "caption" | "tagsText" | "aiLabel">
+  Pick<PhotoPost, "characterId" | "imageId" | "imageIds" | "prompt" | "style" | "shot" | "mood" | "outfit" | "outfitColour" | "outfitCustom" | "outfitOccasion" | "hair" | "hairColour" | "hairBangs" | "place" | "environment" | "model" | "aspect" | "notes" | "caption" | "tagsText" | "aiLabel">
 >;
 
 /** A shot, mood or place preset: `line` is exactly what it adds to the image prompt. */
@@ -633,7 +637,7 @@ export const api = {
   addAssetsToPost: (id: string, assetIds: string[]) => request<{ post: PhotoPost; images: AiImage[] }>("POST", `/api/photo-posts/${enc(id)}/assets`, { assetIds }),
   generatePostImage: (
     id: string,
-    body: { characterId: string | null; prompt: string; style: PhotoStyle; shot: string | null; mood: string | null; outfit: string | null; outfitColour: string | null; outfitCustom: CustomOutfit | null; outfitOccasion: string | null; place: string | null; environment: string | null; model: string; aspect: NonNullable<Artwork["aspect"]> },
+    body: { characterId: string | null; prompt: string; style: PhotoStyle; shot: string | null; mood: string | null; outfit: string | null; outfitColour: string | null; outfitCustom: CustomOutfit | null; outfitOccasion: string | null; hair: string | null; hairColour: string | null; hairBangs: string | null; place: string | null; environment: string | null; model: string; aspect: NonNullable<Artwork["aspect"]> },
     signal?: AbortSignal,
   ) => request<{ image: AiImage; post: PhotoPost }>("POST", `/api/photo-posts/${enc(id)}/images`, body, signal),
   uploadPostImage: (id: string, jpeg: string) => request<{ image: AiImage; post: PhotoPost }>("POST", `/api/photo-posts/${enc(id)}/uploads`, { jpeg }),

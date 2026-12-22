@@ -36,6 +36,7 @@ import { MAX_PHOTOS, clearDraft, createDraft, deleteDraft, DraftFields, getPhoto
 import { suggestSlots } from "../analytics/stats.js";
 import { timezoneFor } from "../pageSettings.js";
 import { errorReply, HttpError, parse, stopSignal } from "./api.js";
+import { HairPickFields } from "../studio/hairPrompt.js";
 import { OutfitPickFields } from "../studio/wardrobePrompt.js";
 
 /**
@@ -311,6 +312,7 @@ export async function studioRoutes(app: FastifyInstance) {
             shot: z.enum(PHOTO_SHOT_IDS).nullable().optional(),
             mood: z.enum(MOOD_IDS).nullable().optional(),
             ...OutfitPickFields,
+            ...HairPickFields,
             place: z.enum(PLACE_IDS).nullable().optional(),
             environment: z.enum(ENVIRONMENT_IDS).nullable().optional(),
             model: ModelId,
@@ -324,7 +326,7 @@ export async function studioRoutes(app: FastifyInstance) {
       const image = await generatePostImage(
         post.pageId,
         user.id,
-        { character, prompt: body.prompt, style: body.style, shot: body.shot, mood: body.mood, outfit: body.outfit, outfitColour: body.outfitColour, outfitCustom: body.outfitCustom, outfitOccasion: body.outfitOccasion, place: body.place, environment: body.environment, modelId: await pickModel(body.model), aspect: body.aspect, postId: post.id },
+        { character, prompt: body.prompt, style: body.style, shot: body.shot, mood: body.mood, outfit: body.outfit, outfitColour: body.outfitColour, outfitCustom: body.outfitCustom, outfitOccasion: body.outfitOccasion, hair: body.hair, hairColour: body.hairColour, hairBangs: body.hairBangs, place: body.place, environment: body.environment, modelId: await pickModel(body.model), aspect: body.aspect, postId: post.id },
         stopSignal(req, reply),
       );
       // The newest image becomes the chosen one, saved with the draft.

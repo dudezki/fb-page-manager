@@ -1,16 +1,17 @@
-import { computed, onScopeDispose, ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import { ApiError } from "../api";
 import { addPiece, keepEntry, listNames, setLayered, useWardrobe, type Added } from "../lib/wardrobe";
-import { wardrobeApi, type CustomOutfit, type OutfitPick, type OutfitPiece } from "../lib/wardrobeApi";
+import { wardrobeApi, type CustomOutfit, type OutfitPick, type LookRequest, type OutfitPiece } from "../lib/wardrobeApi";
+import { useWardrobePreview } from "./useWardrobePreview";
 
 export type OutfitMode = "preset" | "custom";
 const EMPTY: CustomOutfit = { pieces: [], layered: false };
 
 /**
  * The outfit being picked in the Photo setup drawer, before "Use these". A whole outfit and a custom one are kept side
- * by side, so looking at the other mode loses nothing; the mode on show wins when both hold something.
+ * by side, so looking at the other mode loses nothing; the mode on show wins when both hold something. `look`: the rest of the look, which changes the outfit's wording.
  */
-export function useOutfitDraft() {
+export function useOutfitDraft(look: () => LookRequest) {
   const { items, outfits, attributes } = useWardrobe();
   const mode = ref<OutfitMode>("preset");
   const outfit = ref<string | null>(null);
@@ -93,6 +94,11 @@ export function useOutfitDraft() {
     notice.value = null;
     mode.value = "custom";
   }
+  /** Takes one piece off whatever "Use these" would take, a saved outfit included. */
+  function takeOff(id: string) {
+    if (active.value === "preset") editSaved();
+    removePiece(id);
+  }
   function clear() {
     if (mode.value === "custom") {
       custom.value = EMPTY;
@@ -105,54 +111,11 @@ export function useOutfitDraft() {
   }
 
   // ---- The prompt, written by the server ----
-  const preview = ref<{ line: string; keep: string } | null>(null);
-  /** `retry`: the request failed; otherwise the server refused the outfit and says why. */
-  const previewError = ref<{ text: string; retry: boolean } | null>(null);
-  const previewing = ref(false);
-  let run: AbortController | null = null;
-  let timer: ReturnType<typeof setTimeout> | undefined;
   const shown = computed(() => {
     const p = pickOf(mode.value);
-    return p.outfit || p.outfitCustom?.pieces.length ? p : null;
+    return p.outfit || p.outfitCustom?.pieces.length ? { ...p, ...look() } : null;
   });
-  async function loadPreview() {
-    clearTimeout(timer);
-    run?.abort();
-    const pick = shown.value;
-    previewError.value = null;
-    if (!pick) {
-      preview.value = null;
-      previewing.value = false;
-      return;
-    }
-    const mine = (run = new AbortController());
-    previewing.value = true;
-    try {
-      const { text } = await wardrobeApi.preview(pick, mine.signal);
-      if (!mine.signal.aborted) preview.value = text;
-    } catch (e) {
-      if (mine.signal.aborted) return;
-      preview.value = null;
-      const refused = e instanceof ApiError && e.status === 400;
-      previewError.value = refused ? { text: e.message, retry: false } : { text: "Couldn't load the prompt preview.", retry: true };
-    } finally {
-      if (!mine.signal.aborted) previewing.value = false;
-    }
-  }
-  /** On only while the outfit tab is open, so nothing is asked for in the background. */
-  const watching = ref(false);
-  watch([shown, watching], ([now], [before]) => {
-    clearTimeout(timer);
-    if (!watching.value) return void run?.abort();
-    if (!now) return void loadPreview();
-    if (!before) preview.value = null;
-    previewing.value = true;
-    timer = setTimeout(loadPreview, 200);
-  });
-  onScopeDispose(() => {
-    clearTimeout(timer);
-    run?.abort();
-  });
+  const { preview, previewError, previewing, loadPreview, watching } = useWardrobePreview(shown, (r) => r.text);
 
   // ---- Save as preset ----
   const naming = ref(false);
@@ -186,7 +149,7 @@ export function useOutfitDraft() {
 
   return {
     mode, outfit, colour, presetOccasion, custom, customOccasion, openPiece, start, active, result,
-    notice, togglePiece, removePiece, change, layer, undo, pickOutfit, editSaved, clear,
+    notice, togglePiece, removePiece, change, layer, undo, pickOutfit, editSaved, takeOff, clear,
     preview, previewError, previewing, loadPreview, watching,
     naming, name, saving, saveError, askName, save, items, outfits, attributes,
   };
