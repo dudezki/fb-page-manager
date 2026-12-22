@@ -9,7 +9,6 @@ import ImagePeek from "../components/ImagePeek.vue";
 import PostedDetails from "../components/PostedDetails.vue";
 import PresetPicker from "../components/PresetPicker.vue";
 import AiLabelSwitch from "../components/AiLabelSwitch.vue";
-import Drawer from "../components/Drawer.vue";
 import { useReorder } from "../composables/useReorder";
 import { assetsApi, type Asset } from "../lib/assetsApi";
 import CaptionTools from "../components/CaptionTools.vue";
@@ -71,7 +70,7 @@ const reorder = useReorder({
   },
 });
 const { listEl: photoList, rowEls: photoRows, drag: photoDrag } = reorder;
-const mode = ref<"generate" | "upload">("generate");
+const mode = ref<"generate" | "upload" | "assets">("generate");
 const prompt = ref("");
 const style = ref<PhotoStyle>("phone");
 const shot = ref<string | null>(null);
@@ -372,17 +371,15 @@ async function upload(file: File | undefined) {
   }
 }
 
-// ---- Add from Assets: library images copied into this draft, after its photos ----
-const libraryOpen = ref(false);
+// ---- Assets tab: library images copied into this draft, after its photos ----
 const library = ref<Asset[] | null>(null);
 const libraryPicks = ref<string[]>([]);
 const libraryBusy = ref(false);
 const libraryError = ref<string | null>(null);
 const room = computed(() => MAX_PHOTOS - chosenIds.value.length);
-async function openLibrary() {
+async function loadLibrary() {
   const p = post.value;
   if (!p) return;
-  libraryOpen.value = true;
   libraryPicks.value = [];
   libraryError.value = null;
   library.value = null;
@@ -407,13 +404,17 @@ async function addFromLibrary() {
     images.value = r.images;
     chosenIds.value = [...r.post.imageIds];
     lastSaved = JSON.stringify(snapshot.value);
-    libraryOpen.value = false;
+    libraryPicks.value = [];
   } catch (e) {
     libraryError.value = e instanceof Error ? e.message : String(e);
   } finally {
     libraryBusy.value = false;
   }
 }
+
+watch(mode, (m) => {
+  if (m === "assets") void loadLibrary();
+});
 
 async function removeDraft(img: AiImage) {
   if (!confirm("Delete this image? It can't be brought back.")) return;
@@ -602,7 +603,7 @@ const preview = computed(() => {
           <h2 id="image-h" class="text-section font-semibold">Image</h2>
           <div class="flex rounded-md bg-raised p-0.5" role="radiogroup" aria-label="Image source">
             <button
-              v-for="m in ['generate', 'upload'] as const"
+              v-for="m in ['generate', 'upload', 'assets'] as const"
               :key="m"
               type="button"
               role="radio"
@@ -738,7 +739,7 @@ const preview = computed(() => {
           <p v-if="gen.stoppedNote.value" class="text-cap text-fg-3">If the model had already started painting, its provider may still bill that image.</p>
         </template>
 
-        <template v-else>
+        <template v-else-if="mode === 'upload'">
           <input ref="fileInput" type="file" accept="image/jpeg,image/png,image/webp" class="sr-only" tabindex="-1" aria-hidden="true" @change="upload(($event.target as HTMLInputElement).files?.[0])" />
           <button
             type="button"
@@ -754,6 +755,47 @@ const preview = computed(() => {
             <span class="text-body font-medium text-fg">{{ uploading ? "Uploading…" : "Choose a photo" }}</span>
             <span class="text-cap text-fg-3">or drop it here · JPEG, PNG or WebP, up to 20 MB</span>
           </button>
+        </template>
+
+        <!-- Assets: pick library images; copies join this post's photos, in the order picked. -->
+        <template v-else>
+          <p v-if="libraryError" role="alert" class="rounded-md bg-bad-soft px-3 py-2 text-small text-bad">{{ libraryError }}</p>
+          <ul v-if="!library" class="grid grid-cols-[repeat(auto-fill,minmax(88px,1fr))] gap-2" aria-hidden="true">
+            <li v-for="i in 12" :key="i" class="bone aspect-[4/5] rounded-md" />
+          </ul>
+          <p v-else-if="!library.length" class="py-4 text-small text-fg-3">No images in Assets yet.</p>
+          <template v-else>
+            <ul class="grid max-h-[420px] grid-cols-[repeat(auto-fill,minmax(88px,1fr))] gap-2 overflow-y-auto p-0.5" aria-label="Images in Assets">
+              <li v-for="a in library" :key="a.id" class="relative">
+                <button
+                  type="button"
+                  class="block aspect-[4/5] w-full overflow-hidden rounded-md bg-raised disabled:opacity-40"
+                  :class="libraryPicks.includes(a.id) ? 'ring-2 ring-accent' : 'hover:opacity-90'"
+                  :aria-pressed="libraryPicks.includes(a.id)"
+                  :aria-label="a.prompt || (a.source === 'upload' ? 'Uploaded image' : 'Image')"
+                  :disabled="!libraryPicks.includes(a.id) && libraryPicks.length >= room"
+                  :data-peek="aiImageUrl(a.id)"
+                  @click="pickLibrary(a.id)"
+                >
+                  <img :src="aiImageUrl(a.id)" alt="" loading="lazy" class="size-full object-cover" />
+                </button>
+                <span
+                  v-if="libraryPicks.includes(a.id)"
+                  class="tnum pointer-events-none absolute top-1 right-1 grid size-5 place-items-center rounded-full bg-accent text-[11px] font-semibold text-accent-on"
+                  aria-hidden="true"
+                  >{{ libraryPicks.indexOf(a.id) + 1 }}</span
+                >
+              </li>
+            </ul>
+            <div class="flex items-center gap-3">
+              <span class="flex-1 text-small text-fg-2" role="status">
+                {{ room <= 0 ? `This post has ${MAX_PHOTOS} photos, the most it can hold.` : libraryPicks.length ? `${libraryPicks.length} selected` : `Pick up to ${room} to add` }}
+              </span>
+              <button class="btn btn-secondary" :disabled="!libraryPicks.length || libraryBusy" @click="addFromLibrary">
+                {{ libraryBusy ? "Adding…" : libraryPicks.length > 1 ? `Add ${libraryPicks.length} to the post` : "Add to the post" }}
+              </button>
+            </div>
+          </template>
         </template>
 
         <!-- Images made for this post -->
@@ -804,10 +846,9 @@ const preview = computed(() => {
         </div>
 
         <!-- The post's photos, in order (Figma 34 B): drag the grip, or focus it and use the arrow keys. -->
-        <div v-if="!isPosted">
+        <div v-if="!isPosted && photos.length > 1">
           <div class="mb-2 flex items-center gap-3">
             <p class="label mb-0">Photos <span class="tnum text-fg-3">· {{ photos.length }}</span></p>
-            <button v-if="room > 0" type="button" class="ml-auto text-cap font-medium text-accent hover:underline" @click="openLibrary">+ Add from Assets</button>
           </div>
           <ul
             v-if="photos.length > 1"
@@ -943,41 +984,6 @@ const preview = computed(() => {
       </div>
     </aside>
   </div>
-
-  <Drawer :open="libraryOpen" title="Add from Assets" :subtitle="`Up to ${room} more`" :locked="libraryBusy" @close="libraryOpen = false">
-    <p v-if="libraryError" role="alert" class="mb-3 rounded-md bg-bad-soft px-3 py-2 text-small text-bad">{{ libraryError }}</p>
-    <ul v-if="!library" class="grid grid-cols-3 gap-2" aria-hidden="true">
-      <li v-for="i in 9" :key="i" class="bone aspect-[4/5] rounded-md" />
-    </ul>
-    <p v-else-if="!library.length" class="text-small text-fg-3">No images in Assets yet.</p>
-    <ul v-else class="grid grid-cols-3 gap-2" aria-label="Images in Assets">
-      <li v-for="a in library" :key="a.id" class="relative">
-        <button
-          type="button"
-          class="block aspect-[4/5] w-full overflow-hidden rounded-md bg-raised"
-          :class="libraryPicks.includes(a.id) ? 'ring-2 ring-accent' : 'hover:opacity-90'"
-          :aria-pressed="libraryPicks.includes(a.id)"
-          :aria-label="a.prompt || (a.source === 'upload' ? 'Uploaded image' : 'Image')"
-          :disabled="!libraryPicks.includes(a.id) && libraryPicks.length >= room"
-          @click="pickLibrary(a.id)"
-        >
-          <img :src="aiImageUrl(a.id)" alt="" loading="lazy" class="size-full object-cover" />
-        </button>
-        <span
-          v-if="libraryPicks.includes(a.id)"
-          class="tnum pointer-events-none absolute top-1.5 right-1.5 grid size-6 place-items-center rounded-full bg-accent text-cap font-semibold text-accent-on"
-          aria-hidden="true"
-          >{{ libraryPicks.indexOf(a.id) + 1 }}</span
-        >
-      </li>
-    </ul>
-    <template #footer>
-      <span class="flex-1 self-center text-small text-fg-2">{{ libraryPicks.length ? `${libraryPicks.length} selected` : "Pick images to add" }}</span>
-      <button class="btn btn-primary" :disabled="!libraryPicks.length || libraryBusy" @click="addFromLibrary">
-        {{ libraryBusy ? "Adding…" : libraryPicks.length > 1 ? `Add ${libraryPicks.length}` : "Add" }}
-      </button>
-    </template>
-  </Drawer>
 
   <!-- Phones: the main action stays in reach; the spacer keeps the last field clear of it. -->
   <div v-if="page && post && !isPosted" class="h-20 md:hidden" aria-hidden="true" />
