@@ -187,6 +187,10 @@ export interface Settings {
   timezone: string;
   /** Most the Motion tab may spend per calendar month, in US dollars. 0 turns it off. */
   motionMonthlyCapUsd: number;
+  /** AI budget per calendar month for the whole workspace, in US dollars. 0 means none. */
+  aiBudgetUsd: number;
+  aiBudgetWarnPct: number;
+  aiBudgetWhenOver: "pause" | "warn";
 }
 
 /** Owner-only settings of one Page. Null provider or time zone means "follow the workspace default". */

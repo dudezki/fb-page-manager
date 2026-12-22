@@ -4,6 +4,7 @@ import { config } from "./config.js";
 import { inboxAttachmentsMigration, inboxMigration } from "./migrations/inbox.js";
 import { motionMigration } from "./migrations/motion.js";
 import { pageDataMigration } from "./migrations/pageData.js";
+import { spendMigration } from "./migrations/spend.js";
 
 export const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 5, idleTimeoutMillis: 10_000, connectionTimeoutMillis: 10_000 });
 if (config.isVercel) attachDatabasePool(pool);
@@ -393,6 +394,8 @@ const migrations: string[] = [
     ADD CONSTRAINT photo_posts_status_check CHECK (status IN ('draft','scheduled','posted')),
     ADD CONSTRAINT photo_posts_scheduled_has_time CHECK ((status = 'scheduled') = (scheduled_for IS NOT NULL));
   `,
+  // AI spend ledger, filled from the images and artwork made so far. See migrations/spend.ts.
+  spendMigration,
 ];
 
 let readyPromise: Promise<void> | null = null;

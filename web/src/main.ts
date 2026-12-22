@@ -25,6 +25,7 @@ const router = createRouter({
     { path: "/inbox/:threadId", name: "inbox-thread", component: () => import("./views/InboxView.vue"), props: true, meta: { title: "Inbox" } },
     { path: "/page-data", name: "page-data", component: () => import("./views/PageDataView.vue"), meta: { title: "Page data", owner: true } },
     { path: "/videos", name: "videos", component: () => import("./views/VideosView.vue"), meta: { title: "Videos", owner: true } },
+    { path: "/ai-spend", name: "ai-spend", component: () => import("./views/SpendView.vue"), meta: { title: "AI spend", owner: true } },
     { path: "/users", name: "users", component: () => import("./views/UsersView.vue"), meta: { title: "People", owner: true } },
     { path: "/settings", name: "settings", component: () => import("./views/SettingsView.vue"), meta: { title: "Settings", owner: true } },
     {

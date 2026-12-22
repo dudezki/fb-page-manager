@@ -3,6 +3,8 @@ import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { z } from "zod";
 import { config } from "../config.js";
 import { getSettings } from "../settings.js";
+import { replyCost } from "../spend/cost.js";
+import { assertBudget, recordSpend } from "../spend/spend.js";
 import { gatewayToken as signIn } from "./gatewayKey.js";
 
 export class AiError extends Error {
@@ -34,10 +36,17 @@ export interface AiProvider {
 
 let anthropicClient: Anthropic | null = null;
 
-const anthropicProvider = (model: string): AiProvider => ({
+/** What the ledger calls this work, and the Page it is for. */
+interface Job {
+  what: string;
+  pageId: string | null;
+}
+
+const anthropicProvider = (model: string, job: Job): AiProvider => ({
   id: "anthropic",
   label: `Claude, Anthropic API (${model})`,
   async generateJson(req) {
+    await assertBudget();
     anthropicClient ??= new Anthropic(config.ai.anthropicApiKey ? { apiKey: config.ai.anthropicApiKey } : {});
     // Server-side refusal fallbacks exist for Opus/Sonnet/Fable, not Haiku, so only ask for them there.
     const fallback = /haiku/.test(model) ? {} : { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" as const };
@@ -50,6 +59,8 @@ const anthropicProvider = (model: string): AiProvider => ({
         system: req.system,
         messages: [{ role: "user", content: req.prompt }],
       }, { signal: req.signal });
+      // Anthropic reports tokens, not a price, so these are listed as requests without a cost.
+      await recordSpend({ feature: "text", ...job, model, tokensIn: response.usage.input_tokens, tokensOut: response.usage.output_tokens, costUsd: null });
       if (response.stop_reason === "refusal") {
         throw new AiError("Claude declined this request. Try rewording the description.", 422);
       }
@@ -113,11 +124,12 @@ async function gatewayToken(pageId?: string | null): Promise<string> {
 }
 
 /** Text through Vercel AI Gateway's OpenAI-compatible chat endpoint. One adapter reaches every model the Gateway lists. */
-const gatewayProvider = (model: string, pageId?: string | null): AiProvider => ({
+const gatewayProvider = (model: string, job: Job): AiProvider => ({
   id: "gateway",
   label: `Vercel AI Gateway (${model || "no model set"})`,
   async generateJson(req) {
     if (!model) throw new AiError("No AI Gateway model is set. Choose one in Settings.", 400);
+    await assertBudget();
     const jsonSchema = z.toJSONSchema(req.schema);
     // Not every model behind the Gateway honours response_format, so the schema is also spelled out.
     const system = `${req.system}\n\nReply with one JSON object only, no prose and no code fences, matching this JSON Schema:\n${JSON.stringify(jsonSchema)}`;
@@ -130,12 +142,12 @@ const gatewayProvider = (model: string, pageId?: string | null): AiProvider => (
     for (let attempt = 1; attempt <= 2; attempt++) {
       let content: string;
       try {
-        content = await gatewayChat(model, messages, structured ? jsonSchema : null, req.signal, pageId);
+        content = await gatewayChat(model, messages, structured ? jsonSchema : null, req.signal, job);
       } catch (error) {
         // A model that rejects structured output still gets one plain try; the reply is checked either way.
         if (!(structured && error instanceof AiError && error.status === 400)) throw error;
         structured = false;
-        content = await gatewayChat(model, messages, null, req.signal, pageId);
+        content = await gatewayChat(model, messages, null, req.signal, job);
       }
       const result = parseModelJson(content, req.schema);
       if (result.ok) return result.value as z.infer<typeof req.schema>;
@@ -150,8 +162,8 @@ const gatewayProvider = (model: string, pageId?: string | null): AiProvider => (
   },
 });
 
-async function gatewayChat(model: string, messages: { role: string; content: string }[], jsonSchema: unknown | null, stop?: AbortSignal, pageId?: string | null): Promise<string> {
-  const token = await gatewayToken(pageId);
+async function gatewayChat(model: string, messages: { role: string; content: string }[], jsonSchema: unknown | null, stop: AbortSignal | undefined, job: Job): Promise<string> {
+  const token = await gatewayToken(job.pageId);
   let res: Response;
   try {
     res = await fetch(`${GATEWAY_URL}/chat/completions`, {
@@ -177,7 +189,8 @@ async function gatewayChat(model: string, messages: { role: string; content: str
     if (res.status === 400) throw new AiError(`AI Gateway rejected the request: ${body}`, 400);
     throw new AiError(`AI Gateway error ${res.status}: ${body}`);
   }
-  const data = (await res.json()) as { choices?: { message?: { content?: string | null } }[] };
+  const data = (await res.json()) as { id?: string; usage?: { prompt_tokens?: number; completion_tokens?: number }; choices?: { message?: { content?: string | null } }[] };
+  await recordSpend({ feature: "text", ...job, model, tokensIn: data.usage?.prompt_tokens, tokensOut: data.usage?.completion_tokens, costUsd: replyCost(data), generationId: data.id });
   return data.choices?.[0]?.message?.content ?? "";
 }
 
@@ -267,13 +280,14 @@ export interface ProviderOverride {
   aiModel: string;
 }
 
-/** The provider for this work. `pageId` picks the Page's own AI Gateway key when it has one. */
-export async function getProvider(override?: ProviderOverride | null, pageId?: string | null): Promise<AiProvider> {
+/** The provider for this work. `what` names it on the AI spend page; `pageId` picks the Page's own AI Gateway key when it has one. */
+export async function getProvider(what: string, override?: ProviderOverride | null, pageId?: string | null): Promise<AiProvider> {
   const s = await getSettings();
   const id = override?.aiProvider ?? s.aiProvider;
   const own = override?.aiProvider ? override.aiModel.trim() : "";
-  if (id === "gateway") return gatewayProvider(own || s.gatewayModel, pageId);
-  return id === "ollama" ? ollamaProvider(own || s.ollamaModel) : anthropicProvider(own || s.anthropicModel);
+  const job: Job = { what, pageId: pageId ?? null };
+  if (id === "gateway") return gatewayProvider(own || s.gatewayModel, job);
+  return id === "ollama" ? ollamaProvider(own || s.ollamaModel) : anthropicProvider(own || s.anthropicModel, job);
 }
 
 /** Lists models installed in Ollama, or null when Ollama is not running. */

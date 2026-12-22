@@ -1,5 +1,6 @@
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
+import { spendApi, type SpendBudget } from "../lib/spendApi";
 import { api, type Batch, type Me, type Page } from "../api";
 
 const PAGE_KEY = "pm.selectedPage"; // only a Page id, never a token
@@ -12,6 +13,9 @@ export const useAppStore = defineStore("app", () => {
   const loadError = ref<string | null>(null);
   /** True once the first list of uploads has arrived (or failed), so "No uploads yet" never shows while loading. */
   const batchesLoaded = ref(false);
+
+  /** The month's AI budget, for the warning on every screen. Null until read, and for contributors. */
+  const aiBudget = ref<SpendBudget | null>(null);
 
   const isOwner = computed(() => me.value?.user.role === "owner");
   const selectedPage = computed(() => pages.value.find((p) => p.id === selectedPageId.value) ?? pages.value[0] ?? null);
@@ -48,6 +52,13 @@ export const useAppStore = defineStore("app", () => {
     }
   }
 
+  /** Quiet on failure: the last known state stays, and the server refuses paused requests either way. */
+  async function refreshBudget() {
+    if (!isOwner.value) return;
+    const b = await spendApi.budget().catch(() => null);
+    if (b && isOwner.value) aiBudget.value = b;
+  }
+
   function upsertBatch(b: Batch) {
     const i = batches.value.findIndex((x) => x.id === b.id);
     if (i >= 0) batches.value[i] = b;
@@ -63,9 +74,10 @@ export const useAppStore = defineStore("app", () => {
     me.value = null;
     pages.value = [];
     batches.value = [];
+    aiBudget.value = null;
     batchesLoaded.value = false;
     loadError.value = null;
   }
 
-  return { me, pages, batches, batchesLoaded, selectedPage, newBatches, loadError, isOwner, selectPage, loadMe, refresh, upsertBatch, removeBatch, reset };
+  return { me, pages, batches, batchesLoaded, selectedPage, newBatches, aiBudget, refreshBudget, loadError, isOwner, selectPage, loadMe, refresh, upsertBatch, removeBatch, reset };
 });

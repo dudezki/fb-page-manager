@@ -6,6 +6,7 @@ import { checkGatewayKey, hasPageGatewayKey, setPageGatewayKey } from "../ai/gat
 import { draftInstruction } from "../ai/instructionDraft.js";
 import { MAX_INSTRUCTION_CHARS, MAX_RULE_CHARS, MAX_RULES, polishText } from "../ai/polish.js";
 import { AiError, listGatewayModels, listOllamaModels } from "../ai/providers.js";
+import { BudgetError } from "../spend/spend.js";
 import { contributorStats } from "../analytics/contributors.js";
 import { dashboard, MIN_POSTS_FOR_STRATEGY, suggestSlots } from "../analytics/stats.js";
 import { generateStrategy, getStrategy, NotEnoughHistory } from "../analytics/strategy.js";
@@ -131,6 +132,7 @@ export function errorReply(reply: FastifyReply, error: unknown) {
     error instanceof HttpError ||
     error instanceof AuthError ||
     error instanceof AiError ||
+    error instanceof BudgetError ||
     error instanceof PublishError ||
     error instanceof ThumbError ||
     error instanceof ModelListError ||

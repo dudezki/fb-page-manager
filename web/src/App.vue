@@ -3,6 +3,7 @@ import { computed, nextTick, onUnmounted, ref, watch } from "vue";
 import { RouterLink, RouterView, useRoute, useRouter } from "vue-router";
 import { api } from "./api";
 import Avatar from "./components/Avatar.vue";
+import BudgetBanner from "./components/BudgetBanner.vue";
 import Drawer from "./components/Drawer.vue";
 import Icon, { type IconName } from "./components/Icon.vue";
 import SkeletonRegion from "./components/SkeletonRegion.vue";
@@ -37,6 +38,7 @@ const nav = computed(() => {
       { to: "/page-data", label: "Page data", icon: "chart" },
       { to: "/characters", label: "Characters", icon: "user" },
       { to: "/videos", label: "Videos", icon: "image" },
+      { to: "/ai-spend", label: "AI spend", icon: "coins" },
       { to: "/users", label: "People", icon: "users" },
       { to: "/settings", label: "Settings", icon: "settings" },
     );
@@ -70,6 +72,7 @@ const accountName = computed(() => store.me?.user.name || store.me?.user.email |
 const pageLabel = computed(() => store.selectedPage?.name ?? (!store.batchesLoaded ? "Loading" : store.isOwner ? "No Page connected" : "No Page assigned"));
 
 let timer: number | undefined;
+let ticks = 0;
 watch(
   signedIn,
   (on) => {
@@ -79,6 +82,8 @@ watch(
       await store.refresh();
       // Facebook uploads left mid-way (reload, or another tab) carry on from here.
       if (store.isOwner) uploads.resume(store.batches);
+      // The budget moves slowly: once a minute is enough.
+      if (ticks++ % 3 === 0) void store.refreshBudget();
     };
     void tick();
     timer = window.setInterval(() => void tick(), 20_000);
@@ -378,6 +383,9 @@ function choose(id: string) {
         <p v-if="!store.isOwner && store.me" class="tnum mt-3 rounded-xl bg-surface px-3 py-2.5 text-small text-fg-2">
           Today: {{ store.me.usage.uploads }}/{{ store.me.user.uploadsPerDay }} uploads · {{ store.me.usage.ai }}/{{ store.me.user.aiPerDay }} AI
         </p>
+        <RouterLink v-if="store.isOwner" to="/ai-spend" class="mt-3 flex min-h-12 items-center gap-2.5 rounded-xl bg-surface px-3 text-body text-fg active:bg-hover">
+          <Icon name="coins" :size="18" class="text-fg-3" /> AI spend
+        </RouterLink>
         <p v-if="store.isOwner" class="mt-3 flex items-center gap-2.5 rounded-xl bg-surface px-3 py-2.5 text-small text-fg-2">
           <Icon name="settings" :size="18" class="text-fg-3" /> Settings, People and the AI strategy are on the desktop site.
         </p>
@@ -386,6 +394,7 @@ function choose(id: string) {
       <div v-if="store.loadError" role="alert" class="mx-4 mt-4 flex items-center gap-2 rounded-md bg-bad-soft md:mx-6 px-3 py-2 text-small text-bad">
         <Icon name="alert" /> {{ store.loadError }}
       </div>
+      <BudgetBanner v-if="store.isOwner && store.aiBudget && (store.aiBudget.level === 'warn' || store.aiBudget.level === 'over') && route.name !== 'ai-spend'" :budget="store.aiBudget" />
       <!-- While the upload ring shows, keep page headers clear of it. -->
       <main
         class="mx-auto w-full max-w-[1240px] min-w-0 px-4 pt-4 md:px-6 md:py-6 lg:px-8"

@@ -14,7 +14,9 @@ import { motionRoutes } from "./routes/motion.js";
 import { motionCleanup } from "./motion/motion.js";
 import { dropOldLooseReferences } from "./assets/assets.js";
 import { pageDataRoutes } from "./routes/pageData.js";
+import { spendRoutes } from "./routes/spend.js";
 import { studioRoutes } from "./routes/studio.js";
+import { requestContext } from "./spend/context.js";
 
 const PUBLIC = new Set(["/api/auth/login", "/api/auth/logout", "/api/auth/forgot", "/api/auth/link", "/api/auth/set-password", "/api/cron/sync"]);
 /** Meta calls each Page's webhook without a session; the route checks that Page's own verify token and app secret. */
@@ -96,6 +98,9 @@ export async function buildApp(): Promise<FastifyInstance> {
     if (!req.user) return reply.code(401).send({ error: new AuthError("Sign in to continue.").message });
   });
 
+  // After the body is read, so the context reaches the handler: reading a body would drop one set in onRequest.
+  app.addHook("preValidation", (req, _reply, done) => requestContext.run({ userId: req.user?.id ?? null }, done));
+
   app.get("/api/cron/sync", async (req, reply) => {
     if (!config.cronSecret || !sameSecret(req.headers.authorization, `Bearer ${config.cronSecret}`)) return reply.code(401).send({ error: "Unauthorized." });
     return await runScheduledWork();
@@ -107,6 +112,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(pageDataRoutes);
   await app.register(inboxRoutes);
   await app.register(motionRoutes);
+  await app.register(spendRoutes);
   app.setNotFoundHandler((_req, reply) => reply.code(404).send({ error: "Not found." }));
   return app;
 }

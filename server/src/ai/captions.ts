@@ -47,7 +47,7 @@ export async function generateCaption(
 ) {
   const settings = await getSettings();
   const ps = opts.pageSettings ?? null;
-  const provider = await getProvider(ps, batch.pageId);
+  const provider = await getProvider("Movie caption", ps, batch.pageId);
   // A Page's own instruction replaces the workspace one; its persona and role are added to either.
   const instruction = ps?.instructionMode === "custom" && ps.systemInstruction ? ps.systemInstruction : settings.systemInstruction;
   const identity = ps ? identityBlock(opts.pageName ?? "", ps) : "";

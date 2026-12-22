@@ -1,14 +1,17 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, nextTick, onMounted, ref } from "vue";
+import { useRoute } from "vue-router";
 import { api, type AiProviderId, type Settings } from "../../api";
 import { useAiModels } from "../../lib/aiModels";
 import { useAppStore } from "../../stores/app";
 import AiTextBox from "../AiTextBox.vue";
+import Dropdown from "../Dropdown.vue";
 import SectionsSkeleton from "../skeletons/SectionsSkeleton.vue";
 import { useSkeleton } from "../../composables/useSkeleton";
 import ChoiceCards from "./ChoiceCards.vue";
 
 const store = useAppStore();
+const route = useRoute();
 const { ollama, gateway, modelsFor } = useAiModels();
 
 // ---- Defaults ----
@@ -16,7 +19,11 @@ const settings = ref<Settings | null>(null);
 const builtInInstruction = ref("");
 const loadError = ref<string | null>(null);
 const skeleton = useSkeleton(() => !settings.value && !loadError.value);
-const sections = [{ title: "Default AI" }, { title: "Time zone", fields: 1 }, { title: "Motion videos", fields: 1 }, { title: "Default caption instruction", fields: 0, tall: true }];
+const sections = [{ title: "Default AI" }, { title: "Time zone", fields: 1 }, { title: "AI budget", fields: 1 }, { title: "Motion videos", fields: 1 }, { title: "Default caption instruction", fields: 0, tall: true }];
+const WHEN_OVER = [
+  { value: "pause", label: "Pause AI features" },
+  { value: "warn", label: "Only warn me" },
+] as const;
 const saveBusy = ref(false);
 const saveMsg = ref<{ ok: boolean; text: string } | null>(null);
 const zones = computed(() => {
@@ -51,6 +58,12 @@ onMounted(async () => {
     const r = await api.settings();
     settings.value = r.settings;
     builtInInstruction.value = r.defaultInstruction;
+    // The section exists only once the settings are in, after the router already tried to scroll to it.
+    if (route.hash === "#ai-budget") {
+      await nextTick();
+      document.getElementById("ai-budget")?.scrollIntoView({ block: "start" });
+      document.getElementById("ai-budget-amount")?.focus({ preventScroll: true });
+    }
   } catch (e) {
     loadError.value = e instanceof Error ? e.message : String(e);
   }
@@ -64,6 +77,7 @@ async function save() {
     settings.value = (await api.saveSettings(settings.value)).settings;
     saveMsg.value = { ok: true, text: "Defaults saved." };
     void store.refresh();
+    void store.refreshBudget();
   } catch (e) {
     saveMsg.value = { ok: false, text: e instanceof Error ? e.message : String(e) };
   } finally {
@@ -118,6 +132,29 @@ async function save() {
           <button v-if="settings.timezone !== browserZone" type="button" class="btn btn-ghost h-8 text-small" @click="settings.timezone = browserZone">
             Use {{ browserZone }}
           </button>
+        </div>
+      </section>
+
+      <section id="ai-budget" class="scroll-mt-4 border-t border-line pt-8" aria-labelledby="budget-h">
+        <h2 id="budget-h" class="text-section font-semibold">AI budget</h2>
+        <p class="mt-1 max-w-[68ch] text-small text-fg-3">For everything AI makes in a calendar month, on all Pages. Set 0 for no budget.</p>
+        <div class="mt-4 flex w-fit max-w-full divide-x divide-line-strong rounded-md border border-line-strong">
+          <label class="px-3 py-2">
+            <span class="block text-cap text-fg-3">Monthly budget</span>
+            <span class="flex items-center text-small font-medium"
+              >$<input id="ai-budget-amount" v-model.number="settings.aiBudgetUsd" type="number" min="0" max="10000" step="0.01" required inputmode="decimal" class="tnum w-24 bg-transparent pl-0.5 outline-offset-4"
+            /></span>
+          </label>
+          <label class="px-3 py-2">
+            <span class="block text-cap text-fg-3">Warn me at</span>
+            <span class="flex items-center text-small font-medium"
+              ><input v-model.number="settings.aiBudgetWarnPct" type="number" min="1" max="100" step="1" required inputmode="numeric" class="tnum w-[calc(3ch+18px)] bg-transparent outline-offset-4" />%</span
+            >
+          </label>
+          <div class="pt-2">
+            <span class="block px-3 text-cap text-fg-3">When it runs out</span>
+            <Dropdown v-model="settings.aiBudgetWhenOver" :options="WHEN_OVER" label="When it runs out" grouped class="-mt-1.5" />
+          </div>
         </div>
       </section>
 

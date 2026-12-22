@@ -5,6 +5,7 @@ import { AiError, getProvider } from "../ai/providers.js";
 import { leaksPersonaNotes } from "./captionCheck.js";
 import { one, q } from "../db.js";
 import { GraphError, graphGet, graphPost } from "../facebook/graph.js";
+import { recordSpend } from "../spend/spend.js";
 import { resolveImageModel } from "../facebook/imageModelList.js";
 import { referenceNote } from "./referenceNote.js";
 import { CHARACTER_REFERENCES, drawWith, ImageModelError, imageMime, takesReferences, type Aspect, type ReferenceImage } from "../facebook/imageModels.js";
@@ -129,7 +130,7 @@ Reply with JSON: {"name": "...", "look": "...", "voice": "..."}.`;
 
 /** Writes a persona (name, look, voice) from a short brief with the Page's AI provider. */
 export async function draftPersona(pageId: string, brief: string, stop?: AbortSignal) {
-  const provider = await getProvider(await getPageSettings(pageId), pageId);
+  const provider = await getProvider("Character draft", await getPageSettings(pageId), pageId);
   try {
     const r = await provider.generateJson({ system: PERSONA_SYSTEM, prompt: `Brief: ${brief.trim()}`, schema: PersonaDraft, effort: "low", signal: stop });
     return { name: r.name.trim().slice(0, LIMITS.name), look: r.look.trim(), voice: r.voice.trim(), provider: provider.label };
@@ -310,6 +311,8 @@ async function draw(o: {
     if (e instanceof ImageModelError) throw new StudioError(e.message, e.status);
     throw e;
   }
+  // Paid for even if the person pressed Stop meanwhile.
+  await recordSpend({ feature: "photo", what: o.purpose === "character" ? "Character photo" : "Photo", model: o.modelId, pageId: o.pageId, tokensIn: drawn.tokensIn, tokensOut: drawn.tokensOut, costUsd: drawn.costUsd });
   if (stop?.aborted) throw stopped(true);
   const r = await one<Record<string, unknown>>(
     `INSERT INTO ai_images (id, page_id, character_id, purpose, source, image, prompt, model, aspect, refs_used, tokens_in, tokens_out, cost_usd, created_by, post_id, ref_ids)
@@ -435,7 +438,7 @@ export async function writePhotoCaption(
   stop?: AbortSignal,
 ) {
   const [page, settings] = await Promise.all([getPage(pageId), getPageSettings(pageId)]);
-  const provider = await getProvider(settings, pageId);
+  const provider = await getProvider("Photo caption", settings, pageId);
   const identity = settings ? identityBlock(page?.name ?? "", settings) : "";
   const c = o.character;
   const lines = [

@@ -376,7 +376,7 @@ async function insertIdeas(pageId: string, ideas: ReturnType<typeof cleanIdeas>,
  */
 export async function suggestFromInsights(pageId: string, pageName: string, tz: string, signal: AbortSignal) {
   const input = await suggestionInput(pageId, pageName, tz);
-  const provider = await getProvider(await getPageSettings(pageId), pageId);
+  const provider = await getProvider("Page suggestions", await getPageSettings(pageId), pageId);
   const result = await provider.generateJson({ system: SYSTEM, prompt: input.prompt, schema: SuggestResult, effort: "medium", signal });
   if (signal.aborted) throw new PageDataError("Stopped · nothing saved", 499);
 
@@ -423,7 +423,7 @@ export async function moreIdeas(pageId: string, pageName: string, tz: string, si
   const input = await suggestionInput(pageId, pageName, tz);
   const [plan, open] = await Promise.all([getPlan(pageId), openIdeas(pageId)]);
   const pillars = plan?.pillars.map((p) => p.name) ?? [];
-  const provider = await getProvider(await getPageSettings(pageId), pageId);
+  const provider = await getProvider("Content ideas", await getPageSettings(pageId), pageId);
   const result = await provider.generateJson({
     system: SYSTEM,
     prompt: `${input.prompt}\n\nPillars: ${pillars.length ? JSON.stringify(pillars) : "none yet (use a short theme name)"}\n\nExisting ideas, do not repeat: ${JSON.stringify(open.map((i) => i.title))}`,

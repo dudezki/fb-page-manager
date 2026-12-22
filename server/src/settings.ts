@@ -14,6 +14,12 @@ export const SettingsSchema = z.object({
   timezone: z.string().trim().min(1).max(64).refine(isValidTimeZone, "Unknown time zone"),
   /** Most the Motion tab (Kling motion control) may spend per calendar month, in US dollars. 0 turns it off. */
   motionMonthlyCapUsd: z.number().min(0).max(1000),
+  /** AI budget for a calendar month, all Pages and features together, in US dollars. 0 means no budget. */
+  aiBudgetUsd: z.number().min(0).max(10_000),
+  /** Percent of the budget at which the warning shows. */
+  aiBudgetWarnPct: z.number().int().min(1).max(100),
+  /** At 100%: refuse new AI requests, or only warn. */
+  aiBudgetWhenOver: z.enum(["pause", "warn"]),
 });
 export type AppSettings = z.infer<typeof SettingsSchema>;
 
@@ -25,6 +31,9 @@ const defaults = (): AppSettings => ({
   systemInstruction: DEFAULT_SYSTEM_INSTRUCTION,
   timezone: "UTC",
   motionMonthlyCapUsd: 20,
+  aiBudgetUsd: 0,
+  aiBudgetWarnPct: 80,
+  aiBudgetWhenOver: "pause",
 });
 
 export async function getSettings(): Promise<AppSettings> {

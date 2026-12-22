@@ -44,7 +44,7 @@ export async function draftInstruction(req: DraftRequest) {
       `This Page has ${facts.postCount} ${facts.postCount === 1 ? "post" : "posts"} with insights. The AI needs ${MIN_POSTS_FOR_STRATEGY} to learn from results.`,
     );
   }
-  const provider = await getProvider(req.settings, req.pageId);
+  const provider = await getProvider("Caption instruction", req.settings, req.pageId);
   const prompt = [
     `Facebook Page: ${req.pageName}`,
     identityBlock("", req.settings) || "About this Page: no category, persona or audience has been written yet.",

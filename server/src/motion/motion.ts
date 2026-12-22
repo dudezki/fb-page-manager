@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { createGateway, gateway } from "@ai-sdk/gateway";
 import { pageGatewayKey } from "../ai/gatewayKey.js";
+import { assertBudget } from "../spend/spend.js";
 import { experimental_getVideoStatus as getVideoStatus, experimental_startVideo as startVideo, type JSONValue } from "ai";
 import { blobInfo, deleteBlobs, putObject, readRange, signedGet, signedPut } from "../batches/media.js";
 import { createBatch, updateBatch } from "../batches/repository.js";
@@ -274,6 +275,7 @@ export async function start(id: string, input: StartInput): Promise<MotionVideo>
   const problem = clipProblem({ sec: input.clipSec, width: input.clipWidth, height: input.clipHeight, bytes: info.size }, input.orientation);
   if (problem) throw new MotionError(problem);
 
+  await assertBudget();
   const { capUsd, spentUsd, prices: p } = await budget();
   const est = estimateUsd(input.clipSec, input.orientation, p[input.mode]);
   if (capUsd <= 0) throw new MotionError("Motion videos are turned off: the monthly limit in Settings is $0.", 403);

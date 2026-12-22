@@ -1,5 +1,6 @@
 import { timeoutOr } from "../ai/providers.js";
 import { gatewayToken } from "../ai/gatewayKey.js";
+import { assertBudget } from "../spend/spend.js";
 import { CHARACTER_REFERENCES, MAX_REFERENCES, takesReferences } from "./referenceModels.js";
 
 export { CHARACTER_REFERENCES, MAX_REFERENCES, takesReferences };
@@ -210,6 +211,7 @@ async function viaChat(spec: ModelSpec, prompt: string, aspect: Aspect, label: s
 /** Draws one image. `refs` are used only by models that take references; check takesReferences before passing them. */
 /** `pageId` signs in with the Page's own AI Gateway key when it has one. */
 export async function drawWith(spec: ModelSpec, prompt: string, aspect: Aspect, label: string, stop?: AbortSignal, refs: ReferenceImage[] = [], pageId?: string | null): Promise<DrawResult> {
+  await assertBudget();
   const useRefs = refs.length > 0 && takesReferences(spec.gateway, spec.api) ? refs.slice(0, MAX_REFERENCES) : [];
   const r =
     spec.api === "chat"

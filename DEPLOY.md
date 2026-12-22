@@ -30,6 +30,7 @@
 | Change thumbnails of videos already on Facebook (Videos page) | ✓ | – |
 | See Home stats and movies | All Pages | Assigned Pages only |
 | See contributor figures on Home (uploads by status and views per person, last 28 days) | ✓ | – |
+| See AI spend and set the monthly AI budget | ✓ | – |
 
 ## First deploy
 1. Create the Vercel project from this folder. Add the **Neon** integration to it.
@@ -58,4 +59,6 @@ Needs Node 22.12+ and a Postgres database (a Neon dev branch works). Copy `.env.
 - Photo posts go to the Page's feed at once through `/{page-id}/photos` (JPEG or PNG up to 10 MB).
 - Scheduled photo posts are held by Facebook, not by this app's daily cron: each photo is uploaded with `published=false` and `temporary=true`, then one `/{page-id}/feed` post carries `scheduled_publish_time` and `unpublished_content_type=SCHEDULED`. The window is 11 minutes to 29 days ahead (`server/src/facebook/scheduleWindow.ts`). "Cancel schedule and edit" deletes the post on Facebook and restores the draft. A post moves to Posted when Facebook reports it published; the app asks when Posts or the post is opened and at each Page sync.
 - Motion videos: one JPEG or PNG picture (WebP pictures can't be picked), a clip of at least 3 seconds (MP4 or MOV, up to 500 MB) of which the person keeps 3 to 15 seconds (10 when the pose follows the picture). The browser cuts the kept part with Mediabunny before upload (Chrome, Edge, Safari 17+), so Kling only gets and bills that part; the uploaded clip is at most 100 MB, 340 to 3850 pixels a side. Kling charges per second of output, $0.126 at Standard 720p (Dec 2026; the app reads the current rate from AI Gateway's model list). AI Gateway needs at least $10 of credit. Spending counts against the monthly limit in Settings (default $20); the estimate counts until a reported cost arrives. Stop only stops waiting: there is no cancel for these jobs, so Kling may still charge. Clips are deleted 7 days after their attempt ends; unsaved results after 30 days.
+- AI spend counts requests made in this app only, in calendar months of the workspace time zone. A request whose provider reports no cost is listed and counts as $0 (requests sent straight to Anthropic report tokens, not a price). Ollama is free, so it is neither counted nor paused.
+- The AI budget (Settings → Workspace) covers all Pages and is off until set. "Pause AI features" refuses new captions, ideas, images and Motion videos once the month's spend reaches it; work already running finishes, so the total can end slightly over. The Motion monthly limit still applies on its own.
 - Rotating `TOKEN_ENCRYPTION_KEY` makes stored Page tokens unreadable; paste them again afterwards.

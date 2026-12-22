@@ -101,7 +101,7 @@ onBeforeUnmount(() => {
         <header class="flex items-start gap-3 border-b border-line px-5 py-4">
           <slot name="lead" />
           <div class="min-w-0 flex-1">
-            <h2 :id="titleId" class="text-section font-semibold">{{ title }}</h2>
+            <h2 :id="titleId" class="text-section font-semibold wrap-anywhere">{{ title }}</h2>
             <p v-if="subtitle" class="mt-0.5 truncate text-small text-fg-3">{{ subtitle }}</p>
           </div>
           <button class="btn btn-ghost -mr-2 size-8 p-0 max-md:size-11" aria-label="Close" :disabled="locked" @click="dismiss">

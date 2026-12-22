@@ -5,6 +5,7 @@ import { getPageSettings } from "../pageSettings.js";
 import { one, q } from "../db.js";
 import { GraphError, graphGet, graphPost } from "./graph.js";
 import { aspectWords, drawWith, ImageModelError, imageMime, type Aspect } from "./imageModels.js";
+import { recordSpend } from "../spend/spend.js";
 import { resolveImageModel } from "./imageModelList.js";
 import { insightsFor, sum } from "./insights.js";
 import { getPageToken } from "./pages.js";
@@ -335,7 +336,7 @@ async function paint(o: {
 }, stop?: AbortSignal): Promise<Artwork> {
   const { modelId, aspect, kind } = o;
   const model = await resolveImageModel(modelId); // refuse a removed model before spending on the prompt
-  const provider = await getProvider(await getPageSettings(o.pageId), o.pageId);
+  const provider = await getProvider("Artwork idea", await getPageSettings(o.pageId), o.pageId);
   const ownTitle = posterTitle(o.direction?.title ?? "");
   const notes = (o.direction?.instructions ?? "").replace(/\s+/g, " ").trim().slice(0, MAX_ART_INSTRUCTIONS);
   let prompt: string;
@@ -376,6 +377,8 @@ async function paint(o: {
     if (e instanceof ImageModelError) throw new ThumbError(e.message, e.status);
     throw e;
   }
+  // Paid for even if the person pressed Stop meanwhile.
+  await recordSpend({ feature: "artwork", what: "Movie artwork", model: modelId, pageId: o.pageId, tokensIn: drawn.tokensIn, tokensOut: drawn.tokensOut, costUsd: drawn.costUsd });
   // Drafts live in the database (a few hundred KB each), so artwork doesn't depend on file storage.
   if (stop?.aborted) throw stopped(true);
   const row = await one<Record<string, unknown>>(

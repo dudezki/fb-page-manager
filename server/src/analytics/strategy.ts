@@ -58,7 +58,7 @@ export async function generateStrategy(pageId: string, pageName: string, tz: str
     throw new NotEnoughHistory(`Needs ${MIN_POSTS_FOR_STRATEGY} posts with insights; this Page has ${facts.postCount}.`);
   }
   // A Page that picked its own AI uses it for everything written about that Page.
-  const provider = await getProvider(await getPageSettings(pageId), pageId);
+  const provider = await getProvider("Home strategy", await getPageSettings(pageId), pageId);
   const result = await provider.generateJson({
     system: SYSTEM,
     prompt: `Page: ${pageName}\nFacts (JSON, times are local to ${facts.timezone}):\n${JSON.stringify(facts, null, 1)}`,
