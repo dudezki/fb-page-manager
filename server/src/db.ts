@@ -385,6 +385,14 @@ const migrations: string[] = [
   WHERE status = 'draft'
     AND strpos(prompt, 'Photorealistic, natural skin texture and realistic proportions, sharp focus. No text, captions, logos or watermarks.') > 0;
   `,
+  // Photo posts can be scheduled: Facebook holds them until scheduled_for, then they become posted.
+  `
+  ALTER TABLE photo_posts DROP CONSTRAINT photo_posts_status_check;
+  ALTER TABLE photo_posts
+    ADD COLUMN scheduled_for timestamptz,
+    ADD CONSTRAINT photo_posts_status_check CHECK (status IN ('draft','scheduled','posted')),
+    ADD CONSTRAINT photo_posts_scheduled_has_time CHECK ((status = 'scheduled') = (scheduled_for IS NOT NULL));
+  `,
 ];
 
 let readyPromise: Promise<void> | null = null;

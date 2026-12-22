@@ -9,7 +9,7 @@ import StarRating from "./StarRating.vue";
 import { formatCost, modelById } from "../lib/imageModels";
 
 /**
- * A posted photo post as a read-only record: what it cost, the prompt, the image and the drafts that weren't
+ * A posted or scheduled photo post as a read-only record: what it cost, the prompt, the image and the drafts that weren't
  * used, the character's reference images, the caption, and the post as people see it on Facebook. Sections
  * with nothing to show are left out.
  */
@@ -38,7 +38,10 @@ async function loadStats() {
     statsLoading.value = false;
   }
 }
-onMounted(loadStats);
+const scheduled = computed(() => props.post.status === "scheduled");
+onMounted(() => {
+  if (!scheduled.value) void loadStats(); // nothing to count until it is live
+});
 const n = (v: number) => v.toLocaleString();
 const plural = (v: number, one: string, many: string) => `${n(v)} ${v === 1 ? one : many}`;
 /** Engagement counts in Facebook's own order; ones Facebook didn't give are left out. */
@@ -198,27 +201,27 @@ const imageLine = (i: AiImage) =>
 
     <!-- As people see it; after the facts on phones -->
     <aside aria-labelledby="pd-fb" class="min-w-0 max-lg:border-b max-lg:border-line max-lg:py-4 lg:col-start-2 lg:row-span-2 lg:row-start-1">
-      <h2 id="pd-fb" class="mb-2 text-body font-semibold">On Facebook <span class="ml-1 text-cap font-normal text-fg-3">As people see it</span></h2>
+      <h2 id="pd-fb" class="mb-2 text-body font-semibold">On Facebook <span class="ml-1 text-cap font-normal text-fg-3">As people {{ scheduled ? "will " : "" }}see it</span></h2>
       <div class="overflow-hidden rounded-lg border border-line bg-surface lg:sticky lg:top-6">
         <div class="flex items-center gap-2.5 px-3.5 py-3">
           <img v-if="page.pictureUrl" :src="page.pictureUrl" alt="" class="size-9 rounded-full object-cover" />
           <span v-else class="size-9 rounded-full bg-raised" />
           <span class="min-w-0">
             <span class="block truncate text-small font-medium">{{ page.name }}</span>
-            <span class="block text-cap text-fg-3">{{ when(post.postedAt ?? post.updatedAt) }} · Public</span>
+            <span class="block text-cap text-fg-3">{{ when(post.scheduledFor ?? post.postedAt ?? post.updatedAt) }} · Public</span>
           </span>
         </div>
         <p v-if="preview.text" class="px-3.5 pb-3 text-small break-words whitespace-pre-line">
           {{ preview.text }}<span v-if="preview.more" class="text-fg-3"> See more</span>
         </p>
         <div class="grid place-items-center bg-black" :class="ASPECT_CLASS[chosen?.aspect ?? post.aspect]">
-          <img v-if="chosen" :src="aiImageUrl(chosen.id)" alt="Posted photo" class="size-full object-cover" />
+          <img v-if="chosen" :src="aiImageUrl(chosen.id)" :alt="scheduled ? 'Scheduled photo' : 'Posted photo'" class="size-full object-cover" />
           <span v-else class="px-6 text-center text-small text-fg-3">The image is no longer kept here.</span>
         </div>
         <p v-if="counts.length" class="tnum border-b border-line px-3.5 py-2 text-cap text-fg-2">{{ counts.join(" · ") }}</p>
         <div class="flex justify-between px-3.5 py-2.5 text-cap font-medium text-fg-3" aria-hidden="true"><span>Like</span><span>Comment</span><span>Share</span></div>
       </div>
-      <div class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-cap" aria-live="polite">
+      <div v-if="!scheduled" class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-cap" aria-live="polite">
         <template v-if="statsLoading && !stats"><span class="bone h-3 w-40" aria-hidden="true" /><span class="sr-only">Getting the numbers from Facebook…</span></template>
         <span v-else-if="statsError" class="text-bad">{{ statsError }}</span>
         <span v-else-if="stats?.gone" class="flex items-center gap-1.5 font-medium text-warn"><Icon name="alert" :size="14" /> Facebook no longer has this post.</span>
@@ -247,9 +250,9 @@ const imageLine = (i: AiImage) =>
       <ImagePeek>
       <div v-if="chosen" ref="madeRow" class="flex flex-wrap gap-x-8 gap-y-4 border-b border-line py-4">
         <section aria-labelledby="pd-image" class="flex min-w-0 flex-col gap-2">
-          <h2 id="pd-image" class="text-body font-semibold">Image <span class="ml-1 text-cap font-normal text-fg-3">The one on Facebook</span></h2>
+          <h2 id="pd-image" class="text-body font-semibold">Image <span class="ml-1 text-cap font-normal text-fg-3">{{ scheduled ? "The one scheduled" : "The one on Facebook" }}</span></h2>
           <div class="flex gap-3">
-            <img :src="aiImageUrl(chosen.id)" :data-peek="aiImageUrl(chosen.id)" data-peek-label="The one on Facebook" alt="The posted photo" class="w-20 shrink-0 self-start rounded-md bg-black object-cover" :class="ASPECT_CLASS[chosen.aspect ?? post.aspect]" />
+            <img :src="aiImageUrl(chosen.id)" :data-peek="aiImageUrl(chosen.id)" :data-peek-label="scheduled ? 'The one scheduled' : 'The one on Facebook'" :alt="scheduled ? 'The scheduled photo' : 'The posted photo'" class="w-20 shrink-0 self-start rounded-md bg-black object-cover" :class="ASPECT_CLASS[chosen.aspect ?? post.aspect]" />
             <div class="flex min-w-0 flex-col items-start gap-0.5 text-small">
               <template v-if="isAi">
                 <span class="tnum">{{ imageLine(chosen) }}</span>

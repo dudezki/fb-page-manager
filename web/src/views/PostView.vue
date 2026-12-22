@@ -10,6 +10,7 @@ import ModelPicker from "../components/ModelPicker.vue";
 import ImagePeek from "../components/ImagePeek.vue";
 import PostedDetails from "../components/PostedDetails.vue";
 import PresetPicker from "../components/PresetPicker.vue";
+import ScheduleDrawer from "../components/ScheduleDrawer.vue";
 import AiLabelSwitch from "../components/AiLabelSwitch.vue";
 import { useReorder } from "../composables/useReorder";
 import { assetsApi, type Asset } from "../lib/assetsApi";
@@ -21,13 +22,13 @@ import { fileToJpegBase64, type Aspect } from "../lib/cropImage";
 import { formatCost, modelById, useImageModelChoice } from "../lib/imageModels";
 import { useStopGeneration } from "../lib/stopGeneration";
 import { useAppStore } from "../stores/app";
-import { ago } from "../format";
+import { ago, when } from "../format";
 
 /**
  * One photo post. While it's a draft, everything here (prompt, character, chosen image, caption, hashtags…)
  * saves as you work, so leaving and coming back finds it as it was. Generate the image from a prompt (with a
  * character, whose reference set keeps the same person) or upload one, have AI write the caption in the
- * character's voice, then post it now. Nothing reaches Facebook until Post is pressed.
+ * character's voice, then post it now or schedule it. Nothing reaches Facebook until Post or Schedule is pressed.
  */
 const props = defineProps<{ id: string }>();
 const store = useAppStore();
@@ -35,13 +36,15 @@ const router = useRouter();
 const error = ref<string | null>(null);
 
 const post = ref<PhotoPost | null>(null);
-/** For a posted post: the exact Facebook text and who made it. */
+/** For a posted or scheduled post: the exact Facebook text and who made it. */
 const posted = ref<PostedMeta | null>(null);
 /** Facebook says the post was deleted or taken down: its links go. */
 const gone = ref(false);
 const loading = ref(true);
 const skeleton = useSkeleton(loading);
-const isPosted = computed(() => post.value?.status === "posted");
+/** On Facebook, live or scheduled: shown read-only. */
+const isLocked = computed(() => !!post.value && post.value.status !== "draft");
+const isScheduled = computed(() => post.value?.status === "scheduled");
 /** The Page this post belongs to (not necessarily the one picked in the sidebar). */
 const page = computed(() => (post.value ? (store.pages.find((p) => p.id === post.value!.pageId) ?? null) : null));
 
@@ -167,7 +170,7 @@ onMounted(() => load(props.id));
 /** Sends the current fields if they changed since the last save. Safe to call any time. */
 async function save(): Promise<void> {
   clearTimeout(saveTimer);
-  if (!post.value || isPosted.value || hydrating) return;
+  if (!post.value || isLocked.value || hydrating) return;
   if (saving) await saving;
   const body = JSON.stringify(snapshot.value);
   if (body === lastSaved) {
@@ -192,7 +195,7 @@ async function save(): Promise<void> {
   await saving;
 }
 watch(snapshot, () => {
-  if (hydrating || !post.value || isPosted.value) return;
+  if (hydrating || !post.value || isLocked.value) return;
   saveState.value = "unsaved";
   clearTimeout(saveTimer);
   saveTimer = setTimeout(save, 800);
@@ -205,7 +208,7 @@ onBeforeRouteUpdate(async (to) => {
   await load(String(to.params.id));
 });
 function onUnload() {
-  if (!post.value || isPosted.value || JSON.stringify(snapshot.value) === lastSaved) return;
+  if (!post.value || isLocked.value || JSON.stringify(snapshot.value) === lastSaved) return;
   void fetch(`/api/photo-posts/${encodeURIComponent(post.value.id)}`, {
     method: "PATCH",
     credentials: "same-origin",
@@ -519,7 +522,7 @@ const ready = computed(() => [
   { label: "Image", ok: photos.value.length > 0 },
   { label: "Caption", ok: !!caption.value.trim() },
 ]);
-const canPost = computed(() => ready.value.every((r) => r.ok) && !posting.value && !generating.value && !!page.value?.connected && !isPosted.value);
+const canPost = computed(() => ready.value.every((r) => r.ok) && !posting.value && !generating.value && !!page.value?.connected && !isLocked.value);
 
 async function publish() {
   const p = post.value;
@@ -538,7 +541,41 @@ async function publish() {
   }
 }
 
-/** A posted post is titled by its caption's first line. */
+const scheduleOpen = ref(false);
+/** Hands the post to Facebook to publish later. Throws the reason, which the drawer shows. */
+async function schedule(scheduledFor: string) {
+  const p = post.value;
+  if (!p || !canPost.value) return;
+  await save(); // the server schedules what's saved
+  if (saveState.value === "failed") throw new Error("Couldn't save the draft, so it wasn't scheduled. Try again.");
+  const r = await api.schedulePost(p.id, hashtags.value, scheduledFor);
+  error.value = null;
+  posted.value = null;
+  fill(r.post);
+  posted.value = (await api.photoPost(p.id).catch(() => null))?.posted ?? null;
+}
+
+const cancelling = ref(false);
+async function cancelSchedule() {
+  const p = post.value;
+  if (!p || cancelling.value) return;
+  cancelling.value = true;
+  error.value = null;
+  try {
+    const r = await api.cancelSchedule(p.id);
+    posted.value = null;
+    fill(r.post);
+  } catch (e) {
+    await load(p.id); // it may have gone live in the meantime
+    error.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    cancelling.value = false;
+  }
+}
+/** Its time has passed, but Facebook hasn't said it is live. */
+const overdue = computed(() => isScheduled.value && Date.parse(post.value!.scheduledFor ?? "") < Date.now());
+
+/** A posted or scheduled post is titled by its caption's first line. */
 const postedTitle = computed(() => {
   const first = (post.value?.caption ?? "").trim().split("\n")[0]!.trim();
   return first.length > 90 ? `${first.slice(0, 90).replace(/\s+\S*$/, "")}…` : first || "Photo post";
@@ -570,11 +607,15 @@ const preview = computed(() => {
     >
     <div class="flex flex-wrap items-end gap-x-6 gap-y-3">
       <div class="min-w-[200px] flex-1">
-        <h1 class="text-page font-semibold" :class="{ 'line-clamp-2 break-words': isPosted }">{{ isPosted ? postedTitle : "Draft" }}</h1>
-        <p v-if="isPosted && post" class="mt-1 text-small text-fg-2">
+        <h1 class="text-page font-semibold" :class="{ 'line-clamp-2 break-words': isLocked }">{{ isLocked ? postedTitle : "Draft" }}</h1>
+        <p v-if="isScheduled && post" class="mt-1 text-small text-fg-2">
+          Scheduled on Facebook for <span class="tnum font-medium text-fg">{{ when(post.scheduledFor) }}</span><template v-if="page"> · {{ page.name }}</template>
+          <span v-if="overdue" class="block text-warn">That time has passed and Facebook hasn't confirmed it is live. Open this post again in a few minutes.</span>
+        </p>
+        <p v-else-if="isLocked && post" class="mt-1 text-small text-fg-2">
           Posted {{ postedWhen }}<template v-if="posted?.byName"> by {{ posted.byName }}</template><template v-if="page"> · {{ page.name }}</template>
         </p>
-        <p v-if="post && !isPosted" class="mt-1 h-5 text-cap text-fg-3" aria-live="polite">
+        <p v-if="post && !isLocked" class="mt-1 h-5 text-cap text-fg-3" aria-live="polite">
           <template v-if="saveState === 'failed'">
             <span class="text-bad">Couldn't save.</span>
             <button type="button" class="ml-1 text-bad underline underline-offset-2 hover:text-fg" @click="save">Try again</button>
@@ -582,14 +623,16 @@ const preview = computed(() => {
           <template v-else>{{ saveLabel }}</template>
         </p>
       </div>
-      <div v-if="isPosted && post" class="flex flex-wrap items-center gap-3">
+      <div v-if="isLocked && post" class="flex flex-wrap items-center gap-3">
         <a v-if="post.permalink && !gone" :href="post.permalink" target="_blank" rel="noopener" class="btn btn-secondary max-md:hidden">View on Facebook <Icon name="arrow-up-right" /></a>
         <button class="btn btn-ghost" @click="newPost">New post</button>
+        <button v-if="isScheduled" class="btn btn-secondary" :disabled="cancelling" @click="cancelSchedule">{{ cancelling ? "Cancelling…" : "Cancel schedule and edit" }}</button>
       </div>
       <div v-else-if="post" class="flex flex-col items-end gap-1.5">
         <div class="flex flex-wrap items-center gap-2">
           <button class="btn btn-ghost" :disabled="generating || posting" @click="clearAll">Clear draft</button>
           <button class="btn btn-ghost" :disabled="posting" @click="newPost">New post</button>
+          <button class="btn btn-secondary max-md:hidden" :disabled="!canPost" @click="scheduleOpen = true">Schedule post</button>
           <button class="btn btn-primary max-md:hidden" :disabled="!canPost" @click="publish">{{ posting ? "Posting…" : `Post to ${page?.name ?? "Page"}` }}</button>
         </div>
         <!-- Below the row, so the ticks never push a button out of line. -->
@@ -606,12 +649,12 @@ const preview = computed(() => {
 
   <PostSkeleton v-if="skeleton" />
   <p v-else-if="post && !page" class="text-small text-fg-3">This post's Page is no longer connected.</p>
-  <p v-else-if="page && !page.connected && !isPosted" role="alert" class="mb-4 rounded-md bg-warn-soft px-3 py-2 text-small text-warn">
+  <p v-else-if="page && !page.connected && !isLocked" role="alert" class="mb-4 rounded-md bg-warn-soft px-3 py-2 text-small text-warn">
     {{ page.name }} has no token, so it can't be posted to. Connect it in Settings.
   </p>
   <p v-if="error" role="alert" class="mb-4 rounded-md bg-bad-soft px-3 py-2 text-small text-bad">{{ error }}</p>
 
-  <template v-if="!skeleton && page && post && isPosted">
+  <template v-if="!skeleton && page && post && isLocked">
     <PostedDetails :post="post" :page="page" :images="images" :character="character" :posted="posted" @rate="rate" @gone="gone = true" />
     <template v-if="post.permalink && !gone">
       <div class="h-20 md:hidden" aria-hidden="true" />
@@ -872,7 +915,7 @@ const preview = computed(() => {
         </div>
 
         <!-- The post's photos, in order (Figma 34 B): drag the grip, or focus it and use the arrow keys. -->
-        <div v-if="!isPosted && photos.length > 1">
+        <div v-if="!isLocked && photos.length > 1">
           <div class="mb-2 flex items-center gap-3">
             <p class="label mb-0">Photos <span class="tnum text-fg-3">· {{ photos.length }}</span></p>
           </div>
@@ -1012,8 +1055,12 @@ const preview = computed(() => {
   </div>
 
   <!-- Phones: the main action stays in reach; the spacer keeps the last field clear of it. -->
-  <div v-if="page && post && !isPosted" class="h-20 md:hidden" aria-hidden="true" />
-  <div v-if="page && post && !isPosted" class="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-sidebar/95 px-4 pt-3 pb-[calc(12px+env(safe-area-inset-bottom))] backdrop-blur md:hidden">
-    <button class="btn btn-primary w-full" :disabled="!canPost" @click="publish">{{ posting ? "Posting…" : `Post to ${page.name}` }}</button>
+  <div v-if="page && post && !isLocked" class="h-20 md:hidden" aria-hidden="true" />
+  <div v-if="page && post && !isLocked" class="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-sidebar/95 px-4 pt-3 pb-[calc(12px+env(safe-area-inset-bottom))] backdrop-blur md:hidden">
+    <div class="flex gap-2">
+      <button class="btn btn-secondary shrink-0" :disabled="!canPost" @click="scheduleOpen = true">Schedule</button>
+      <button class="btn btn-primary min-w-0 flex-1" :disabled="!canPost" @click="publish"><span class="truncate">{{ posting ? "Posting…" : `Post to ${page.name}` }}</span></button>
+    </div>
   </div>
+  <ScheduleDrawer v-if="post" :open="scheduleOpen" :post-id="post.id" :submit="schedule" @close="scheduleOpen = false" />
 </template>

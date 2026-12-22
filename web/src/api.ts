@@ -434,7 +434,7 @@ export const aiImageUrl = (id: string) => `/api/ai-images/${enc(id)}/image`;
 export interface PhotoPost {
   id: string;
   pageId: string;
-  status: "draft" | "posted";
+  status: "draft" | "scheduled" | "posted";
   characterId: string | null;
   imageId: string | null;
   /** Every photo in the post, in order; the first is the cover. */
@@ -461,6 +461,8 @@ export interface PhotoPost {
   createdAt: string;
   updatedAt: string;
   postedAt: string | null;
+  /** While scheduled: when Facebook will publish it. */
+  scheduledFor: string | null;
 }
 /** What went into a post, for the Posts list. Matches PostSummary in server/src/studio/postSummary.ts. */
 export interface PostSummary {
@@ -637,6 +639,10 @@ export const api = {
     signal?: AbortSignal,
   ) => request<{ caption: string; hashtags: string[]; provider: string }>("POST", `/api/pages/${enc(pageId)}/post-caption`, body, signal),
   publishPost: (id: string, hashtags: string[]) => request<{ post: PhotoPost }>("POST", `/api/photo-posts/${enc(id)}/publish`, { hashtags }),
+  photoPostSlots: (id: string) => request<Slots>("GET", `/api/photo-posts/${enc(id)}/slots`),
+  schedulePost: (id: string, hashtags: string[], scheduledFor: string) =>
+    request<{ post: PhotoPost }>("POST", `/api/photo-posts/${enc(id)}/schedule`, { hashtags, scheduledFor }),
+  cancelSchedule: (id: string) => request<{ post: PhotoPost }>("DELETE", `/api/photo-posts/${enc(id)}/schedule`),
 
   // Batches
   batches: () => request<Batch[]>("GET", "/api/batches"),

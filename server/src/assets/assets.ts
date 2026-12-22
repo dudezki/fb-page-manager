@@ -28,6 +28,8 @@ export interface Asset {
   usedIn: { postId: string; caption: string; postedAt: string; permalink: string | null } | null;
   /** The draft this image belongs to, if any. */
   draftId: string | null;
+  /** The scheduled post this image belongs to, if any. */
+  scheduledId: string | null;
   /** Made in Assets with Generate asset, not for a post. */
   generated: boolean;
 }
@@ -57,8 +59,8 @@ const FROM = `
     WHERE p.image_ids && ${SELF_AND_COPIES} AND p.status = 'posted' ORDER BY p.posted_at DESC LIMIT 1
   ) u ON TRUE
   LEFT JOIN LATERAL (
-    SELECT p.id FROM photo_posts p
-    WHERE (p.id = i.post_id OR p.id IN (SELECT k.post_id FROM ai_images k WHERE k.copied_from = i.id AND k.image IS NOT NULL)) AND p.status = 'draft' ORDER BY p.updated_at DESC LIMIT 1
+    SELECT p.id, p.status FROM photo_posts p
+    WHERE (p.id = i.post_id OR p.id IN (SELECT k.post_id FROM ai_images k WHERE k.copied_from = i.id AND k.image IS NOT NULL)) AND p.status IN ('draft','scheduled') ORDER BY p.status = 'draft', p.updated_at DESC LIMIT 1
   ) d ON TRUE
   WHERE i.page_id = $1 AND i.image IS NOT NULL AND i.purpose <> 'reference' -- clothes/background photos belong to their post
     AND NOT EXISTS (SELECT 1 FROM ai_images o WHERE o.id = i.copied_from AND o.image IS NOT NULL)`;
@@ -80,7 +82,8 @@ const toAsset = (r: Record<string, unknown>): Asset => ({
   usedIn: r.used_id
     ? { postId: r.used_id as string, caption: (r.used_caption as string) ?? "", postedAt: (r.used_at as Date).toISOString(), permalink: (r.used_permalink as string | null) ?? null }
     : null,
-  draftId: (r.draft_id as string | null) ?? null,
+  draftId: r.draft_status === "draft" ? (r.draft_id as string) : null,
+  scheduledId: r.draft_status === "scheduled" ? (r.draft_id as string) : null,
   generated: r.purpose === "post" && r.source === "ai" && r.post_id == null,
 });
 
@@ -99,7 +102,7 @@ export async function listAssets(pageId: string, o: { filter: AssetFilter; searc
   const rows = await q<Record<string, unknown>>(
     `SELECT i.id, i.purpose, i.source, i.prompt, i.model, i.aspect, i.refs_used, i.cost_usd, octet_length(i.image) AS bytes,
             i.created_at, i.character_id, c.name AS character_name, i.in_set,
-            u.id AS used_id, u.caption AS used_caption, u.posted_at AS used_at, u.permalink AS used_permalink, d.id AS draft_id, i.post_id
+            u.id AS used_id, u.caption AS used_caption, u.posted_at AS used_at, u.permalink AS used_permalink, d.id AS draft_id, d.status AS draft_status, i.post_id
      ${FROM} AND ${where}
      ORDER BY i.created_at DESC LIMIT ${PAGE_SIZE + 1}`,
     params,
@@ -132,15 +135,16 @@ async function assetImage(id: string, pageId: string) {
   return img;
 }
 
-const usedInPost = async (id: string) => !!(await one(
-    `SELECT 1 FROM ai_images i JOIN photo_posts p ON p.image_ids && ${SELF_AND_COPIES} AND p.status = 'posted' WHERE i.id = $1 LIMIT 1`,
+const usedInPost = async (id: string) => (await one<{ status: string }>(
+    `SELECT p.status FROM ai_images i JOIN photo_posts p ON p.image_ids && ${SELF_AND_COPIES} AND p.status <> 'draft' WHERE i.id = $1 ORDER BY p.status = 'posted' DESC LIMIT 1`,
     [id],
-  ));
+  ))?.status;
 
 /** Drops the bytes (the row stays so model ratings still count). Images a post on Facebook used, or used a copy of, are kept. */
 export async function deleteAsset(id: string, pageId: string) {
   await assetImage(id, pageId);
-  if (await usedInPost(id)) throw new StudioError("This image is in a post on Facebook, so it stays in the library.", 409);
+  const used = await usedInPost(id);
+  if (used) throw new StudioError(`This image is in a ${used === "scheduled" ? "scheduled post" : "post on Facebook"}, so it stays in the library.`, 409);
   await q("UPDATE ai_images SET image = NULL, in_set = false WHERE id = $1", [id]);
 }
 

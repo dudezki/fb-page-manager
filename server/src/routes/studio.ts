@@ -32,7 +32,9 @@ import {
 import { photoPostStats } from "../studio/postStats.js";
 import { addAssetsToDraft } from "../assets/assets.js";
 import { ENVIRONMENT_IDS, ENVIRONMENTS, MOOD_IDS, MOOD_PRESETS, OUTFIT_COLOUR_IDS, OUTFIT_COLOURS, OUTFIT_IDS, OUTFIT_PRESETS, PLACE_IDS, PLACE_PRESETS, SHOT_IDS as PHOTO_SHOT_IDS, SHOT_PRESETS } from "../studio/presets.js";
-import { MAX_PHOTOS, clearDraft, createDraft, removeReference, setReference, deleteDraft, DraftFields, getPhotoPost, listPhotoPosts, postedMeta, publishDraft, updateDraft } from "../studio/photoPosts.js";
+import { MAX_PHOTOS, clearDraft, createDraft, removeReference, setReference, deleteDraft, DraftFields, getPhotoPost, listPhotoPosts, postedMeta, publishDraft, cancelSchedule, scheduleDraft, settleScheduled, updateDraft } from "../studio/photoPosts.js";
+import { suggestSlots } from "../analytics/stats.js";
+import { timezoneFor } from "../pageSettings.js";
 import { errorReply, HttpError, parse, stopSignal } from "./api.js";
 
 /**
@@ -217,6 +219,8 @@ export async function studioRoutes(app: FastifyInstance) {
     if (!post) throw new HttpError(404, "Post not found.");
     return { user, post };
   };
+  /** Asks Facebook about scheduled posts whose time has passed, without holding the page up if it is slow. */
+  const checkScheduled = (pageId: string) => Promise.race([settleScheduled(pageId), new Promise<void>((r) => setTimeout(r, 6_000).unref())]);
   const Hashtags = z
     .array(
       z
@@ -228,7 +232,11 @@ export async function studioRoutes(app: FastifyInstance) {
 
   app.get(
     "/api/pages/:id/photo-posts",
-    route(async (req) => ({ posts: await listPhotoPosts((await ownerPage(req)).pageId) })),
+    route(async (req) => {
+      const { pageId } = await ownerPage(req);
+      await checkScheduled(pageId);
+      return { posts: await listPhotoPosts(pageId) };
+    }),
   );
 
   app.post(
@@ -242,8 +250,12 @@ export async function studioRoutes(app: FastifyInstance) {
   app.get(
     "/api/photo-posts/:id",
     route(async (req) => {
-      const { post } = await ownerPost(req);
-      const posted = post.status === "posted" ? await postedMeta(post.id) : null;
+      let { post } = await ownerPost(req);
+      if (post.scheduledFor && Date.parse(post.scheduledFor) <= Date.now()) {
+        await checkScheduled(post.pageId);
+        post = (await getPhotoPost(post.id)) ?? post;
+      }
+      const posted = post.status === "draft" ? null : await postedMeta(post.id);
       return { post, images: await listImagesForPost(post.id), posted };
     }),
   );
@@ -392,6 +404,32 @@ export async function studioRoutes(app: FastifyInstance) {
       const { post } = await ownerPost(req);
       const body = parse(z.object({ hashtags: Hashtags }).strict(), req.body);
       return { post: await publishDraft(post, body.hashtags) };
+    }),
+  );
+
+  // Best times for this post's Page, the same suggestions movies get.
+  app.get(
+    "/api/photo-posts/:id/slots",
+    route(async (req) => {
+      const { post } = await ownerPost(req);
+      return suggestSlots(post.pageId, await timezoneFor(post.pageId));
+    }),
+  );
+
+  app.post(
+    "/api/photo-posts/:id/schedule",
+    route(async (req) => {
+      const { post } = await ownerPost(req);
+      const body = parse(z.object({ hashtags: Hashtags, scheduledFor: z.iso.datetime({ offset: true }) }).strict(), req.body);
+      return { post: await scheduleDraft(post, body.hashtags, new Date(body.scheduledFor)) };
+    }),
+  );
+
+  app.delete(
+    "/api/photo-posts/:id/schedule",
+    route(async (req) => {
+      const { post } = await ownerPost(req);
+      return { post: await cancelSchedule(post) };
     }),
   );
 }

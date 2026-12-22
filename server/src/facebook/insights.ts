@@ -1,5 +1,6 @@
 import { q } from "../db.js";
 import { GraphError, graphGet, graphList } from "./graph.js";
+import { settleScheduled } from "../studio/photoPosts.js";
 import { getPage, getPageToken, PAGE_PICTURE_FIELD } from "./pages.js";
 
 /**
@@ -233,6 +234,7 @@ export async function syncPage(pageId: string) {
   try {
     await syncPageDaily(pageId, token, problems);
     const posts = await syncPosts(pageId, token, problems);
+    await settleScheduled(pageId);
     await q("UPDATE pages SET last_synced_at = now(), sync_error = $2 WHERE id = $1", [pageId, problems.length ? problems.join("\n") : null]);
     return { posts, problems };
   } catch (e) {

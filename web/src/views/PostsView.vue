@@ -10,7 +10,7 @@ import { modelById } from "../lib/imageModels";
 import { useAppStore } from "../stores/app";
 
 /**
- * Photo posts made in this app for the selected Page: drafts (saved as you work) and those already on Facebook.
+ * Photo posts made in this app for the selected Page: drafts (saved as you work), scheduled, and already on Facebook.
  * Three views of the same list, remembered on this device: a detailed List, a Grid of equal tiles, and Masonry
  * cards at each image's own shape. Model, image count and AI cost come from the images made for each post.
  */
@@ -21,11 +21,13 @@ const page = computed(() => store.selectedPage);
 const posts = ref<PhotoPostListItem[]>([]);
 const loaded = ref(false);
 const error = ref<string | null>(null);
-const tab = ref<"draft" | "posted">("draft");
-const tabs = [
-  { key: "draft", label: "Drafts" },
-  { key: "posted", label: "Posted" },
-] as const;
+const tab = ref<PhotoPost["status"]>("draft");
+/** Scheduled only shows while something is scheduled. */
+const tabs = computed(() => [
+  { key: "draft" as const, label: "Drafts" },
+  ...(count("scheduled") ? [{ key: "scheduled" as const, label: "Scheduled" }] : []),
+  { key: "posted" as const, label: "Posted" },
+]);
 const count = (k: PhotoPost["status"]) => posts.value.filter((p) => p.status === k).length;
 const rows = computed(() => posts.value.filter((p) => p.status === tab.value));
 
@@ -50,8 +52,8 @@ async function load() {
   error.value = null;
   try {
     posts.value = (await api.photoPosts(p.id)).posts;
-    // Open on Posted when there's nothing in progress.
-    if (!count("draft") && count("posted")) tab.value = "posted";
+    // Open on what's there: drafts first, then scheduled, then posted.
+    if (!count(tab.value)) tab.value = (["draft", "scheduled", "posted"] as const).find((k) => count(k)) ?? "draft";
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e);
   } finally {
@@ -90,7 +92,7 @@ const hasText = (p: PhotoPost) => Boolean(p.caption.trim() || p.prompt.trim());
 const modelLabel = (p: PhotoPostListItem) => (p.summary.model ? (modelById(p.summary.model)?.label ?? p.summary.model) : null);
 const provider = (p: PhotoPostListItem) => (p.summary.model ? (modelById(p.summary.model)?.provider ?? p.summary.model.split("/")[0] ?? "") : "");
 const cost = (p: PhotoPostListItem) => (p.summary.costUsd === null ? null : usd(p.summary.costUsd));
-const time = (p: PhotoPost) => (p.status === "posted" ? when(p.postedAt) : `Edited ${ago(p.updatedAt)}`);
+const time = (p: PhotoPost) => (p.status === "posted" ? when(p.postedAt) : p.status === "scheduled" ? when(p.scheduledFor) : `Edited ${ago(p.updatedAt)}`);
 /** Everything a tile shows or hides, for its accessible name. */
 const describe = (p: PhotoPostListItem) =>
   [
@@ -199,7 +201,7 @@ const columns = computed(() => {
         aria-hidden="true"
       >
         <span class="pl-[52px]">Caption</span><span>Character</span><span>Image model</span><span class="text-right">Images</span><span class="text-right">AI cost</span><span>By</span>
-        <span class="text-right">{{ tab === "posted" ? "Posted" : "Edited" }}</span><span />
+        <span class="text-right">{{ { posted: "Posted", scheduled: "Goes live", draft: "Edited" }[tab] }}</span><span />
       </div>
       <ul class="divide-y divide-line border-b border-line">
         <li
@@ -232,7 +234,7 @@ const columns = computed(() => {
           <span class="tnum text-right text-small text-fg-2 max-md:hidden">{{ p.summary.imagesMade || "" }}</span>
           <span class="tnum text-right text-small font-medium text-fg max-md:hidden">{{ cost(p) }}</span>
           <span class="truncate text-small text-fg-2 max-md:hidden">{{ p.summary.byName }}</span>
-          <span class="tnum text-right text-cap text-fg-3 max-md:hidden" :title="when(p.postedAt ?? p.updatedAt)">{{ time(p) }}</span>
+          <span class="tnum text-right text-cap text-fg-3 max-md:hidden" :title="when(p.scheduledFor ?? p.postedAt ?? p.updatedAt)">{{ time(p) }}</span>
           <span class="flex justify-end">
             <a
               v-if="p.status === 'posted' && p.permalink"
@@ -345,7 +347,7 @@ const columns = computed(() => {
       >
         <p class="tnum mx-auto max-w-[1240px] truncate px-4 py-2.5 text-cap text-fg-3 md:px-6 lg:px-8">
           {{ totals.images }} image{{ totals.images === 1 ? "" : "s" }} made<template v-if="totals.priced"> · {{ usd(totals.cost) }} AI image spend</template> on these
-          {{ rows.length }} {{ tab === "posted" ? "posts" : "drafts" }}
+          {{ rows.length }} {{ { posted: "posts", scheduled: "scheduled posts", draft: "drafts" }[tab] }}
         </p>
       </footer>
     </template>

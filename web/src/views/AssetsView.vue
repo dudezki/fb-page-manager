@@ -391,6 +391,9 @@ function onKey(e: KeyboardEvent, a: Asset) {
           <Icon name="link" :size="14" />
           <span class="truncate">Used in “{{ selected.usedIn.caption.split("\n")[0] || "a post" }}” · {{ when(selected.usedIn.postedAt) }}</span>
         </a>
+        <RouterLink v-else-if="selected.scheduledId" :to="{ name: 'post', params: { id: selected.scheduledId } }" class="text-cap font-medium text-fg-2 hover:text-fg">
+          In a scheduled post · open it
+        </RouterLink>
         <RouterLink v-else-if="selected.draftId" :to="{ name: 'post', params: { id: selected.draftId } }" class="text-cap font-medium text-fg-2 hover:text-fg">
           In a draft · open it
         </RouterLink>

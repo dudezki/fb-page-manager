@@ -188,7 +188,11 @@ export async function strategyFacts(pageId: string, tz: string) {
 
 /** Next open posting slots: the Page's best weekday/time blocks with enough history, otherwise labelled defaults. */
 export async function suggestSlots(pageId: string | null, tz: string, count = 3) {
-  const takenRows = await q<{ t: Date }>("SELECT scheduled_for AS t FROM batches WHERE status IN ('scheduled','uploading') AND scheduled_for IS NOT NULL");
+  const takenRows = await q<{ t: Date }>(
+    `SELECT scheduled_for AS t FROM batches WHERE status IN ('scheduled','uploading') AND scheduled_for IS NOT NULL
+     UNION ALL SELECT scheduled_for FROM photo_posts WHERE status = 'scheduled' AND page_id = $1`,
+    [pageId],
+  );
   const taken = takenRows.map((r) => r.t.getTime());
   const posts = pageId ? (await postsFor(pageId)).filter((p) => p.views !== null) : [];
   const hm = heatmap(posts, tz);

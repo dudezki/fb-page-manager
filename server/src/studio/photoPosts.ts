@@ -5,9 +5,10 @@ import { ENVIRONMENT_IDS, MOOD_IDS, OUTFIT_COLOUR_IDS, OUTFIT_IDS, PLACE_IDS, SH
 export const MAX_PHOTOS = 10;
 import { z } from "zod";
 import { one, q } from "../db.js";
-import { graphDelete, graphGet, graphPost } from "../facebook/graph.js";
+import { GraphError, graphDelete, graphGet, graphPost } from "../facebook/graph.js";
 import { imageMime } from "../facebook/imageModels.js";
 import { getPageToken } from "../facebook/pages.js";
+import { scheduleTimeProblem } from "../facebook/scheduleWindow.js";
 import { type MadeGroup, type PostSummary, summarize } from "./postSummary.js";
 import { friendly, getImage, imageBytes, LIMITS, postMessage, StudioError, STYLES, uploadImage } from "./studio.js";
 
@@ -18,7 +19,7 @@ import { friendly, getImage, imageBytes, LIMITS, postMessage, StudioError, STYLE
 export interface PhotoPost {
   id: string;
   pageId: string;
-  status: "draft" | "posted";
+  status: "draft" | "scheduled" | "posted";
   characterId: string | null;
   /** The cover: the first of imageIds. */
   imageId: string | null;
@@ -46,10 +47,12 @@ export interface PhotoPost {
   createdAt: string;
   updatedAt: string;
   postedAt: string | null;
+  /** While scheduled: when Facebook will publish it. */
+  scheduledFor: string | null;
 }
 
 const COLS = `id, page_id, status, character_id, image_id, image_ids, clothes_id, background_id, prompt, style, shot, mood, outfit, outfit_colour, place, environment, model, aspect, notes, caption, tags_text, ai_label,
-  permalink, created_at, updated_at, posted_at`;
+  permalink, created_at, updated_at, posted_at, scheduled_for`;
 const iso = (d: unknown) => (d ? (d as Date).toISOString() : null);
 const row = (r: Record<string, unknown>): PhotoPost => ({
   id: r.id as string,
@@ -78,6 +81,7 @@ const row = (r: Record<string, unknown>): PhotoPost => ({
   createdAt: iso(r.created_at)!,
   updatedAt: iso(r.updated_at)!,
   postedAt: iso(r.posted_at),
+  scheduledFor: iso(r.scheduled_for),
 });
 
 const MAX_DRAFTS = 100;
@@ -99,7 +103,7 @@ export async function listPhotoPosts(pageId: string): Promise<PhotoPostListItem[
      LEFT JOIN users u ON u.id = p.created_by
      LEFT JOIN ai_images ci ON ci.id = p.image_id
      WHERE p.page_id = $1
-     ORDER BY p.status = 'posted', COALESCE(p.posted_at, p.updated_at) DESC LIMIT 300`,
+     ORDER BY p.status = 'posted', p.scheduled_for NULLS LAST, COALESCE(p.posted_at, p.updated_at) DESC LIMIT 300`,
     [pageId],
   );
   return rows.map((r) => ({
@@ -117,11 +121,11 @@ export async function getPhotoPost(id: string) {
   return r ? row(r) : null;
 }
 
-/** For a posted post: the exact text Facebook got, and who made the post. */
+/** For a posted or scheduled post: the exact text Facebook got, and who made the post. */
 export async function postedMeta(id: string) {
   const r = await one<{ message: string | null; by_name: string | null }>(
     `SELECT p.message, u.name AS by_name FROM photo_posts p LEFT JOIN users u ON u.id = p.created_by
-     WHERE p.id = $1 AND p.status = 'posted'`,
+     WHERE p.id = $1 AND p.status <> 'draft'`,
     [id],
   );
   return r ? { message: r.message ?? "", byName: r.by_name || null } : null;
@@ -283,22 +287,60 @@ const photoForm = (p: { bytes: Buffer; mime: string }) => {
   return form;
 };
 
-/**
- * Posts the draft's photos with its caption to the Page's feed, now. One photo goes to /photos as before. Several are
- * uploaded unpublished first, then one /feed post attaches them (Graph API multi-photo post); if anything fails, the
- * unpublished photos are deleted (Facebook would drop them after 24 hours anyway) and the draft is handed back.
- */
-export async function publishDraft(post: PhotoPost, hashtags: string[]) {
-  if (post.status !== "draft") throw new StudioError("This post is already on Facebook.", 409);
+/** Checks that the draft can go out and gathers what Facebook needs. */
+async function readyToSend(post: PhotoPost, hashtags: string[]) {
+  if (post.status !== "draft") throw new StudioError(post.status === "scheduled" ? "This post is already scheduled." : "This post is already on Facebook.", 409);
   const ids = post.imageIds.length ? post.imageIds : post.imageId ? [post.imageId] : [];
   if (!ids.length) throw new StudioError("Choose an image first.");
   if (ids.length > MAX_PHOTOS) throw new StudioError(`A post holds up to ${MAX_PHOTOS} photos.`);
+  if (!post.caption.trim()) throw new StudioError("Write a caption first.");
   const photos = [];
   for (const id of ids) photos.push(await sendable(post, id));
-  const message = postMessage(post.caption, hashtags);
-  if (!post.caption.trim()) throw new StudioError("Write a caption first.");
   const token = await getPageToken(post.pageId);
   if (!token) throw new StudioError("This Page has no token yet. Connect it in Settings.", 409);
+  return { photos, token, message: postMessage(post.caption, hashtags) };
+}
+
+/**
+ * One /feed post holding these photos (Graph API multi-photo post): each is uploaded unpublished, side by side, then
+ * attached; the order comes from attached_media's index, not from which upload finishes first. If anything fails, the
+ * uploaded photos are deleted. `upload` and `feed` are extra fields for the two steps.
+ */
+async function sendToFeed(pageId: string, token: string, photos: { bytes: Buffer; mime: string }[], upload: Record<string, string>, feed: Record<string, string>) {
+  const sent = await Promise.allSettled(
+    photos.map((p) => {
+      const form = photoForm(p);
+      form.set("published", "false");
+      for (const [k, v] of Object.entries(upload)) form.set(k, v);
+      return graphPost<{ id: string }>(`${pageId}/photos`, token, form, 120_000);
+    }),
+  );
+  const uploaded = sent.flatMap((r) => (r.status === "fulfilled" ? [r.value.id] : []));
+  try {
+    const failed = sent.find((r) => r.status === "rejected");
+    if (failed) throw failed.reason;
+    const body = { ...feed };
+    uploaded.forEach((id, i) => (body[`attached_media[${i}]`] = JSON.stringify({ media_fbid: id })));
+    return await graphPost<{ id: string }>(`${pageId}/feed`, token, body, 60_000);
+  } catch (e) {
+    await Promise.all(uploaded.map((id) => graphDelete(id, token).catch(() => undefined)));
+    throw e;
+  }
+}
+
+/** Hands a claimed post back as the draft it was. */
+const backToDraft = (id: string) =>
+  one<Record<string, unknown>>(
+    `UPDATE photo_posts SET status = 'draft', message = NULL, fb_post_id = NULL, posted_at = NULL, scheduled_for = NULL, updated_at = now()
+     WHERE id = $1 AND status <> 'draft' RETURNING ${COLS}`,
+    [id],
+  );
+
+const fullLink = (u?: string) => (u ? (u.startsWith("http") ? u : `https://www.facebook.com${u}`) : null);
+
+/** Posts the draft's photos with its caption to the Page's feed, now. One photo goes to /photos, several as one /feed post. */
+export async function publishDraft(post: PhotoPost, hashtags: string[]) {
+  const { photos, token, message } = await readyToSend(post, hashtags);
 
   // Claim the draft first so a double click can't post it twice.
   const claimed = await q("UPDATE photo_posts SET status = 'posted', message = $2, fb_post_id = 'pending', posted_at = now() WHERE id = $1 AND status = 'draft' RETURNING id", [
@@ -308,42 +350,133 @@ export async function publishDraft(post: PhotoPost, hashtags: string[]) {
   if (!claimed.length) throw new StudioError("This draft is already being posted.", 409);
 
   let res: { id: string; post_id?: string };
-  const uploaded: string[] = [];
   try {
     if (photos.length === 1) {
       const form = photoForm(photos[0]!);
       form.set("message", message);
       form.set("published", "true");
       res = await graphPost<{ id: string; post_id?: string }>(`${post.pageId}/photos`, token, form, 120_000);
-    } else {
-      // Uploaded side by side; the order comes from attached_media's index, not from which finishes first.
-      const sent = await Promise.allSettled(
-        photos.map((p) => {
-          const form = photoForm(p);
-          form.set("published", "false");
-          return graphPost<{ id: string }>(`${post.pageId}/photos`, token, form, 120_000);
-        }),
-      );
-      for (const r of sent) if (r.status === "fulfilled") uploaded.push(r.value.id);
-      const failed = sent.find((r) => r.status === "rejected");
-      if (failed) throw failed.reason;
-      const feed: Record<string, string> = { message };
-      sent.forEach((r, i) => (feed[`attached_media[${i}]`] = JSON.stringify({ media_fbid: (r as PromiseFulfilledResult<{ id: string }>).value.id })));
-      res = await graphPost<{ id: string }>(`${post.pageId}/feed`, token, feed, 60_000);
-    }
+    } else res = await sendToFeed(post.pageId, token, photos, {}, { message });
   } catch (e) {
-    // Not posted: drop the unpublished photos and hand the draft back as it was.
-    await Promise.all(uploaded.map((id) => graphDelete(id, token).catch(() => undefined)));
-    await q("UPDATE photo_posts SET status = 'draft', message = NULL, fb_post_id = NULL, posted_at = NULL WHERE id = $1", [post.id]);
+    await backToDraft(post.id);
     throw new StudioError(friendly(e), 502);
   }
   const fbPostId = res.post_id ?? res.id;
   const permalink = await graphGet<{ permalink_url?: string }>(fbPostId, token, { fields: "permalink_url" })
-    .then((r) => (r.permalink_url ? (r.permalink_url.startsWith("http") ? r.permalink_url : `https://www.facebook.com${r.permalink_url}`) : null))
+    .then((r) => fullLink(r.permalink_url))
     .catch(() => null); // posted either way; the link is a convenience
   const r = await one<Record<string, unknown>>(
     `UPDATE photo_posts SET fb_post_id = $2, permalink = $3, tags_text = $4, updated_at = now() WHERE id = $1 RETURNING ${COLS}`,
     [post.id, fbPostId, permalink, hashtags.join(" ")],
   );
   return row(r!);
+}
+
+// ---- Scheduling: Facebook holds the post and publishes it, so nothing here has to run at that moment ----
+
+/** Gives the draft to Facebook to publish at `at`. If Facebook refuses, it stays a draft and the reason is thrown. */
+export async function scheduleDraft(post: PhotoPost, hashtags: string[], at: Date) {
+  const problem = scheduleTimeProblem(at);
+  if (problem) throw new StudioError(problem);
+  const { photos, token, message } = await readyToSend(post, hashtags);
+
+  const claimed = await q(
+    "UPDATE photo_posts SET status = 'scheduled', message = $2, fb_post_id = 'pending', scheduled_for = $3, updated_at = now() WHERE id = $1 AND status = 'draft' RETURNING id",
+    [post.id, message, at],
+  );
+  if (!claimed.length) throw new StudioError("This draft is already being posted or scheduled.", 409);
+
+  let fbPostId: string;
+  try {
+    // `temporary` marks photos meant for a scheduled post (Pages API, "Schedule a post").
+    fbPostId = (
+      await sendToFeed(post.pageId, token, photos, { temporary: "true" }, {
+        message,
+        published: "false",
+        scheduled_publish_time: String(Math.floor(at.getTime() / 1000)),
+        unpublished_content_type: "SCHEDULED",
+      })
+    ).id;
+  } catch (e) {
+    await backToDraft(post.id);
+    throw new StudioError(friendly(e), 502);
+  }
+  const r = await one<Record<string, unknown>>(`UPDATE photo_posts SET fb_post_id = $2, updated_at = now() WHERE id = $1 RETURNING ${COLS}`, [post.id, fbPostId]);
+  return row(r!);
+}
+
+const scheduledRow = (id: string) =>
+  one<{ page_id: string; fb_post_id: string; scheduled_for: Date; updated_at: Date }>(
+    "SELECT page_id, fb_post_id, scheduled_for, updated_at FROM photo_posts WHERE id = $1 AND status = 'scheduled'",
+    [id],
+  );
+
+/** Facebook published it: from now on it's a posted post. */
+const nowPosted = (id: string, permalink: string | null) =>
+  q("UPDATE photo_posts SET status = 'posted', posted_at = scheduled_for, scheduled_for = NULL, permalink = $2, updated_at = now() WHERE id = $1 AND status = 'scheduled'", [id, permalink]);
+
+/** What Facebook says about a scheduled post; null when it has no such post. */
+async function askFacebook(fbPostId: string, token: string) {
+  try {
+    return await graphGet<{ is_published?: boolean; permalink_url?: string }>(fbPostId, token, { fields: "is_published,permalink_url" });
+  } catch (e) {
+    if (e instanceof GraphError && e.isMissing) return null;
+    throw e;
+  }
+}
+
+/**
+ * Removes the scheduled post from Facebook and brings the draft back. Facebook is asked first whether it already went
+ * live: the same DELETE would take a live post down.
+ */
+export async function cancelSchedule(post: PhotoPost) {
+  const s = await scheduledRow(post.id);
+  if (!s) throw new StudioError("This post isn't scheduled.", 409);
+  const token = await getPageToken(s.page_id);
+  if (!token) throw new StudioError("This Page has no token yet. Connect it in Settings.", 409);
+  let live = false;
+  try {
+    let fbId: string | null = s.fb_post_id;
+    if (fbId === "pending") {
+      // The request that scheduled it is still running, or died before saving Facebook's id: find it by its time.
+      if (Date.now() - s.updated_at.getTime() < 5 * 60_000) throw new StudioError("Facebook is still taking this post. Try again in a few minutes.", 409);
+      const held = await graphGet<{ data: { id: string; scheduled_publish_time?: number }[] }>(`${s.page_id}/scheduled_posts`, token, { fields: "id,scheduled_publish_time", limit: 100 });
+      fbId = held.data.find((p) => Number(p.scheduled_publish_time) === Math.floor(s.scheduled_for.getTime() / 1000))?.id ?? null;
+    }
+    const there = fbId ? await askFacebook(fbId, token) : null;
+    if (there?.is_published) {
+      live = true;
+      await nowPosted(post.id, fullLink(there.permalink_url));
+    } else if (fbId && there) await graphDelete(fbId, token);
+  } catch (e) {
+    if (e instanceof StudioError) throw e;
+    throw new StudioError(`Still scheduled. ${friendly(e)}`, 502);
+  }
+  if (live) throw new StudioError("Facebook has already published this post.", 409);
+  const r = await backToDraft(post.id);
+  if (!r) throw new StudioError("This post isn't scheduled.", 409);
+  return row(r);
+}
+
+/**
+ * Moves this Page's scheduled posts to posted once Facebook has published them. Only asks about those whose time has
+ * passed, so it is usually free. Never throws: one Facebook can't confirm yet stays scheduled for the next check.
+ */
+export async function settleScheduled(pageId: string) {
+  try {
+    const due = await q<{ id: string; fb_post_id: string }>(
+      "SELECT id, fb_post_id FROM photo_posts WHERE page_id = $1 AND status = 'scheduled' AND scheduled_for <= now() AND fb_post_id <> 'pending' ORDER BY scheduled_for LIMIT 20",
+      [pageId],
+    );
+    const token = due.length ? await getPageToken(pageId) : null;
+    if (!token) return;
+    await Promise.all(
+      due.map(async (p) => {
+        const there = await askFacebook(p.fb_post_id, token).catch(() => null);
+        if (there?.is_published) await nowPosted(p.id, fullLink(there.permalink_url));
+      }),
+    );
+  } catch (e) {
+    console.error("Checking scheduled posts failed:", friendly(e));
+  }
 }

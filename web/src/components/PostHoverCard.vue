@@ -58,6 +58,10 @@ const made = computed(() => {
             <dt class="text-fg-3">Posted</dt>
             <dd class="tnum text-right text-fg-2">{{ when(post.postedAt) }}</dd>
           </template>
+          <template v-else-if="post.status === 'scheduled'">
+            <dt class="text-fg-3">Goes live</dt>
+            <dd class="tnum text-right text-fg-2">{{ when(post.scheduledFor) }}</dd>
+          </template>
           <template v-else>
             <dt class="text-fg-3">Edited</dt>
             <dd class="tnum text-right text-fg-2">{{ ago(post.updatedAt) }}</dd>

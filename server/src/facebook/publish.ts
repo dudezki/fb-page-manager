@@ -3,9 +3,8 @@ import { getBatch, updateBatch, type Batch } from "../batches/repository.js";
 import { blobInfo, deleteBlobs, readAll, readBuffer, readRange, storedFileProblem } from "../batches/media.js";
 import { GraphError, graphGet, graphPost, rawPost } from "./graph.js";
 import { getPageToken } from "./pages.js";
+import { MAX_AHEAD_MS, MIN_LEAD_MS } from "./scheduleWindow.js";
 
-const MIN_LEAD_MS = 10 * 60_000 + 60_000; // Facebook needs > 10 minutes; keep a minute of slack.
-const REEL_MAX_AHEAD_MS = 29 * 24 * 3600_000;
 const VIDEO_MAX_AHEAD_MS = 180 * 24 * 3600_000;
 const REELS_PER_DAY = 30;
 const REEL_MAX_BYTES = 512 * 1024 ** 2; // Reels are ≤90 s; the file is held in memory for one request.
@@ -43,7 +42,7 @@ export async function preflight(b: Batch, scheduledFor: string | null) {
     const ahead = t - Date.now();
     if (Number.isNaN(t)) errors.push("The scheduled time is not a valid date.");
     else if (ahead < MIN_LEAD_MS) errors.push("Schedule at least 11 minutes from now (Facebook needs more than 10).");
-    else if (b.format === "reel" && ahead > REEL_MAX_AHEAD_MS) errors.push("Reels can be scheduled at most 29 days ahead.");
+    else if (b.format === "reel" && ahead > MAX_AHEAD_MS) errors.push("Reels can be scheduled at most 29 days ahead.");
     else if (b.format === "video" && ahead > VIDEO_MAX_AHEAD_MS) errors.push("Videos can be scheduled at most 6 months ahead.");
   }
 

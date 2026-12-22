@@ -232,6 +232,8 @@ export async function rateImage(id: string, rating: number | null) {
 
 /** Drops the image bytes but keeps the row, so its rating still counts toward the model's average. */
 export async function deleteImage(id: string) {
+  if (await one("SELECT 1 FROM photo_posts WHERE status = 'scheduled' AND $1::uuid = ANY(image_ids) LIMIT 1", [id]))
+    throw new StudioError("This image is in a scheduled post. Cancel its schedule first.", 409);
   const r = await q("UPDATE ai_images SET image = NULL, in_set = false WHERE id = $1 AND image IS NOT NULL RETURNING id", [id]);
   if (!r.length) throw new StudioError("Image not found.", 404);
   // A deleted image leaves any draft's photo list (the next one becomes the cover).

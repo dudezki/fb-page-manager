@@ -19,6 +19,8 @@ export interface Asset {
   inSet: boolean;
   usedIn: { postId: string; caption: string; postedAt: string; permalink: string | null } | null;
   draftId: string | null;
+  /** The scheduled post this image belongs to, if any. */
+  scheduledId: string | null;
   generated: boolean;
 }
 
