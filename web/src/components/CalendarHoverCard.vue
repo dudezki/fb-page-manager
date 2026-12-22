@@ -9,10 +9,11 @@ import type { CalendarItem } from "../lib/calendarApi";
  */
 const props = defineProps<{ item: CalendarItem | null; anchor: HTMLElement | null; open: boolean; meta: string }>();
 
+/** The widest it gets. One picture sets its own width, and the caption wraps to it; without one, the text does. */
 const W = 320;
 const GAP = 10;
 const card = ref<HTMLElement | null>(null);
-const pos = ref({ left: 0, top: 0 });
+const pos = ref<{ left?: string; right?: string; top: string }>({ left: "0px", top: "0px" });
 
 async function place() {
   if (!props.open || !props.anchor) return;
@@ -20,11 +21,11 @@ async function place() {
   const r = props.anchor.getBoundingClientRect();
   const h = card.value?.offsetHeight ?? 420;
   // Beside the entry where there's room, else on its other side; never off screen.
-  const right = r.right + GAP + W <= window.innerWidth - 8;
-  pos.value = {
-    left: right ? r.right + GAP : Math.max(8, r.left - GAP - W),
-    top: Math.max(8, Math.min(r.top, window.innerHeight - h - 8)),
-  };
+  // Pinned by the edge next to the entry, so it stays put when the picture arrives and changes the width.
+  const top = `${Math.max(8, Math.min(r.top, window.innerHeight - h - 8))}px`;
+  if (r.right + GAP + W <= window.innerWidth - 8) pos.value = { left: `${r.right + GAP}px`, top };
+  else if (r.left - GAP - W >= 8) pos.value = { right: `${document.documentElement.clientWidth - r.left + GAP}px`, top };
+  else pos.value = { left: "8px", top };
 }
 watch(() => [props.open, props.anchor, props.item], place, { flush: "post" });
 
@@ -51,8 +52,8 @@ const caption = computed(() => {
         v-if="open && item"
         ref="card"
         aria-hidden="true"
-        class="pointer-events-none fixed z-[60] overflow-hidden rounded-[10px] border border-line-strong bg-raised shadow-[0_16px_36px_-8px_rgb(0_0_0/0.55)]"
-        :style="{ left: `${pos.left}px`, top: `${pos.top}px`, width: `${W}px` }"
+        class="pointer-events-none fixed z-[60] w-fit min-w-[200px] overflow-hidden rounded-[10px] border border-line-strong bg-raised shadow-[0_16px_36px_-8px_rgb(0_0_0/0.55)]"
+        :style="{ ...pos, maxWidth: `${W}px`, width: gallery.length ? `${W}px` : undefined }"
       >
         <div v-if="gallery.length" :key="item.id" class="grid grid-cols-6 gap-0.5 bg-black">
           <div v-for="(src, n) in gallery" :key="src" class="relative overflow-hidden" :class="tile(n, gallery.length)">
@@ -61,9 +62,9 @@ const caption = computed(() => {
           </div>
         </div>
         <div v-else-if="item.images.length" class="grid min-h-24 place-items-center bg-black">
-          <img :key="item.id" :src="item.images[0]" alt="" class="max-h-[min(400px,60vh)] w-auto max-w-full" @load="place" />
+          <img :key="item.id" :src="item.images[0]" alt="" class="max-h-[min(400px,60vh)] w-auto max-w-[318px]" @load="place" />
         </div>
-        <div class="p-3">
+        <div class="p-3" :class="{ 'w-0 min-w-full': item.images.length }">
           <p v-if="item.kind === 'movie'" class="truncate text-small font-semibold text-fg">{{ item.title }}</p>
           <p v-if="caption" class="line-clamp-3 text-small wrap-anywhere text-fg">{{ caption }}</p>
           <p class="tnum mt-1.5 text-cap" :class="item.state === 'failed' ? 'text-bad' : 'text-fg-3'">{{ meta }}{{ item.photos > 1 ? ` · ${item.photos} photos` : "" }}</p>
