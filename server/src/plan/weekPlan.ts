@@ -10,7 +10,7 @@ import { forPlan } from "../spend/context.js";
 import { leaksPersonaNotes } from "../studio/captionCheck.js";
 import { assertDraftRoom, getPhotoPost, updateDraft, type PhotoPost } from "../studio/photoPosts.js";
 import { CAPTION_RULES, getCharacter, LIMITS, normalizeHashtags, StudioError, type Character } from "../studio/studio.js";
-import { bySlot, catalogText, freeTimes, pickTimes, setupLine, slotLabel, weekBounds, WeekIdeas, type PlanIdea } from "./ideas.js";
+import { bySlot, catalogText, freeTimes, pickTimes, REPEAT_DAYS, repeats, setupLine, slotLabel, weekBounds, WeekIdeas, type PlanIdea } from "./ideas.js";
 
 /**
  * Plan a week (Figma 40): the AI drafts up to seven photo posts, one a day, at the Page's best free times. Each idea is
@@ -91,7 +91,9 @@ You get facts about the Page, what it posted before, how that did, and a list of
 Ideas:
 - Follow the owner's wishes first, then the content plan, the audience and what worked before.
 - Every idea is one photo of the persona, alone, easy to picture and different from the others: vary the shot, place, outfit and mood.
-- Don't repeat recent posts. Use a holiday or season only when the date really falls on it.
+- Never repeat an idea from the posts that already exist, drafts included, not even reworded.
+- An outfit or place may come back only on the same day as the post that used it, or the day before or after. Otherwise pick one that no post within ${REPEAT_DAYS} days uses.
+- Use a holiday or season only when the date really falls on it.
 - Fit the idea to its day and hour: the light at that time, a weekday or a weekend.
 - Pick shot, mood, place, environment, outfit and colour only by the ids in the lists. The outfit must suit the place and the weather.
 - Keep every photo suitable for a general audience.
@@ -106,19 +108,36 @@ async function catalogOutfits() {
   return rows.map((r) => ({ id: r.id, name: r.name, colours: r.kind !== "saved" }));
 }
 
+/** The posts nearest to these times, then drafts without a time: what new ideas must not repeat. */
+async function existingPosts(pageId: string, slots: Date[]) {
+  const rows = await q<{ at: Date | null; title: string | null; caption: string; outfit: string | null; outfit_name: string | null; outfit_colour: string | null; place: string | null }>(
+    `SELECT x.at, x.idea_title AS title, x.caption, x.outfit, x.outfit_name, x.outfit_colour, x.place FROM (
+       SELECT p.*, COALESCE(p.scheduled_for, p.posted_at, p.planned_for) AS at,
+              CASE WHEN p.outfit_custom IS NOT NULL THEN 'Custom outfit' ELSE o.name END AS outfit_name
+       FROM photo_posts p LEFT JOIN wardrobe_outfits o ON o.id = p.outfit
+       WHERE p.page_id = $1 AND (btrim(p.caption) <> '' OR p.idea_title IS NOT NULL)
+     ) x ORDER BY abs(extract(epoch FROM x.at - $2::timestamptz)) NULLS LAST, x.created_at DESC LIMIT 40`,
+    [pageId, slots[Math.floor(slots.length / 2)]],
+  );
+  return rows.map((r) => ({
+    at: r.at,
+    title: r.title ?? "",
+    outfit: r.outfit,
+    place: r.place,
+    caption: r.caption.replace(/\s+/g, " ").trim().slice(0, 160),
+    setup: setupLine({ shot: null, mood: null, environment: null, place: r.place, outfitColour: r.outfit_colour }, r.outfit_name),
+  }));
+}
+
 /** Everything the AI reads: Page data, the persona, what worked, recent posts, and the times to fill. */
-async function writePrompt(o: { pageId: string; character: Character; steer: string; slots: Date[]; tz: string; avoid?: string[] }) {
+async function writePrompt(o: { pageId: string; character: Character; steer: string; slots: Date[]; tz: string }) {
   const pageTz = await timezoneFor(o.pageId);
-  const [page, settings, plan, facts, recent, outfits] = await Promise.all([
+  const [page, settings, plan, facts, existing, outfits] = await Promise.all([
     getPage(o.pageId),
     getPageSettings(o.pageId),
     getPlan(o.pageId),
     strategyFacts(o.pageId, pageTz),
-    q<{ caption: string }>(
-      `SELECT caption FROM photo_posts WHERE page_id = $1 AND status IN ('posted','scheduled') AND btrim(caption) <> ''
-       ORDER BY COALESCE(scheduled_for, posted_at) DESC LIMIT 12`,
-      [o.pageId],
-    ),
+    existingPosts(o.pageId, o.slots),
     catalogOutfits(),
   ]);
   const c = o.character;
@@ -138,8 +157,11 @@ async function writePrompt(o: { pageId: string; character: Character; steer: str
           leastViewed: facts.bottomPosts.map((p) => ({ firstLine: p.firstLine || p.title, views: p.views })),
         })}`
       : "",
-    recent.length ? `Recent and scheduled photo captions, don't repeat:\n${recent.map((r) => `- ${r.caption.replace(/\s+/g, " ").trim().slice(0, 160)}`).join("\n")}` : "",
-    o.avoid?.length ? `Ideas already in this week, write something different:\n- ${o.avoid.join("\n- ")}` : "",
+    existing.length
+      ? `Posts that already exist, scheduled, posted or drafted (time: idea, caption [outfit and place]):\n${existing
+          .map((e) => `- ${e.at ? slotLabel(e.at, o.tz) : "No time yet"}: ${[e.title, e.caption].filter(Boolean).join(" · ")}${e.setup ? ` [${e.setup}]` : ""}`)
+          .join("\n")}`
+      : "",
     `Lists to pick from (id = name):\n${catalogText(outfits)}`,
     `Times to fill:\n${o.slots.map((s, i) => `${i + 1}. ${slotLabel(s, o.tz)}`).join("\n")}`,
     o.steer.trim() ? `The owner's wishes (follow these): ${o.steer.trim()}` : "",
@@ -147,11 +169,11 @@ async function writePrompt(o: { pageId: string; character: Character; steer: str
   ]
     .filter(Boolean)
     .join("\n\n");
-  return { prompt, outfits, settings };
+  return { prompt, outfits, settings, existing };
 }
 
 async function askForIdeas(o: Parameters<typeof writePrompt>[0] & { what: string }, stop: AbortSignal) {
-  const { prompt, outfits, settings } = await writePrompt(o);
+  const { prompt, outfits, settings, existing } = await writePrompt(o);
   const provider = await getProvider(o.what, settings, o.pageId);
   const ask = async (p: string) => {
     try {
@@ -168,6 +190,26 @@ async function askForIdeas(o: Parameters<typeof writePrompt>[0] & { what: string
     r = await ask(`${prompt}\n\nIn your last answer a caption copied the persona's notes or used formatting. Write captions about the photo only, in plain text, following the voice without mentioning it.`);
   if (stop.aborted) throw STOPPED();
   const ideas = bySlot(r.ideas, o.slots.length, outfits);
+  // The AI was told what not to repeat; its answer is checked, and only the ideas that do repeat are replaced, once.
+  const found = repeats(ideas, o.slots, existing, o.tz);
+  if (found.size) {
+    const list = [...found].map(([slot, x]) => {
+      const i = ideas.get(slot)!;
+      const what = [x.idea && "the idea", x.outfit && `the outfit ${i.outfit}`, x.place && `the place ${i.place}`].filter(Boolean).join(" and ");
+      return `- Time ${slot}, "${i.title}": ${what} already used`;
+    });
+    const kept = [...ideas].filter(([slot]) => !found.has(slot)).map(([slot, i]) => `- Time ${slot}: ${i.title} [${[i.outfit, i.place].filter(Boolean).join(", ")}]`);
+    const again = bySlot(
+      (await ask(`${prompt}\n\nYour last answer repeated something:\n${list.join("\n")}\nWrite new ideas for only these times, each with its own number.${kept.length ? ` These stay, so don't repeat them either:\n${kept.join("\n")}` : ""}`)).ideas,
+      o.slots.length,
+      outfits,
+    );
+    for (const slot of found.keys()) if (again.has(slot)) ideas.set(slot, again.get(slot)!);
+    if (stop.aborted) throw STOPPED();
+    // An outfit or place that still repeats is easy to change in the draft (or was asked for); the same idea twice is not kept.
+    for (const [slot, x] of repeats(ideas, o.slots, existing, o.tz)) if (x.idea) ideas.delete(slot);
+    if (!ideas.size) throw new StudioError("the model kept repeating earlier ideas. Try again, or steer it.", 502);
+  }
   if (!ideas.size) throw new StudioError("the model gave no usable ideas.", 502);
   return { ideas, provider: provider.label };
 }
@@ -236,10 +278,9 @@ export async function changeIdea(post: PhotoPost, stop: AbortSignal) {
   const plan = (await one<{ steer: string; timezone: string }>("SELECT steer, timezone FROM week_plans WHERE id = $1", [planId]))!;
   const character = post.characterId ? await getCharacter(post.characterId) : null;
   if (!character) throw new StudioError("This idea has no character any more. Open the draft and pick one.", 409);
-  const week = await q<{ idea_title: string | null }>("SELECT idea_title FROM photo_posts WHERE plan_id = $1 ORDER BY planned_for", [planId]);
   const { ideas } = await forPlan(planId, () =>
     askForIdeas(
-      { what: "One idea", pageId: post.pageId, character, steer: plan.steer, slots: [new Date(post.plannedFor!)], tz: plan.timezone, avoid: week.flatMap((w) => w.idea_title ?? []) },
+      { what: "One idea", pageId: post.pageId, character, steer: plan.steer, slots: [new Date(post.plannedFor!)], tz: plan.timezone },
       stop,
     ),
   );

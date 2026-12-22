@@ -111,6 +111,48 @@ export function bySlot(ideas: z.infer<typeof Idea>[], slots: number, outfits: { 
   return out;
 }
 
+// ---- Repeats -----------------------------------------------------------------------------------
+
+/** A post the new ideas are compared with. `at` is null for a draft without a time. */
+export interface OtherPost {
+  at: Date | null;
+  title: string;
+  outfit: string | null;
+  place: string | null;
+}
+/** An outfit or place may return on the same day or the day next to it; otherwise not within this many days. */
+export const REPEAT_DAYS = 7;
+
+const words = (t: string) => new Set(t.toLowerCase().match(/[\p{L}\p{N}]+/gu)?.filter((w) => !["a", "an", "the", "and", "of", "at", "in", "on", "by", "with", "my"].includes(w)) ?? []);
+/** Titles that share most of their words are the same idea. Reworded ones are left to the AI, which reads the captions. */
+export function sameIdea(a: string, b: string) {
+  const [x, y] = [words(a), words(b)];
+  const shared = [...x].filter((w) => y.has(w)).length;
+  return shared > 0 && shared / (x.size + y.size - shared) >= 0.6;
+}
+const daysApart = (a: Date, b: Date, tz: string) => Math.abs(Date.parse(dayIn(a, tz)) - Date.parse(dayIn(b, tz))) / 86_400_000;
+
+/** What each idea repeats, from posts that exist or from an earlier idea in the same answer. Ideas that repeat nothing are left out. */
+export function repeats(ideas: Map<number, PlanIdea>, slots: Date[], others: OtherPost[], tz: string) {
+  const seen = [...others];
+  const out = new Map<number, { idea: boolean; outfit: boolean; place: boolean }>();
+  for (const [slot, i] of [...ideas].sort((a, b) => a[0] - b[0])) {
+    const at = slots[slot - 1]!;
+    const far = seen.filter((o) => {
+      const d = o.at ? daysApart(o.at, at, tz) : 0;
+      return d > 1 && d <= REPEAT_DAYS;
+    });
+    const r = {
+      idea: seen.some((o) => sameIdea(o.title, i.title)),
+      outfit: !!i.outfit && far.some((o) => o.outfit === i.outfit),
+      place: !!i.place && far.some((o) => o.place === i.place),
+    };
+    if (r.idea || r.outfit || r.place) out.set(slot, r);
+    seen.push({ at, title: i.title, outfit: i.outfit, place: i.place });
+  }
+  return out;
+}
+
 const label = (id: string | null, list: readonly { id: string; label: string }[]) => (id ? (list.find((x) => x.id === id)?.label ?? null) : null);
 
 /** "Waist up · Linen set, cream · Rooftop bar · Golden hour" */
