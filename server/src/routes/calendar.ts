@@ -35,7 +35,8 @@ export async function calendarRoutes(app: FastifyInstance) {
       const { id } = parse(z.object({ id: z.string().min(1).max(64) }), req.params);
       requirePage(user, id);
       if (!(await getPage(id))) throw new HttpError(404, "Page not found.");
-      const query = parse(z.object({ from: Time, to: Time }).strict(), req.query);
+      // Not strict: Vercel's rewrite adds its own `path` to every query.
+      const query = parse(z.object({ from: Time, to: Time }), req.query);
       const from = new Date(query.from);
       const to = new Date(query.to);
       if (to <= from || to.getTime() - from.getTime() > MAX_RANGE_MS) throw new HttpError(400, "Pick a range of up to two months.");
