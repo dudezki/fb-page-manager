@@ -4,6 +4,8 @@ import { onBeforeRouteLeave, onBeforeRouteUpdate, useRouter } from "vue-router";
 import { aiImageUrl, api, MAX_PHOTOS, STUDIO_LIMITS, type AiImage, type Character, type DraftPatch, type PhotoPost, type PhotoStyle, type PostedMeta, type ReferenceKind } from "../api";
 import AiStatus from "../components/AiStatus.vue";
 import Icon from "../components/Icon.vue";
+import PostSkeleton from "../components/skeletons/PostSkeleton.vue";
+import { useSkeleton } from "../composables/useSkeleton";
 import ModelPicker from "../components/ModelPicker.vue";
 import ImagePeek from "../components/ImagePeek.vue";
 import PostedDetails from "../components/PostedDetails.vue";
@@ -38,6 +40,7 @@ const posted = ref<PostedMeta | null>(null);
 /** Facebook says the post was deleted or taken down: its links go. */
 const gone = ref(false);
 const loading = ref(true);
+const skeleton = useSkeleton(loading);
 const isPosted = computed(() => post.value?.status === "posted");
 /** The Page this post belongs to (not necessarily the one picked in the sidebar). */
 const page = computed(() => (post.value ? (store.pages.find((p) => p.id === post.value!.pageId) ?? null) : null));
@@ -578,14 +581,14 @@ const preview = computed(() => {
     </div>
   </header>
 
-  <p v-if="loading" class="text-small text-fg-3" role="status">Loading the post…</p>
+  <PostSkeleton v-if="skeleton" />
   <p v-else-if="post && !page" class="text-small text-fg-3">This post's Page is no longer connected.</p>
   <p v-else-if="page && !page.connected && !isPosted" role="alert" class="mb-4 rounded-md bg-warn-soft px-3 py-2 text-small text-warn">
     {{ page.name }} has no token, so it can't be posted to. Connect it in Settings.
   </p>
   <p v-if="error" role="alert" class="mb-4 rounded-md bg-bad-soft px-3 py-2 text-small text-bad">{{ error }}</p>
 
-  <template v-if="page && post && isPosted">
+  <template v-if="!skeleton && page && post && isPosted">
     <PostedDetails :post="post" :page="page" :images="images" :character="character" :posted="posted" @rate="rate" @gone="gone = true" />
     <template v-if="post.permalink && !gone">
       <div class="h-20 md:hidden" aria-hidden="true" />
@@ -594,7 +597,7 @@ const preview = computed(() => {
       </div>
     </template>
   </template>
-  <div v-else-if="page" class="grid gap-x-8 gap-y-6 lg:grid-cols-[minmax(0,1fr)_320px]">
+  <div v-else-if="!skeleton && page" class="grid gap-x-8 gap-y-6 lg:grid-cols-[minmax(0,1fr)_320px]">
     <ImagePeek>
     <div class="flex min-w-0 flex-col gap-4">
       <!-- Image -->

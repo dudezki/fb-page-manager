@@ -12,6 +12,7 @@ import ModelPicker from "../components/ModelPicker.vue";
 import StarRating from "../components/StarRating.vue";
 import { formatCost, modelById, useImageModelChoice } from "../lib/imageModels";
 import Icon, { type IconName } from "../components/Icon.vue";
+import SkeletonRegion from "../components/SkeletonRegion.vue";
 import VideosSkeleton from "../components/skeletons/VideosSkeleton.vue";
 import { useSkeleton } from "../composables/useSkeleton";
 import { duration } from "../format";
@@ -736,7 +737,9 @@ const draftLabel = (a: Artwork) =>
 
       <!-- Frames -->
       <template v-else-if="shown.mode === 'frames'">
-        <p v-if="busy === 'loading'" class="text-small text-fg-3">Loading Facebook's frames…</p>
+        <SkeletonRegion v-if="busy === 'loading'" label="Loading Facebook's frames…">
+          <div class="grid grid-cols-2 gap-2"><span v-for="i in 6" :key="i" class="bone aspect-video rounded-md" /></div>
+        </SkeletonRegion>
         <p v-else-if="!frames.length && !panelError" class="text-small text-fg-3">Facebook has no frames for this video yet.</p>
         <div v-else role="radiogroup" aria-label="Frames" class="grid grid-cols-2 gap-2">
           <button

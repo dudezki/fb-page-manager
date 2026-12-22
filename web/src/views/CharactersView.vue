@@ -364,6 +364,9 @@ watch(
               </button>
             </li>
           </ul>
+          <ul v-else-if="imagesLoading && selected.setIds.length" class="grid grid-cols-[repeat(auto-fill,minmax(120px,1fr))] gap-3" aria-hidden="true">
+            <li v-for="id in selected.setIds" :key="id" class="bone aspect-square rounded-md" />
+          </ul>
           <p v-else-if="!imagesLoading" class="rounded-md border border-dashed border-line px-4 py-6 text-center text-small text-fg-3">
             Generate a Portrait, then add the best one to the set.
           </p>

@@ -6,6 +6,7 @@ import AspectPicker from "./AspectPicker.vue";
 import Drawer from "./Drawer.vue";
 import GeneratingTiles from "./GeneratingTiles.vue";
 import Icon from "./Icon.vue";
+import SkeletonRegion from "./SkeletonRegion.vue";
 import DraftHoverCard from "./DraftHoverCard.vue";
 import { useDraftHover } from "../lib/draftHover";
 import { useStopGeneration } from "../lib/stopGeneration";
@@ -368,7 +369,7 @@ function close() {
       <div v-if="source || shownMode === 'artwork'" class="w-full">
         <div class="relative grid place-items-center overflow-hidden rounded-md bg-black" :class="FRAME[busy === 'generating' ? aspect : previewShape]">
           <canvas v-if="source" :ref="setCanvas" role="img" :aria-label="previewLabel" class="h-auto max-h-full w-auto max-w-full" />
-          <span v-else-if="busy === 'loading'" class="text-small text-fg-3">Loading drafts…</span>
+          <SkeletonRegion v-else-if="busy === 'loading'" label="Loading drafts…" class="absolute inset-0"><span class="bone absolute inset-0" /></SkeletonRegion>
           <span v-else class="px-6 text-center text-small text-fg-3">
             AI writes a cinematic art prompt from the title and description, then {{ currentModel.label }} paints it with the title lettered in.
           </span>

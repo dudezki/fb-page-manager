@@ -3,6 +3,7 @@ import { createApp } from "vue";
 import { createRouter, createWebHistory } from "vue-router";
 import { setSignedOutHandler } from "./api";
 import App from "./App.vue";
+import { installMediaLoading } from "./lib/mediaLoading";
 import { useAppStore } from "./stores/app";
 import "./style.css";
 
@@ -99,4 +100,5 @@ setSignedOutHandler(() => {
   if (wasSignedIn && !router.currentRoute.value.meta.public) void router.push({ name: "login" });
 });
 
+installMediaLoading();
 createApp(App).use(pinia).use(router).mount("#app");
