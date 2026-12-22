@@ -356,7 +356,6 @@ export const STUDIO_LIMITS = { name: 60, look: 1500, voice: 800, brief: 600, pro
 
 export type Shot = "portrait" | "three_quarter" | "profile" | "full_body" | "candid";
 export type PhotoStyle = "phone" | "editorial" | "as_written";
-export type ReferenceKind = "clothes" | "background";
 
 export type MotionStatus = "draft" | "running" | "done" | "failed" | "stopped" | "saved" | "deleted";
 export interface MotionVideo {
@@ -443,7 +442,7 @@ export interface PhotoPost {
   imageId: string | null;
   /** Every photo in the post, in order; the first is the cover. */
   imageIds: string[];
-  /** Clothes and background photos sent with the prompt. */
+  /** Clothes and background photos sent with older posts' prompts; no longer added (the Outfit and Place picks replaced them). */
   clothesId: string | null;
   backgroundId: string | null;
   prompt: string;
@@ -633,9 +632,6 @@ export const api = {
     body: { characterId: string | null; prompt: string; style: PhotoStyle; shot: string | null; mood: string | null; outfit: string | null; outfitColour: string | null; place: string | null; environment: string | null; model: string; aspect: NonNullable<Artwork["aspect"]> },
     signal?: AbortSignal,
   ) => request<{ image: AiImage; post: PhotoPost }>("POST", `/api/photo-posts/${enc(id)}/images`, body, signal),
-  setPostReference: (id: string, kind: ReferenceKind, jpeg: string) =>
-    request<{ post: PhotoPost }>("PUT", `/api/photo-posts/${enc(id)}/references/${kind}`, { jpeg }),
-  removePostReference: (id: string, kind: ReferenceKind) => request<{ post: PhotoPost }>("DELETE", `/api/photo-posts/${enc(id)}/references/${kind}`),
   uploadPostImage: (id: string, jpeg: string) => request<{ image: AiImage; post: PhotoPost }>("POST", `/api/photo-posts/${enc(id)}/uploads`, { jpeg }),
   postCaption: (
     pageId: string,
