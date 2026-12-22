@@ -5,7 +5,7 @@ import { z } from "zod";
 import { requireOwner } from "../auth.js";
 import { blobInfo, openBlob } from "../batches/media.js";
 import { getPage } from "../facebook/pages.js";
-import { budget, createDraft, getMotion, jobForWebhook, MotionError, openMotion, pictures, refresh, remove, resultPath, save, start, stop } from "../motion/motion.js";
+import { budget, createDraft, getMotion, jobForWebhook, MotionError, openMotion, pictures, pictureUpload, refresh, remove, resultPath, save, start, stop } from "../motion/motion.js";
 import { CLIP_MAX_BYTES, PROMPT_MAX, verifyGatewaySignature } from "../motion/rules.js";
 import { errorReply, HttpError, parse } from "./api.js";
 
@@ -84,8 +84,9 @@ export async function motionRoutes(app: FastifyInstance) {
       const body = parse(
         z
           .object({
-            characterId: z.uuid(),
-            imageId: z.uuid(),
+            source: z.enum(["character", "upload"]).default("character"),
+            characterId: z.uuid().nullable(),
+            imageId: z.uuid().nullable(),
             title: z.string().trim().max(200),
             format: z.enum(["reel", "video"]),
             prompt: z.string().trim().max(PROMPT_MAX),
@@ -100,6 +101,15 @@ export async function motionRoutes(app: FastifyInstance) {
         req.body,
       );
       return { motion: await start(m.id, body) };
+    }),
+  );
+
+  app.post(
+    "/api/motion/:id/picture",
+    route(async (req) => {
+      const m = await owned(req);
+      const body = parse(z.object({ size: z.number().int().min(1), contentType: z.enum(["image/jpeg", "image/png"]) }).strict(), req.body);
+      return await pictureUpload(m.id, body);
     }),
   );
 

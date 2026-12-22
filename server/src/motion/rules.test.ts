@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { test } from "node:test";
-import { billedSeconds, keepAiLabel, clipProblem, estimateUsd, friendlyMotionError, pictureUsable, pricesFromModelEntry, reportedCost, verifyGatewaySignature } from "./rules.js";
+import { billedSeconds, keepAiLabel, clipProblem, estimateUsd, friendlyMotionError, imageSize, pictureProblem, pictureUsable, pricesFromModelEntry, reportedCost, verifyGatewaySignature } from "./rules.js";
 
 const clip = (sec: number | null, w = 1080, h = 1920, bytes = 20e6) => ({ sec, width: w, height: h, bytes });
 
@@ -71,4 +71,20 @@ test("keepAiLabel keeps #AIGenerated through a caption rewrite", () => {
   assert.deepEqual(keepAiLabel(["#Fantasy"], ["#AIGenerated"]), ["#Fantasy", "#AIGenerated"]);
   assert.deepEqual(keepAiLabel(["#aigenerated"], ["#AIGenerated"]), ["#aigenerated"]);
   assert.deepEqual(keepAiLabel(["#Fantasy"], ["#Old"]), ["#Fantasy"]);
+});
+
+test("imageSize reads PNG and JPEG sizes, and pictureProblem applies Kling's picture limits", () => {
+  const png = Buffer.alloc(32);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(png);
+  png.writeUInt32BE(1080, 16);
+  png.writeUInt32BE(1920, 20);
+  assert.deepEqual(imageSize(png), { width: 1080, height: 1920 });
+  // SOI, an APP1 segment of 10 bytes, then SOF0 with height 1350 and width 1080.
+  const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xe1, 0x00, 0x0a, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x05, 0x46, 0x04, 0x38, 0x03, 0, 0]);
+  assert.deepEqual(imageSize(jpg), { width: 1080, height: 1350 });
+  assert.equal(imageSize(Buffer.from("RIFF0000WEBPVP8 ")), null);
+  assert.equal(pictureProblem({ width: 1080, height: 1920 }), null);
+  assert.match(pictureProblem({ width: 299, height: 800 })!, /300 pixels/);
+  assert.match(pictureProblem({ width: 400, height: 1100 })!, /2:5 and 5:2/);
+  assert.match(pictureProblem(null)!, /Couldn't read/);
 });

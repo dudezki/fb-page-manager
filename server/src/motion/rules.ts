@@ -66,6 +66,34 @@ export function pricesFromModelEntry(entry: unknown): Record<Mode, number> {
 /** Kling takes JPEG or PNG pictures only. */
 export const pictureUsable = (mime: string | null) => mime === "image/jpeg" || mime === "image/png";
 
+/** Reads a JPEG's or PNG's pixel size from its first bytes (the JPEG frame header can sit after a large EXIF block). */
+export function imageSize(b: Buffer): { width: number; height: number } | null {
+  if (b.length >= 24 && b[0] === 0x89 && b.subarray(1, 4).toString("ascii") === "PNG") return { width: b.readUInt32BE(16), height: b.readUInt32BE(20) };
+  if (b.length < 4 || b[0] !== 0xff || b[1] !== 0xd8) return null;
+  let i = 2;
+  while (i + 9 < b.length) {
+    if (b[i] !== 0xff) {
+      i++;
+      continue;
+    }
+    const m = b[i + 1]!;
+    if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) return { height: b.readUInt16BE(i + 5), width: b.readUInt16BE(i + 7) };
+    if (m === 0xff) i++;
+    else if (m === 0xd8 || m === 0x01 || (m >= 0xd0 && m <= 0xd7)) i += 2;
+    else i += 2 + b.readUInt16BE(i + 2);
+  }
+  return null;
+}
+
+/** Kling's picture limits: at least 300 px on each side, between 2:5 and 5:2. Null when the picture is fine. */
+export function pictureProblem(size: { width: number; height: number } | null): string | null {
+  if (!size || !size.width || !size.height) return "Couldn't read that picture's size. Save it again as JPEG or PNG.";
+  if (Math.min(size.width, size.height) < 300) return "The picture must be at least 300 pixels on each side.";
+  const r = size.width / size.height;
+  if (r < 0.4 || r > 2.5) return "The picture is too tall or too wide. Keep it between 2:5 and 5:2.";
+  return null;
+}
+
 /**
  * Checks AI Gateway's webhook signature: header `t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<raw body>">`,
  * compared in constant time and refused when older than `toleranceSec`.

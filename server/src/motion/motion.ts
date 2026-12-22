@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import { createGateway, gateway } from "@ai-sdk/gateway";
 import { pageGatewayKey } from "../ai/gatewayKey.js";
 import { experimental_getVideoStatus as getVideoStatus, experimental_startVideo as startVideo, type JSONValue } from "ai";
-import { blobInfo, deleteBlobs, putObject, signedGet, signedPut } from "../batches/media.js";
+import { blobInfo, deleteBlobs, putObject, readRange, signedGet, signedPut } from "../batches/media.js";
 import { createBatch, updateBatch } from "../batches/repository.js";
 import { config } from "../config.js";
 import { one, q } from "../db.js";
@@ -16,6 +16,8 @@ import {
   FALLBACK_PRICES,
   friendlyMotionError,
   MOTION_MODEL,
+  imageSize,
+  pictureProblem,
   pictureUsable,
   PICTURE_MAX_BYTES,
   pricesFromModelEntry,
@@ -187,11 +189,43 @@ export async function createDraft(pageId: string, userId: string, clip: { name: 
   return { id, url: await signedPut(key) };
 }
 
+/**
+ * Your own picture instead of a character's. The browser uploads it straight to the private bucket (a picture can be
+ * larger than a request may carry); `start` checks it. It belongs to this video only and is deleted with the clip.
+ */
+export async function pictureUpload(id: string, p: { size: number; contentType: string }) {
+  const r = await load(id);
+  if (!r) throw new MotionError("Motion video not found.", 404);
+  if (r.status !== "draft") throw new MotionError("This video was already started.", 409);
+  if (!pictureUsable(p.contentType)) throw new MotionError("Kling takes JPEG or PNG. Save it as one of those, or choose another picture.");
+  if (p.size <= 0 || p.size > PICTURE_MAX_BYTES) throw new MotionError("The picture must be under 10 MB.");
+  const key = `motion/${id}/upload-${crypto.randomBytes(6).toString("hex")}.${p.contentType === "image/png" ? "png" : "jpg"}`;
+  if (r.picture_path) await deleteBlobs([r.picture_path as string]);
+  await q(`UPDATE motion_videos SET picture_path = $2 WHERE id = $1`, [id, key]);
+  return { url: await signedPut(key) };
+}
+
+/** Checks the uploaded picture itself, not what the browser said about it. */
+async function uploadedPicture(id: string, key: string | null) {
+  const again = "Your picture didn't finish uploading. Choose it again.";
+  if (!key?.startsWith(`motion/${id}/upload-`)) throw new MotionError(again);
+  const info = await blobInfo(key);
+  if (!info) throw new MotionError(again);
+  if (info.size > PICTURE_MAX_BYTES) throw new MotionError("The picture must be under 10 MB.");
+  const head = Buffer.from(await (await readRange(key, 0, Math.min(info.size, 256 * 1024) - 1)).arrayBuffer());
+  if (!pictureUsable(imageMime(head))) throw new MotionError("Kling takes JPEG or PNG. Save it as one of those, or choose another picture.");
+  const problem = pictureProblem(imageSize(head));
+  if (problem) throw new MotionError(problem);
+  return key;
+}
+
 // ---- Start --------------------------------------------------------------------------------
 
 export interface StartInput {
-  characterId: string;
-  imageId: string;
+  /** A character's picture, or the picture uploaded with `pictureUpload`. */
+  source: "character" | "upload";
+  characterId: string | null;
+  imageId: string | null;
   title: string;
   format: "reel" | "video";
   prompt: string;
@@ -215,13 +249,21 @@ export async function start(id: string, input: StartInput): Promise<MotionVideo>
   if (r.status !== "draft") throw new MotionError("This video was already started.", 409);
   const pageId = r.page_id as string;
 
-  const character = await one<{ page_id: string; name: string }>("SELECT page_id, name FROM characters WHERE id = $1", [input.characterId]);
-  if (!character || character.page_id !== pageId) throw new MotionError("Character not found on this Page.", 404);
-  const img = await one<{ image: Buffer | null; character_id: string | null }>("SELECT image, character_id FROM ai_images WHERE id = $1", [input.imageId]);
-  if (!img?.image || img.character_id !== input.characterId) throw new MotionError("That picture isn't one of this character's.", 404);
-  const mime = imageMime(img.image);
-  if (!pictureUsable(mime)) throw new MotionError("Kling takes JPEG or PNG pictures. Pick another picture of this character.");
-  if (img.image.length > PICTURE_MAX_BYTES) throw new MotionError("That picture is over 10 MB. Pick another.");
+  let picture: { image: Buffer; mime: string } | { key: string };
+  if (input.source === "character") {
+    const character = input.characterId
+      ? await one<{ page_id: string; name: string }>("SELECT page_id, name FROM characters WHERE id = $1", [input.characterId])
+      : null;
+    if (!character || character.page_id !== pageId) throw new MotionError("Character not found on this Page.", 404);
+    const img = input.imageId ? await one<{ image: Buffer | null; character_id: string | null }>("SELECT image, character_id FROM ai_images WHERE id = $1", [input.imageId]) : null;
+    if (!img?.image || img.character_id !== input.characterId) throw new MotionError("That picture isn't one of this character's.", 404);
+    const mime = imageMime(img.image);
+    if (!pictureUsable(mime)) throw new MotionError("Kling takes JPEG or PNG pictures. Pick another picture of this character.");
+    if (img.image.length > PICTURE_MAX_BYTES) throw new MotionError("That picture is over 10 MB. Pick another.");
+    picture = { image: img.image, mime: mime! };
+  } else {
+    picture = { key: await uploadedPicture(id, (r.picture_path as string) ?? null) };
+  }
 
   const info = r.clip_path ? await blobInfo(r.clip_path as string) : null;
   if (!info) throw new MotionError("The clip didn't finish uploading. Choose it again.");
@@ -244,15 +286,20 @@ export async function start(id: string, input: StartInput): Promise<MotionVideo>
        keep_sound = $8, mode = $9, clip_bytes = $10, clip_sec = $11, clip_width = $12, clip_height = $13, est_cost_usd = $14,
        started_at = now(), error = NULL
      WHERE id = $1 AND status = 'draft' RETURNING id`,
-    [id, input.characterId, input.imageId, input.title, input.format, input.prompt, input.orientation, input.keepSound, input.mode, info.size, input.clipSec, input.clipWidth, input.clipHeight, est],
+    [id, input.source === "character" ? input.characterId : null, input.source === "character" ? input.imageId : null, input.title, input.format, input.prompt, input.orientation, input.keepSound, input.mode, info.size, input.clipSec, input.clipWidth, input.clipHeight, est],
   );
   if (!claimed) throw new MotionError("This video was already started.", 409);
 
   try {
     // Both go as signed links: AI Gateway refuses job requests over 300 KB, so pictures can't travel inline.
-    const pictureKey = `motion/${id}/picture-${crypto.randomBytes(6).toString("hex")}.${mime === "image/png" ? "png" : "jpg"}`;
-    await putObject(pictureKey, img.image, mime!);
-    await q(`UPDATE motion_videos SET picture_path = $2 WHERE id = $1`, [id, pictureKey]);
+    let pictureKey: string;
+    if ("key" in picture) pictureKey = picture.key;
+    else {
+      pictureKey = `motion/${id}/picture-${crypto.randomBytes(6).toString("hex")}.${picture.mime === "image/png" ? "png" : "jpg"}`;
+      await putObject(pictureKey, picture.image, picture.mime);
+      if (r.picture_path) await deleteBlobs([r.picture_path as string]); // an upload chosen earlier, then switched away from
+      await q(`UPDATE motion_videos SET picture_path = $2 WHERE id = $1`, [id, pictureKey]);
+    }
     const imageUrl = await signedGet(pictureKey, 2 * 60 * 60);
     const videoUrl = await signedGet(r.clip_path as string, 2 * 60 * 60);
     const webhookUrl = config.appUrl.startsWith("https://") ? `${config.appUrl}/api/webhooks/motion/${id}` : undefined;
@@ -355,21 +402,21 @@ export async function save(id: string, userId: string) {
   const info = await blobInfo(r.result_path as string);
   if (!info) throw new MotionError("The finished video is missing from storage. Make it again.", 410);
   const b = await createBatch({
-    title: (r.title as string) || `${(r.character_name as string) ?? "Character"} · motion video`,
+    title: (r.title as string) || `${(r.character_name as string) ?? "Motion"} · motion video`,
     format: r.format as "reel" | "video",
     durationSec: num(r.clip_sec),
     width: (r.clip_width as number) ?? null,
     height: (r.clip_height as number) ?? null,
     uploadedBy: userId,
   });
-  const who = (r.character_name as string) ?? "a character";
+  const who = r.character_name ? ` ${r.character_name as string},` : "";
   const scene = (r.prompt as string).trim();
   await updateBatch(b.id, {
     pageId: r.page_id as string,
     videoPath: r.result_path as string,
     videoName: `${b.id}.mp4`,
     videoBytes: info.size,
-    description: `AI-generated video: ${who}, moved with Kling motion control.${scene ? ` Scene: ${scene}` : ""}`,
+    description: `AI-generated video:${who} moved with Kling motion control.${scene ? ` Scene: ${scene}` : ""}`,
     hashtags: ["#AIGenerated"],
   });
   await q(`UPDATE motion_videos SET status = 'saved', batch_id = $2 WHERE id = $1`, [id, b.id]);

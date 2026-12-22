@@ -40,6 +40,53 @@ const characters = ref<Character[] | null>(null);
 const characterId = ref<string | null>(null);
 const pictures = ref<MotionPicture[] | null>(null);
 const imageId = ref<string | null>(null);
+
+// ---- Picture: a character's, or one uploaded for this video only (Figma 30e) -------------
+const PICTURE_MAX_BYTES = 10 * 1024 ** 2;
+const source = ref<"character" | "upload">("character");
+const own = ref<{ file: File; url: string; width: number; height: number } | null>(null);
+const ownInput = ref<HTMLInputElement | null>(null);
+const ownDragging = ref(false);
+
+/** Kling's picture limits, the same ones the server checks again. */
+const ownProblem = computed(() => {
+  const o = own.value;
+  if (!o) return null;
+  if (o.file.type !== "image/jpeg" && o.file.type !== "image/png")
+    return "Kling takes JPEG or PNG. Save it as one of those, or choose another picture.";
+  if (o.file.size > PICTURE_MAX_BYTES) return "The picture must be under 10 MB.";
+  if (!o.width || !o.height) return "Couldn't read that picture. Choose another.";
+  if (Math.min(o.width, o.height) < 300) return "The picture must be at least 300 pixels on each side.";
+  const r = o.width / o.height;
+  if (r < 0.4 || r > 2.5) return "The picture is too tall or too wide. Keep it between 2:5 and 5:2.";
+  return null;
+});
+
+function clearOwn() {
+  if (own.value) URL.revokeObjectURL(own.value.url);
+  own.value = null;
+}
+
+async function pickOwn(file: File | undefined) {
+  ownDragging.value = false;
+  if (!file) return;
+  clearOwn();
+  const url = URL.createObjectURL(file);
+  const img = new Image();
+  img.src = url;
+  let width = 0;
+  let height = 0;
+  try {
+    await img.decode();
+    width = img.naturalWidth;
+    height = img.naturalHeight;
+  } catch {
+    /* ownProblem reports it */
+  }
+  own.value = { file, url, width, height };
+  if (ownInput.value) ownInput.value.value = "";
+}
+onBeforeUnmount(clearOwn);
 const clip = ref<File | null>(null);
 const meta = ref<VideoMeta>({ durationSec: null, width: null, height: null });
 const orientation = ref<"video" | "image">("video");
@@ -122,7 +169,10 @@ const working = computed(
   () => cutting.value || uploading.value || job.value?.status === "running",
 );
 const checklist = computed(() => [
-  { label: "Character", ok: !!imageId.value },
+  {
+    label: "Picture",
+    ok: source.value === "character" ? !!imageId.value : !!own.value && !ownProblem.value,
+  },
   { label: "Clip", ok: !!clip.value && !clipProblem.value },
   { label: "Title", ok: title.value.trim().length > 0 },
 ]);
@@ -165,10 +215,13 @@ function restore(m: MotionVideo) {
   keepSound.value = m.keepSound;
   if (m.characterId) characterId.value = m.characterId;
   imageId.value = m.imageId;
+  source.value = m.imageId ? "character" : "upload";
 }
 
 watch(pageId, (id) => {
   job.value = null;
+  source.value = "character";
+  clearOwn();
   void loadPage(id);
 });
 
@@ -256,10 +309,10 @@ async function make() {
     !canMake.value ||
     !clip.value ||
     !pageId.value ||
-    !characterId.value ||
-    !imageId.value
+    (source.value === "character" ? !characterId.value || !imageId.value : !own.value)
   )
     return;
+  const picture = source.value === "upload" ? own.value : null;
   error.value = null;
   let file = clip.value;
   let sent = meta.value;
@@ -309,11 +362,17 @@ async function make() {
       contentType,
       (sent) => (uploadPct.value = Math.min(100, (sent / file.size) * 100)),
     );
+    if (picture) {
+      const type = picture.file.type as "image/jpeg" | "image/png";
+      const { url } = await api.motionPicture(draft.id, { size: picture.file.size, contentType: type });
+      await putBytes(url, picture.file, type, () => {});
+    }
     uploading.value = false;
     job.value = (
       await api.motionStart(draft.id, {
-        characterId: characterId.value,
-        imageId: imageId.value,
+        source: picture ? "upload" : "character",
+        characterId: picture ? null : characterId.value,
+        imageId: picture ? null : imageId.value,
         title: title.value.trim(),
         format: format.value,
         prompt: prompt.value.trim(),
@@ -501,84 +560,153 @@ const steps = [
         </select>
       </label>
 
-      <!-- Character, then one of its pictures -->
+      <!-- Picture: one of a character's, or your own (Figma 30e) -->
       <fieldset>
-        <legend class="label">Character</legend>
-        <p
-          v-if="characters && !characters.length"
-          class="mt-1.5 text-small text-fg-3"
-        >
-          This Page has no characters yet.
-          <RouterLink
-            :to="{ name: 'characters' }"
-            class="text-accent underline underline-offset-2"
-            >Create a character</RouterLink
-          >
-        </p>
-        <div v-else class="mt-1.5 flex flex-wrap gap-2">
-          <label
-            v-for="c in characters ?? []"
-            :key="c.id"
-            class="flex h-9 cursor-pointer items-center rounded-full border px-3.5 text-small"
-            :class="
-              characterId === c.id
-                ? 'border-accent bg-accent-soft/40 font-medium'
-                : 'border-line hover:bg-raised/60'
-            "
-          >
-            <input
-              v-model="characterId"
-              type="radio"
-              name="character"
-              :value="c.id"
-              class="sr-only"
-            />{{ c.name }}
-          </label>
-          <span v-if="!characters" class="text-small text-fg-3"
-            >Loading characters…</span
-          >
+        <legend class="sr-only">Picture</legend>
+        <div class="flex items-center justify-between gap-3">
+          <span class="label mb-0" aria-hidden="true">Picture</span>
+          <div class="flex rounded-md bg-raised p-0.5" role="radiogroup" aria-label="Picture source">
+            <button
+              v-for="m in ['character', 'upload'] as const"
+              :key="m"
+              type="button"
+              role="radio"
+              :aria-checked="source === m"
+              class="h-7 rounded px-3 text-small font-medium capitalize max-md:h-10"
+              :class="source === m ? 'bg-hover text-fg' : 'text-fg-2 hover:text-fg'"
+              @click="source = m"
+            >
+              {{ m }}
+            </button>
+          </div>
         </div>
-        <template v-if="characterId">
+        <template v-if="source === 'character'">
           <p
-            v-if="pictures && !pictures.some((p) => p.usable)"
-            class="mt-3 text-small text-warn"
+            v-if="characters && !characters.length"
+            class="mt-1.5 text-small text-fg-3"
           >
-            None of this character's pictures can go to Kling: it takes JPEG or
-            PNG. Add a picture on the Characters page.
+            This Page has no characters yet.
+            <RouterLink
+              :to="{ name: 'characters' }"
+              class="text-accent underline underline-offset-2"
+              >Create a character</RouterLink
+            >
           </p>
-          <div
-            v-else
-            class="mt-3 flex flex-wrap gap-2"
-            role="radiogroup"
-            aria-label="Picture to move"
-          >
+          <div v-else class="mt-1.5 flex flex-wrap gap-2">
             <label
-              v-for="p in pictures ?? []"
-              :key="p.id"
-              class="relative block h-24 w-[72px] overflow-hidden rounded-md border-2"
-              :class="[
-                imageId === p.id ? 'border-accent' : 'border-transparent',
-                p.usable ? 'cursor-pointer' : 'cursor-not-allowed opacity-40',
-              ]"
-              :title="p.why ?? undefined"
+              v-for="c in characters ?? []"
+              :key="c.id"
+              class="flex h-9 cursor-pointer items-center rounded-full border px-3.5 text-small"
+              :class="
+                characterId === c.id
+                  ? 'border-accent bg-accent-soft/40 font-medium'
+                  : 'border-line hover:bg-raised/60'
+              "
             >
               <input
-                v-model="imageId"
+                v-model="characterId"
                 type="radio"
-                name="picture"
-                :value="p.id"
-                :disabled="!p.usable"
+                name="character"
+                :value="c.id"
                 class="sr-only"
-                :aria-label="p.why ?? 'Picture'"
-              />
-              <img
-                :src="aiImageUrl(p.id)"
-                alt=""
-                loading="lazy"
-                class="size-full object-cover"
-              />
+              />{{ c.name }}
             </label>
+            <span v-if="!characters" class="text-small text-fg-3"
+              >Loading characters…</span
+            >
           </div>
+          <template v-if="characterId">
+            <p
+              v-if="pictures && !pictures.some((p) => p.usable)"
+              class="mt-3 text-small text-warn"
+            >
+              None of this character's pictures can go to Kling: it takes JPEG or
+              PNG. Add a picture on the Characters page.
+            </p>
+            <div
+              v-else
+              class="mt-3 flex flex-wrap gap-2"
+              role="radiogroup"
+              aria-label="Picture to move"
+            >
+              <label
+                v-for="p in pictures ?? []"
+                :key="p.id"
+                class="relative block h-24 w-[72px] overflow-hidden rounded-md border-2"
+                :class="[
+                  imageId === p.id ? 'border-accent' : 'border-transparent',
+                  p.usable ? 'cursor-pointer' : 'cursor-not-allowed opacity-40',
+                ]"
+                :title="p.why ?? undefined"
+              >
+                <input
+                  v-model="imageId"
+                  type="radio"
+                  name="picture"
+                  :value="p.id"
+                  :disabled="!p.usable"
+                  class="sr-only"
+                  :aria-label="p.why ?? 'Picture'"
+                />
+                <img
+                  :src="aiImageUrl(p.id)"
+                  alt=""
+                  loading="lazy"
+                  class="size-full object-cover"
+                />
+              </label>
+            </div>
+          </template>
+        </template>
+        <template v-else>
+          <input
+            ref="ownInput"
+            type="file"
+            accept="image/jpeg,image/png,image/*"
+            class="sr-only"
+            tabindex="-1"
+            aria-hidden="true"
+            @change="pickOwn(($event.target as HTMLInputElement).files?.[0])"
+          />
+          <div
+            v-if="!own"
+            class="mt-2 flex items-center gap-4 rounded-md border border-dashed px-5 py-5 transition-colors max-sm:flex-wrap"
+            :class="ownDragging ? 'border-accent bg-accent-soft/40' : 'border-line-strong'"
+            @dragover.prevent="ownDragging = true"
+            @dragleave="ownDragging = false"
+            @drop.prevent="pickOwn($event.dataTransfer?.files[0])"
+          >
+            <Icon name="image" :size="22" class="shrink-0 text-fg-3" />
+            <div class="min-w-0 flex-1">
+              <p class="text-body font-medium">Choose a picture of the person to move</p>
+              <p class="text-cap text-fg-3">
+                JPEG or PNG, at least 300 px, up to 10 MB. Use a picture of you or of someone who agreed to it.
+              </p>
+            </div>
+            <button type="button" class="btn" @click="ownInput?.click()">Browse</button>
+          </div>
+          <template v-else>
+            <div
+              class="mt-2 flex items-center gap-4 rounded-md border border-line px-4 py-4"
+              @dragover.prevent
+              @drop.prevent="pickOwn($event.dataTransfer?.files[0])"
+            >
+              <img
+                :src="own.url"
+                alt=""
+                class="h-24 w-[72px] shrink-0 rounded-md border-2 object-cover"
+                :class="ownProblem ? 'border-transparent opacity-60' : 'border-accent'"
+              />
+              <div class="min-w-0 flex-1">
+                <p class="truncate text-body font-medium">{{ own.file.name }}</p>
+                <p class="tnum text-cap text-fg-3">
+                  <template v-if="own.width">{{ own.width }}×{{ own.height }} · </template>{{ bytes(own.file.size) }}
+                </p>
+              </div>
+              <button type="button" class="btn" @click="ownInput?.click()">Change</button>
+            </div>
+            <p v-if="ownProblem" role="alert" class="mt-2 text-small text-warn">{{ ownProblem }}</p>
+          </template>
         </template>
       </fieldset>
 

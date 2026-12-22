@@ -392,8 +392,10 @@ export interface MotionPicture {
   why: string | null;
 }
 export interface MotionStart {
-  characterId: string;
-  imageId: string;
+  /** A character's picture, or one uploaded for this video (motionPicture). */
+  source: "character" | "upload";
+  characterId: string | null;
+  imageId: string | null;
   title: string;
   format: PostFormat;
   prompt: string;
@@ -626,6 +628,7 @@ export const api = {
   motion: (pageId: string) => request<{ budget: MotionBudget; open: MotionVideo | null }>("GET", `/api/motion?pageId=${enc(pageId)}`),
   motionPictures: (characterId: string) => request<{ pictures: MotionPicture[] }>("GET", `/api/characters/${enc(characterId)}/motion-pictures`),
   motionDraft: (body: { pageId: string; name: string; size: number; contentType: string }) => request<{ id: string; url: string }>("POST", "/api/motion", body),
+  motionPicture: (id: string, body: { size: number; contentType: "image/jpeg" | "image/png" }) => request<{ url: string }>("POST", `/api/motion/${enc(id)}/picture`, body),
   motionStart: (id: string, body: MotionStart) => request<{ motion: MotionVideo }>("POST", `/api/motion/${enc(id)}/start`, body),
   motionGet: (id: string) => request<{ motion: MotionVideo }>("GET", `/api/motion/${enc(id)}`),
   motionStop: (id: string) => request<{ motion: MotionVideo }>("POST", `/api/motion/${enc(id)}/stop`),
