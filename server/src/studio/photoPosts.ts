@@ -12,7 +12,7 @@ import { scheduleTimeProblem } from "../facebook/scheduleWindow.js";
 import { type MadeGroup, type PostSummary, summarize } from "./postSummary.js";
 import { assertKnown } from "./wardrobe.js";
 import { CustomOutfit } from "./wardrobePrompt.js";
-import { friendly, getImage, imageBytes, LIMITS, postMessage, StudioError, STYLES, uploadImage } from "./studio.js";
+import { friendly, getImage, imageBytes, LIMITS, postMessage, StudioError, STYLES } from "./studio.js";
 
 /**
  * Photo posts. Each starts as a draft that the editor saves as you work (prompt, chosen image, caption…),
@@ -27,7 +27,7 @@ export interface PhotoPost {
   imageId: string | null;
   /** Every photo in the post, in order (up to MAX_PHOTOS). */
   imageIds: string[];
-  /** Clothes and background photos sent with the prompt (images with purpose "reference"). */
+  /** Clothes and background photos sent with older posts' prompts (images with purpose "reference"); no longer added or sent. */
   clothesId: string | null;
   backgroundId: string | null;
   prompt: string;
@@ -241,47 +241,6 @@ export async function clearDraft(post: PhotoPost) {
   return row(r!);
 }
 
-export type ReferenceKind = "clothes" | "background";
-const REF_COLUMN: Record<ReferenceKind, string> = { clothes: "clothes_id", background: "background_id" };
-
-/** Drops a reference photo's bytes once nothing points at it: images already made with it keep it, so their record stays whole. */
-async function releaseReference(id: string | null) {
-  if (!id) return;
-  await q(
-    `UPDATE ai_images SET image = NULL WHERE id = $1 AND purpose = 'reference'
-       AND NOT EXISTS (SELECT 1 FROM ai_images m WHERE $1 = ANY(m.ref_ids))
-       AND NOT EXISTS (SELECT 1 FROM photo_posts p WHERE p.clothes_id = $1 OR p.background_id = $1)`,
-    [id],
-  );
-}
-
-/** Attaches a clothes or background photo to a draft, replacing the one there. */
-export async function setReference(post: PhotoPost, kind: ReferenceKind, jpeg: Buffer, userId: string) {
-  if (post.status !== "draft") throw new StudioError("This post is already on Facebook and can't be changed here.", 409);
-  const image = await uploadImage({ pageId: post.pageId, userId, purpose: "reference", characterId: null, jpeg, postId: post.id });
-  const before = kind === "clothes" ? post.clothesId : post.backgroundId;
-  const r = await one<Record<string, unknown>>(
-    `UPDATE photo_posts SET ${REF_COLUMN[kind]} = $2, updated_at = now() WHERE id = $1 AND status = 'draft' RETURNING ${COLS}`,
-    [post.id, image.id],
-  );
-  if (!r) throw new StudioError("This post is already on Facebook and can't be changed here.", 409);
-  await releaseReference(before);
-  return row(r);
-}
-
-/** Takes a clothes or background photo off a draft. */
-export async function removeReference(post: PhotoPost, kind: ReferenceKind) {
-  if (post.status !== "draft") throw new StudioError("This post is already on Facebook and can't be changed here.", 409);
-  const before = kind === "clothes" ? post.clothesId : post.backgroundId;
-  const r = await one<Record<string, unknown>>(
-    `UPDATE photo_posts SET ${REF_COLUMN[kind]} = NULL, updated_at = now() WHERE id = $1 AND status = 'draft' RETURNING ${COLS}`,
-    [post.id],
-  );
-  if (!r) throw new StudioError("This post is already on Facebook and can't be changed here.", 409);
-  await releaseReference(before);
-  return row(r);
-}
-
 /** Deletes a draft and its images. Posted records stay: they are the list of what went out. */
 export async function deleteDraft(post: PhotoPost) {
   if (post.status !== "draft") throw new StudioError("Posts already on Facebook stay in the list.", 409);
@@ -309,15 +268,20 @@ const photoForm = (p: { bytes: Buffer; mime: string }) => {
 /** Checks that the draft can go out and gathers what Facebook needs. */
 async function readyToSend(post: PhotoPost, hashtags: string[]) {
   if (post.status !== "draft") throw new StudioError(post.status === "scheduled" ? "This post is already scheduled." : "This post is already on Facebook.", 409);
-  const ids = post.imageIds.length ? post.imageIds : post.imageId ? [post.imageId] : [];
-  if (!ids.length) throw new StudioError("Choose an image first.");
-  if (ids.length > MAX_PHOTOS) throw new StudioError(`A post holds up to ${MAX_PHOTOS} photos.`);
+  if (post.imageIds.length > MAX_PHOTOS) throw new StudioError(`A post holds up to ${MAX_PHOTOS} photos.`);
+  if (!post.imageIds.length && !post.imageId) throw new StudioError("Choose an image first.");
   if (!post.caption.trim()) throw new StudioError("Write a caption first.");
+  return { photos: await photosOf(post), token: await tokenFor(post.pageId), message: postMessage(post.caption, hashtags) };
+}
+async function photosOf(post: PhotoPost) {
   const photos = [];
-  for (const id of ids) photos.push(await sendable(post, id));
-  const token = await getPageToken(post.pageId);
+  for (const id of post.imageIds.length ? post.imageIds : post.imageId ? [post.imageId] : []) photos.push(await sendable(post, id));
+  return photos;
+}
+async function tokenFor(pageId: string) {
+  const token = await getPageToken(pageId);
   if (!token) throw new StudioError("This Page has no token yet. Connect it in Settings.", 409);
-  return { photos, token, message: postMessage(post.caption, hashtags) };
+  return token;
 }
 
 /**
@@ -393,6 +357,17 @@ export async function publishDraft(post: PhotoPost, hashtags: string[]) {
 
 // ---- Scheduling: Facebook holds the post and publishes it, so nothing here has to run at that moment ----
 
+/** A scheduled post on Facebook; returns its id. `temporary` marks photos meant for one (Pages API, "Schedule a post"). */
+async function holdOnFacebook(pageId: string, token: string, photos: { bytes: Buffer; mime: string }[], message: string, at: Date) {
+  const res = await sendToFeed(pageId, token, photos, { temporary: "true" }, {
+    message,
+    published: "false",
+    scheduled_publish_time: String(Math.floor(at.getTime() / 1000)),
+    unpublished_content_type: "SCHEDULED",
+  });
+  return res.id;
+}
+
 /** Gives the draft to Facebook to publish at `at`. If Facebook refuses, it stays a draft and the reason is thrown. */
 export async function scheduleDraft(post: PhotoPost, hashtags: string[], at: Date) {
   const problem = scheduleTimeProblem(at);
@@ -407,15 +382,7 @@ export async function scheduleDraft(post: PhotoPost, hashtags: string[], at: Dat
 
   let fbPostId: string;
   try {
-    // `temporary` marks photos meant for a scheduled post (Pages API, "Schedule a post").
-    fbPostId = (
-      await sendToFeed(post.pageId, token, photos, { temporary: "true" }, {
-        message,
-        published: "false",
-        scheduled_publish_time: String(Math.floor(at.getTime() / 1000)),
-        unpublished_content_type: "SCHEDULED",
-      })
-    ).id;
+    fbPostId = await holdOnFacebook(post.pageId, token, photos, message, at);
   } catch (e) {
     await backToDraft(post.id);
     throw new StudioError(friendly(e), 502);
@@ -474,6 +441,67 @@ export async function cancelSchedule(post: PhotoPost) {
   if (live) throw new StudioError("Facebook has already published this post.", 409);
   const r = await backToDraft(post.id);
   if (!r) throw new StudioError("This post isn't scheduled.", 409);
+  return row(r);
+}
+
+/** Closer than this to going out, a post stays put: Facebook could publish it while it is being moved. */
+const MOVE_CUTOFF_MS = 3 * 60_000;
+
+/**
+ * Moves a scheduled post to another time. Meta documents no way to change the time of a post it already holds, so a
+ * copy is scheduled at the new time first and only then is the old one removed: if Facebook refuses, the post keeps its
+ * time. Whichever of two simultaneous changes saves first wins; the other removes its own copy.
+ */
+export async function reschedulePost(post: PhotoPost, at: Date) {
+  const s = await scheduledRow(post.id);
+  if (!s) throw new StudioError("This post isn't scheduled.", 409);
+  if (s.scheduled_for.getTime() === at.getTime()) return post;
+  const problem = scheduleTimeProblem(at);
+  if (problem) throw new StudioError(problem);
+  if (s.fb_post_id === "pending") throw new StudioError("Facebook is still taking this post. Try again in a few minutes.", 409);
+  if (s.scheduled_for.getTime() - Date.now() < MOVE_CUTOFF_MS) throw new StudioError("This post is about to go out, so it can't be moved.", 409);
+  const token = await tokenFor(s.page_id);
+  const photos = await photosOf(post);
+  if (!photos.length) throw new StudioError("This post's photos are gone, so it can't be moved.", 410);
+  const message = (await postedMeta(post.id))?.message ?? "";
+
+  let copy: string;
+  try {
+    copy = await holdOnFacebook(s.page_id, token, photos, message, at);
+  } catch (e) {
+    throw new StudioError(`Facebook refused the new time. ${friendly(e)}`, 502);
+  }
+  /** Takes the new copy back, so the post can't go out twice. */
+  const undo = () =>
+    graphDelete(copy, token).catch(() => {
+      throw new StudioError(`Couldn't finish the move, and this post may now be scheduled twice. Check ${at.toISOString().slice(0, 10)} in Facebook's planner.`, 502);
+    });
+  try {
+    const old = await askFacebook(s.fb_post_id, token);
+    if (old?.is_published) {
+      await undo();
+      await nowPosted(post.id, fullLink(old.permalink_url));
+      throw new StudioError("Facebook has already published this post.", 409);
+    }
+    if (old) {
+      await graphDelete(s.fb_post_id, token).catch(async (e) => {
+        // The delete may have worked and only its answer got lost.
+        if (await askFacebook(s.fb_post_id, token)) throw e;
+      });
+    }
+  } catch (e) {
+    if (e instanceof StudioError) throw e;
+    await undo();
+    throw new StudioError(`Facebook couldn't release the old time. ${friendly(e)}`, 502);
+  }
+  const r = await one<Record<string, unknown>>(
+    `UPDATE photo_posts SET fb_post_id = $2, scheduled_for = $3, updated_at = now() WHERE id = $1 AND status = 'scheduled' AND fb_post_id = $4 RETURNING ${COLS}`,
+    [post.id, copy, at, s.fb_post_id],
+  );
+  if (!r) {
+    await undo();
+    throw new StudioError("This post was changed somewhere else. Reload to see it.", 409);
+  }
   return row(r);
 }
 

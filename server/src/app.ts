@@ -14,6 +14,7 @@ import { motionRoutes } from "./routes/motion.js";
 import { motionCleanup } from "./motion/motion.js";
 import { dropOldLooseReferences } from "./assets/assets.js";
 import { pageDataRoutes } from "./routes/pageData.js";
+import { calendarRoutes } from "./routes/calendar.js";
 import { spendRoutes } from "./routes/spend.js";
 import { studioRoutes } from "./routes/studio.js";
 import { wardrobeRoutes } from "./routes/wardrobe.js";
@@ -115,6 +116,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(inboxRoutes);
   await app.register(motionRoutes);
   await app.register(spendRoutes);
+  await app.register(calendarRoutes);
   app.setNotFoundHandler((_req, reply) => reply.code(404).send({ error: "Not found." }));
   return app;
 }

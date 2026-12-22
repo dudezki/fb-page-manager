@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { aiImageUrl, api, STUDIO_LIMITS, type AiImage, type Character, type PhotoStyle, type ReferenceKind } from "../api";
+import { computed, ref } from "vue";
+import { aiImageUrl, api, STUDIO_LIMITS, type AiImage, type Character, type PhotoStyle } from "../api";
 import { useAiJob } from "../composables/useAiJob";
 import { assetsApi } from "../lib/assetsApi";
 import { fileToJpegBase64, type Aspect } from "../lib/cropImage";
@@ -17,8 +17,7 @@ import type { CustomOutfit } from "../lib/wardrobeApi";
 
 /**
  * Generate asset (Figma 31): New Post's image generator in the Assets drawer. Every image it makes, and every
- * upload, is saved to the library at once. Clothes and background photos belong to this drawer only: they are
- * dropped when it closes (and by the daily clean-up if the tab was closed instead).
+ * upload, is saved to the library at once.
  */
 const props = defineProps<{ pageId: string; characters: Character[] }>();
 const emit = defineEmits<{ saved: [id: string]; busy: [busy: boolean]; post: [id: string]; motion: [id: string] }>();
@@ -45,69 +44,15 @@ const error = ref<string | null>(null);
 const usage = (i: AiImage) =>
   [modelById(i.model ?? "")?.label ?? i.model, i.refsUsed ? `${i.refsUsed} refs` : "", formatCost(i.costUsd)].filter(Boolean).join(" · ");
 
-// ---- Clothes and background --------------------------------------------------------------
-const REF_LABELS: Record<ReferenceKind, string> = { clothes: "Clothes", background: "Background" };
-const refs = ref<Record<ReferenceKind, string | null>>({ clothes: null, background: null });
-const refInput = ref<HTMLInputElement | null>(null);
-const refKind = ref<ReferenceKind>("clothes");
-const refBusy = ref<ReferenceKind | null>(null);
-function pickRef(kind: ReferenceKind) {
-  refKind.value = kind;
-  refInput.value?.click();
-}
-async function setRef(file: File | undefined) {
-  const kind = refKind.value;
-  if (refInput.value) refInput.value.value = "";
-  if (!file) return;
-  refBusy.value = kind;
-  error.value = null;
-  try {
-    const { id } = await assetsApi.addReference(props.pageId, await fileToJpegBase64(file, 1536));
-    const before = refs.value[kind];
-    refs.value = { ...refs.value, [kind]: id };
-    // Same job: a photo replaces the matching pick.
-    if (kind === "clothes") outfit.value = outfitColour.value = outfitCustom.value = outfitOccasion.value = null;
-    else place.value = environment.value = null;
-    if (before) void assetsApi.dropReference(props.pageId, before).catch(() => {});
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
-  } finally {
-    refBusy.value = null;
-  }
-}
-function removeRef(kind: ReferenceKind) {
-  const id = refs.value[kind];
-  refs.value = { ...refs.value, [kind]: null };
-  if (id) void assetsApi.dropReference(props.pageId, id).catch(() => {});
-}
-// An outfit replaces the clothes photo and a place the background photo, and the other way round.
-watch([outfit, outfitCustom], ([o, c]) => {
-  if ((o || c) && refs.value.clothes) removeRef("clothes");
-});
-watch(place, (p) => {
-  if (p && refs.value.background) removeRef("background");
-});
-onBeforeUnmount(() => {
-  for (const id of Object.values(refs.value)) if (id) void assetsApi.dropReference(props.pageId, id).catch(() => {});
-});
-
-const refPlan = computed(() => {
-  if (!currentModel.value.references) return "";
-  const c = character.value;
-  const person = c ? Math.min(c.setIds.length, STUDIO_LIMITS.references) : 0;
-  const parts = [person ? `${c!.name} (${person})` : "", refs.value.clothes ? "the clothes" : "", refs.value.background ? "the background" : ""].filter(Boolean);
-  const total = person + (refs.value.clothes ? 1 : 0) + (refs.value.background ? 1 : 0);
-  if (!total) return "";
-  const list = parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}` : parts[0];
-  return `${total} image${total === 1 ? "" : "s"} go${total === 1 ? "es" : ""} with your prompt: ${list}.`;
-});
-const refWarning = computed(() => {
-  if (!currentModel.value.id || currentModel.value.references) return null;
-  const lost = [character.value?.setIds.length ? `${character.value.name}'s images` : "", refs.value.clothes ? "your clothes photo" : "", refs.value.background ? "your background photo" : ""].filter(Boolean);
-  if (!lost.length) return null;
-  const list = lost.length > 1 ? `${lost.slice(0, -1).join(", ")} and ${lost.at(-1)}` : lost[0];
-  return `${currentModel.value.label} can't use reference photos, so ${list} won't be sent. Pick a model that can.`;
-});
+// ---- Character images sent with the prompt -----------------------------------------------
+/** The character's images that go with the prompt; none when the model takes no reference images. */
+const refCount = computed(() => (currentModel.value.references && character.value ? Math.min(character.value.setIds.length, STUDIO_LIMITS.references) : 0));
+const refPlan = computed(() => (refCount.value ? `${refCount.value} image${refCount.value === 1 ? " goes" : "s go"} with your prompt: ${character.value!.name} (${refCount.value}).` : ""));
+const refWarning = computed(() =>
+  currentModel.value.id && !currentModel.value.references && character.value?.setIds.length
+    ? `${currentModel.value.label} can't use reference photos, so ${character.value.name}'s images won't be sent. Pick a model that can.`
+    : null,
+);
 
 // ---- Preview (Figma 35): shaped like the aspect; Uploads' checkered tiles while painting ----
 const RATIO: Record<Aspect, number> = { "16:9": 16 / 9, "9:16": 9 / 16, "1:1": 1, "4:5": 4 / 5 };
@@ -142,9 +87,7 @@ async function generate() {
   emit("busy", true);
   error.value = null;
   const c = character.value;
-  const sent = currentModel.value.references
-    ? (c ? Math.min(c.setIds.length, STUDIO_LIMITS.references) : 0) + (refs.value.clothes ? 1 : 0) + (refs.value.background ? 1 : 0)
-    : 0;
+  const sent = refCount.value;
   genJob.start([
     sent ? `Painting ${c ? `${c.name} ` : ""}with ${sent} reference${sent > 1 ? "s" : ""}…` : `Painting with ${currentModel.value.label}…`,
   ]);
@@ -165,8 +108,6 @@ async function generate() {
         environment: environment.value,
         model: imageModel.value || undefined,
         aspect: aspect.value,
-        clothesId: currentModel.value.references ? refs.value.clothes : null,
-        backgroundId: currentModel.value.references ? refs.value.background : null,
       },
       gen.begin(),
     );
@@ -238,7 +179,7 @@ async function upload(file: File | undefined) {
         v-model:default="defaultModel"
         v-model:aspect="aspect"
         kind="photo"
-        :needs-references="!!character?.setIds.length || !!refs.clothes || !!refs.background"
+        :needs-references="!!character?.setIds.length"
         :disabled="generating"
         :generate-label="`${made.length ? 'Generate another' : 'Generate'} with ${currentModel.label}`"
         :generating="generating"
@@ -282,53 +223,6 @@ async function upload(file: File | undefined) {
           >
             {{ characters.length ? "Manage characters" : "Create a character" }}
           </RouterLink>
-        </div>
-      </div>
-
-      <div v-if="currentModel.references" class="flex flex-col gap-2">
-        <span class="label mb-0">Clothes and background <span class="font-normal text-fg-3">(optional)</span></span>
-        <input
-          ref="refInput"
-          type="file"
-          accept="image/jpeg,image/png,image/webp"
-          class="sr-only"
-          tabindex="-1"
-          aria-hidden="true"
-          @change="setRef(($event.target as HTMLInputElement).files?.[0])"
-        />
-        <div class="flex flex-wrap gap-3">
-          <div v-for="kind in ['clothes', 'background'] as const" :key="kind" class="flex flex-col gap-1">
-            <div v-if="refs[kind]" class="relative w-14">
-              <img
-                :src="aiImageUrl(refs[kind]!)"
-                :alt="`${REF_LABELS[kind]} photo`"
-                class="aspect-[4/5] w-14 rounded-md bg-black object-cover"
-                :class="{ 'opacity-50': refBusy === kind }"
-              />
-              <button
-                type="button"
-                class="absolute -top-1.5 -right-1.5 grid size-5 place-items-center rounded-full border border-line-strong bg-raised text-fg-2 hover:bg-hover hover:text-fg max-md:size-7"
-                :aria-label="`Remove ${REF_LABELS[kind].toLowerCase()} photo`"
-                :disabled="refBusy === kind || generating"
-                @click="removeRef(kind)"
-              >
-                <Icon name="x" :size="12" />
-              </button>
-            </div>
-            <button
-              v-else
-              type="button"
-              class="grid aspect-[4/5] w-14 place-items-center rounded-md border border-dashed border-line text-fg-2 hover:border-line-strong hover:text-fg"
-              :class="{ 'opacity-50': refBusy === kind }"
-              :disabled="refBusy === kind || generating"
-              :aria-label="`Add ${REF_LABELS[kind].toLowerCase()} photo`"
-              @click="pickRef(kind)"
-            >
-              <span aria-hidden="true" class="text-section leading-none">+</span>
-            </button>
-            <span class="text-cap font-medium" :class="refs[kind] ? 'text-fg' : 'text-fg-3'">{{ REF_LABELS[kind] }}</span>
-            <span v-if="refBusy === kind" class="text-cap text-fg-3">Uploading…</span>
-          </div>
         </div>
       </div>
 

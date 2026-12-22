@@ -1,5 +1,6 @@
 import { one, q } from "../db.js";
 import { zonedParts, zonedToUtc } from "./time.js";
+import { MAX_AHEAD_MS } from "../facebook/scheduleWindow.js";
 
 export const MIN_POSTS_FOR_STRATEGY = 10;
 const DAY = 86_400_000;
@@ -186,8 +187,18 @@ export async function strategyFacts(pageId: string, tz: string) {
   };
 }
 
-/** Next open posting slots: the Page's best weekday/time blocks with enough history, otherwise labelled defaults. */
-export async function suggestSlots(pageId: string | null, tz: string, count = 3) {
+interface Candidate {
+  at: Date;
+  value: number;
+  basis: "history" | "default";
+  posts: number;
+  lift: number | null;
+  weekday: number;
+  block: number;
+}
+
+/** Every open posting time on the `days` days from `start` (a day in `tz`), scored from the Page's history or, without enough of it, general defaults. */
+async function openTimes(pageId: string | null, tz: string, start: Date, days: number) {
   const takenRows = await q<{ t: Date }>(
     `SELECT scheduled_for AS t FROM batches WHERE status IN ('scheduled','uploading') AND scheduled_for IS NOT NULL
      UNION ALL SELECT scheduled_for FROM photo_posts WHERE status = 'scheduled' AND page_id = $1`,
@@ -199,11 +210,11 @@ export async function suggestSlots(pageId: string | null, tz: string, count = 3)
   const fromHistory = posts.length >= MIN_POSTS_FOR_STRATEGY;
   const defaultScore = [0.7, 0.8, 1.0, 0.9, 1.3, 1.2];
 
-  const today = zonedParts(new Date(), tz);
+  const first = zonedParts(start, tz);
   const earliest = Date.now() + 30 * 60_000;
-  const candidates: { at: Date; value: number; basis: "history" | "default"; posts: number; lift: number | null; weekday: number; block: number }[] = [];
-  for (let off = 0; off < 8; off++) {
-    const base = new Date(Date.UTC(today.year, today.month - 1, today.day + off));
+  const candidates: Candidate[] = [];
+  for (let off = 0; off < days; off++) {
+    const base = new Date(Date.UTC(first.year, first.month - 1, first.day + off));
     for (let b = 0; b < BLOCKS.length; b++) {
       const at = zonedToUtc(base.getUTCFullYear(), base.getUTCMonth() + 1, base.getUTCDate(), BLOCKS[b]!.start + 1, tz);
       if (at.getTime() < earliest || taken.some((t) => Math.abs(t - at.getTime()) < 3600_000)) continue;
@@ -214,8 +225,30 @@ export async function suggestSlots(pageId: string | null, tz: string, count = 3)
       candidates.push({ at, value, basis: hist ? "history" : "default", posts: c.posts, lift: hist ? c.lift : null, weekday: wd, block: b });
     }
   }
+  return { candidates, fromHistory, postCount: posts.length };
+}
+
+/** The best open time on each day from `from` to `to` that can still be scheduled: one per day in `tz`. */
+export async function bestTimes(pageId: string, tz: string, from: Date, to: Date): Promise<string[]> {
+  const start = Math.max(from.getTime(), Date.now());
+  const end = Math.min(to.getTime(), Date.now() + MAX_AHEAD_MS);
+  if (end <= start) return [];
+  const { candidates } = await openTimes(pageId, tz, new Date(start), Math.ceil((end - start) / (24 * 3600_000)) + 1);
+  const days = new Map<string, Candidate>();
+  for (const c of candidates) {
+    if (c.at.getTime() >= end) continue;
+    const p = zonedParts(c.at, tz);
+    const day = `${p.year}-${p.month}-${p.day}`;
+    if (c.value > (days.get(day)?.value ?? -Infinity)) days.set(day, c);
+  }
+  return [...days.values()].map((c) => c.at.toISOString());
+}
+
+/** Next open posting slots: the Page's best weekday/time blocks with enough history, otherwise labelled defaults. */
+export async function suggestSlots(pageId: string | null, tz: string, count = 3) {
+  const { candidates, fromHistory, postCount } = await openTimes(pageId, tz, new Date(), 8);
   candidates.sort((a, b) => b.value - a.value);
-  const picked: typeof candidates = [];
+  const picked: Candidate[] = [];
   for (const c of candidates) {
     if (picked.some((p) => Math.abs(p.at.getTime() - c.at.getTime()) < 6 * 3600_000)) continue;
     picked.push(c);
@@ -223,7 +256,7 @@ export async function suggestSlots(pageId: string | null, tz: string, count = 3)
   }
   return {
     basis: fromHistory ? "history" : "default",
-    postCount: posts.length,
+    postCount,
     timezone: tz,
     slots: picked.map((p) => ({
       at: p.at.toISOString(),

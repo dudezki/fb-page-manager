@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { requireOwner } from "../auth.js";
-import { ASSET_FILTERS, addLooseReference, addToCharacterSet, deleteAsset, dropLooseReference, listAssets, looseReference, useInNewPost } from "../assets/assets.js";
+import { ASSET_FILTERS, addToCharacterSet, deleteAsset, listAssets, useInNewPost } from "../assets/assets.js";
 import { ASPECTS } from "../facebook/imageModels.js";
 import { getPage } from "../facebook/pages.js";
 import { generatePostImage, getCharacter, LIMITS, uploadImage } from "../studio/studio.js";
@@ -76,42 +76,19 @@ export async function assetRoutes(app: FastifyInstance) {
             environment: z.enum(ENVIRONMENT_IDS).nullable().optional(),
             model: z.string().trim().min(1).max(100).optional(),
             aspect: z.enum(ASPECTS),
-            clothesId: z.uuid().nullable().optional(),
-            backgroundId: z.uuid().nullable().optional(),
-          })
-          .strict(),
+          }), // not strict: a tab opened before an update may send fields that are gone
         req.body,
       );
       needsPrompt(body);
       const character = body.characterId ? await getCharacter(body.characterId) : null;
       if (body.characterId && (!character || character.pageId !== pageId)) throw new HttpError(404, "Character not found on this Page.");
-      const extra = { clothesId: await looseReference(body.clothesId, pageId), backgroundId: await looseReference(body.backgroundId, pageId) };
       const image = await generatePostImage(
         pageId,
         user.id,
-        { character, prompt: body.prompt, style: body.style, shot: body.shot, mood: body.mood, outfit: body.outfit, outfitColour: body.outfitColour, outfitCustom: body.outfitCustom, outfitOccasion: body.outfitOccasion, place: body.place, environment: body.environment, modelId: await pickModel(body.model), aspect: body.aspect, postId: null, extra },
+        { character, prompt: body.prompt, style: body.style, shot: body.shot, mood: body.mood, outfit: body.outfit, outfitColour: body.outfitColour, outfitCustom: body.outfitCustom, outfitOccasion: body.outfitOccasion, place: body.place, environment: body.environment, modelId: await pickModel(body.model), aspect: body.aspect, postId: null },
         stopSignal(req, reply),
       );
       return { image };
-    }),
-  );
-
-  app.post(
-    "/api/pages/:id/assets/references",
-    { bodyLimit: 4 * 1024 * 1024 },
-    route(async (req) => {
-      const { user, pageId } = await ownerPage(req);
-      const { jpeg } = parse(Jpeg, req.body);
-      return { id: await addLooseReference(pageId, user.id, Buffer.from(jpeg, "base64")) };
-    }),
-  );
-
-  app.delete(
-    "/api/pages/:id/assets/references/:assetId",
-    route(async (req) => {
-      const { pageId } = await ownerPage(req);
-      await dropLooseReference(parse(AssetParams, req.params).assetId, pageId);
-      return { ok: true };
     }),
   );
 

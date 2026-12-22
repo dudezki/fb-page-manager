@@ -5,7 +5,7 @@
 
 /** Most of a character's reference images sent with one request: enough for a face, an angle and a full body. */
 export const CHARACTER_REFERENCES = 4;
-/** Most reference images in one request: the character's, plus a post's clothes and background photos. */
+/** Hard cap on reference images in one request, whatever the caller passes. */
 export const MAX_REFERENCES = CHARACTER_REFERENCES + 2;
 
 /**

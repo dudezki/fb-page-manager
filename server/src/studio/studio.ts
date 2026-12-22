@@ -148,8 +148,7 @@ export interface AiImage {
   characterId: string | null;
   /** The photo post (draft) this image was made for. */
   postId: string | null;
-  /** "reference": a clothes or background photo attached to a post. */
-  purpose: "character" | "post" | "reference";
+  purpose: "character" | "post";
   source: "ai" | "upload";
   prompt: string;
   model: string | null;
@@ -263,12 +262,6 @@ export async function uploadImage(o: { pageId: string; userId: string; purpose: 
   return imgRow(r!);
 }
 
-/** A post's clothes and background photos, sent after the character's images. */
-export interface PostReferences {
-  clothesId: string | null;
-  backgroundId: string | null;
-}
-
 /** Loads images by id, in that order, skipping any whose bytes are gone. */
 async function loadRefs(ids: string[]): Promise<{ id: string; ref: ReferenceImage }[]> {
   if (!ids.length) return [];
@@ -289,17 +282,13 @@ async function draw(o: {
   aspect: Aspect;
   prompt: string;
   postId?: string | null;
-  extra?: PostReferences;
 }, stop?: AbortSignal): Promise<AiImage> {
   const model = await resolveImageModel(o.modelId);
   let sent: { id: string; ref: ReferenceImage }[] = [];
   let note = "";
   if (takesReferences(model.saved.gateway, model.saved.api)) {
-    const person = await loadRefs(o.character?.setIds.slice(0, CHARACTER_REFERENCES) ?? []);
-    const clothes = await loadRefs(o.extra?.clothesId ? [o.extra.clothesId] : []);
-    const background = await loadRefs(o.extra?.backgroundId ? [o.extra.backgroundId] : []);
-    sent = [...person, ...clothes, ...background];
-    note = referenceNote({ character: person.length, clothes: clothes.length > 0, background: background.length > 0, name: o.character?.name });
+    sent = await loadRefs(o.character?.setIds.slice(0, CHARACTER_REFERENCES) ?? []);
+    note = referenceNote(sent.length);
   }
   const refs = sent.map((s) => s.ref);
   const prompt = note ? `${o.prompt}\n\n${note}` : o.prompt;
@@ -373,13 +362,12 @@ export function sceneOf(prompt: string) {
 export async function generatePostImage(
   pageId: string,
   userId: string,
-  o: { character: Character | null; prompt: string; style: Style; modelId: string; aspect: Aspect; postId: string | null; extra?: PostReferences; shot?: string | null; mood?: string | null; place?: string | null; environment?: string | null } & OutfitPick,
+  o: { character: Character | null; prompt: string; style: Style; modelId: string; aspect: Aspect; postId: string | null; shot?: string | null; mood?: string | null; place?: string | null; environment?: string | null } & OutfitPick,
   stop?: AbortSignal,
 ) {
   const c = o.character;
-  // A clothes photo and an outfit do the same job, as do a background photo and a place; the photo wins if both are sent.
-  const outfit = o.extra?.clothesId ? null : await outfitText(o);
-  const place = o.extra?.backgroundId ? null : placeLine(o.place, o.environment);
+  const outfit = await outfitText(o);
+  const place = placeLine(o.place, o.environment);
   const prompt = [
     c ? `Photograph of ${c.name}, a fictional adult (not a real person).` : "",
     c?.look.trim() ? `Appearance: ${c.look.trim()}` : "",
@@ -394,7 +382,7 @@ export async function generatePostImage(
   ]
     .filter(Boolean)
     .join("\n");
-  return draw({ pageId, userId, purpose: "post", character: c, modelId: o.modelId, aspect: o.aspect, prompt, postId: o.postId, extra: o.extra }, stop);
+  return draw({ pageId, userId, purpose: "post", character: c, modelId: o.modelId, aspect: o.aspect, prompt, postId: o.postId }, stop);
 }
 
 // ---- Captions --------------------------------------------------------------------------

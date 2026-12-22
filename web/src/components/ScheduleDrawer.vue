@@ -8,7 +8,8 @@ import { toLocalInput, when } from "../format";
  * Picks when Facebook publishes a photo post (Figma 38 B, C): the Page's best times, or any time in Facebook's
  * window. The button names the exact time, so it is the confirmation. A refusal shows here and the post stays a draft.
  */
-const props = defineProps<{ open: boolean; postId: string; submit: (scheduledFor: string) => Promise<void> }>();
+/** `suggested`: a time already in mind (a day picked on the calendar, or the post's current time when moving it). */
+const props = defineProps<{ open: boolean; postId: string; submit: (scheduledFor: string) => Promise<void>; title?: string; verb?: string; suggested?: string | null }>();
 const emit = defineEmits<{ close: [] }>();
 
 const slots = ref<Slots | null>(null);
@@ -30,7 +31,7 @@ watch(
   (open) => {
     if (!open) return;
     error.value = null;
-    picked.value = "";
+    picked.value = props.suggested ? toLocalInput(props.suggested) : "";
     min.value = toLocalInput(new Date(Date.now() + 12 * 60_000).toISOString());
     max.value = toLocalInput(new Date(Date.now() + 29 * 24 * 3600_000).toISOString());
     void loadSlots();
@@ -77,7 +78,7 @@ async function schedule() {
 </script>
 
 <template>
-  <Drawer :open="open" title="Schedule post" :locked="busy" @close="emit('close')">
+  <Drawer :open="open" :title="title ?? 'Schedule post'" :locked="busy" @close="emit('close')">
     <p v-if="zoneMismatch" class="mb-3 rounded-md bg-warn-soft px-3 py-2 text-cap text-warn">
       Suggestions use UTC, not your time zone.
       <button type="button" class="font-medium underline" :disabled="zoneSaving" @click="useBrowserZone">Use {{ browserZone }}</button>
@@ -113,7 +114,7 @@ async function schedule() {
     <template #footer>
       <p v-if="error" role="alert" class="w-full rounded-md bg-bad-soft px-3 py-2 text-small text-bad">{{ error }}</p>
       <button type="button" class="btn btn-primary max-md:w-full" :disabled="!iso || busy" @click="schedule">
-        {{ busy ? "Scheduling…" : iso ? `Schedule for ${when(iso)}` : "Schedule" }}
+        {{ busy ? (verb ? "Moving…" : "Scheduling…") : iso ? `${verb ?? "Schedule for"} ${when(iso)}` : (title ?? "Schedule") }}
       </button>
     </template>
   </Drawer>
