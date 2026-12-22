@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
 import AiStatus from "../AiStatus.vue";
+import CaptionTools from "../CaptionTools.vue";
 import Drawer from "../Drawer.vue";
 import Icon, { type IconName } from "../Icon.vue";
 import { textDiff } from "../pageData/textDiff";
@@ -448,7 +449,8 @@ function onBoxKey(e: KeyboardEvent) {
         />
       </div>
 
-      <div class="flex items-center gap-1.5 p-1.5">
+      <!-- Wraps on phones when the send button is long ("Copy and open Facebook"). -->
+      <div class="flex flex-wrap items-center gap-1.5 p-1.5">
         <button
           ref="wandBtn"
           type="button"
@@ -463,6 +465,7 @@ function onBoxKey(e: KeyboardEvent) {
         >
           <Icon name="wand" :size="16" />
         </button>
+        <CaptionTools v-if="!working && !review" reply :target="box" :disabled="sending" />
         <AiStatus v-if="working" state="working" :steps="job.steps.value" :started-at="job.startedAt.value" class="min-w-0 flex-1" />
         <span v-else-if="review" class="min-w-0 flex-1 truncate text-cap text-fg-3">{{ review.label }}{{ provider ? ` · ${provider}` : "" }}</span>
         <span v-else-if="text && provider" class="min-w-0 flex-1 truncate text-cap text-fg-3">AI draft · {{ provider }}</span>
@@ -473,7 +476,7 @@ function onBoxKey(e: KeyboardEvent) {
           <button type="button" class="btn btn-ghost max-md:min-h-11" @click="undo">Undo</button>
           <button type="button" class="btn btn-primary max-md:min-h-11" @click="keep">Keep <Icon name="check" :size="14" /></button>
         </template>
-        <template v-else>
+        <div v-else class="ml-auto flex items-center gap-1.5">
           <button v-if="text" type="button" class="btn btn-ghost max-md:min-h-11" :disabled="sending" @click="discard">Discard</button>
           <button
             type="button"
@@ -485,7 +488,7 @@ function onBoxKey(e: KeyboardEvent) {
             <template v-if="copyMode">{{ copied ? "Copied" : "Copy and open Facebook" }} <Icon name="arrow-up-right" :size="14" /></template>
             <template v-else>{{ sending ? "Sending…" : isMessage ? "Send" : "Reply publicly" }} <Icon name="send" :size="14" /></template>
           </button>
-        </template>
+        </div>
       </div>
     </div>
 

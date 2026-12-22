@@ -7,9 +7,12 @@ import Icon from "./Icon.vue";
 
 /**
  * Emoji and Style buttons for a caption box (Figma 33). Emoji inserts at the cursor; Style restyles the selected words
- * with Unicode letters. Edits go through the textarea itself (insertText), so v-model, undo and @input all follow.
+ * with Unicode letters. In an Inbox reply (`reply`) they are icons, sized like the wand beside them. Edits go through the textarea itself (insertText), so v-model, undo and @input all follow.
  */
-const props = defineProps<{ target: HTMLTextAreaElement | null; disabled?: boolean }>();
+const props = defineProps<{ target: HTMLTextAreaElement | null; disabled?: boolean; reply?: boolean }>();
+const buttonClass = computed(() =>
+  props.reply ? "grid size-8 shrink-0 place-items-center rounded-md text-fg-2 hover:bg-hover hover:text-fg disabled:opacity-40 max-md:size-[44px]" : "btn btn-ghost",
+);
 
 // ---- Writing into the textarea --------------------------------------------------------------
 function replaceRange(start: number, end: number, text: string, select = false) {
@@ -87,8 +90,15 @@ const heading = computed(() => (query.value.trim() ? "Results" : groups.value.fi
 function position() {
   const b = emojiButton.value?.getBoundingClientRect();
   phone.value = window.innerWidth < 768;
-  if (!b || phone.value) return void (place.value = {});
+  if (!b) return;
   const w = 344;
+  // A reply box sits at the bottom of the screen: open above all of it, so the text stays in view.
+  const box = props.reply ? emojiButton.value?.closest("[data-reply-box]")?.getBoundingClientRect() : undefined;
+  if (box) {
+    const x: Record<string, string> = phone.value ? { left: "8px", right: "8px" } : { left: `${Math.max(8, Math.min(box.left, window.innerWidth - w - 8))}px` };
+    return void (place.value = { ...x, bottom: `${window.innerHeight - box.top + 6}px`, maxHeight: `${Math.min(380, box.top - 16)}px` });
+  }
+  if (phone.value) return void (place.value = {});
   const h = 380;
   const left = Math.max(8, Math.min(b.left, window.innerWidth - w - 8));
   const below = window.innerHeight - b.bottom > h + 12;
@@ -161,31 +171,35 @@ function onPopoverKey(e: KeyboardEvent) {
     <button
       ref="emojiButton"
       type="button"
-      class="btn btn-ghost"
+      :class="[buttonClass, { 'bg-hover': reply && emojiOpen }]"
+      :aria-label="reply ? 'Emoji' : undefined"
+      :title="reply ? 'Emoji' : undefined"
       :disabled="disabled || !target"
       aria-haspopup="dialog"
       :aria-expanded="emojiOpen"
       @click="emojiOpen ? closeEmoji() : openEmoji()"
     >
-      <Icon name="smile" :size="16" /> Emoji
+      <Icon name="smile" :size="16" /><template v-if="!reply"> Emoji</template>
     </button>
     <span class="group/tip relative">
       <button
         type="button"
-        class="btn btn-ghost"
         :aria-disabled="!selection || disabled"
-        :class="{ 'cursor-not-allowed opacity-50': !selection || disabled }"
+        :class="[buttonClass, { 'cursor-not-allowed opacity-50': !selection || disabled }]"
+        :aria-label="reply ? 'Style text' : undefined"
+        :title="reply && selection ? 'Style text' : undefined"
         @mousedown.prevent
         @click="!disabled && openStyle()"
       >
-        <Icon name="bold" :size="16" /> Style
+        <Icon name="bold" :size="16" /><template v-if="!reply"> Style</template>
       </button>
       <span
         v-if="!selection"
         role="tooltip"
-        class="pointer-events-none absolute top-full right-0 z-20 mt-1 w-max max-w-56 rounded bg-fg px-2 py-1 text-cap text-app opacity-0 transition-opacity duration-150 group-hover/tip:opacity-100 group-focus-within/tip:opacity-100 motion-reduce:transition-none"
+        class="pointer-events-none absolute z-20 w-max max-w-56 rounded bg-fg px-2 py-1 text-cap text-app opacity-0 transition-opacity duration-150 group-hover/tip:opacity-100 group-focus-within/tip:opacity-100 motion-reduce:transition-none"
+        :class="reply ? 'bottom-full left-0 mb-1' : 'top-full right-0 mt-1'"
       >
-        Select words in the caption to style them.
+        Select words in the {{ reply ? "reply" : "caption" }} to style them.
       </span>
     </span>
 
@@ -196,7 +210,7 @@ function onPopoverKey(e: KeyboardEvent) {
         role="dialog"
         aria-label="Emoji"
         class="fixed z-50 flex flex-col gap-2 border border-line-strong bg-raised p-3 shadow-[0_8px_24px_rgba(0,0,0,0.35)]"
-        :class="phone ? 'inset-x-0 bottom-0 max-h-[60vh] rounded-t-xl pb-[max(12px,env(safe-area-inset-bottom))]' : 'w-[344px] rounded-lg'"
+        :class="phone && !reply ? 'inset-x-0 bottom-0 max-h-[60vh] rounded-t-xl pb-[max(12px,env(safe-area-inset-bottom))]' : phone ? 'rounded-lg' : 'w-[344px] rounded-lg'"
         :style="place"
         @keydown="onPopoverKey"
       >
@@ -250,7 +264,11 @@ function onPopoverKey(e: KeyboardEvent) {
         </li>
       </ul>
       <p class="mt-4 border-t border-line pt-3 text-cap text-fg-3">
-        Styled letters aren't found by Facebook search and screen readers may spell them out. Keep names and search words plain.
+        {{
+          reply
+            ? "Screen readers may spell styled letters out, so keep important details plain."
+            : "Styled letters aren't found by Facebook search and screen readers may spell them out. Keep names and search words plain."
+        }}
       </p>
     </Drawer>
   </div>
