@@ -58,6 +58,10 @@
   --color-warn-soft: #2c2512;
   --color-bad: #f26d6a;
   --color-bad-soft: #2e1717;
+  /* AI spend chart, beside the accent for photos. Checked on the app background: all four stay apart, also for colour-blind readers. */
+  --color-chart-motion: #b36bff;
+  --color-chart-artwork: #7443c4;
+  --color-chart-text: #ee8434;
 
   --radius-sm: 4px;
   --radius-md: 6px;

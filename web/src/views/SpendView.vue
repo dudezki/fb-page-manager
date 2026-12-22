@@ -12,12 +12,12 @@ import { useAppStore } from "../stores/app";
 
 const store = useAppStore();
 
-/** One blue in four strengths, in a fixed order, so a feature keeps its shade in the chart and the table. */
+/** A fixed colour each, the same in the chart and the table: photos blue, video and movies purple, text orange. */
 const FEATURES: { key: SpendFeature; label: string; unit: [string, string]; shade: string }[] = [
   { key: "photo", label: "Photos", unit: ["image", "images"], shade: "bg-accent" },
-  { key: "motion", label: "Motion videos", unit: ["video", "videos"], shade: "bg-accent/65" },
-  { key: "text", label: "Captions and ideas", unit: ["request", "requests"], shade: "bg-accent/40" },
-  { key: "artwork", label: "Movie artwork", unit: ["image", "images"], shade: "bg-accent/20" },
+  { key: "motion", label: "Motion videos", unit: ["video", "videos"], shade: "bg-chart-motion" },
+  { key: "text", label: "Captions and ideas", unit: ["request", "requests"], shade: "bg-chart-text" },
+  { key: "artwork", label: "Movie artwork", unit: ["image", "images"], shade: "bg-chart-artwork" },
 ];
 const feature = (k: string) => FEATURES.find((f) => f.key === k);
 
@@ -207,11 +207,14 @@ const detail = (r: SpendRequest) => [r.model.split("/").pop(), when(r.at), pageI
             </div>
           </div>
         </div>
-        <table class="sr-only">
-          <caption>AI spend by day</caption>
-          <tr><th scope="col">Day</th><th scope="col">Cost</th></tr>
-          <template v-for="d in report.days" :key="d.day"><tr v-if="dayTotal(d) > 0"><th scope="row">{{ dayName(d.day) }}</th><td>{{ usd(dayTotal(d)) }}</td></tr></template>
-        </table>
+        <!-- The box is what hides it: browsers let a table (and its caption) grow past sr-only's 1px. -->
+        <div class="sr-only">
+          <table>
+            <caption>AI spend by day</caption>
+            <tr><th scope="col">Day</th><th scope="col">Cost</th></tr>
+            <template v-for="d in report.days" :key="d.day"><tr v-if="dayTotal(d) > 0"><th scope="row">{{ dayName(d.day) }}</th><td>{{ usd(dayTotal(d)) }}</td></tr></template>
+          </table>
+        </div>
       </section>
 
       <section aria-labelledby="where-h" class="mt-7">
