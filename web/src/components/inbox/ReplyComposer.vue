@@ -1,3 +1,8 @@
+<script lang="ts">
+/** Photos attached but not sent, by thread, so switching chats keeps them. Gone on reload; the text is saved as a draft. */
+const attached = new Map<string, string>();
+</script>
+
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
 import AiStatus from "../AiStatus.vue";
@@ -5,8 +10,11 @@ import CaptionTools from "../CaptionTools.vue";
 import Drawer from "../Drawer.vue";
 import Icon, { type IconName } from "../Icon.vue";
 import { textDiff } from "../pageData/textDiff";
+import PhotoPicker from "./PhotoPicker.vue";
+import { aiImageUrl } from "../../api";
 import { useAiJob } from "../../composables/useAiJob";
-import { ApiError, findGaps, gapParts, INBOX_LIMITS, inboxApi, type ThreadDetail } from "../../lib/inboxApi";
+import { useAppStore } from "../../stores/app";
+import { ApiError, findGaps, gapParts, INBOX_LIMITS, inboxApi, type SavedReply, type ThreadDetail } from "../../lib/inboxApi";
 
 /**
  * The reply box (concept 27d): one text box with a wand and Send, like Teams. The wand opens the AI: say what to
@@ -24,6 +32,7 @@ const emit = defineEmits<{ sent: [ThreadDetail]; draft: [boolean] }>();
 const HUMAN_AGENT_APPROVED = false;
 
 const uid = useId();
+const app = useAppStore();
 const thread = computed(() => props.detail.thread);
 const isMessage = computed(() => thread.value.kind === "message");
 const max = computed(() => (isMessage.value ? INBOX_LIMITS.message : INBOX_LIMITS.comment));
@@ -35,6 +44,76 @@ const provider = ref<string | null>(props.detail.draft?.provider ?? null);
 const error = ref<string | null>(null);
 const sending = ref(false);
 const copied = ref(false);
+
+// ---- One photo from Assets (Figma 45) ----------------------------------------------------------
+/** Assets belongs to the super admin. Facebook takes a photo only in the first 24 hours of a chat. */
+const canAttach = computed(() => app.isOwner && !copyMode.value);
+const photo = ref<string | null>(attached.get(props.detail.thread.id) ?? null);
+const photoOpen = ref(false);
+function setPhoto(id: string | null) {
+  photo.value = id;
+  photoOpen.value = false;
+  error.value = null;
+  if (id) attached.set(thread.value.id, id);
+  else attached.delete(thread.value.id);
+}
+
+// ---- Saved replies ------------------------------------------------------------------------------
+const savedOpen = ref(false);
+const savedQuery = ref("");
+const savedActive = ref(0);
+const savedBtn = ref<HTMLButtonElement | null>(null);
+const savedEl = ref<HTMLElement | null>(null);
+const savedInput = ref<HTMLInputElement | null>(null);
+const savedShown = computed(() => {
+  const q = savedQuery.value.trim().toLowerCase();
+  return props.detail.savedReplies.filter((r) => !q || `${r.name} ${r.text}`.toLowerCase().includes(q));
+});
+watch(savedShown, () => (savedActive.value = 0));
+async function openSaved() {
+  if (menuOpen.value) closeMenu(false);
+  savedQuery.value = "";
+  savedActive.value = 0;
+  savedOpen.value = true;
+  await nextTick();
+  savedInput.value?.focus();
+}
+function closeSaved(focusButton = true) {
+  savedOpen.value = false;
+  if (focusButton) savedBtn.value?.focus();
+}
+function onSavedKey(e: KeyboardEvent) {
+  const n = savedShown.value.length;
+  if (e.key === "Escape") {
+    e.preventDefault();
+    closeSaved();
+  } else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && n) {
+    e.preventDefault();
+    savedActive.value = (savedActive.value + (e.key === "ArrowDown" ? 1 : n - 1)) % n;
+    void nextTick(() => document.getElementById(`${uid}-saved-${savedActive.value}`)?.scrollIntoView({ block: "nearest" }));
+  } else if (e.key === "Enter" && !e.isComposing && (e.target as HTMLElement).tagName === "INPUT") {
+    e.preventDefault();
+    const r = savedShown.value[savedActive.value];
+    if (r) void useSaved(r);
+  }
+}
+/** Puts the reply where the cursor is, to edit before sending. What was already written stays. */
+async function useSaved(r: SavedReply) {
+  closeSaved(false);
+  await nextTick();
+  const el = box.value;
+  if (!el) return;
+  if (text.value.length + r.text.length > max.value) {
+    error.value = `That reply doesn't fit: the limit is ${max.value.toLocaleString()} characters. Clear some text first.`;
+    return;
+  }
+  el.focus();
+  // insertText keeps the browser's undo; setRangeText is the fallback.
+  if (!document.execCommand("insertText", false, r.text)) {
+    el.setRangeText(r.text, el.selectionStart, el.selectionEnd, "end");
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+}
 
 // ---- Draft auto-save -------------------------------------------------------------------------
 let saved = text.value;
@@ -121,6 +200,7 @@ const root = ref<HTMLElement | null>(null);
 
 async function openMenu() {
   if (working.value || review.value) return;
+  savedOpen.value = false;
   menuOpen.value = true;
   active.value = 0;
   await nextTick();
@@ -152,8 +232,9 @@ function submitMenu() {
   else void run(flat.value[active.value]!);
 }
 function onDocDown(e: PointerEvent) {
-  if (!menuOpen.value) return;
   const t = e.target as Node;
+  if (savedOpen.value && !savedEl.value?.contains(t) && !savedBtn.value?.contains(t)) closeSaved(false);
+  if (!menuOpen.value) return;
   if (menuEl.value?.contains(t) || wandBtn.value?.contains(t)) return;
   closeMenu(false);
 }
@@ -271,11 +352,12 @@ const gapLine = computed(() => {
   const list = g.length === 1 ? `the ${g[0]}` : `${g.slice(0, -1).map((x) => `the ${x}`).join(", ")} and the ${g[g.length - 1]}`;
   return `Fill in ${list} before sending.`;
 });
-const canSend = computed(() => !!text.value.trim() && !gaps.value.length && !sending.value && !working.value && !review.value);
+const canSend = computed(() => (!!text.value.trim() || (!!photo.value && canAttach.value)) && !gaps.value.length && !sending.value && !working.value && !review.value);
 
 async function discard() {
   clearTimeout(timer);
   text.value = "";
+  setPhoto(null);
   provider.value = null;
   job.clear();
   stoppedNote.value = false;
@@ -295,13 +377,19 @@ async function send() {
   error.value = null;
   clearTimeout(timer);
   try {
-    const d = await inboxApi.send(thread.value.id, text.value.trim());
-    text.value = saved = "";
-    provider.value = null;
-    emit("draft", false);
+    const d = await inboxApi.send(thread.value.id, text.value.trim(), photo.value ?? undefined);
+    setPhoto(null);
+    if (d.warning) {
+      error.value = d.warning; // the photo went out, the text didn't: it stays in the box
+      void save();
+    } else {
+      text.value = saved = "";
+      provider.value = null;
+      emit("draft", false);
+    }
     emit("sent", d);
   } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e); // the text stays in the box
+    error.value = e instanceof Error ? e.message : String(e); // the text and photo stay
   } finally {
     sending.value = false;
   }
@@ -368,7 +456,7 @@ function onBoxKey(e: KeyboardEvent) {
               :aria-controls="`${uid}-acts`"
             />
           </label>
-          <button type="submit" class="grid size-7 shrink-0 place-items-center rounded-md bg-accent text-on-accent max-md:size-11" aria-label="Run">
+          <button type="submit" class="grid size-7 shrink-0 place-items-center rounded-md bg-accent text-accent-on max-md:size-11" aria-label="Run">
             <Icon name="arrow-up" :size="16" />
           </button>
         </form>
@@ -395,13 +483,73 @@ function onBoxKey(e: KeyboardEvent) {
         </div>
         <div class="flex items-center gap-2 border-t border-line px-3 py-2 text-cap">
           <span class="min-w-0 flex-1 truncate text-fg-3">{{ menuModel ? `${menuModel} · ` : "" }}reads this chat, your notes and {{ pageName }}'s persona</span>
-          <button type="button" class="shrink-0 font-medium text-fg-2 hover:text-fg max-md:min-h-11" @click="showPrompt">Show prompt</button>
+          <button type="button" class="shrink-0 font-medium text-fg-2 hover:text-fg max-md:min-h-[44px]" @click="showPrompt">Show prompt</button>
+        </div>
+      </div>
+    </template>
+
+    <!-- Saved replies: above the box on desktop, a bottom sheet on phones. -->
+    <template v-if="savedOpen">
+      <div class="fixed inset-0 z-30 bg-black/40 md:hidden" aria-hidden="true" @click="closeSaved(false)" />
+      <div
+        ref="savedEl"
+        role="dialog"
+        aria-label="Saved replies"
+        class="z-40 flex flex-col overflow-hidden border border-line-strong bg-raised shadow-2xl max-md:fixed max-md:inset-x-0 max-md:bottom-0 max-md:max-h-[70dvh] max-md:rounded-t-2xl max-md:pb-[env(safe-area-inset-bottom)] md:absolute md:bottom-[calc(100%-28px)] md:left-6 md:max-h-[min(380px,50vh)] md:w-[440px] md:rounded-xl"
+        @keydown="onSavedKey"
+      >
+        <span class="mx-auto mt-2 mb-1 h-1 w-9 shrink-0 rounded-full bg-line-strong md:hidden" aria-hidden="true" />
+        <label class="flex shrink-0 items-center gap-2 border-b border-line px-3 py-1.5">
+          <Icon name="search" :size="16" class="shrink-0 text-fg-3" />
+          <span class="sr-only">Search saved replies</span>
+          <input
+            ref="savedInput"
+            v-model="savedQuery"
+            class="h-9 w-full bg-transparent text-[14px] outline-none placeholder:text-fg-3 max-md:h-[44px] max-md:text-[16px]"
+            placeholder="Search saved replies"
+            role="combobox"
+            aria-expanded="true"
+            :aria-controls="`${uid}-saved`"
+            :aria-activedescendant="savedShown.length ? `${uid}-saved-${savedActive}` : undefined"
+          />
+        </label>
+        <p v-if="!savedShown.length" class="px-3 py-4 text-small text-fg-3">No saved reply matches “{{ savedQuery.trim() }}”.</p>
+        <div v-else :id="`${uid}-saved`" role="listbox" aria-label="Saved replies" class="min-h-0 overflow-y-auto overscroll-contain py-1.5 [scrollbar-width:thin]">
+          <button
+            v-for="(r, i) in savedShown"
+            :id="`${uid}-saved-${i}`"
+            :key="r.id"
+            type="button"
+            role="option"
+            tabindex="-1"
+            :aria-selected="i === savedActive"
+            class="flex w-full items-center gap-3 px-3 py-2 text-left max-md:min-h-[56px]"
+            :class="{ 'bg-hover': i === savedActive }"
+            @pointermove="savedActive = i"
+            @click="useSaved(r)"
+          >
+            <span class="min-w-0 flex-1">
+              <span class="block truncate text-small font-medium">{{ r.name }}</span>
+              <span class="block truncate text-cap text-fg-2">{{ r.text }}</span>
+            </span>
+            <span v-if="i === savedActive" class="text-cap text-fg-3 max-md:hidden" aria-hidden="true">↵</span>
+          </button>
         </div>
       </div>
     </template>
 
     <!-- The box: text, then one toolbar row. -->
     <div data-reply-box class="rounded-lg border bg-surface" :class="menuOpen ? 'border-accent' : 'border-line-strong focus-within:border-accent'">
+      <div v-if="photo" class="flex items-center gap-3 border-b border-line p-2">
+        <img :src="aiImageUrl(photo)" alt="Attached photo" class="h-[60px] w-12 shrink-0 rounded-md bg-raised object-cover" />
+        <p class="min-w-0 flex-1 text-small">
+          Photo from Assets
+          <span class="block text-cap" :class="copyMode ? 'text-warn' : 'text-fg-3'">{{
+            copyMode ? "Facebook takes photos only within 24 hours of their last message" : isMessage ? "Sends first, then your text" : "Posts together with your text"
+          }}</span>
+        </p>
+        <button type="button" class="btn btn-ghost size-8 shrink-0 p-0 max-md:size-[44px]" aria-label="Remove the photo" title="Remove the photo" :disabled="sending" @click="setPhoto(null)"><Icon name="x" /></button>
+      </div>
       <!-- AI writing: lines the shape of a reply hold the place. -->
       <div v-if="working && !text" class="flex min-h-14 flex-col gap-2 px-3 pt-3 pb-2" aria-hidden="true">
         <span class="bone h-2.5 w-11/12" /><span class="bone h-2.5 w-4/5" /><span class="bone h-2.5 w-1/2" />
@@ -454,7 +602,7 @@ function onBoxKey(e: KeyboardEvent) {
         <button
           ref="wandBtn"
           type="button"
-          class="grid size-8 shrink-0 place-items-center rounded-md text-accent hover:bg-accent-soft disabled:opacity-40 max-md:size-11"
+          class="grid size-8 shrink-0 place-items-center rounded-md text-accent hover:bg-accent-soft disabled:opacity-40 max-md:size-[44px]"
           :class="{ 'bg-accent-soft': menuOpen }"
           :disabled="working || !!review"
           :aria-expanded="menuOpen"
@@ -466,21 +614,41 @@ function onBoxKey(e: KeyboardEvent) {
           <Icon name="wand" :size="16" />
         </button>
         <CaptionTools v-if="!working && !review" reply :target="box" :disabled="sending" />
+        <template v-if="!working && !review">
+          <button v-if="canAttach" type="button" class="grid size-8 shrink-0 place-items-center rounded-md text-fg-2 hover:bg-hover hover:text-fg disabled:opacity-40 max-md:size-[44px]" aria-label="Attach a photo from Assets" title="Attach a photo from Assets" aria-haspopup="dialog" :disabled="sending" @click="photoOpen = true">
+            <Icon name="image" :size="16" />
+          </button>
+          <button
+            v-if="detail.savedReplies.length"
+            ref="savedBtn"
+            type="button"
+            class="grid size-8 shrink-0 place-items-center rounded-md text-fg-2 hover:bg-hover hover:text-fg disabled:opacity-40 max-md:size-[44px]"
+            :class="{ 'bg-hover': savedOpen }"
+            aria-label="Saved replies"
+            title="Saved replies"
+            aria-haspopup="dialog"
+            :aria-expanded="savedOpen"
+            :disabled="sending"
+            @click="savedOpen ? closeSaved() : openSaved()"
+          >
+            <Icon name="list" :size="16" />
+          </button>
+        </template>
         <AiStatus v-if="working" state="working" :steps="job.steps.value" :started-at="job.startedAt.value" class="min-w-0 flex-1" />
         <span v-else-if="review" class="min-w-0 flex-1 truncate text-cap text-fg-3">{{ review.label }}{{ provider ? ` · ${provider}` : "" }}</span>
         <span v-else-if="text && provider" class="min-w-0 flex-1 truncate text-cap text-fg-3">AI draft · {{ provider }}</span>
         <span v-else class="flex-1" />
 
-        <button v-if="working" type="button" class="btn shrink-0 bg-bad text-app max-md:min-h-11" @click="ctl?.abort()">Stop</button>
+        <button v-if="working" type="button" class="btn shrink-0 bg-bad text-app max-md:min-h-[44px]" @click="ctl?.abort()">Stop</button>
         <template v-else-if="review">
-          <button type="button" class="btn btn-ghost max-md:min-h-11" @click="undo">Undo</button>
-          <button type="button" class="btn btn-primary max-md:min-h-11" @click="keep">Keep <Icon name="check" :size="14" /></button>
+          <button type="button" class="btn btn-ghost max-md:min-h-[44px]" @click="undo">Undo</button>
+          <button type="button" class="btn btn-primary max-md:min-h-[44px]" @click="keep">Keep <Icon name="check" :size="14" /></button>
         </template>
         <div v-else class="ml-auto flex items-center gap-1.5">
-          <button v-if="text" type="button" class="btn btn-ghost max-md:min-h-11" :disabled="sending" @click="discard">Discard</button>
+          <button v-if="text || photo" type="button" class="btn btn-ghost max-md:min-h-[44px]" :disabled="sending" @click="discard">Discard</button>
           <button
             type="button"
-            class="btn btn-primary max-md:min-h-11"
+            class="btn btn-primary max-md:min-h-[44px]"
             :disabled="!canSend"
             :title="gaps.length ? 'Fill in the highlighted gaps first' : undefined"
             @click="send"
@@ -504,6 +672,8 @@ function onBoxKey(e: KeyboardEvent) {
         <a v-if="openUrl" :href="openUrl" target="_blank" rel="noopener" class="btn btn-ghost">Open in Facebook <Icon name="arrow-up-right" /></a>
       </div>
     </template>
+
+    <PhotoPicker v-if="canAttach" :open="photoOpen" :page-id="thread.pageId" :message="isMessage" @close="photoOpen = false" @pick="setPhoto" />
 
     <Drawer :open="promptOpen" title="The AI's prompt" :subtitle="promptText?.provider" @close="promptOpen = false">
       <p v-if="promptError" role="alert" class="text-small text-bad">{{ promptError }}</p>

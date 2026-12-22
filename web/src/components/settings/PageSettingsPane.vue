@@ -14,6 +14,7 @@ import ChoiceCards from "./ChoiceCards.vue";
 import InstructionField from "./InstructionField.vue";
 import AiGatewayKey from "./AiGatewayKey.vue";
 import MessengerWebhook from "./MessengerWebhook.vue";
+import SavedReplies from "./SavedReplies.vue";
 
 /** Everything that belongs to one Page: persona and role, caption instruction, rules, model and time zone. */
 const props = defineProps<{ page: Page }>();
@@ -394,6 +395,8 @@ onBeforeUnmount(() => window.removeEventListener("beforeunload", beforeUnload));
           </label>
         </div>
       </section>
+
+      <SavedReplies :page-id="page.id" />
 
       <AiGatewayKey :page-id="page.id" :page-name="page.name" />
 

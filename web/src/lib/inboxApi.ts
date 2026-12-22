@@ -62,11 +62,36 @@ export interface InboxList {
   sync: { syncedAt: string | null; error: string | null; permissionMissing: boolean; permissions: string[] };
 }
 
+export interface InsightState {
+  readAt: string | null;
+  newItems: number;
+}
+
+export interface SavedReply {
+  id: string;
+  name: string;
+  text: string;
+}
+
+/** Notes the AI proposes after reading the chat, line by line. Nothing is saved until Keep. */
+export interface Insight {
+  lines: { text: string; kind: "same" | "added" | "removed" }[];
+  notes: string;
+  read: number;
+  readThrough: string;
+  provider: string;
+  costUsd: number | null;
+}
+
 export interface ThreadDetail {
   thread: InboxThread;
   items: InboxItem[];
   draft: InboxDraft | null;
   notes: string;
+  /** Until when the AI has read this person's messages for the notes (null: never), and how many they sent since. */
+  insight: InsightState;
+  /** The Page's saved replies with the person's name filled in. Empty when the Page has none. */
+  savedReplies: SavedReply[];
   person: { messages: number; firstMessageAt: string | null; lastMessageAt: string | null; comments: number; hiddenComments: number };
   /** Messages only: time left in Meta's 24-hour reply window, 0 when closed. */
   replyWindowMs: number | null;
@@ -74,7 +99,7 @@ export interface ThreadDetail {
   agentWindowMs: number | null;
 }
 
-export const INBOX_LIMITS = { message: 2000, comment: 8000, notes: 2000, instruction: 400 } as const;
+export const INBOX_LIMITS = { message: 2000, comment: 8000, notes: 2000, instruction: 400, savedName: 60, savedText: 2000, savedCount: 50 } as const;
 
 const enc = encodeURIComponent;
 
@@ -99,8 +124,16 @@ export const inboxApi = {
     request<{ text: string; provider: string; draft: InboxDraft | null }>("POST", `/api/inbox/threads/${enc(id)}/draft`, body, signal),
   draftPrompt: (id: string, body: { instruction?: string; current?: string }) =>
     request<{ system: string; prompt: string; provider: string }>("POST", `/api/inbox/threads/${enc(id)}/draft/prompt`, body),
-  saveNotes: (id: string, notes: string) => request<{ ok: true }>("PUT", `/api/inbox/threads/${enc(id)}/notes`, { notes }),
-  send: (id: string, text: string) => request<ThreadDetail>("POST", `/api/inbox/threads/${enc(id)}/send`, { text }),
+  saveNotes: (id: string, notes: string, readThrough?: string) =>
+    request<{ ok: true; insight: InsightState }>("PUT", `/api/inbox/threads/${enc(id)}/notes`, { notes, readThrough }),
+  readChat: (id: string, signal?: AbortSignal) => request<Insight>("POST", `/api/inbox/threads/${enc(id)}/insight`, {}, signal),
+  savedReplies: (pageId: string) => request<{ replies: SavedReply[] }>("GET", `/api/pages/${enc(pageId)}/saved-replies`),
+  /** Replaces the Page's whole list, in this order. */
+  setSavedReplies: (pageId: string, replies: { name: string; text: string }[]) =>
+    request<{ replies: SavedReply[] }>("PUT", `/api/pages/${enc(pageId)}/saved-replies`, { replies }),
+  /** `warning` says so when the photo went out but the text did not. */
+  send: (id: string, text: string, imageId?: string) =>
+    request<ThreadDetail & { warning: string | null }>("POST", `/api/inbox/threads/${enc(id)}/send`, { text, imageId }),
   hide: (itemId: string, hidden: boolean) => request<ThreadDetail>("POST", `/api/inbox/items/${enc(itemId)}/hide`, { hidden }),
   like: (itemId: string) => request<ThreadDetail>("POST", `/api/inbox/items/${enc(itemId)}/like`, {}),
 };

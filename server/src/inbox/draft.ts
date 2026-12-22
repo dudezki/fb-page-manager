@@ -4,20 +4,33 @@ import { getPage } from "../facebook/pages.js";
 import { getPageSettings } from "../pageSettings.js";
 import { buildDraftPrompt } from "./draftPrompt.js";
 import { leaksPersonaNotes } from "../studio/captionCheck.js";
+import { listSavedReplies } from "./savedReplies.js";
 import { getNotes, listItems, saveDraft, type Thread } from "./store.js";
 import { friendlyError, InboxError } from "./sync.js";
-import { LIMITS } from "./text.js";
+import { fillReply, LIMITS } from "./text.js";
 
 /** AI reply drafts. The draft is saved for the person to edit; it is never sent from here. */
 
 const DraftReply = z.object({ text: z.string().min(1).max(4000) });
 
+/** Everything a draft reads. */
+async function context(thread: Thread) {
+  const [page, settings, items, notes, replies] = await Promise.all([
+    getPage(thread.pageId),
+    getPageSettings(thread.pageId),
+    listItems(thread.id, 20),
+    getNotes(thread.pageId, thread.personId),
+    listSavedReplies(thread.pageId),
+  ]);
+  return { page, settings, items, notes, savedReplies: replies.map((r) => ({ name: r.name, text: fillReply(r.text, { person: thread.personName, page: page?.name ?? "" }) })) };
+}
+
 /** Drafts a reply with the Page's AI provider and saves it as the thread's draft. */
 export async function draftReply(thread: Thread, userId: string, o: { instruction?: string; current?: string }, stop?: AbortSignal) {
-  const [page, settings, items, notes] = await Promise.all([getPage(thread.pageId), getPageSettings(thread.pageId), listItems(thread.id, 20), getNotes(thread.pageId, thread.personId)]);
+  const { page, settings, items, notes, savedReplies } = await context(thread);
   if (!items.some((i) => !i.fromPage)) throw new InboxError("There's nothing to reply to in this thread yet.", 409);
   const provider = await getProvider("Inbox reply", settings, thread.pageId);
-  const { system, prompt } = buildDraftPrompt({ pageName: page?.name ?? "", settings, thread, items, notes, ...o });
+  const { system, prompt } = buildDraftPrompt({ pageName: page?.name ?? "", settings, thread, items, notes, savedReplies, ...o });
   const max = thread.kind === "message" ? LIMITS.message : LIMITS.comment;
   let text: string;
   try {
@@ -43,7 +56,7 @@ export async function draftReply(thread: Thread, userId: string, o: { instructio
 
 /** The exact prompt a draft would use, for "Show prompt". No AI call, nothing saved. */
 export async function draftPromptPreview(thread: Thread, o: { instruction?: string; current?: string }) {
-  const [page, settings, items, notes] = await Promise.all([getPage(thread.pageId), getPageSettings(thread.pageId), listItems(thread.id, 20), getNotes(thread.pageId, thread.personId)]);
+  const { page, settings, items, notes, savedReplies } = await context(thread);
   const provider = await getProvider("Inbox reply", settings, thread.pageId);
-  return { ...buildDraftPrompt({ pageName: page?.name ?? "", settings, thread, items, notes, ...o }), provider: provider.label };
+  return { ...buildDraftPrompt({ pageName: page?.name ?? "", settings, thread, items, notes, savedReplies, ...o }), provider: provider.label };
 }

@@ -1,6 +1,9 @@
 import type { User } from "../auth.js";
 import { GraphError, graphPost } from "../facebook/graph.js";
+import { imageMime } from "../facebook/imageModels.js";
 import { getPageToken } from "../facebook/pages.js";
+import { getImage, imageBytes } from "../studio/studio.js";
+import type { Attachment } from "./attachments.js";
 import { addSentItem, clearDraft, setItemFlags, type Thread } from "./store.js";
 import { friendlyError, InboxError, isPermissionError } from "./sync.js";
 import { agentWindowLeftMs, findGaps, windowLeftMs } from "./text.js";
@@ -13,15 +16,51 @@ async function tokenFor(pageId: string) {
   return token;
 }
 
-function facebookRefused(e: unknown, permissions: string): never {
-  if (isPermissionError(e)) throw new InboxError(`Facebook refused: the Page token needs ${permissions}. Your text is kept.`, 403);
+function facebookRefused(e: unknown, permissions: string, what: "text" | "photo" = "text"): never {
+  const kept = what === "photo" ? "Your text and photo are kept." : "Your text is kept.";
+  const couldnt = what === "photo" ? "Couldn't send the photo" : "Couldn't send";
+  if (isPermissionError(e)) throw new InboxError(`Facebook refused: the Page token needs ${permissions}. ${kept}`, 403);
   if (e instanceof GraphError) {
     // 10 / 2018278: the message was sent outside the allowed window.
-    if (e.subcode === 2018278 || e.subcode === 2018108) throw new InboxError("Couldn't send: Facebook says the reply window closed. Your text is kept.", 409);
-    throw new InboxError(`Couldn't send: ${e.friendly} Your text is kept.`, 502);
+    if (e.subcode === 2018278 || e.subcode === 2018108) throw new InboxError(`${couldnt}: Facebook says the reply window closed. ${kept}`, 409);
+    throw new InboxError(`${couldnt}: ${e.friendly} ${kept}`, 502);
   }
-  throw new InboxError(`Couldn't send: ${friendlyError(e)} Your text is kept.`, 502);
+  throw new InboxError(`${couldnt}: ${friendlyError(e)} ${kept}`, 502);
 }
+
+/** One photo from the Page's Assets, ready to send. */
+export interface ReplyPhoto {
+  file: Blob;
+  name: string;
+  /** How it shows in the conversation until the next sync brings Facebook's own link. */
+  attachment: Attachment;
+}
+
+/** Facebook takes attachments up to 25 MB; photos here are far smaller, so the limit posts use applies. */
+const MAX_PHOTO_BYTES = 10 * 1024 ** 2;
+
+/** Loads a library image of this Page. An image of another Page looks missing. */
+export async function replyPhoto(imageId: string, pageId: string): Promise<ReplyPhoto> {
+  const img = await getImage(imageId);
+  if (!img || img.pageId !== pageId || (img.purpose as string) === "reference") throw new InboxError("That photo is no longer in Assets. Pick another one.", 404);
+  const bytes = await imageBytes(img.id);
+  if (!bytes) throw new InboxError("That photo is no longer in Assets. Pick another one.", 404);
+  const mime = imageMime(bytes);
+  if (mime !== "image/jpeg" && mime !== "image/png") throw new InboxError("Facebook takes JPEG or PNG photos, and this one is another format. Pick another one.", 415);
+  if (bytes.length > MAX_PHOTO_BYTES) throw new InboxError("This photo is over 10 MB. Pick a smaller one.", 413);
+  return {
+    file: new Blob([new Uint8Array(bytes)], { type: mime }),
+    name: mime === "image/png" ? "photo.png" : "photo.jpg",
+    attachment: { kind: "image", url: `/api/ai-images/${img.id}/image` },
+  };
+}
+
+const form = (fields: Record<string, string>, field: string, photo: ReplyPhoto) => {
+  const f = new FormData();
+  for (const [k, v] of Object.entries(fields)) f.set(k, v);
+  f.set(field, photo.file, photo.name);
+  return f;
+};
 
 function checkText(text: string) {
   const gaps = findGaps(text);
@@ -32,9 +71,10 @@ function checkText(text: string) {
  * Sends a Messenger reply and records who sent it. Within 24 hours of the person's last message it is a normal
  * response; from 24 hours to 7 days it goes with Meta's HUMAN_AGENT tag, which is only for replies a person writes
  * and sends (as here: nothing is sent without pressing Send). Facebook refuses the tag unless the app has Meta's
- * Human Agent permission.
+ * Human Agent permission. Messenger has no photo with a caption, so a photo goes first as its own message, then the
+ * text. Returns a warning when the photo went out and the text did not.
  */
-export async function sendMessage(thread: Thread, text: string, user: User) {
+export async function sendMessage(thread: Thread, text: string, user: User, photo?: ReplyPhoto): Promise<{ warning: string | null }> {
   if (thread.kind !== "message") throw new InboxError("This is a comment thread. Reply publicly instead.", 400);
   checkText(text);
   const standard = windowLeftMs(thread.lastFanAt) > 0;
@@ -42,7 +82,25 @@ export async function sendMessage(thread: Thread, text: string, user: User) {
     throw new InboxError("Facebook only lets Pages reply within 7 days of the person's last message. Copy your reply into the Facebook app instead.", 409);
   }
   if (!thread.personId) throw new InboxError("This chat has no recipient yet. Refresh the Inbox and try again.", 409);
+  if (photo && !standard) throw new InboxError("Photos can only be sent within 24 hours of the person's last message. Your text and photo are kept.", 409);
   const token = await tokenFor(thread.pageId);
+  if (photo) {
+    let sent: { message_id?: string };
+    try {
+      sent = await graphPost<{ message_id?: string }>(
+        `${thread.pageId}/messages`,
+        token,
+        form({ recipient: JSON.stringify({ id: thread.personId }), messaging_type: "RESPONSE", message: JSON.stringify({ attachment: { type: "image", payload: {} } }) }, "filedata", photo),
+      );
+    } catch (e) {
+      return facebookRefused(e, "pages_messaging", "photo");
+    }
+    await addSentItem(thread.id, sent.message_id ?? `local:${Date.now()}`, "Sent a photo", user.id, thread.pageId, [photo.attachment]);
+    if (!text) {
+      await clearDraft(thread.id);
+      return { warning: null };
+    }
+  }
   let r: { message_id?: string };
   try {
     r = await graphPost<{ message_id?: string }>(`${thread.pageId}/messages`, token, {
@@ -57,24 +115,26 @@ export async function sendMessage(thread: Thread, text: string, user: User) {
         403,
       );
     }
+    if (photo) return { warning: `The photo was sent, but not the text: ${friendlyError(e)} Your text is kept.` };
     facebookRefused(e, "pages_messaging");
   }
   await addSentItem(thread.id, r.message_id ?? `local:${Date.now()}`, text, user.id, thread.pageId);
   await clearDraft(thread.id);
+  return { warning: null };
 }
 
 /** Replies publicly under the thread's top-level comment and records who sent it. */
-export async function replyToComment(thread: Thread, text: string, user: User) {
+export async function replyToComment(thread: Thread, text: string, user: User, photo?: ReplyPhoto) {
   if (thread.kind !== "comment") throw new InboxError("This is a Messenger chat. Send a message instead.", 400);
   checkText(text);
   const token = await tokenFor(thread.pageId);
   let r: { id?: string };
   try {
-    r = await graphPost<{ id?: string }>(`${thread.fbId}/comments`, token, { message: text });
+    r = await graphPost<{ id?: string }>(`${thread.fbId}/comments`, token, photo ? form(text ? { message: text } : {}, "source", photo) : { message: text });
   } catch (e) {
-    facebookRefused(e, "pages_manage_engagement");
+    facebookRefused(e, "pages_manage_engagement", photo ? "photo" : "text");
   }
-  await addSentItem(thread.id, r.id ?? `local:${Date.now()}`, text, user.id, thread.pageId);
+  await addSentItem(thread.id, r.id ?? `local:${Date.now()}`, text, user.id, thread.pageId, photo ? [photo.attachment] : []);
   await clearDraft(thread.id);
 }
 

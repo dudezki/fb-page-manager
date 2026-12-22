@@ -42,3 +42,15 @@ export function agentWindowLeftMs(lastFanAt: string | Date | null, now = Date.no
   const t = since(lastFanAt);
   return t === null ? 0 : Math.max(0, t + HUMAN_AGENT_WINDOW_MS - now);
 }
+
+/**
+ * Fills [name], [full name] and [page]. When Facebook hides the name, it goes together with the comma before it:
+ * "Hi, [name]!" becomes "Hi!". Any other [words] stay as blanks for the person to fill in.
+ */
+export function fillReply(text: string, who: { person: string; page: string }): string {
+  const full = who.person.trim();
+  const named = full
+    ? text.replace(/\[(full )?name\]/gi, (_, f: string | undefined) => (f ? full : full.split(/\s+/)[0]!))
+    : text.replace(/,?[ \t]*\[(?:full )?name\]/gi, "").replace(/^[\s,]+/, "");
+  return named.replace(/\[page\]/gi, () => who.page);
+}

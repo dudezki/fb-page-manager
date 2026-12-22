@@ -5,7 +5,9 @@ import { config } from "../config.js";
 import { graphPost } from "../facebook/graph.js";
 import { getPage, getPageToken } from "../facebook/pages.js";
 import { draftPromptPreview, draftReply } from "../inbox/draft.js";
-import { likeComment, replyToComment, sendMessage, setCommentHidden } from "../inbox/send.js";
+import { insightInput, readInsight } from "../inbox/insight.js";
+import { listSavedReplies, SAVED_LIMITS, saveSavedReplies } from "../inbox/savedReplies.js";
+import { likeComment, replyPhoto, replyToComment, sendMessage, setCommentHidden } from "../inbox/send.js";
 import {
   applyEvents,
   clearDraft,
@@ -14,6 +16,7 @@ import {
   getNotes,
   getThread,
   inboxCounts,
+  insightState,
   listItems,
   listThreads,
   markRead,
@@ -25,7 +28,7 @@ import {
   type ThreadKind,
 } from "../inbox/store.js";
 import { friendlyError, InboxError, isPermissionError, NEEDED_PERMISSIONS, syncInbox } from "../inbox/sync.js";
-import { agentWindowLeftMs, LIMITS, windowLeftMs } from "../inbox/text.js";
+import { agentWindowLeftMs, fillReply, LIMITS, windowLeftMs } from "../inbox/text.js";
 import { parseWebhook, verifyChallenge, verifySignature } from "../inbox/webhook.js";
 import { setAppSecret, webhookSecrets, webhookSetup } from "../inbox/webhookConfig.js";
 import type { User } from "../auth.js";
@@ -93,13 +96,17 @@ export async function inboxRoutes(app: FastifyInstance) {
   };
 
   const threadDetail = async (thread: Thread) => {
-    const [items, draft, notes, person] = await Promise.all([
+    const [items, draft, notes, person, insight, replies, page] = await Promise.all([
       listItems(thread.id),
       getDraft(thread.id),
       getNotes(thread.pageId, thread.personId),
       personStats(thread.pageId, thread.personId),
+      insightState(thread.pageId, thread.personId),
+      listSavedReplies(thread.pageId),
+      getPage(thread.pageId),
     ]);
-    return { thread, items, draft, notes, person, replyWindowMs: thread.kind === "message" ? windowLeftMs(thread.lastFanAt) : null,
+    const savedReplies = replies.map((r) => ({ id: r.id, name: r.name, text: fillReply(r.text, { person: thread.personName, page: page?.name ?? "" }) }));
+    return { thread, items, draft, notes, person, insight, savedReplies, replyWindowMs: thread.kind === "message" ? windowLeftMs(thread.lastFanAt) : null,
       agentWindowMs: thread.kind === "message" ? agentWindowLeftMs(thread.lastFanAt) : null };
   };
 
@@ -187,10 +194,45 @@ export async function inboxRoutes(app: FastifyInstance) {
     "/api/inbox/threads/:id/notes",
     route(async (req) => {
       const { user, thread } = await threadFor(req);
-      const { notes } = parse(z.object({ notes: z.string().max(LIMITS.notes) }).strict(), req.body);
+      const { notes, readThrough } = parse(z.object({ notes: z.string().max(LIMITS.notes), readThrough: z.iso.datetime().optional() }).strict(), req.body);
       if (!thread.personId) throw new HttpError(409, "Facebook didn't say who this is, so notes can't be kept for them.");
-      await saveNotes(thread.pageId, thread.personId, notes, user.id);
-      return { ok: true };
+      await saveNotes(thread.pageId, thread.personId, notes, user.id, readThrough);
+      return { ok: true, insight: await insightState(thread.pageId, thread.personId) };
+    }),
+  );
+
+  // "Read the chat": the AI proposes notes; they are saved by the route above when the person presses Keep.
+  app.post(
+    "/api/inbox/threads/:id/insight",
+    route(async (req, reply) => {
+      const { user, thread } = await threadFor(req);
+      const input = await insightInput(thread); // refuses a short or unchanged chat before anything is spent
+      await consume(user, "ai");
+      return readInsight(thread, input, stopSignal(req, reply));
+    }),
+  );
+
+  // ---- Saved replies: kept by the super admin, used by everyone who can reply on the Page (in each thread) --------
+  app.get(
+    "/api/pages/:id/saved-replies",
+    route(async (req) => {
+      requireOwner(req);
+      const { page } = await pageFor(req);
+      return { replies: await listSavedReplies(page.id) };
+    }),
+  );
+
+  app.put(
+    "/api/pages/:id/saved-replies",
+    route(async (req) => {
+      const user = requireOwner(req);
+      const { page } = await pageFor(req);
+      const reply = z.object({
+        name: z.string().trim().min(1, "Give the reply a name.").max(SAVED_LIMITS.name),
+        text: z.string().trim().min(1, "Write the reply.").max(SAVED_LIMITS.text),
+      });
+      const { replies } = parse(z.object({ replies: z.array(reply).max(SAVED_LIMITS.count, `A Page can have ${SAVED_LIMITS.count} saved replies.`) }).strict(), req.body);
+      return { replies: await saveSavedReplies(page.id, replies, user.id) };
     }),
   );
 
@@ -199,10 +241,17 @@ export async function inboxRoutes(app: FastifyInstance) {
     route(async (req) => {
       const { user, thread } = await threadFor(req);
       const max = thread.kind === "message" ? LIMITS.message : LIMITS.comment;
-      const { text } = parse(z.object({ text: z.string().trim().min(1, "Write a reply first.").max(max) }).strict(), req.body);
-      if (thread.kind === "message") await sendMessage(thread, text, user);
-      else await replyToComment(thread, text, user);
-      return threadDetail((await getThread(thread.id))!);
+      const { text, imageId } = parse(
+        z.object({ text: z.string().trim().max(max), imageId: z.uuid().optional() }).strict().refine((b) => b.text || b.imageId, "Write a reply first."),
+        req.body,
+      );
+      // Assets belongs to the super admin (role table in DEPLOY.md), so attaching from it does too.
+      if (imageId) requireOwner(req);
+      const photo = imageId ? await replyPhoto(imageId, thread.pageId) : undefined;
+      let warning: string | null = null;
+      if (thread.kind === "message") ({ warning } = await sendMessage(thread, text, user, photo));
+      else await replyToComment(thread, text, user, photo);
+      return { ...(await threadDetail((await getThread(thread.id))!)), warning };
     }),
   );
 

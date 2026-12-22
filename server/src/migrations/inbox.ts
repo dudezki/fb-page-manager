@@ -85,3 +85,22 @@ CREATE TABLE inbox_sync (
 export const inboxAttachmentsMigration = `
 ALTER TABLE inbox_items ADD COLUMN attachments jsonb NOT NULL DEFAULT '[]';
 `;
+
+/**
+ * Saved replies per Page (answers to everyday questions, with the person's name filled in), and how far into a chat
+ * the AI has read for the notes on a person, so an update only reads what is new.
+ */
+export const savedRepliesMigration = `
+CREATE TABLE saved_replies (
+  id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  page_id    text NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+  name       text NOT NULL,
+  text       text NOT NULL,
+  sort       int NOT NULL,
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  updated_by uuid REFERENCES users(id) ON DELETE SET NULL
+);
+CREATE INDEX saved_replies_page ON saved_replies (page_id, sort);
+
+ALTER TABLE inbox_person_notes ADD COLUMN insight_at timestamptz;
+`;

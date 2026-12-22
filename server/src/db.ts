@@ -2,7 +2,7 @@ import pg from "pg";
 import { attachDatabasePool } from "@vercel/functions";
 import { config } from "./config.js";
 import { hairMigration } from "./migrations/hair.js";
-import { inboxAttachmentsMigration, inboxMigration } from "./migrations/inbox.js";
+import { inboxAttachmentsMigration, inboxMigration, savedRepliesMigration } from "./migrations/inbox.js";
 import { motionMigration } from "./migrations/motion.js";
 import { pageDataMigration } from "./migrations/pageData.js";
 import { spendMigration } from "./migrations/spend.js";
@@ -405,6 +405,8 @@ const migrations: string[] = [
   hairMigration,
   // Plan a week: plans, and the drafts that belong to one. See migrations/weekPlan.ts.
   weekPlanMigration,
+  // Inbox: saved replies per Page, and how far the AI has read for the notes. See migrations/inbox.ts.
+  savedRepliesMigration,
 ];
 
 let readyPromise: Promise<void> | null = null;

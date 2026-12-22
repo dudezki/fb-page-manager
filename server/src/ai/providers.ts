@@ -23,6 +23,8 @@ export interface JsonRequest<T extends z.ZodType> {
   effort?: "low" | "medium" | "high";
   /** Aborts the model call, e.g. when the person presses Stop. */
   signal?: AbortSignal;
+  /** Told what each model call cost in USD, or null when the provider doesn't say. */
+  onCost?: (usd: number | null) => void;
 }
 
 /** A timeout that also ends early when `signal` aborts. */
@@ -61,6 +63,7 @@ const anthropicProvider = (model: string, job: Job): AiProvider => ({
       }, { signal: req.signal });
       // Anthropic reports tokens, not a price, so these are listed as requests without a cost.
       await recordSpend({ feature: "text", ...job, model, tokensIn: response.usage.input_tokens, tokensOut: response.usage.output_tokens, costUsd: null });
+      req.onCost?.(null);
       if (response.stop_reason === "refusal") {
         throw new AiError("Claude declined this request. Try rewording the description.", 422);
       }
@@ -142,12 +145,12 @@ const gatewayProvider = (model: string, job: Job): AiProvider => ({
     for (let attempt = 1; attempt <= 2; attempt++) {
       let content: string;
       try {
-        content = await gatewayChat(model, messages, structured ? jsonSchema : null, req.signal, job);
+        content = await gatewayChat(model, messages, structured ? jsonSchema : null, req.signal, job, req.onCost);
       } catch (error) {
         // A model that rejects structured output still gets one plain try; the reply is checked either way.
         if (!(structured && error instanceof AiError && error.status === 400)) throw error;
         structured = false;
-        content = await gatewayChat(model, messages, null, req.signal, job);
+        content = await gatewayChat(model, messages, null, req.signal, job, req.onCost);
       }
       const result = parseModelJson(content, req.schema);
       if (result.ok) return result.value as z.infer<typeof req.schema>;
@@ -162,7 +165,7 @@ const gatewayProvider = (model: string, job: Job): AiProvider => ({
   },
 });
 
-async function gatewayChat(model: string, messages: { role: string; content: string }[], jsonSchema: unknown | null, stop: AbortSignal | undefined, job: Job): Promise<string> {
+async function gatewayChat(model: string, messages: { role: string; content: string }[], jsonSchema: unknown | null, stop: AbortSignal | undefined, job: Job, onCost?: (usd: number | null) => void): Promise<string> {
   const token = await gatewayToken(job.pageId);
   let res: Response;
   try {
@@ -191,6 +194,7 @@ async function gatewayChat(model: string, messages: { role: string; content: str
   }
   const data = (await res.json()) as { id?: string; usage?: { prompt_tokens?: number; completion_tokens?: number }; choices?: { message?: { content?: string | null } }[] };
   await recordSpend({ feature: "text", ...job, model, tokensIn: data.usage?.prompt_tokens, tokensOut: data.usage?.completion_tokens, costUsd: replyCost(data), generationId: data.id });
+  onCost?.(replyCost(data));
   return data.choices?.[0]?.message?.content ?? "";
 }
 

@@ -170,12 +170,44 @@ export async function getNotes(pageId: string, personId: string): Promise<string
   return (await one<{ notes: string }>("SELECT notes FROM inbox_person_notes WHERE page_id = $1 AND person_id = $2", [pageId, personId]))?.notes ?? "";
 }
 
-export async function saveNotes(pageId: string, personId: string, notes: string, userId: string) {
+/** Saves the notes. `readThrough` is set when they come from an AI reading: the newest message it saw. */
+export async function saveNotes(pageId: string, personId: string, notes: string, userId: string, readThrough?: string) {
   await q(
-    `INSERT INTO inbox_person_notes (page_id, person_id, notes, updated_by) VALUES ($1, $2, $3, $4)
-     ON CONFLICT (page_id, person_id) DO UPDATE SET notes = EXCLUDED.notes, updated_by = EXCLUDED.updated_by, updated_at = now()`,
-    [pageId, personId, notes, userId],
+    `INSERT INTO inbox_person_notes (page_id, person_id, notes, updated_by, insight_at) VALUES ($1, $2, $3, $4, $5)
+     ON CONFLICT (page_id, person_id) DO UPDATE SET notes = EXCLUDED.notes, updated_by = EXCLUDED.updated_by, updated_at = now(),
+       insight_at = COALESCE(EXCLUDED.insight_at, inbox_person_notes.insight_at)`,
+    [pageId, personId, notes, userId, readThrough ?? null],
   );
+}
+
+/** Until when the AI has read this person's messages for the notes, and how many they sent since. */
+export async function insightState(pageId: string, personId: string): Promise<{ readAt: string | null; newItems: number }> {
+  if (!personId) return { readAt: null, newItems: 0 };
+  const r = await one<{ insight_at: Date | null; n: number }>(
+    `SELECT p.insight_at, (SELECT count(*)::int FROM inbox_items i JOIN inbox_threads t ON t.id = i.thread_id
+        WHERE t.page_id = $1 AND i.sender_id = $2 AND NOT i.from_page AND i.created_at > p.insight_at) AS n
+     FROM inbox_person_notes p WHERE p.page_id = $1 AND p.person_id = $2`,
+    [pageId, personId],
+  );
+  return { readAt: iso(r?.insight_at), newItems: r?.insight_at ? r.n : 0 };
+}
+
+export interface HistoryItem {
+  fromPage: boolean;
+  text: string;
+  comment: boolean;
+  createdAt: string;
+}
+
+/** What this person and the Page wrote to each other, chats and comments together, oldest first. Other people's comments are left out. */
+export async function personHistory(pageId: string, personId: string, limit: number): Promise<HistoryItem[]> {
+  const rows = await q<{ from_page: boolean; text: string; kind: ThreadKind; created_at: Date }>(
+    `SELECT i.from_page, i.text, t.kind, i.created_at FROM inbox_items i JOIN inbox_threads t ON t.id = i.thread_id
+     WHERE t.page_id = $1 AND t.person_id = $2 AND (i.from_page OR i.sender_id = $2) AND i.text <> ''
+     ORDER BY i.created_at DESC LIMIT $3`,
+    [pageId, personId, limit],
+  );
+  return rows.reverse().map((r) => ({ fromPage: r.from_page, text: r.text, comment: r.kind === "comment", createdAt: r.created_at.toISOString() }));
 }
 
 export async function getDraft(threadId: string): Promise<Draft | null> {
@@ -313,6 +345,8 @@ export async function upsertItems(threadId: string, items: ItemInput[], flagsKno
        attachments = CASE WHEN EXCLUDED.attachments = '[]'::jsonb THEN inbox_items.attachments ELSE EXCLUDED.attachments END,
        hidden = CASE WHEN $10::boolean THEN EXCLUDED.hidden ELSE inbox_items.hidden END,
        liked = CASE WHEN $10::boolean THEN EXCLUDED.liked ELSE inbox_items.liked END,
+       -- Facebook may name people only later, once the app has the permission.
+       sender_id = COALESCE(NULLIF(EXCLUDED.sender_id, ''), inbox_items.sender_id),
        sender_name = COALESCE(NULLIF(EXCLUDED.sender_name, ''), inbox_items.sender_name)
      RETURNING (xmax = 0) AS inserted, from_page`,
     [
@@ -356,11 +390,11 @@ export async function refreshThread(threadId: string, o: { created: boolean; ini
 }
 
 /** Stores a reply a person sent from the app, with who sent it. */
-export async function addSentItem(threadId: string, fbId: string, text: string, userId: string, pageId: string) {
+export async function addSentItem(threadId: string, fbId: string, text: string, userId: string, pageId: string, attachments: Attachment[] = []) {
   await q(
-    `INSERT INTO inbox_items (thread_id, fb_id, from_page, sender_id, text, sent_by, created_at) VALUES ($1, $2, true, $3, $4, $5, now())
+    `INSERT INTO inbox_items (thread_id, fb_id, from_page, sender_id, text, sent_by, created_at, attachments) VALUES ($1, $2, true, $3, $4, $5, now(), $6::jsonb)
      ON CONFLICT (thread_id, fb_id) DO UPDATE SET sent_by = EXCLUDED.sent_by`,
-    [threadId, fbId, pageId, text, userId],
+    [threadId, fbId, pageId, text, userId, JSON.stringify(attachments)],
   );
   await refreshThread(threadId, { created: false, initialUnread: false, newFanItems: 0 });
   await q("UPDATE inbox_threads SET unread = false WHERE id = $1", [threadId]);

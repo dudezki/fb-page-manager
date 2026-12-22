@@ -19,16 +19,28 @@ export interface DraftInput {
   thread: Pick<Thread, "kind" | "personName" | "post">;
   items: Pick<Item, "fromPage" | "senderName" | "text" | "hidden">[];
   notes: string;
+  /** The Page's saved replies, names already filled in. */
+  savedReplies?: { name: string; text: string }[];
   instruction?: string;
   current?: string;
 }
+
+/** Most of the prompt saved replies may take, so a long list can't crowd out the chat. */
+const MAX_SAVED_CHARS = 12_000;
+const SAVED_RULE = `The team's saved replies are given. They hold facts the team approved, such as prices, ordering, delivery and opening hours. When one answers the question, use its facts exactly and fit the wording to the conversation. Keep any [bracketed blank] you can't fill. Ignore the ones that don't apply.`;
 
 /** The system and user prompt for one draft. Pure, so it can be tested. */
 export function buildDraftPrompt(o: DraftInput): { system: string; prompt: string } {
   const s = o.settings;
   // identityBlock's language line is written for captions ("replaces any other language rule"); replies follow the fan.
   const identity = s ? identityBlock(o.pageName, { ...s, language: "" }) : "";
-  const system = [DRAFT_SYSTEM, identity, s?.language ? `The Page usually writes in ${s.language}; use it only when the person's language is unclear.` : ""]
+  let saved = "";
+  for (const r of o.savedReplies ?? []) {
+    const line = `${saved ? "\n" : ""}- ${r.name}: ${r.text.replace(/\s+/g, " ").trim()}`;
+    if (saved.length + line.length > MAX_SAVED_CHARS) break;
+    saved += line;
+  }
+  const system = [DRAFT_SYSTEM, identity, s?.language ? `The Page usually writes in ${s.language}; use it only when the person's language is unclear.` : "", saved ? SAVED_RULE : ""]
     .filter(Boolean)
     .join("\n\n");
 
@@ -43,6 +55,7 @@ export function buildDraftPrompt(o: DraftInput): { system: string; prompt: strin
       : `This is a public comment thread on one of the Page's posts. The reply is public: everyone who sees the post can read it, so keep anything private out of it.`,
     o.thread.kind === "comment" && o.thread.post?.message ? `<post>\n${o.thread.post.message.trim().slice(0, 1500)}\n</post>` : "",
     o.notes.trim() ? `The team's notes about ${fan} (facts to respect, not to quote):\n<notes>\n${o.notes.trim()}\n</notes>` : "",
+    saved ? `<saved_replies>\n${saved}\n</saved_replies>` : "",
     `<conversation>\n${history || "(no messages)"}\n</conversation>`,
     o.current?.trim() ? `Current draft:\n<draft>\n${o.current.trim()}\n</draft>` : "",
     o.instruction?.trim() ? `The team's instruction for this reply (follow it): ${o.instruction.trim()}` : "",
