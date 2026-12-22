@@ -8,8 +8,9 @@ const clip = (sec: number | null, w = 1080, h = 1920, bytes = 20e6) => ({ sec, w
 test("clipProblem enforces Kling's length, size and dimension limits", () => {
   assert.equal(clipProblem(clip(12), "video"), null);
   assert.match(clipProblem(clip(2.4), "video")!, /at least 3 seconds/);
-  assert.match(clipProblem(clip(42), "video")!, /up to 30 seconds/);
-  assert.equal(clipProblem(clip(30), "video"), null);
+  assert.match(clipProblem(clip(16), "video")!, /up to 15 seconds/);
+  assert.equal(clipProblem(clip(15), "video"), null);
+  assert.equal(clipProblem(clip(15.08), "video"), null); // container rounding after a cut
   assert.match(clipProblem(clip(12), "image")!, /up to 10 seconds/);
   assert.match(clipProblem(clip(12, 1080, 1920, 120 * 1024 ** 2), "video")!, /100 MB/);
   assert.match(clipProblem(clip(12, 320, 640), "video")!, /340 pixels/);
@@ -20,6 +21,7 @@ test("clipProblem enforces Kling's length, size and dimension limits", () => {
 test("billing rounds up and caps at the orientation's maximum", () => {
   assert.equal(billedSeconds(12, "video"), 12);
   assert.equal(billedSeconds(12.2, "video"), 13);
+  assert.equal(billedSeconds(20, "video"), 15);
   assert.equal(billedSeconds(14, "image"), 10);
   assert.equal(estimateUsd(12, "video", 0.126), 1.512);
 });

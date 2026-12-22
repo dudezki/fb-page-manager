@@ -9,8 +9,11 @@ export const MOTION_MODEL = "klingai/kling-v3.0-motion-control";
 export const CLIP_TYPES = ["video/mp4", "video/quicktime"] as const;
 export const CLIP_MAX_BYTES = 100 * 1024 ** 2;
 export const CLIP_MIN_SEC = 3;
-/** Longest clip Kling takes: 30 s when the pose and length follow the clip, 10 s when they follow the picture. */
-export const clipMaxSec = (orientation: Orientation) => (orientation === "video" ? 30 : 10);
+/**
+ * Longest clip sent to Kling: 15 s when the pose and length follow the clip (Kling itself allows 30; the app keeps
+ * videos short and cheap), 10 s when they follow the picture. The browser cuts longer clips to the chosen part.
+ */
+export const clipMaxSec = (orientation: Orientation) => (orientation === "video" ? 15 : 10);
 export const CLIP_MIN_PX = 340;
 export const CLIP_MAX_PX = 3850;
 export const PROMPT_MAX = 2500;
@@ -29,10 +32,10 @@ export function clipProblem(c: { sec: number | null; width: number | null; heigh
   if (c.sec == null) return "Couldn't read the clip's length. Try an MP4 file.";
   if (c.sec < CLIP_MIN_SEC) return `The clip is ${fmtSec(c.sec)}. Kling needs at least 3 seconds.`;
   const max = clipMaxSec(orientation);
-  if (c.sec > max + 0.05)
+  if (c.sec > max + 0.1)
     return orientation === "video"
-      ? `The clip is ${fmtSec(c.sec)}. Kling takes up to 30 seconds.`
-      : `The clip is ${fmtSec(c.sec)}. When the pose follows the picture, Kling takes up to 10 seconds. Trim it, or let the pose follow the clip.`;
+      ? `The clip is ${fmtSec(c.sec)}. Keep up to 15 seconds of it.`
+      : `The clip is ${fmtSec(c.sec)}. When the pose follows the picture, Kling takes up to 10 seconds. Keep a shorter part, or let the pose follow the clip.`;
   if (c.width != null && c.height != null) {
     const small = Math.min(c.width, c.height);
     const big = Math.max(c.width, c.height);

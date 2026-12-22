@@ -215,6 +215,11 @@ async function submit() {
             @click="setTab(t.v)"
           >
             {{ t.l }}
+            <span
+              v-if="t.v === 'motion'"
+              class="ml-1 rounded border border-line-strong px-1 text-cap font-medium uppercase tracking-wide text-fg-3"
+              >Beta</span
+            >
           </button>
         </div>
         <p class="mt-2 text-small text-fg-3">

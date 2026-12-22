@@ -13,8 +13,10 @@ import {
 } from "../api";
 import { bytes, duration } from "../format";
 import { useAppStore } from "../stores/app";
+import { canCutClips, clipFrames, cutClip } from "../lib/clipCut";
 import { putBytes, readVideoMeta, type VideoMeta } from "../upload";
 import AiStatus from "./AiStatus.vue";
+import ClipTrim from "./ClipTrim.vue";
 import Icon from "./Icon.vue";
 
 /**
@@ -26,6 +28,9 @@ const store = useAppStore();
 const router = useRouter();
 
 const CLIP_MAX_BYTES = 100 * 1024 ** 2;
+/** The clip picked may be bigger: only the kept part is uploaded. */
+const SOURCE_MAX_BYTES = 500 * 1024 ** 2;
+const MIN_SEC = 3;
 const PROMPT_MAX = 2500;
 const POLL_MS = 10_000;
 
@@ -43,6 +48,13 @@ const prompt = ref("");
 const title = ref("");
 const format = ref<PostFormat>("reel");
 const dragging = ref(false);
+// The part of the clip to keep (Figma 30d). Kling makes a video as long as the clip it gets.
+const trimStart = ref(0);
+const trimEnd = ref(0);
+const frames = ref<string[]>([]);
+const cutting = ref(false);
+const cutPct = ref(0);
+const canCut = canCutClips();
 
 const job = ref<MotionVideo | null>(null);
 const uploading = ref(false);
@@ -51,12 +63,24 @@ const error = ref<string | null>(null);
 const loadError = ref<string | null>(null);
 const busy = ref(false);
 
-const maxSec = computed(() => (orientation.value === "video" ? 30 : 10));
-const billedSec = computed(() =>
-  meta.value.durationSec
-    ? Math.ceil(Math.min(meta.value.durationSec, maxSec.value) - 1e-9)
-    : null,
+const maxSec = computed(() => (orientation.value === "video" ? 15 : 10));
+const keptSec = computed(() =>
+  meta.value.durationSec ? trimEnd.value - trimStart.value : null,
 );
+/** True when the kept part is less than the whole clip, so it must be cut before upload. */
+const needsCut = computed(
+  () =>
+    !!meta.value.durationSec &&
+    (trimStart.value > 0.05 || trimEnd.value < meta.value.durationSec - 0.05),
+);
+const billedSec = computed(() =>
+  keptSec.value ? Math.ceil(keptSec.value - 1e-9) : null,
+);
+// Picture mode allows less: shorten the kept part rather than refuse the clip.
+watch(maxSec, (m) => {
+  if (trimEnd.value - trimStart.value > m)
+    trimEnd.value = Math.round((trimStart.value + m) * 10) / 10;
+});
 const estimate = computed(() =>
   billedSec.value && budget.value
     ? billedSec.value * budget.value.prices.std
@@ -71,12 +95,12 @@ const clipProblem = computed(() => {
   const s = meta.value.durationSec;
   if (s == null)
     return "Couldn't read this clip's length here. MP4 works in every browser.";
-  if (s < 3)
+  if (s < MIN_SEC)
     return `The clip is ${duration(s)}. Kling needs at least 3 seconds.`;
-  if (s > maxSec.value + 0.05)
-    return orientation.value === "video"
-      ? `The clip is ${duration(s)}. Kling takes up to 30 seconds. Trim it first.`
-      : `The clip is ${duration(s)}. When the pose follows the picture, Kling takes up to 10 seconds. Trim it, or let the pose follow the clip.`;
+  if (needsCut.value && !canCut)
+    return `This browser can't cut clips. Use Chrome, Edge or Safari 17+, or trim it to ${maxSec.value} s on your phone first.`;
+  if (!needsCut.value && f.size > CLIP_MAX_BYTES)
+    return `This clip is ${bytes(f.size)}. Kling takes up to 100 MB: keep a shorter part.`;
   const { width: w, height: h } = meta.value;
   if (w && h && Math.min(w, h) < 340)
     return `The clip is ${w}×${h}. Kling needs at least 340 pixels on each side.`;
@@ -95,7 +119,7 @@ const capProblem = computed(() => {
 });
 
 const working = computed(
-  () => uploading.value || job.value?.status === "running",
+  () => cutting.value || uploading.value || job.value?.status === "running",
 );
 const checklist = computed(() => [
   { label: "Character", ok: !!imageId.value },
@@ -178,12 +202,20 @@ async function pickClip(file: File | undefined) {
     error.value = "Choose an MP4 or MOV clip.";
     return;
   }
-  if (file.size > CLIP_MAX_BYTES) {
-    error.value = `This clip is ${bytes(file.size)}. Kling takes up to 100 MB. Trim or compress it first.`;
+  if (file.size > SOURCE_MAX_BYTES) {
+    error.value = `This clip is ${bytes(file.size)}. Choose one up to 500 MB.`;
     return;
   }
   clip.value = file;
+  frames.value = [];
   meta.value = await readVideoMeta(file);
+  const d = meta.value.durationSec ?? 0;
+  trimStart.value = 0;
+  trimEnd.value = Math.round(Math.min(d, maxSec.value) * 10) / 10;
+  if (d >= MIN_SEC)
+    void clipFrames(file, 12).then((f) => {
+      if (clip.value === file) frames.value = f;
+    });
   if (meta.value.width && meta.value.height)
     format.value = meta.value.height > meta.value.width ? "reel" : "video";
 }
@@ -229,9 +261,37 @@ async function make() {
   )
     return;
   error.value = null;
+  let file = clip.value;
+  let sent = meta.value;
+  if (needsCut.value) {
+    cutting.value = true;
+    cutPct.value = 0;
+    try {
+      file = await cutClip(
+        file,
+        trimStart.value,
+        trimEnd.value,
+        (p) => (cutPct.value = p * 100),
+      );
+      sent = await readVideoMeta(file);
+    } catch (e) {
+      error.value = e instanceof Error ? e.message : String(e);
+      return;
+    } finally {
+      cutting.value = false;
+    }
+    if (file.size > CLIP_MAX_BYTES) {
+      error.value = `The kept part is ${bytes(file.size)}. Kling takes up to 100 MB: keep a shorter part.`;
+      return;
+    }
+    if (!sent.durationSec || !sent.width) {
+      error.value =
+        "The cut clip came out without video. Try Chrome or Safari, or trim it on your phone first.";
+      return;
+    }
+  }
   uploading.value = true;
   uploadPct.value = 0;
-  const file = clip.value;
   const contentType =
     file.type === "video/quicktime" || /\.mov$/i.test(file.name)
       ? "video/quicktime"
@@ -260,9 +320,9 @@ async function make() {
         orientation: orientation.value,
         keepSound: keepSound.value,
         mode: "std",
-        clipSec: meta.value.durationSec!,
-        clipWidth: meta.value.width,
-        clipHeight: meta.value.height,
+        clipSec: sent.durationSec!,
+        clipWidth: sent.width,
+        clipHeight: sent.height,
       })
     ).motion;
   } catch (e) {
@@ -306,7 +366,10 @@ async function again(remove: boolean) {
     if (remove && job.value.status !== "saved")
       await api.motionDelete(job.value.id);
     job.value = null;
-    if (remove) clip.value = null;
+    if (remove) {
+      clip.value = null;
+      frames.value = [];
+    }
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e);
   } finally {
@@ -327,7 +390,7 @@ const resultLine = computed(() => {
   return [
     "Kling 3.0 Motion Control",
     j.clipSec
-      ? `${Math.ceil(Math.min(j.clipSec, j.orientation === "video" ? 30 : 10) - 1e-9)} s`
+      ? `${Math.ceil(Math.min(j.clipSec, j.orientation === "video" ? 15 : 10) - 1e-9)} s`
       : null,
     "720p",
     cost != null ? `${j.costUsd == null ? "about " : ""}${usd(cost)}` : null,
@@ -519,51 +582,106 @@ const steps = [
         </template>
       </fieldset>
 
-      <!-- Motion clip -->
+      <!-- Motion clip, and the part of it to keep (Figma 30d) -->
       <div>
         <span class="label">Motion clip</span>
-        <label
-          class="panel mt-1.5 flex cursor-pointer items-center gap-4 border-dashed px-5 py-5 transition-colors"
-          :class="
-            dragging ? 'border-accent bg-accent-soft/40' : 'hover:bg-raised/60'
-          "
+        <div
+          class="panel mt-1.5 px-5 py-5 transition-colors"
+          :class="[
+            clip ? '' : 'border-dashed',
+            dragging ? 'border-accent bg-accent-soft/40' : '',
+          ]"
           @dragover.prevent="dragging = true"
           @dragleave="dragging = false"
           @drop.prevent="onDrop"
         >
-          <span
-            class="grid size-11 shrink-0 place-items-center rounded-lg bg-raised text-fg-2"
-            ><Icon name="film" :size="20"
-          /></span>
-          <span class="min-w-0 flex-1">
-            <span class="block truncate text-body font-medium">{{
-              clip ? clip.name : "Choose the clip to copy"
-            }}</span>
-            <span class="tnum block text-small text-fg-3">
-              <template v-if="clip">
-                {{ bytes(clip.size)
-                }}<template v-if="meta.durationSec">
-                  · {{ duration(meta.durationSec) }}</template
-                ><template v-if="meta.width">
-                  · {{ meta.width }}×{{ meta.height }}</template
+          <label
+            class="flex items-center gap-4"
+            :class="working ? 'pointer-events-none' : 'cursor-pointer'"
+          >
+            <span
+              class="grid size-11 shrink-0 place-items-center rounded-lg bg-raised text-fg-2"
+              ><Icon name="film" :size="20"
+            /></span>
+            <span class="min-w-0 flex-1">
+              <span class="block truncate text-body font-medium">{{
+                clip ? clip.name : "Choose the clip to copy"
+              }}</span>
+              <span class="tnum block text-small text-fg-3">
+                <template v-if="clip">
+                  {{ bytes(clip.size)
+                  }}<template v-if="meta.durationSec">
+                    · {{ duration(meta.durationSec) }}</template
+                  ><template v-if="meta.width">
+                    · {{ meta.width }}×{{ meta.height }}</template
+                  >
+                </template>
+                <template v-else
+                  >MP4 or MOV, at least 3 seconds. You keep up to 15 seconds of
+                  it. Use footage of you or of someone who agreed to
+                  it.</template
                 >
-              </template>
-              <template v-else
-                >MP4 or MOV, 3 to 30 seconds, up to 100 MB. Use footage of you
-                or of someone who agreed to it.</template
-              >
+              </span>
             </span>
-          </span>
-          <span class="btn btn-secondary pointer-events-none">{{
-            clip ? "Change" : "Browse"
-          }}</span>
-          <input
-            type="file"
-            accept="video/mp4,video/quicktime,.mp4,.mov"
-            class="sr-only"
-            @change="pickClip(($event.target as HTMLInputElement).files?.[0])"
-          />
-        </label>
+            <span class="btn btn-secondary pointer-events-none">{{
+              clip ? "Change" : "Browse"
+            }}</span>
+            <input
+              type="file"
+              accept="video/mp4,video/quicktime,.mp4,.mov"
+              class="sr-only"
+              :disabled="working"
+              @change="pickClip(($event.target as HTMLInputElement).files?.[0])"
+            />
+          </label>
+
+          <template
+            v-if="
+              clip &&
+              meta.durationSec &&
+              meta.durationSec >= 3 &&
+              (canCut || !needsCut)
+            "
+          >
+            <ClipTrim
+              v-if="canCut"
+              v-model:start="trimStart"
+              v-model:end="trimEnd"
+              :clip-sec="meta.durationSec"
+              :min="3"
+              :max="maxSec"
+              :frames="frames"
+              :disabled="working"
+            />
+            <p class="tnum mt-3 text-small font-medium">
+              Keeps {{ duration(trimStart) }}–{{ duration(trimEnd) }} ·
+              {{ billedSec }} s<template v-if="estimate != null">
+                · about {{ usd(estimate) }}</template
+              >
+            </p>
+            <p v-if="canCut && !cutting" class="mt-1 text-cap text-fg-3">
+              <template v-if="orientation === 'image'"
+                >When the pose follows the picture, Kling takes up to 10
+                s.</template
+              >
+              <template v-else
+                >Drag either end to change the length (3 to 15 s), or drag the
+                middle to move it.</template
+              >
+            </p>
+            <div v-if="cutting" class="mt-3" role="status">
+              <p class="tnum mb-1.5 text-cap text-fg-2">
+                Cutting the clip… {{ Math.floor(cutPct) }}%
+              </p>
+              <div class="h-1 overflow-hidden rounded-full bg-line">
+                <div
+                  class="h-full bg-accent transition-[width] duration-200 motion-reduce:transition-none"
+                  :style="{ width: `${cutPct}%` }"
+                />
+              </div>
+            </div>
+          </template>
+        </div>
         <p v-if="clipProblem" class="mt-2 text-cap text-warn">
           {{ clipProblem }}
         </p>
