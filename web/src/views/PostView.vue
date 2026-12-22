@@ -586,19 +586,20 @@ const preview = computed(() => {
         <a v-if="post.permalink && !gone" :href="post.permalink" target="_blank" rel="noopener" class="btn btn-secondary max-md:hidden">View on Facebook <Icon name="arrow-up-right" /></a>
         <button class="btn btn-ghost" @click="newPost">New post</button>
       </div>
-      <div v-else-if="post" class="flex flex-wrap items-start gap-2">
-        <button class="btn btn-ghost" :disabled="generating || posting" @click="clearAll">Clear draft</button>
-        <button class="btn btn-ghost" :disabled="posting" @click="newPost">New post</button>
-        <div class="flex flex-col items-end gap-1.5 max-md:hidden">
-          <button class="btn btn-primary" :disabled="!canPost" @click="publish">{{ posting ? "Posting…" : `Post to ${page?.name ?? "Page"}` }}</button>
-          <ul class="flex gap-3 text-cap" aria-label="Ready to post">
-            <li v-for="c in ready" :key="c.label" class="flex items-center gap-1" :class="c.ok ? 'text-fg-2' : 'text-fg-3'">
-              <Icon v-if="c.ok" name="check" :size="13" class="text-ok" />
-              <span v-else class="mx-[3.5px] size-1.5 rounded-full bg-line-strong" aria-hidden="true" />
-              {{ c.label }}
-            </li>
-          </ul>
+      <div v-else-if="post" class="flex flex-col items-end gap-1.5">
+        <div class="flex flex-wrap items-center gap-2">
+          <button class="btn btn-ghost" :disabled="generating || posting" @click="clearAll">Clear draft</button>
+          <button class="btn btn-ghost" :disabled="posting" @click="newPost">New post</button>
+          <button class="btn btn-primary max-md:hidden" :disabled="!canPost" @click="publish">{{ posting ? "Posting…" : `Post to ${page?.name ?? "Page"}` }}</button>
         </div>
+        <!-- Below the row, so the ticks never push a button out of line. -->
+        <ul class="flex gap-3 text-cap max-md:hidden" aria-label="Ready to post">
+          <li v-for="c in ready" :key="c.label" class="flex items-center gap-1" :class="c.ok ? 'text-fg-2' : 'text-fg-3'">
+            <Icon v-if="c.ok" name="check" :size="13" class="text-ok" />
+            <span v-else class="mx-[3.5px] size-1.5 rounded-full bg-line-strong" aria-hidden="true" />
+            {{ c.label }}
+          </li>
+        </ul>
       </div>
     </div>
   </header>
