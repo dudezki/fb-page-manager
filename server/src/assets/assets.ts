@@ -1,13 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { one, q } from "../db.js";
 import { createDraft, getPhotoPost } from "../studio/photoPosts.js";
-import { getCharacter, getImage, LIMITS, StudioError } from "../studio/studio.js";
+import { getCharacter, getImage, LIMITS, StudioError, uploadImage } from "../studio/studio.js";
 
 /**
  * Assets: every stored image of a Page in one library (post photos, character images, uploads).
  * Images live in ai_images; this module only lists and re-uses them. Super admin only, like the studio.
  */
-export const ASSET_FILTERS = ["all", "post", "character", "upload", "used"] as const;
+export const ASSET_FILTERS = ["all", "post", "generated", "character", "upload", "used"] as const;
 export type AssetFilter = (typeof ASSET_FILTERS)[number];
 
 export interface Asset {
@@ -28,6 +28,8 @@ export interface Asset {
   usedIn: { postId: string; caption: string; postedAt: string; permalink: string | null } | null;
   /** The draft this image belongs to, if any. */
   draftId: string | null;
+  /** Made in Assets with Generate asset, not for a post. */
+  generated: boolean;
 }
 
 const PAGE_SIZE = 60;
@@ -35,7 +37,9 @@ const PAGE_SIZE = 60;
 /** Matches the filter: kept in one place so the list and the counts agree. */
 const WHERE: Record<AssetFilter, string> = {
   all: "TRUE",
-  post: "i.purpose = 'post' AND i.source = 'ai'",
+  post: "i.purpose = 'post' AND i.source = 'ai' AND i.post_id IS NOT NULL",
+  // Made in Assets with Generate asset: not tied to a post until one uses a copy.
+  generated: "i.purpose = 'post' AND i.source = 'ai' AND i.post_id IS NULL",
   character: "i.purpose = 'character'",
   upload: "i.source = 'upload'",
   used: "u.id IS NOT NULL",
@@ -69,6 +73,7 @@ const toAsset = (r: Record<string, unknown>): Asset => ({
     ? { postId: r.used_id as string, caption: (r.used_caption as string) ?? "", postedAt: (r.used_at as Date).toISOString(), permalink: (r.used_permalink as string | null) ?? null }
     : null,
   draftId: (r.draft_id as string | null) ?? null,
+  generated: r.purpose === "post" && r.source === "ai" && r.post_id == null,
 });
 
 /** One page of the library, newest first, plus counts per filter and the total size. */
@@ -86,7 +91,7 @@ export async function listAssets(pageId: string, o: { filter: AssetFilter; searc
   const rows = await q<Record<string, unknown>>(
     `SELECT i.id, i.purpose, i.source, i.prompt, i.model, i.aspect, i.refs_used, i.cost_usd, octet_length(i.image) AS bytes,
             i.created_at, i.character_id, c.name AS character_name, i.in_set,
-            u.id AS used_id, u.caption AS used_caption, u.posted_at AS used_at, u.permalink AS used_permalink, d.id AS draft_id
+            u.id AS used_id, u.caption AS used_caption, u.posted_at AS used_at, u.permalink AS used_permalink, d.id AS draft_id, i.post_id
      ${FROM} AND ${where}
      ORDER BY i.created_at DESC LIMIT ${PAGE_SIZE + 1}`,
     params,
@@ -94,6 +99,7 @@ export async function listAssets(pageId: string, o: { filter: AssetFilter; searc
   const counts = await one<Record<AssetFilter, number> & { bytes: number; month_count: number; month_cost: number | null }>(
     `SELECT count(*)::int AS all,
             count(*) FILTER (WHERE ${WHERE.post})::int AS post,
+            count(*) FILTER (WHERE ${WHERE.generated})::int AS generated,
             count(*) FILTER (WHERE ${WHERE.character})::int AS character,
             count(*) FILTER (WHERE ${WHERE.upload})::int AS upload,
             count(*) FILTER (WHERE ${WHERE.used})::int AS used,
@@ -106,7 +112,7 @@ export async function listAssets(pageId: string, o: { filter: AssetFilter; searc
   return {
     assets: rows.slice(0, PAGE_SIZE).map(toAsset),
     more: rows.length > PAGE_SIZE,
-    counts: { all: counts!.all, post: counts!.post, character: counts!.character, upload: counts!.upload, used: counts!.used },
+    counts: { all: counts!.all, post: counts!.post, generated: counts!.generated, character: counts!.character, upload: counts!.upload, used: counts!.used },
     bytes: Number(counts!.bytes),
     thisMonth: { images: counts!.month_count, costUsd: counts!.month_cost ?? 0 },
   };
@@ -125,6 +131,31 @@ export async function deleteAsset(id: string, pageId: string) {
   await assetImage(id, pageId);
   if (await usedInPost(id)) throw new StudioError("This image is in a post on Facebook, so it stays in the library.", 409);
   await q("UPDATE ai_images SET image = NULL, in_set = false WHERE id = $1", [id]);
+}
+
+// ---- Generate asset: clothes and background photos that belong to no post ----------------
+
+/** Stores a clothes or background photo for Generate asset. It is not listed in Assets and goes after a day. */
+export async function addLooseReference(pageId: string, userId: string, jpeg: Buffer) {
+  return (await uploadImage({ pageId, userId, purpose: "reference", characterId: null, jpeg })).id;
+}
+
+/** True when the photo is a loose reference of this Page that still has its bytes. */
+export async function looseReference(id: string | null | undefined, pageId: string) {
+  if (!id) return null;
+  const r = await one("SELECT 1 FROM ai_images WHERE id = $1 AND page_id = $2 AND purpose = 'reference' AND post_id IS NULL AND image IS NOT NULL", [id, pageId]);
+  if (!r) throw new StudioError("That clothes or background photo is gone. Add it again.", 404);
+  return id;
+}
+
+export async function dropLooseReference(id: string, pageId: string) {
+  await q("UPDATE ai_images SET image = NULL WHERE id = $1 AND page_id = $2 AND purpose = 'reference' AND post_id IS NULL", [id, pageId]);
+}
+
+/** Clean-up: loose reference photos are only needed while the drawer is open. */
+export async function dropOldLooseReferences() {
+  const r = await q("UPDATE ai_images SET image = NULL WHERE purpose = 'reference' AND post_id IS NULL AND image IS NOT NULL AND created_at < now() - interval '1 day' RETURNING id");
+  return r.length;
 }
 
 /** Copies the image row (bytes included) with new ownership; the original keeps its place. */

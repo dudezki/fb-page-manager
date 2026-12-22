@@ -348,7 +348,7 @@ export type Style = keyof typeof STYLES;
 export async function generatePostImage(
   pageId: string,
   userId: string,
-  o: { character: Character | null; prompt: string; style: Style; modelId: string; aspect: Aspect; postId: string; extra?: PostReferences },
+  o: { character: Character | null; prompt: string; style: Style; modelId: string; aspect: Aspect; postId: string | null; extra?: PostReferences },
   stop?: AbortSignal,
 ) {
   const c = o.character;

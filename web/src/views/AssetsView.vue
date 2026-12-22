@@ -2,10 +2,11 @@
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { aiImageUrl, api, type Character } from "../api";
+import AssetGenerator from "../components/AssetGenerator.vue";
+import Drawer from "../components/Drawer.vue";
 import Icon from "../components/Icon.vue";
 import { bytes, usd, when } from "../format";
 import { assetsApi, type Asset, type AssetFilter, type AssetList } from "../lib/assetsApi";
-import { fileToJpegBase64 } from "../lib/cropImage";
 import { formatCost, modelById } from "../lib/imageModels";
 import { useAppStore } from "../stores/app";
 
@@ -20,6 +21,7 @@ const page = computed(() => store.selectedPage);
 const FILTERS: { key: AssetFilter; label: string }[] = [
   { key: "all", label: "All" },
   { key: "post", label: "Post photos" },
+  { key: "generated", label: "Generated" },
   { key: "character", label: "Character" },
   { key: "upload", label: "Uploads" },
   { key: "used", label: "Used in posts" },
@@ -83,7 +85,9 @@ const label = (a: Asset) =>
       ? "Uploaded"
       : a.purpose === "character"
         ? (a.characterName ?? "Character")
-        : "Post photo";
+        : a.generated
+          ? "Generated"
+          : "Post photo";
 const details = (a: Asset) =>
   [
     a.source === "upload" ? "Uploaded" : (modelById(a.model ?? "")?.label ?? a.model),
@@ -131,20 +135,13 @@ const remove = (a: Asset) =>
     await load();
   });
 
-const fileInput = ref<HTMLInputElement | null>(null);
-const upload = (file: File | undefined) =>
-  file &&
-  act("upload", async () => {
-    try {
-      const { id } = await assetsApi.upload(page.value!.id, await fileToJpegBase64(file));
-      filter.value = "all";
-      search.value = "";
-      await load();
-      selectedId.value = id;
-    } finally {
-      if (fileInput.value) fileInput.value.value = "";
-    }
-  });
+// ---- Generate asset (Figma 31): New Post's generator in a drawer; Upload is its second tab ----
+const generatorOpen = ref(false);
+const generatorBusy = ref(false);
+async function onSaved(id: string) {
+  await load();
+  if (data.value?.assets.some((a) => a.id === id)) selectedId.value = id;
+}
 
 /** Keyboard: arrows move the selection through the grid in reading order. */
 function onKey(e: KeyboardEvent, a: Asset) {
@@ -163,8 +160,7 @@ function onKey(e: KeyboardEvent, a: Asset) {
 <template>
   <header class="mb-4 flex flex-wrap items-end gap-3 md:mb-5">
     <h1 class="flex-1 text-page font-semibold">Assets</h1>
-    <input ref="fileInput" type="file" accept="image/*" class="sr-only" tabindex="-1" @change="upload(($event.target as HTMLInputElement).files?.[0])" />
-    <button class="btn btn-primary" :disabled="!page || !!busy" @click="fileInput?.click()"><Icon name="upload" /> {{ busy === "upload" ? "Uploading…" : "Upload" }}</button>
+    <button class="btn btn-primary" :disabled="!page" @click="generatorOpen = true"><Icon name="sparkles" /> Generate asset</button>
   </header>
 
   <p v-if="!page" class="text-small text-fg-3">Connect a Page in Settings first.</p>
@@ -218,7 +214,7 @@ function onKey(e: KeyboardEvent, a: Asset) {
           <button v-if="data.more" class="btn btn-ghost mt-4" :disabled="loading" @click="load(true)">{{ loading ? "Loading…" : "More…" }}</button>
         </template>
         <p v-else class="py-6 text-small text-fg-3">
-          {{ search.trim() ? `No images match “${search.trim()}”.` : filter === "all" ? "No images yet. Upload one, or make one in Posts or Characters." : "No images here." }}
+          {{ search.trim() ? `No images match “${search.trim()}”.` : filter === "all" ? "No images yet. Generate one, or make one in Posts or Characters." : "No images here." }}
         </p>
       </div>
 
@@ -266,4 +262,14 @@ function onKey(e: KeyboardEvent, a: Asset) {
       <span class="text-fg-3">AI images this month: {{ data.thisMonth.images }} · {{ usd(data.thisMonth.costUsd) }}</span>
     </footer>
   </template>
+
+  <Drawer :open="generatorOpen" title="Generate asset" :locked="generatorBusy" @close="generatorOpen = false">
+    <AssetGenerator
+      v-if="generatorOpen && page"
+      :page-id="page.id"
+      :characters="characters"
+      @saved="onSaved"
+      @busy="generatorBusy = $event"
+    />
+  </Drawer>
 </template>

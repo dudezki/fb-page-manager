@@ -49,9 +49,9 @@ const Jpeg = z.object({
 });
 const UPLOAD = { bodyLimit: 4 * 1024 * 1024 }; // JPEG as base64; stays under Vercel's 4.5 MB request limit
 const SHOT_IDS = Object.keys(SHOTS) as [Shot, ...Shot[]];
-const STYLE_IDS = Object.keys(STYLES) as [Style, ...Style[]];
+export const STYLE_IDS = Object.keys(STYLES) as [Style, ...Style[]];
 
-const pickModel = async (m: string | undefined) => m ?? (await imageModelsForPicker()).defaultId;
+export const pickModel = async (m: string | undefined) => m ?? (await imageModelsForPicker()).defaultId;
 
 export async function studioRoutes(app: FastifyInstance) {
   const route =

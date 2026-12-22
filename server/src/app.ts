@@ -12,6 +12,7 @@ import { assetRoutes } from "./routes/assets.js";
 import { inboxRoutes } from "./routes/inbox.js";
 import { motionRoutes } from "./routes/motion.js";
 import { motionCleanup } from "./motion/motion.js";
+import { dropOldLooseReferences } from "./assets/assets.js";
 import { pageDataRoutes } from "./routes/pageData.js";
 import { studioRoutes } from "./routes/studio.js";
 
@@ -66,7 +67,12 @@ export async function runScheduledWork(budgetMs = 240_000) {
     console.warn("Motion clean-up failed:", e instanceof Error ? e.message : e);
     return null;
   });
-  return { ownerInvite, results, videosRemoved, motion };
+  // Generate asset: clothes and background photos left from a closed drawer.
+  const looseRefs = await dropOldLooseReferences().catch((e) => {
+    console.warn("Reference clean-up failed:", e instanceof Error ? e.message : e);
+    return 0;
+  });
+  return { ownerInvite, results, videosRemoved, motion, looseRefs };
 }
 
 export async function buildApp(): Promise<FastifyInstance> {

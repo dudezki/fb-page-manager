@@ -1,7 +1,7 @@
-import { request, type Character, type PhotoPost } from "../api";
+import { request, type AiImage, type Artwork, type Character, type PhotoPost, type PhotoStyle } from "../api";
 
 /** The Page's image library (Assets). Super admin only. */
-export type AssetFilter = "all" | "post" | "character" | "upload" | "used";
+export type AssetFilter = "all" | "post" | "generated" | "character" | "upload" | "used";
 
 export interface Asset {
   id: string;
@@ -19,6 +19,7 @@ export interface Asset {
   inSet: boolean;
   usedIn: { postId: string; caption: string; postedAt: string; permalink: string | null } | null;
   draftId: string | null;
+  generated: boolean;
 }
 
 export interface AssetList {
@@ -40,6 +41,22 @@ export const assetsApi = {
     return request<AssetList>("GET", `${base(pageId)}?${p}`, undefined, signal);
   },
   upload: (pageId: string, jpeg: string) => request<{ id: string }>("POST", base(pageId), { jpeg }),
+  /** Generate asset: New Post's generator, saved straight to the library. */
+  generate: (
+    pageId: string,
+    body: {
+      characterId: string | null;
+      prompt: string;
+      style: PhotoStyle;
+      model?: string;
+      aspect: NonNullable<Artwork["aspect"]>;
+      clothesId: string | null;
+      backgroundId: string | null;
+    },
+    signal?: AbortSignal,
+  ) => request<{ image: AiImage }>("POST", `${base(pageId)}/generate`, body, signal),
+  addReference: (pageId: string, jpeg: string) => request<{ id: string }>("POST", `${base(pageId)}/references`, { jpeg }),
+  dropReference: (pageId: string, id: string) => request<{ ok: true }>("DELETE", `${base(pageId)}/references/${enc(id)}`),
   remove: (pageId: string, id: string) => request<{ ok: true }>("DELETE", `${base(pageId)}/${enc(id)}`),
   newPost: (pageId: string, id: string) => request<{ post: PhotoPost }>("POST", `${base(pageId)}/${enc(id)}/new-post`, {}),
   addToSet: (pageId: string, id: string, characterId: string) =>
