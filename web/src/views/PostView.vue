@@ -7,6 +7,8 @@ import Icon from "../components/Icon.vue";
 import ModelPicker from "../components/ModelPicker.vue";
 import ImagePeek from "../components/ImagePeek.vue";
 import PostedDetails from "../components/PostedDetails.vue";
+import PresetPicker from "../components/PresetPicker.vue";
+import AiLabelSwitch from "../components/AiLabelSwitch.vue";
 import StarRating from "../components/StarRating.vue";
 import { useAiJob } from "../composables/useAiJob";
 import { fileToJpegBase64, type Aspect } from "../lib/cropImage";
@@ -46,6 +48,8 @@ const chosen = computed(() => images.value.find((i) => i.id === chosenId.value) 
 const mode = ref<"generate" | "upload">("generate");
 const prompt = ref("");
 const style = ref<PhotoStyle>("phone");
+const shot = ref<string | null>(null);
+const mood = ref<string | null>(null);
 const STYLE_LABELS: Record<PhotoStyle, string> = { phone: "Phone photo", editorial: "Editorial", as_written: "As written" };
 const aspect = ref<Aspect>("4:5");
 const { imageModel, defaultModel, currentModel } = useImageModelChoice();
@@ -61,6 +65,8 @@ const snapshot = computed<DraftPatch>(() => ({
   imageId: chosenId.value,
   prompt: prompt.value,
   style: style.value,
+  shot: shot.value,
+  mood: mood.value,
   model: imageModel.value || null,
   aspect: aspect.value,
   notes: notes.value,
@@ -81,6 +87,8 @@ function fill(p: PhotoPost) {
   chosenId.value = p.imageId;
   prompt.value = p.prompt;
   style.value = p.style;
+  shot.value = p.shot;
+  mood.value = p.mood;
   aspect.value = p.aspect;
   if (p.model) imageModel.value = p.model;
   notes.value = p.notes;
@@ -289,7 +297,7 @@ const noSet = computed(() =>
 
 async function generate() {
   const p = post.value;
-  if (!p || generating.value || !prompt.value.trim()) return;
+  if (!p || generating.value || (!shot.value && prompt.value.trim().length < 3)) return;
   generating.value = true;
   error.value = null;
   const c = character.value;
@@ -302,7 +310,7 @@ async function generate() {
   try {
     const { image } = await api.generatePostImage(
       p.id,
-      { characterId: c?.id ?? null, prompt: prompt.value.trim(), style: style.value, model: imageModel.value, aspect: aspect.value },
+      { characterId: c?.id ?? null, prompt: prompt.value.trim(), style: style.value, shot: shot.value, mood: mood.value, model: imageModel.value, aspect: aspect.value },
       gen.begin(),
     );
     images.value = [image, ...images.value];
@@ -538,12 +546,13 @@ const preview = computed(() => {
             :disabled="generating"
             :generate-label="`${images.length ? 'Generate another' : 'Generate'} with ${currentModel.label}`"
             :generating="generating"
-            :can-generate="!generating && !!currentModel.id && prompt.trim().length >= 3"
+            :can-generate="!generating && !!currentModel.id && (!!shot || prompt.trim().length >= 3)"
             @generate="generate"
             @stop="gen.stop()"
           />
+          <PresetPicker v-model:shot="shot" v-model:mood="mood" :disabled="generating" />
           <label class="block">
-            <span class="label">Describe the photo</span>
+            <span class="label">{{ shot ? "Add details" : "Describe the photo" }}<span v-if="shot" class="font-normal text-fg-3"> (optional)</span></span>
             <textarea
               v-model="prompt"
               class="field min-h-[60px] resize-y"
@@ -744,10 +753,7 @@ const preview = computed(() => {
           <span class="label">Hashtags</span>
           <input v-model="tagsText" class="field" placeholder="#coffee #lisbon" />
         </label>
-        <label class="flex min-h-[32px] items-center gap-2 text-small text-fg-2">
-          <input v-model="aiLabel" type="checkbox" class="size-4" />
-          Add #AIGenerated so followers know the photo is AI-made
-        </label>
+        <AiLabelSwitch v-model="aiLabel" what="photo" />
       </section>
     </div>
     </ImagePeek>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AiLabelSwitch from "../components/AiLabelSwitch.vue";
 import { computed, nextTick, onUnmounted, reactive, ref, watch } from "vue";
 import { RouterLink, useRouter } from "vue-router";
 import { api, mediaUrl, type Batch, type FacebookStatus, type Preflight, type Slots } from "../api";
@@ -119,6 +120,16 @@ const hashtags = computed(() =>
     .filter(Boolean)
     .map((t) => (t.startsWith("#") ? t : `#${t}`)),
 );
+/** The AI label is #AIGenerated in the hashtags; the switch adds or removes it and saves. */
+const isAiTag = (t: string) => t.toLowerCase() === "#aigenerated";
+const aiLabel = computed({
+  get: () => hashtags.value.some(isAiTag),
+  set: (on: boolean) => {
+    const rest = hashtags.value.filter((t) => !isAiTag(t));
+    form.value.hashtagText = (on ? [...rest, "#AIGenerated"] : rest).join(" ");
+    void save();
+  },
+});
 const badTags = computed(() => hashtags.value.filter((t) => !/^#[\p{L}\p{N}_]+$/u.test(t)));
 const dirty = computed(() => {
   const b = batch.value;
@@ -533,6 +544,7 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
             <input id="tags" v-model="form.hashtagText" class="field font-mono text-small" placeholder="#AIFilm #FantasyShort" @blur="save" />
             <p v-if="badTags.length" class="mt-1 text-cap text-bad">Hashtags can't contain spaces or punctuation: {{ badTags.join(", ") }}</p>
           </div>
+          <AiLabelSwitch v-model="aiLabel" what="video" :disabled="locked" />
 
           <div v-if="batch.checks.length">
             <p class="label">Checks</p>

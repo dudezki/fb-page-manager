@@ -14,6 +14,12 @@ const emit = defineEmits<{ close: [] }>();
 const panel = ref<HTMLElement | null>(null);
 const titleId = useId();
 let opener: HTMLElement | null = null;
+/** Open drawers, page-wide: a drawer opened from another keeps the page locked until the last one closes. */
+const lock = (d: 1 | -1) => {
+  const w = window as unknown as { __drawers?: number };
+  w.__drawers = Math.max(0, (w.__drawers ?? 0) + d);
+  document.documentElement.style.overflow = w.__drawers ? "hidden" : "";
+};
 
 function dismiss() {
   if (!props.locked) emit("close");
@@ -48,17 +54,19 @@ watch(
   async (isOpen) => {
     if (isOpen) {
       opener = document.activeElement as HTMLElement | null;
-      document.documentElement.style.overflow = "hidden";
+      lock(1);
       await nextTick();
       panel.value?.focus();
     } else {
-      document.documentElement.style.overflow = "";
+      lock(-1);
       opener?.focus?.();
       opener = null;
     }
   },
 );
-onBeforeUnmount(() => (document.documentElement.style.overflow = ""));
+onBeforeUnmount(() => {
+  if (props.open) lock(-1);
+});
 </script>
 
 <template>

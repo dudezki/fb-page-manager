@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { MOOD_IDS, SHOT_IDS } from "./presets.js";
 import { z } from "zod";
 import { one, q } from "../db.js";
 import { graphGet, graphPost } from "../facebook/graph.js";
@@ -22,6 +23,9 @@ export interface PhotoPost {
   backgroundId: string | null;
   prompt: string;
   style: keyof typeof STYLES;
+  /** Shot and mood presets (studio/presets.ts), or null. */
+  shot: string | null;
+  mood: string | null;
   model: string | null;
   aspect: "16:9" | "9:16" | "1:1" | "4:5";
   notes: string;
@@ -34,7 +38,7 @@ export interface PhotoPost {
   postedAt: string | null;
 }
 
-const COLS = `id, page_id, status, character_id, image_id, clothes_id, background_id, prompt, style, model, aspect, notes, caption, tags_text, ai_label,
+const COLS = `id, page_id, status, character_id, image_id, clothes_id, background_id, prompt, style, shot, mood, model, aspect, notes, caption, tags_text, ai_label,
   permalink, created_at, updated_at, posted_at`;
 const iso = (d: unknown) => (d ? (d as Date).toISOString() : null);
 const row = (r: Record<string, unknown>): PhotoPost => ({
@@ -47,6 +51,8 @@ const row = (r: Record<string, unknown>): PhotoPost => ({
   backgroundId: (r.background_id as string | null) ?? null,
   prompt: r.prompt as string,
   style: (r.style as PhotoPost["style"]) in STYLES ? (r.style as PhotoPost["style"]) : "phone",
+  shot: (r.shot as string | null) ?? null,
+  mood: (r.mood as string | null) ?? null,
   model: (r.model as string | null) ?? null,
   aspect: r.aspect as PhotoPost["aspect"],
   notes: r.notes as string,
@@ -122,6 +128,8 @@ export const DraftFields = z
     imageId: z.uuid().nullable(),
     prompt: z.string().max(LIMITS.prompt),
     style: z.enum(Object.keys(STYLES) as [keyof typeof STYLES, ...(keyof typeof STYLES)[]]),
+    shot: z.enum(SHOT_IDS).nullable(),
+    mood: z.enum(MOOD_IDS).nullable(),
     model: z.string().max(200).nullable(),
     aspect: z.enum(["16:9", "9:16", "1:1", "4:5"]),
     notes: z.string().max(LIMITS.notes),
@@ -138,6 +146,8 @@ const COLUMN: Record<keyof DraftPatch, string> = {
   imageId: "image_id",
   prompt: "prompt",
   style: "style",
+  shot: "shot",
+  mood: "mood",
   model: "model",
   aspect: "aspect",
   notes: "notes",
@@ -169,7 +179,7 @@ export async function clearDraft(post: PhotoPost) {
   if (post.status !== "draft") throw new StudioError("This post is already on Facebook.", 409);
   await q("UPDATE ai_images SET image = NULL WHERE post_id = $1", [post.id]);
   const r = await one<Record<string, unknown>>(
-    `UPDATE photo_posts SET character_id = NULL, image_id = NULL, clothes_id = NULL, background_id = NULL, prompt = '', style = 'phone', notes = '', caption = '',
+    `UPDATE photo_posts SET character_id = NULL, image_id = NULL, clothes_id = NULL, background_id = NULL, prompt = '', style = 'phone', shot = NULL, mood = NULL, notes = '', caption = '',
        tags_text = '', ai_label = true, updated_at = now()
      WHERE id = $1 AND status = 'draft' RETURNING ${COLS}`,
     [post.id],

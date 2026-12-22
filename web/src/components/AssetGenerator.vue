@@ -9,6 +9,7 @@ import { useStopGeneration } from "../lib/stopGeneration";
 import AiStatus from "./AiStatus.vue";
 import Icon from "./Icon.vue";
 import ModelPicker from "./ModelPicker.vue";
+import PresetPicker from "./PresetPicker.vue";
 
 /**
  * Generate asset (Figma 31): New Post's image generator in the Assets drawer. Every image it makes, and every
@@ -23,6 +24,8 @@ const prompt = ref("");
 const characterId = ref<string | null>(null);
 const character = computed(() => props.characters.find((c) => c.id === characterId.value) ?? null);
 const style = ref<PhotoStyle>("phone");
+const shot = ref<string | null>(null);
+const mood = ref<string | null>(null);
 const STYLE_LABELS: Record<PhotoStyle, string> = { phone: "Phone photo", editorial: "Editorial", as_written: "As written" };
 const aspect = ref<Aspect>("4:5");
 const { imageModel, defaultModel, currentModel } = useImageModelChoice();
@@ -92,7 +95,7 @@ const genJob = useAiJob();
 const generating = ref(false);
 
 async function generate() {
-  if (generating.value || prompt.value.trim().length < 3) return;
+  if (generating.value || (!shot.value && prompt.value.trim().length < 3)) return;
   generating.value = true;
   emit("busy", true);
   error.value = null;
@@ -110,6 +113,8 @@ async function generate() {
         characterId: c?.id ?? null,
         prompt: prompt.value.trim(),
         style: style.value,
+        shot: shot.value,
+        mood: mood.value,
         model: imageModel.value || undefined,
         aspect: aspect.value,
         clothesId: currentModel.value.references ? refs.value.clothes : null,
@@ -183,12 +188,13 @@ async function upload(file: File | undefined) {
         :disabled="generating"
         :generate-label="`${made.length ? 'Generate another' : 'Generate'} with ${currentModel.label}`"
         :generating="generating"
-        :can-generate="!generating && !!currentModel.id && prompt.trim().length >= 3"
+        :can-generate="!generating && !!currentModel.id && (!!shot || prompt.trim().length >= 3)"
         @generate="generate"
         @stop="gen.stop()"
       />
+      <PresetPicker v-model:shot="shot" v-model:mood="mood" :disabled="generating" />
       <label class="block">
-        <span class="label">Describe the photo</span>
+        <span class="label">{{ shot ? "Add details" : "Describe the photo" }}<span v-if="shot" class="font-normal text-fg-3"> (optional)</span></span>
         <textarea
           v-model="prompt"
           class="field min-h-[60px] resize-y max-md:text-[16px]"

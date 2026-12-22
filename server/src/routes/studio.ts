@@ -30,6 +30,7 @@ import {
   type Style,
 } from "../studio/studio.js";
 import { photoPostStats } from "../studio/postStats.js";
+import { MOOD_IDS, MOOD_PRESETS, SHOT_IDS as PHOTO_SHOT_IDS, SHOT_PRESETS } from "../studio/presets.js";
 import { clearDraft, createDraft, removeReference, setReference, deleteDraft, DraftFields, getPhotoPost, listPhotoPosts, postedMeta, publishDraft, updateDraft } from "../studio/photoPosts.js";
 import { errorReply, HttpError, parse, stopSignal } from "./api.js";
 
@@ -50,6 +51,11 @@ const Jpeg = z.object({
 const UPLOAD = { bodyLimit: 4 * 1024 * 1024 }; // JPEG as base64; stays under Vercel's 4.5 MB request limit
 const SHOT_IDS = Object.keys(SHOTS) as [Shot, ...Shot[]];
 export const STYLE_IDS = Object.keys(STYLES) as [Style, ...Style[]];
+
+/** A photo needs a description or a shot preset. */
+export function needsPrompt(b: { prompt: string; shot?: string | null }) {
+  if (!b.shot && b.prompt.length < 3) throw new HttpError(400, "Describe the photo, or pick a shot.");
+}
 
 export const pickModel = async (m: string | undefined) => m ?? (await imageModelsForPicker()).defaultId;
 
@@ -90,6 +96,15 @@ export async function studioRoutes(app: FastifyInstance) {
     if (!c || c.pageId !== pageId) throw new HttpError(404, "Character not found on this Page.");
     return c;
   };
+
+  // Shot and mood presets for post photos, with the line each adds to the prompt.
+  app.get(
+    "/api/image-presets",
+    route(async (req) => {
+      requireOwner(req);
+      return { shots: SHOT_PRESETS, moods: MOOD_PRESETS };
+    }),
+  );
 
   // ---- Characters ----
   app.get(
@@ -277,19 +292,22 @@ export async function studioRoutes(app: FastifyInstance) {
         z
           .object({
             characterId: z.uuid().nullable().optional(),
-            prompt: z.string().trim().min(3).max(LIMITS.prompt),
+            prompt: z.string().trim().max(LIMITS.prompt),
             style: z.enum(STYLE_IDS),
+            shot: z.enum(PHOTO_SHOT_IDS).nullable().optional(),
+            mood: z.enum(MOOD_IDS).nullable().optional(),
             model: ModelId,
             aspect: z.enum(ASPECTS),
           })
           .strict(),
         req.body,
       );
+      needsPrompt(body);
       const character = await characterOnPage(post.pageId, body.characterId);
       const image = await generatePostImage(
         post.pageId,
         user.id,
-        { character, prompt: body.prompt, style: body.style, modelId: await pickModel(body.model), aspect: body.aspect, postId: post.id, extra: post },
+        { character, prompt: body.prompt, style: body.style, shot: body.shot, mood: body.mood, modelId: await pickModel(body.model), aspect: body.aspect, postId: post.id, extra: post },
         stopSignal(req, reply),
       );
       // The newest image becomes the chosen one, saved with the draft.

@@ -442,6 +442,9 @@ export interface PhotoPost {
   backgroundId: string | null;
   prompt: string;
   style: PhotoStyle;
+  /** Shot and mood presets (ids from /api/image-presets), or null. */
+  shot: string | null;
+  mood: string | null;
   model: string | null;
   aspect: NonNullable<Artwork["aspect"]>;
   notes: string;
@@ -483,10 +486,19 @@ export interface PostStats {
   checkedAt: string;
 }
 export type DraftPatch = Partial<
-  Pick<PhotoPost, "characterId" | "imageId" | "prompt" | "style" | "model" | "aspect" | "notes" | "caption" | "tagsText" | "aiLabel">
+  Pick<PhotoPost, "characterId" | "imageId" | "prompt" | "style" | "shot" | "mood" | "model" | "aspect" | "notes" | "caption" | "tagsText" | "aiLabel">
 >;
 
+/** A shot or mood preset: `line` is exactly what it adds to the image prompt. */
+export interface ImagePreset {
+  id: string;
+  label: string;
+  blurb: string;
+  line: string;
+}
+
 export const api = {
+  imagePresets: () => request<{ shots: ImagePreset[]; moods: ImagePreset[] }>("GET", "/api/image-presets"),
   // Auth
   login: (email: string, password: string) => request<{ ok: true }>("POST", "/api/auth/login", { email, password }),
   logout: () => request<{ ok: true }>("POST", "/api/auth/logout"),
@@ -581,7 +593,7 @@ export const api = {
   deleteDraft: (id: string) => request<{ ok: true }>("DELETE", `/api/photo-posts/${enc(id)}`),
   generatePostImage: (
     id: string,
-    body: { characterId: string | null; prompt: string; style: PhotoStyle; model: string; aspect: NonNullable<Artwork["aspect"]> },
+    body: { characterId: string | null; prompt: string; style: PhotoStyle; shot: string | null; mood: string | null; model: string; aspect: NonNullable<Artwork["aspect"]> },
     signal?: AbortSignal,
   ) => request<{ image: AiImage; post: PhotoPost }>("POST", `/api/photo-posts/${enc(id)}/images`, body, signal),
   setPostReference: (id: string, kind: ReferenceKind, jpeg: string) =>

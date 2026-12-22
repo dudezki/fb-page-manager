@@ -350,6 +350,8 @@ const migrations: string[] = [
   `ALTER TABLE pages ADD COLUMN ai_gateway_key_enc text;`,
   // The character picture sent to Kling as a signed link (inline pictures pass AI Gateway's 300 KB job limit). Deleted with the clip.
   `ALTER TABLE motion_videos ADD COLUMN picture_path text;`,
+  // Shot and mood presets picked for a post photo (studio/presets.ts ids).
+  `ALTER TABLE photo_posts ADD COLUMN shot text, ADD COLUMN mood text;`,
 ];
 
 let readyPromise: Promise<void> | null = null;

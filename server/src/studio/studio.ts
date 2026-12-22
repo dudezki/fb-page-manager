@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { moodLine, shotLine } from "./presets.js";
 import { z } from "zod";
 import { AiError, getProvider } from "../ai/providers.js";
 import { leaksPersonaNotes } from "./captionCheck.js";
@@ -348,14 +349,16 @@ export type Style = keyof typeof STYLES;
 export async function generatePostImage(
   pageId: string,
   userId: string,
-  o: { character: Character | null; prompt: string; style: Style; modelId: string; aspect: Aspect; postId: string | null; extra?: PostReferences },
+  o: { character: Character | null; prompt: string; style: Style; modelId: string; aspect: Aspect; postId: string | null; extra?: PostReferences; shot?: string | null; mood?: string | null },
   stop?: AbortSignal,
 ) {
   const c = o.character;
   const prompt = [
     c ? `Photograph of ${c.name}, a fictional adult (not a real person).` : "",
     c?.look.trim() ? `Appearance: ${c.look.trim()}` : "",
-    `Scene: ${o.prompt.trim()}`,
+    shotLine(o.shot) ? `Shot: ${shotLine(o.shot)}` : "",
+    moodLine(o.mood) ? `Mood: ${moodLine(o.mood)}` : "",
+    o.prompt.trim() ? `Scene: ${o.prompt.trim()}` : "",
     STYLES[o.style],
     REAL,
   ]

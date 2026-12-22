@@ -6,7 +6,8 @@ import { ASPECTS } from "../facebook/imageModels.js";
 import { getPage } from "../facebook/pages.js";
 import { generatePostImage, getCharacter, LIMITS, uploadImage } from "../studio/studio.js";
 import { errorReply, HttpError, parse, stopSignal } from "./api.js";
-import { pickModel, STYLE_IDS } from "./studio.js";
+import { needsPrompt, pickModel, STYLE_IDS } from "./studio.js";
+import { MOOD_IDS, SHOT_IDS } from "../studio/presets.js";
 
 /** The Page's image library. Super admin only, like the studio it draws from (see the role table in DEPLOY.md). */
 const Params = z.object({ id: z.string().min(1).max(64) });
@@ -64,8 +65,10 @@ export async function assetRoutes(app: FastifyInstance) {
         z
           .object({
             characterId: z.uuid().nullable().optional(),
-            prompt: z.string().trim().min(3).max(LIMITS.prompt),
+            prompt: z.string().trim().max(LIMITS.prompt),
             style: z.enum(STYLE_IDS),
+            shot: z.enum(SHOT_IDS).nullable().optional(),
+            mood: z.enum(MOOD_IDS).nullable().optional(),
             model: z.string().trim().min(1).max(100).optional(),
             aspect: z.enum(ASPECTS),
             clothesId: z.uuid().nullable().optional(),
@@ -74,13 +77,14 @@ export async function assetRoutes(app: FastifyInstance) {
           .strict(),
         req.body,
       );
+      needsPrompt(body);
       const character = body.characterId ? await getCharacter(body.characterId) : null;
       if (body.characterId && (!character || character.pageId !== pageId)) throw new HttpError(404, "Character not found on this Page.");
       const extra = { clothesId: await looseReference(body.clothesId, pageId), backgroundId: await looseReference(body.backgroundId, pageId) };
       const image = await generatePostImage(
         pageId,
         user.id,
-        { character, prompt: body.prompt, style: body.style, modelId: await pickModel(body.model), aspect: body.aspect, postId: null, extra },
+        { character, prompt: body.prompt, style: body.style, shot: body.shot, mood: body.mood, modelId: await pickModel(body.model), aspect: body.aspect, postId: null, extra },
         stopSignal(req, reply),
       );
       return { image };
