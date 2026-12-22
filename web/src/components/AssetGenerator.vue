@@ -13,6 +13,7 @@ import StarRating from "./StarRating.vue";
 import Icon from "./Icon.vue";
 import ModelPicker from "./ModelPicker.vue";
 import PresetPicker from "./PresetPicker.vue";
+import type { CustomOutfit } from "../lib/wardrobeApi";
 
 /**
  * Generate asset (Figma 31): New Post's image generator in the Assets drawer. Every image it makes, and every
@@ -31,6 +32,8 @@ const shot = ref<string | null>(null);
 const mood = ref<string | null>(null);
 const outfit = ref<string | null>(null);
 const outfitColour = ref<string | null>(null);
+const outfitCustom = ref<CustomOutfit | null>(null);
+const outfitOccasion = ref<string | null>(null);
 const place = ref<string | null>(null);
 const environment = ref<string | null>(null);
 const STYLE_LABELS: Record<PhotoStyle, string> = { phone: "Phone photo", editorial: "Editorial", as_written: "As written" };
@@ -63,7 +66,7 @@ async function setRef(file: File | undefined) {
     const before = refs.value[kind];
     refs.value = { ...refs.value, [kind]: id };
     // Same job: a photo replaces the matching pick.
-    if (kind === "clothes") outfit.value = outfitColour.value = null;
+    if (kind === "clothes") outfit.value = outfitColour.value = outfitCustom.value = outfitOccasion.value = null;
     else place.value = environment.value = null;
     if (before) void assetsApi.dropReference(props.pageId, before).catch(() => {});
   } catch (e) {
@@ -78,8 +81,8 @@ function removeRef(kind: ReferenceKind) {
   if (id) void assetsApi.dropReference(props.pageId, id).catch(() => {});
 }
 // An outfit replaces the clothes photo and a place the background photo, and the other way round.
-watch(outfit, (o) => {
-  if (o && refs.value.clothes) removeRef("clothes");
+watch([outfit, outfitCustom], ([o, c]) => {
+  if ((o || c) && refs.value.clothes) removeRef("clothes");
 });
 watch(place, (p) => {
   if (p && refs.value.background) removeRef("background");
@@ -156,6 +159,8 @@ async function generate() {
         mood: mood.value,
         outfit: outfit.value,
         outfitColour: outfitColour.value,
+        outfitCustom: outfitCustom.value,
+        outfitOccasion: outfitOccasion.value,
         place: place.value,
         environment: environment.value,
         model: imageModel.value || undefined,
@@ -241,7 +246,7 @@ async function upload(file: File | undefined) {
         @generate="generate"
         @stop="gen.stop()"
       />
-      <PresetPicker v-model:shot="shot" v-model:mood="mood" v-model:outfit="outfit" v-model:colour="outfitColour" v-model:place="place" v-model:environment="environment" :disabled="generating" />
+      <PresetPicker v-model:shot="shot" v-model:mood="mood" v-model:outfit="outfit" v-model:colour="outfitColour" v-model:custom="outfitCustom" v-model:occasion="outfitOccasion" v-model:place="place" v-model:environment="environment" :disabled="generating" />
       <label class="block">
         <span class="label">{{ shot ? "Add details" : "Describe the photo" }}<span v-if="shot" class="font-normal text-fg-3"> (optional)</span></span>
         <textarea

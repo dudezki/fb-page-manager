@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { ENVIRONMENT_IDS, MOOD_IDS, OUTFIT_COLOUR_IDS, OUTFIT_IDS, PLACE_IDS, SHOT_IDS } from "./presets.js";
+import { ENVIRONMENT_IDS, MOOD_IDS, OUTFIT_COLOUR_IDS, PLACE_IDS, SHOT_IDS } from "./presets.js";
 
 /** Photos in one post. Facebook sets no documented limit for attached photos; 10 keeps posts readable. */
 export const MAX_PHOTOS = 10;
@@ -10,6 +10,8 @@ import { imageMime } from "../facebook/imageModels.js";
 import { getPageToken } from "../facebook/pages.js";
 import { scheduleTimeProblem } from "../facebook/scheduleWindow.js";
 import { type MadeGroup, type PostSummary, summarize } from "./postSummary.js";
+import { assertKnown } from "./wardrobe.js";
+import { CustomOutfit } from "./wardrobePrompt.js";
 import { friendly, getImage, imageBytes, LIMITS, postMessage, StudioError, STYLES, uploadImage } from "./studio.js";
 
 /**
@@ -30,11 +32,14 @@ export interface PhotoPost {
   backgroundId: string | null;
   prompt: string;
   style: keyof typeof STYLES;
-  /** Shot, mood, outfit and place presets (studio/presets.ts), or null. */
+  /** Shot, mood and place presets (studio/presets.ts) and a whole outfit from the wardrobe catalog, or null. */
   shot: string | null;
   mood: string | null;
   outfit: string | null;
   outfitColour: string | null;
+  /** An outfit built from pieces, instead of a whole one. */
+  outfitCustom: CustomOutfit | null;
+  outfitOccasion: string | null;
   place: string | null;
   environment: string | null;
   model: string | null;
@@ -51,7 +56,7 @@ export interface PhotoPost {
   scheduledFor: string | null;
 }
 
-const COLS = `id, page_id, status, character_id, image_id, image_ids, clothes_id, background_id, prompt, style, shot, mood, outfit, outfit_colour, place, environment, model, aspect, notes, caption, tags_text, ai_label,
+const COLS = `id, page_id, status, character_id, image_id, image_ids, clothes_id, background_id, prompt, style, shot, mood, outfit, outfit_colour, outfit_custom, outfit_occasion, place, environment, model, aspect, notes, caption, tags_text, ai_label,
   permalink, created_at, updated_at, posted_at, scheduled_for`;
 const iso = (d: unknown) => (d ? (d as Date).toISOString() : null);
 const row = (r: Record<string, unknown>): PhotoPost => ({
@@ -69,6 +74,8 @@ const row = (r: Record<string, unknown>): PhotoPost => ({
   mood: (r.mood as string | null) ?? null,
   outfit: (r.outfit as string | null) ?? null,
   outfitColour: (r.outfit_colour as string | null) ?? null,
+  outfitCustom: (r.outfit_custom as CustomOutfit | null) ?? null,
+  outfitOccasion: (r.outfit_occasion as string | null) ?? null,
   place: (r.place as string | null) ?? null,
   environment: (r.environment as string | null) ?? null,
   model: (r.model as string | null) ?? null,
@@ -150,8 +157,10 @@ export const DraftFields = z
     style: z.enum(Object.keys(STYLES) as [keyof typeof STYLES, ...(keyof typeof STYLES)[]]),
     shot: z.enum(SHOT_IDS).nullable(),
     mood: z.enum(MOOD_IDS).nullable(),
-    outfit: z.enum(OUTFIT_IDS).nullable(),
+    outfit: z.string().min(1).max(80).nullable(),
     outfitColour: z.enum(OUTFIT_COLOUR_IDS).nullable(),
+    outfitCustom: CustomOutfit.nullable(),
+    outfitOccasion: z.string().min(1).max(80).nullable(),
     place: z.enum(PLACE_IDS).nullable(),
     environment: z.enum(ENVIRONMENT_IDS).nullable(),
     model: z.string().max(200).nullable(),
@@ -175,6 +184,8 @@ const COLUMN: Record<keyof DraftPatch, string> = {
   mood: "mood",
   outfit: "outfit",
   outfitColour: "outfit_colour",
+  outfitCustom: "outfit_custom",
+  outfitOccasion: "outfit_occasion",
   place: "place",
   environment: "environment",
   model: "model",
@@ -198,6 +209,14 @@ export async function updateDraft(post: PhotoPost, patch: DraftPatch) {
     const img = await getImage(id);
     if (!img || img.postId !== post.id || img.purpose !== "post") throw new StudioError("That image isn't part of this draft.", 404);
   }
+  // A post wears a whole outfit or a custom one, never both; the one just set wins.
+  if (patch.outfitCustom) patch = { ...patch, outfit: null, outfitColour: null };
+  else if (patch.outfit) patch = { ...patch, outfitCustom: null };
+  await assertKnown({
+    outfit: patch.outfit !== post.outfit ? patch.outfit : null,
+    outfitOccasion: patch.outfitOccasion !== post.outfitOccasion ? patch.outfitOccasion : null,
+    outfitCustom: patch.outfitCustom,
+  });
   const keys = (Object.keys(patch) as (keyof DraftPatch)[]).filter((k) => patch[k] !== undefined);
   if (!keys.length) return post;
   const sets = keys.map((k, i) => `${COLUMN[k]} = $${i + 2}`);
@@ -214,7 +233,7 @@ export async function clearDraft(post: PhotoPost) {
   if (post.status !== "draft") throw new StudioError("This post is already on Facebook.", 409);
   await q("UPDATE ai_images SET image = NULL WHERE post_id = $1", [post.id]);
   const r = await one<Record<string, unknown>>(
-    `UPDATE photo_posts SET character_id = NULL, image_id = NULL, image_ids = '{}', clothes_id = NULL, background_id = NULL, prompt = '', style = 'phone', shot = NULL, mood = NULL, outfit = NULL, outfit_colour = NULL, place = NULL, environment = NULL, notes = '', caption = '',
+    `UPDATE photo_posts SET character_id = NULL, image_id = NULL, image_ids = '{}', clothes_id = NULL, background_id = NULL, prompt = '', style = 'phone', shot = NULL, mood = NULL, outfit = NULL, outfit_colour = NULL, outfit_custom = NULL, outfit_occasion = NULL, place = NULL, environment = NULL, notes = '', caption = '',
        tags_text = '', ai_label = true, updated_at = now()
      WHERE id = $1 AND status = 'draft' RETURNING ${COLS}`,
     [post.id],

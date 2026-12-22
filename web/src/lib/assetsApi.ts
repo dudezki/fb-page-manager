@@ -1,3 +1,4 @@
+import type { CustomOutfit } from "./wardrobeApi";
 import { request, type AiImage, type Artwork, type Character, type PhotoPost, type PhotoStyle } from "../api";
 
 /** The Page's image library (Assets). Super admin only. */
@@ -54,6 +55,8 @@ export const assetsApi = {
       mood: string | null;
       outfit: string | null;
       outfitColour: string | null;
+      outfitCustom: CustomOutfit | null;
+      outfitOccasion: string | null;
       place: string | null;
       environment: string | null;
       model?: string;

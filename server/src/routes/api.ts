@@ -97,6 +97,7 @@ import { passwordProblem, sha256 } from "../security.js";
 import { getPageSettings, PageSettingsFormSchema, PageSettingsSchema, savePageSettings, timezoneFor } from "../pageSettings.js";
 import { defaultSystemInstruction, getSettings, saveSettings, SettingsSchema } from "../settings.js";
 import { StudioError } from "../studio/studio.js";
+import { WardrobeError } from "../studio/wardrobe.js";
 
 const IdParam = z.object({ id: z.string().min(1).max(120) });
 const UserIdParam = z.object({ id: z.uuid() });
@@ -136,7 +137,8 @@ export function errorReply(reply: FastifyReply, error: unknown) {
     error instanceof PublishError ||
     error instanceof ThumbError ||
     error instanceof ModelListError ||
-    error instanceof StudioError
+    error instanceof StudioError ||
+    error instanceof WardrobeError
   ) {
     return reply.code(error.status).send({ error: error.message });
   }

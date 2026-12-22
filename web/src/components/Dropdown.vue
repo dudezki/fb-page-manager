@@ -5,10 +5,12 @@ import Icon from "./Icon.vue";
 /**
  * The app's dropdown: a button and a floating list (WAI-ARIA listbox). The list sits on the page body, so tables and
  * drawers never clip it, and it opens upward when there is more room above. `grouped` drops the border so several
- * can share one bordered group.
+ * can share one bordered group. `labelAt` puts the label on the button too: before the value, above it, or at the two
+ * ends of a full-width row. `placeholder` shows while nothing is chosen.
  */
+defineOptions({ inheritAttrs: false }); // they belong on the button, not the floating list
 const model = defineModel<T>({ required: true });
-const props = defineProps<{ options: readonly { value: T; label: string }[]; label: string; grouped?: boolean }>();
+const props = defineProps<{ options: readonly { value: T; label: string }[]; label: string; grouped?: boolean; labelAt?: "before" | "above" | "row"; disabled?: boolean; placeholder?: string }>();
 
 const id = useId();
 const button = ref<HTMLButtonElement | null>(null);
@@ -16,7 +18,7 @@ const list = ref<HTMLElement | null>(null);
 const open = ref(false);
 const active = ref(0);
 const place = ref<Record<string, string>>({});
-const current = computed(() => props.options.find((o) => o.value === model.value)?.label ?? "");
+const current = computed(() => props.options.find((o) => o.value === model.value)?.label ?? props.placeholder ?? "");
 let typed = "";
 let typedAt = 0;
 
@@ -90,6 +92,7 @@ function onKey(e: KeyboardEvent) {
 <template>
   <button
     ref="button"
+    v-bind="$attrs"
     type="button"
     role="combobox"
     aria-haspopup="listbox"
@@ -97,13 +100,24 @@ function onKey(e: KeyboardEvent) {
     :aria-controls="`${id}-list`"
     :aria-activedescendant="open ? `${id}-${active}` : undefined"
     :aria-label="`${label}: ${current}`"
-    class="flex h-9 min-w-0 items-center gap-2 px-3 text-small font-medium text-fg transition-colors hover:bg-hover max-md:h-[44px]"
-    :class="grouped ? 'outline-offset-[-2px] first:rounded-l-md last:rounded-r-md' : 'rounded-md border border-line-strong'"
+    :disabled="disabled"
+    class="flex min-w-0 items-center gap-2 px-3 text-small font-medium text-fg transition-colors hover:bg-hover disabled:opacity-60"
+    :class="[
+      labelAt === 'row' ? 'h-[44px] w-full outline-offset-[-2px]' : grouped ? 'outline-offset-[-2px] first:rounded-l-md last:rounded-r-md' : 'rounded-md border border-line-strong',
+      labelAt === 'above' ? 'h-[48px] text-left' : labelAt !== 'row' ? 'h-9 max-md:h-[44px]' : '',
+    ]"
     @click="open ? hide() : show()"
     @keydown="onKey"
   >
-    <span class="truncate">{{ current }}</span>
-    <Icon name="chevron-down" :size="14" class="shrink-0 text-fg-3" />
+    <span v-if="labelAt === 'above'" class="min-w-0 flex-1">
+      <span class="block text-cap font-normal text-fg-2">{{ label }}</span>
+      <span class="block truncate">{{ current }}</span>
+    </span>
+    <template v-else>
+      <span v-if="labelAt" class="font-normal text-fg-2" :class="{ 'flex-1 text-left': labelAt === 'row' }">{{ label }}</span>
+      <span class="truncate">{{ current }}</span>
+    </template>
+    <Icon name="chevron-down" :size="14" class="shrink-0 text-fg-3" :class="{ 'ml-auto': !labelAt }" />
   </button>
   <Teleport to="body">
     <ul

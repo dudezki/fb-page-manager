@@ -10,6 +10,7 @@ import ModelPicker from "../components/ModelPicker.vue";
 import ImagePeek from "../components/ImagePeek.vue";
 import PostedDetails from "../components/PostedDetails.vue";
 import PresetPicker from "../components/PresetPicker.vue";
+import type { CustomOutfit } from "../lib/wardrobeApi";
 import ScheduleDrawer from "../components/ScheduleDrawer.vue";
 import AiLabelSwitch from "../components/AiLabelSwitch.vue";
 import { useReorder } from "../composables/useReorder";
@@ -83,6 +84,8 @@ const shot = ref<string | null>(null);
 const mood = ref<string | null>(null);
 const outfit = ref<string | null>(null);
 const outfitColour = ref<string | null>(null);
+const outfitCustom = ref<CustomOutfit | null>(null);
+const outfitOccasion = ref<string | null>(null);
 const place = ref<string | null>(null);
 const environment = ref<string | null>(null);
 const STYLE_LABELS: Record<PhotoStyle, string> = { phone: "Phone photo", editorial: "Editorial", as_written: "As written" };
@@ -106,6 +109,8 @@ const snapshot = computed<DraftPatch>(() => ({
   mood: mood.value,
   outfit: outfit.value,
   outfitColour: outfitColour.value,
+  outfitCustom: outfitCustom.value,
+  outfitOccasion: outfitOccasion.value,
   place: place.value,
   environment: environment.value,
   model: imageModel.value || null,
@@ -132,6 +137,8 @@ function fill(p: PhotoPost) {
   mood.value = p.mood;
   outfit.value = p.outfit;
   outfitColour.value = p.outfitColour;
+  outfitCustom.value = p.outfitCustom;
+  outfitOccasion.value = p.outfitOccasion;
   place.value = p.place;
   environment.value = p.environment;
   aspect.value = p.aspect;
@@ -294,7 +301,7 @@ async function setRef(file: File | undefined) {
     const r = await api.setPostReference(p.id, kind, await fileToJpegBase64(file, 1536));
     post.value = { ...p, clothesId: r.post.clothesId, backgroundId: r.post.backgroundId };
     // Same job: a photo replaces the matching pick.
-    if (kind === "clothes") outfit.value = outfitColour.value = null;
+    if (kind === "clothes") outfit.value = outfitColour.value = outfitCustom.value = outfitOccasion.value = null;
     else place.value = environment.value = null;
   } catch (e) {
     refError.value = e instanceof Error ? e.message : String(e);
@@ -303,8 +310,8 @@ async function setRef(file: File | undefined) {
   }
 }
 // An outfit replaces the clothes photo and a place the background photo, and the other way round.
-watch(outfit, (o) => {
-  if (o && post.value?.clothesId) void removeRef("clothes");
+watch([outfit, outfitCustom], ([o, c]) => {
+  if ((o || c) && post.value?.clothesId) void removeRef("clothes");
 });
 watch(place, (p) => {
   if (p && post.value?.backgroundId) void removeRef("background");
@@ -365,7 +372,7 @@ async function generate() {
   try {
     const { image } = await api.generatePostImage(
       p.id,
-      { characterId: c?.id ?? null, prompt: prompt.value.trim(), style: style.value, shot: shot.value, mood: mood.value, outfit: outfit.value, outfitColour: outfitColour.value, place: place.value, environment: environment.value, model: imageModel.value, aspect: aspect.value },
+      { characterId: c?.id ?? null, prompt: prompt.value.trim(), style: style.value, shot: shot.value, mood: mood.value, outfit: outfit.value, outfitColour: outfitColour.value, outfitCustom: outfitCustom.value, outfitOccasion: outfitOccasion.value, place: place.value, environment: environment.value, model: imageModel.value, aspect: aspect.value },
       gen.begin(),
     );
     images.value = [image, ...images.value];
@@ -700,7 +707,7 @@ const preview = computed(() => {
             @generate="generate"
             @stop="gen.stop()"
           />
-          <PresetPicker v-model:shot="shot" v-model:mood="mood" v-model:outfit="outfit" v-model:colour="outfitColour" v-model:place="place" v-model:environment="environment" :disabled="generating" />
+          <PresetPicker v-model:shot="shot" v-model:mood="mood" v-model:outfit="outfit" v-model:colour="outfitColour" v-model:custom="outfitCustom" v-model:occasion="outfitOccasion" v-model:place="place" v-model:environment="environment" :disabled="generating" />
           <label class="block">
             <span class="label">{{ shot ? "Add details" : "Describe the photo" }}<span v-if="shot" class="font-normal text-fg-3"> (optional)</span></span>
             <textarea

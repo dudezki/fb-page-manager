@@ -1,7 +1,8 @@
 /**
- * Shot, mood, outfit and place presets for post photos (Figma 32, 36, 37): each adds one fixed line to the image prompt,
- * so the framing, light, clothes and setting are stated rather than guessed. The web app lists them from
- * GET /api/image-presets, with a sample image per id at /presets/<shot|mood|outfit|place>/<id>.jpg (web/public/presets).
+ * Shot, mood and place presets for post photos (Figma 32, 36, 37): each adds one fixed line to the image prompt, so the
+ * framing, light and setting are stated rather than guessed. The web app lists them from GET /api/image-presets, with a
+ * sample image per id at /presets/<shot|mood|place>/<id>.jpg (web/public/presets). Outfits are in the wardrobe catalog
+ * (wardrobe.ts); only their colours are here.
  */
 export interface Preset {
   id: string;
@@ -49,78 +50,30 @@ export const MOOD_IDS = MOOD_PRESETS.map((p) => p.id) as [string, ...string[]];
 export const shotLine = (id: string | null | undefined) => SHOT_PRESETS.find((p) => p.id === id)?.line ?? null;
 export const moodLine = (id: string | null | undefined) => MOOD_PRESETS.find((p) => p.id === id)?.line ?? null;
 
-/** An outfit or a place, listed by group in the drawer. Its card shows only the label. */
+/** A place, listed by group in the drawer. Its card shows only the label. */
 export interface GroupedPreset {
   id: string;
   group: string;
   label: string;
   line: string;
 }
-export const OUTFIT_PRESETS: GroupedPreset[] = [
-  { id: "white-tee-jeans", group: "Casual", label: "White tee & jeans", line: "Fitted white cotton T-shirt, straight blue jeans, white sneakers." },
-  { id: "hoodie-leggings", group: "Casual", label: "Hoodie & leggings", line: "Oversized hoodie, black leggings, chunky trainers." },
-  { id: "knit-sweater-jeans", group: "Casual", label: "Knit sweater & jeans", line: "Chunky knit sweater, light-wash jeans, ankle boots." },
-  { id: "denim-on-denim", group: "Casual", label: "Denim on denim", line: "Denim jacket over a white tee, matching jeans, white sneakers." },
-  { id: "overalls-striped-tee", group: "Casual", label: "Overalls & tee", line: "Denim overalls over a striped long-sleeve tee, canvas shoes." },
-  { id: "bomber-cargos", group: "Street", label: "Bomber & cargos", line: "Bomber jacket, plain tee, wide cargo trousers, chunky sneakers." },
-  { id: "leather-jacket", group: "Street", label: "Leather jacket", line: "Black leather jacket, graphic tee, black jeans, boots." },
-  { id: "varsity-pleats", group: "Street", label: "Varsity & pleats", line: "Varsity jacket, white tee, pleated skirt, knee socks, loafers." },
-  { id: "oversized-shirt", group: "Street", label: "Oversized shirt", line: "Open oversized checked shirt over a tee, baggy jeans, cap." },
-  { id: "tracksuit", group: "Street", label: "Tracksuit", line: "Matching zip-up tracksuit, white trainers, small crossbody bag." },
-  { id: "blazer-trousers", group: "Work", label: "Blazer & trousers", line: "Tailored blazer, plain top, straight trousers, loafers." },
-  { id: "shirt-pencil-skirt", group: "Work", label: "Shirt & pencil skirt", line: "Crisp button-up shirt tucked into a knee-length pencil skirt, low heels." },
-  { id: "trouser-suit", group: "Work", label: "Trouser suit", line: "Matching single-breasted trouser suit, simple shell top, pointed flats." },
-  { id: "turtleneck-wide-legs", group: "Work", label: "Turtleneck & wide legs", line: "Fine-knit turtleneck tucked into wide-leg trousers, slim belt." },
-  { id: "knit-vest-shirt", group: "Work", label: "Knit vest & shirt", line: "Knit vest over a collared shirt, pleated trousers, loafers." },
-  { id: "little-black-dress", group: "Dressy", label: "Little black dress", line: "Knee-length black dress with short sleeves, heels, small earrings." },
-  { id: "satin-midi-dress", group: "Dressy", label: "Satin midi dress", line: "Satin midi dress, delicate necklace, strappy heels." },
-  { id: "evening-gown", group: "Dressy", label: "Evening gown", line: "Floor-length evening gown, hair up, drop earrings." },
-  { id: "jumpsuit", group: "Dressy", label: "Jumpsuit", line: "Wide-leg belted jumpsuit, heels, clutch bag." },
-  { id: "sheer-blouse", group: "Dressy", label: "Sheer blouse", line: "Sheer organza blouse over an opaque matching top, high-waist trousers." },
-  { id: "floral-sundress", group: "Summer", label: "Floral sundress", line: "Floral cotton sundress to the knee, sandals, straw bag." },
-  { id: "linen-set", group: "Summer", label: "Linen set", line: "Loose linen shirt and matching shorts, flat sandals." },
-  { id: "maxi-dress", group: "Summer", label: "Maxi dress", line: "Flowing tiered maxi dress, sandals, sun hat." },
-  { id: "polo-tennis-skirt", group: "Summer", label: "Polo & tennis skirt", line: "Fitted polo shirt, pleated tennis skirt, white trainers." },
-  { id: "beach-cover-up", group: "Summer", label: "Beach cover-up", line: "Long open kimono over a tank top and linen shorts, sun hat." },
-  { id: "trench-coat", group: "Cold weather", label: "Trench coat", line: "Belted trench coat, knit top, jeans, ankle boots." },
-  { id: "long-wool-coat", group: "Cold weather", label: "Long wool coat", line: "Long wool coat, turtleneck, trousers, wool scarf." },
-  { id: "puffer-jacket", group: "Cold weather", label: "Puffer jacket", line: "Short puffer jacket, beanie, leggings, winter boots." },
-  { id: "sweater-dress", group: "Cold weather", label: "Sweater dress", line: "Knee-length knit sweater dress, tights, tall boots." },
-  { id: "shearling-jacket", group: "Cold weather", label: "Shearling jacket", line: "Suede shearling jacket, sweater, jeans, boots." },
-  { id: "matching-pyjamas", group: "Home & active", label: "Matching pyjamas", line: "Long-sleeve button-up pyjama set, slippers." },
-  { id: "loungewear-set", group: "Home & active", label: "Loungewear set", line: "Ribbed knit top and matching wide trousers, socks." },
-  { id: "robe-over-pyjamas", group: "Home & active", label: "Robe over pyjamas", line: "Soft robe tied over long pyjamas, fluffy slippers." },
-  { id: "gym-set", group: "Home & active", label: "Gym set", line: "Sports top under a light zip jacket, high-waist leggings, trainers." },
-  { id: "yoga-layers", group: "Home & active", label: "Yoga layers", line: "Long-sleeve wrap top over a tank, flared yoga pants, barefoot." },
-  { id: "modern-filipiniana", group: "Themed", label: "Modern Filipiniana", line: "Modern Filipiniana top with butterfly sleeves, long straight skirt." },
-  { id: "vintage-seventies", group: "Themed", label: "Vintage 70s", line: "Printed blouse, suede waistcoat, flared trousers, platform shoes." },
-  { id: "cottagecore", group: "Themed", label: "Cottagecore", line: "Puff-sleeve prairie dress to mid-calf, cardigan, woven basket." },
-  { id: "preppy", group: "Themed", label: "Preppy", line: "Cable-knit jumper over the shoulders, oxford shirt, chinos, loafers." },
-  { id: "holiday-sweater", group: "Themed", label: "Holiday sweater", line: "Festive patterned sweater, corduroy trousers, cosy socks." },
-];
-
-/** The outfit's main colour. None picked means "as shown". */
+/** Colours for an outfit or one piece of it. None picked means "as shown". */
 export const OUTFIT_COLOURS = [
   { id: "black", label: "Black", hex: "#111111" },
   { id: "white", label: "White", hex: "#f5f5f2" },
   { id: "cream", label: "Cream", hex: "#e9dfc8" },
+  { id: "beige", label: "Beige", hex: "#cbb294" },
   { id: "brown", label: "Brown", hex: "#7a5236" },
-  { id: "red", label: "Red", hex: "#c2352f" },
-  { id: "pink", label: "Pink", hex: "#e9a6ba" },
+  { id: "grey", label: "Grey", hex: "#8d9096" },
+  { id: "navy", label: "Navy", hex: "#24365c" },
   { id: "blue", label: "Blue", hex: "#3e6fb5" },
   { id: "green", label: "Green", hex: "#4c7a55" },
+  { id: "red", label: "Red", hex: "#c2352f" },
+  { id: "pink", label: "Pink", hex: "#e9a6ba" },
+  { id: "lavender", label: "Lavender", hex: "#b9a5d8" },
 ];
 
-export const OUTFIT_IDS = OUTFIT_PRESETS.map((p) => p.id) as [string, ...string[]];
 export const OUTFIT_COLOUR_IDS = OUTFIT_COLOURS.map((c) => c.id) as [string, ...string[]];
-/** The clothes, stated as a rule; the person's own scene text comes after it and still wins. */
-export function outfitLine(id: string | null | undefined, colour?: string | null) {
-  const line = OUTFIT_PRESETS.find((p) => p.id === id)?.line;
-  if (!line) return null;
-  const c = OUTFIT_COLOURS.find((x) => x.id === colour)?.label.toLowerCase();
-  return `${line}${c ? ` Main colour: ${c}, replacing any main colour named here.` : ""} The person wears exactly this, unless the scene says otherwise.`;
-}
-
 export const PLACE_PRESETS: GroupedPreset[] = [
   { id: "cosy-bedroom", group: "Home", label: "Cosy bedroom", line: "A cosy bedroom with a made bed, soft bedding, a bedside lamp and a window." },
   { id: "bright-living-room", group: "Home", label: "Bright living room", line: "A bright living room with a sofa, plants and large windows." },

@@ -8,7 +8,7 @@ import Icon from "./Icon.vue";
  * Esc, the backdrop and the close button dismiss it (unless `locked`); focus stays inside while
  * open and returns to whatever opened it. Motion is skipped for people who prefer reduced motion.
  */
-/** `wide`: room for two columns on large screens (Generate asset, Figma 35). */
+/** `wide`: room for two columns on large screens (Generate asset, Figma 35). The `side` slot is a second column there, scrolling on its own (Figma 43). */
 const props = defineProps<{ open: boolean; title: string; subtitle?: string; locked?: boolean; wide?: boolean }>();
 const emit = defineEmits<{ close: [] }>();
 
@@ -98,21 +98,29 @@ onBeforeUnmount(() => {
         @keydown="onKeydown"
       >
         <span class="mx-auto mt-2 mb-[-4px] h-[5px] w-9 shrink-0 rounded-full bg-line-strong md:hidden" aria-hidden="true" />
-        <header class="flex items-start gap-3 border-b border-line px-5 py-4">
+        <header class="flex gap-3 border-b border-line px-5 py-4 max-md:py-2" :class="subtitle ? 'items-start' : 'items-center'">
           <slot name="lead" />
           <div class="min-w-0 flex-1">
             <h2 :id="titleId" class="text-section font-semibold wrap-anywhere">{{ title }}</h2>
             <p v-if="subtitle" class="mt-0.5 truncate text-small text-fg-3">{{ subtitle }}</p>
           </div>
-          <button class="btn btn-ghost -mr-2 size-8 p-0 max-md:size-11" aria-label="Close" :disabled="locked" @click="dismiss">
-            <Icon name="x" />
-          </button>
+          <!-- Replaces Close on a screen inside the drawer, which has a back button in `lead` -->
+          <slot name="action">
+            <button class="btn btn-ghost -mr-2 size-8 p-0 max-md:size-[44px]" aria-label="Close" :disabled="locked" @click="dismiss">
+              <Icon name="x" />
+            </button>
+          </slot>
         </header>
-        <div
-          class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4"
-          :class="{ 'max-md:pb-[max(1rem,env(safe-area-inset-bottom))]': !$slots.footer }"
-        >
-          <slot />
+        <div class="flex min-h-0 flex-1">
+          <div
+            class="min-w-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4"
+            :class="{ 'max-md:pb-[max(1rem,env(safe-area-inset-bottom))]': !$slots.footer }"
+          >
+            <slot />
+          </div>
+          <div v-if="$slots.side" class="w-[394px] shrink-0 overflow-y-auto overscroll-contain border-l border-line max-lg:hidden">
+            <slot name="side" />
+          </div>
         </div>
         <footer v-if="$slots.footer" class="flex flex-wrap gap-2 border-t border-line px-5 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
           <slot name="footer" />

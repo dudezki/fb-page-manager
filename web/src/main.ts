@@ -41,6 +41,12 @@ const router = createRouter({
       meta: { title: "Artwork models", owner: true },
     },
     {
+      path: "/settings/wardrobe",
+      name: "settings-wardrobe",
+      component: () => import("./views/SettingsView.vue"),
+      meta: { title: "Wardrobe", owner: true },
+    },
+    {
       path: "/settings/pages/:pageId",
       name: "settings-page",
       component: () => import("./views/SettingsView.vue"),

@@ -7,8 +7,9 @@ import { getPage } from "../facebook/pages.js";
 import { generatePostImage, getCharacter, LIMITS, uploadImage } from "../studio/studio.js";
 import { errorReply, HttpError, parse, stopSignal } from "./api.js";
 import { needsPrompt, pickModel, STYLE_IDS } from "./studio.js";
+import { OutfitPickFields } from "../studio/wardrobePrompt.js";
 import { MAX_PHOTOS } from "../studio/photoPosts.js";
-import { ENVIRONMENT_IDS, MOOD_IDS, OUTFIT_COLOUR_IDS, OUTFIT_IDS, PLACE_IDS, SHOT_IDS } from "../studio/presets.js";
+import { ENVIRONMENT_IDS, MOOD_IDS, PLACE_IDS, SHOT_IDS } from "../studio/presets.js";
 
 /** The Page's image library. Super admin only, like the studio it draws from (see the role table in DEPLOY.md). */
 const Params = z.object({ id: z.string().min(1).max(64) });
@@ -70,8 +71,7 @@ export async function assetRoutes(app: FastifyInstance) {
             style: z.enum(STYLE_IDS),
             shot: z.enum(SHOT_IDS).nullable().optional(),
             mood: z.enum(MOOD_IDS).nullable().optional(),
-            outfit: z.enum(OUTFIT_IDS).nullable().optional(),
-            outfitColour: z.enum(OUTFIT_COLOUR_IDS).nullable().optional(),
+            ...OutfitPickFields,
             place: z.enum(PLACE_IDS).nullable().optional(),
             environment: z.enum(ENVIRONMENT_IDS).nullable().optional(),
             model: z.string().trim().min(1).max(100).optional(),
@@ -89,7 +89,7 @@ export async function assetRoutes(app: FastifyInstance) {
       const image = await generatePostImage(
         pageId,
         user.id,
-        { character, prompt: body.prompt, style: body.style, shot: body.shot, mood: body.mood, outfit: body.outfit, outfitColour: body.outfitColour, place: body.place, environment: body.environment, modelId: await pickModel(body.model), aspect: body.aspect, postId: null, extra },
+        { character, prompt: body.prompt, style: body.style, shot: body.shot, mood: body.mood, outfit: body.outfit, outfitColour: body.outfitColour, outfitCustom: body.outfitCustom, outfitOccasion: body.outfitOccasion, place: body.place, environment: body.environment, modelId: await pickModel(body.model), aspect: body.aspect, postId: null, extra },
         stopSignal(req, reply),
       );
       return { image };

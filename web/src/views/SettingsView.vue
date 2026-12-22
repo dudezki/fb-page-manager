@@ -5,14 +5,16 @@ import Icon from "../components/Icon.vue";
 import ArtworkModelsPane from "../components/settings/ArtworkModelsPane.vue";
 import ConnectPagePane from "../components/settings/ConnectPagePane.vue";
 import PageSettingsPane from "../components/settings/PageSettingsPane.vue";
+import WardrobePane from "../components/settings/WardrobePane.vue";
 import WorkspaceSettingsPane from "../components/settings/WorkspaceSettingsPane.vue";
 import { useAppStore } from "../stores/app";
 
 // /settings shows the workspace defaults; /settings/connect connects a Page; /settings/artwork-models the artwork picker's models;
-// /settings/pages/:pageId one Page.
+// /settings/wardrobe the outfits and clothing pieces; /settings/pages/:pageId one Page.
 const props = defineProps<{ pageId?: string }>();
 const route = useRoute();
 const artwork = computed(() => route.name === "settings-artwork");
+const wardrobe = computed(() => route.name === "settings-wardrobe");
 const connecting = computed(() => route.name === "settings-connect");
 const store = useAppStore();
 const page = computed(() => (props.pageId ? (store.pages.find((p) => p.id === props.pageId) ?? null) : null));
@@ -66,8 +68,8 @@ const rowState = (active: boolean) => (active ? "bg-raised text-fg" : "text-fg-2
           <li>
             <RouterLink
               :to="{ name: 'settings' }"
-              :class="[row, rowState(!pageId && !artwork && !connecting)]"
-              :aria-current="!pageId && !artwork && !connecting ? 'page' : undefined"
+              :class="[row, rowState(!pageId && !artwork && !wardrobe && !connecting)]"
+              :aria-current="!pageId && !artwork && !wardrobe && !connecting ? 'page' : undefined"
               ><Icon name="settings" class="mx-0.5" /> Defaults</RouterLink
             >
           </li>
@@ -76,11 +78,16 @@ const rowState = (active: boolean) => (active ? "bg-raised text-fg" : "text-fg-2
               ><Icon name="image" class="mx-0.5" /> Artwork models</RouterLink
             >
           </li>
+          <li>
+            <RouterLink :to="{ name: 'settings-wardrobe' }" :class="[row, rowState(wardrobe)]" :aria-current="wardrobe ? 'page' : undefined"
+              ><Icon name="hanger" class="mx-0.5" /> Wardrobe</RouterLink
+            >
+          </li>
         </ul>
       </div>
     </nav>
 
-    <div class="max-w-[868px] min-w-0">
+    <div class="min-w-0" :class="{ 'max-w-[868px]': !wardrobe }">
       <PageSettingsPane v-if="page" :key="page.id" :page="page" />
       <div v-else-if="pageId" class="text-small text-fg-2">
         <p v-if="store.pages.length">This Page isn't connected here. Pick a Page from the list.</p>
@@ -88,6 +95,7 @@ const rowState = (active: boolean) => (active ? "bg-raised text-fg" : "text-fg-2
       </div>
       <ConnectPagePane v-else-if="connecting" />
       <ArtworkModelsPane v-else-if="artwork" />
+      <WardrobePane v-else-if="wardrobe" />
       <WorkspaceSettingsPane v-else />
     </div>
   </div>

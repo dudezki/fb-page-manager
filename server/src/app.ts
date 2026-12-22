@@ -16,6 +16,7 @@ import { dropOldLooseReferences } from "./assets/assets.js";
 import { pageDataRoutes } from "./routes/pageData.js";
 import { spendRoutes } from "./routes/spend.js";
 import { studioRoutes } from "./routes/studio.js";
+import { wardrobeRoutes } from "./routes/wardrobe.js";
 import { requestContext } from "./spend/context.js";
 
 const PUBLIC = new Set(["/api/auth/login", "/api/auth/logout", "/api/auth/forgot", "/api/auth/link", "/api/auth/set-password", "/api/cron/sync"]);
@@ -108,6 +109,7 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   await app.register(apiRoutes);
   await app.register(studioRoutes);
+  await app.register(wardrobeRoutes);
   await app.register(assetRoutes);
   await app.register(pageDataRoutes);
   await app.register(inboxRoutes);
