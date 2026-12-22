@@ -22,7 +22,7 @@ watch(
       <Icon v-else :name="icon" :size="48" />
       <span
         v-if="line"
-        class="pointer-events-none absolute inset-x-1 bottom-1 rounded bg-fg/95 px-2 py-1.5 text-[11px] leading-snug text-app opacity-0 transition-opacity duration-150 group-hover/card:opacity-100 group-focus-visible/card:opacity-100 motion-reduce:transition-none max-md:hidden"
+        class="pointer-events-none absolute inset-x-1 bottom-1 rounded bg-app/70 px-2 py-1.5 text-[11px] leading-snug text-fg opacity-0 backdrop-blur-[2px] transition-opacity duration-150 group-hover/card:opacity-100 group-focus-visible/card:opacity-100 motion-reduce:transition-none max-md:hidden"
         aria-hidden="true"
       >
         {{ line }}
