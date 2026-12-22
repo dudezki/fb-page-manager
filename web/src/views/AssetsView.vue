@@ -418,13 +418,15 @@ function onKey(e: KeyboardEvent, a: Asset) {
     </footer>
   </template>
 
-  <Drawer :open="generatorOpen" title="Generate asset" :locked="generatorBusy" @close="generatorOpen = false">
+  <Drawer :open="generatorOpen" title="Generate asset" wide :locked="generatorBusy" @close="generatorOpen = false">
     <AssetGenerator
       v-if="generatorOpen && page"
       :page-id="page.id"
       :characters="characters"
       @saved="onSaved"
       @busy="generatorBusy = $event"
+      @post="(id) => ((generatorOpen = false), useInPost({ id } as Asset))"
+      @motion="(id) => ((generatorOpen = false), useInMotion({ id } as Asset))"
     />
   </Drawer>
 </template>

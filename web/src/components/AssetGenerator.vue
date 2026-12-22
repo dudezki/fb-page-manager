@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from "vue";
-import { aiImageUrl, STUDIO_LIMITS, type AiImage, type Character, type PhotoStyle, type ReferenceKind } from "../api";
+import { aiImageUrl, api, STUDIO_LIMITS, type AiImage, type Character, type PhotoStyle, type ReferenceKind } from "../api";
 import { useAiJob } from "../composables/useAiJob";
 import { assetsApi } from "../lib/assetsApi";
 import { fileToJpegBase64, type Aspect } from "../lib/cropImage";
 import { formatCost, modelById, useImageModelChoice } from "../lib/imageModels";
 import { useStopGeneration } from "../lib/stopGeneration";
 import AiStatus from "./AiStatus.vue";
+import GeneratingTiles from "./GeneratingTiles.vue";
+import IconButton from "./IconButton.vue";
+import StarRating from "./StarRating.vue";
 import Icon from "./Icon.vue";
 import ModelPicker from "./ModelPicker.vue";
 import PresetPicker from "./PresetPicker.vue";
@@ -17,7 +20,7 @@ import PresetPicker from "./PresetPicker.vue";
  * dropped when it closes (and by the daily clean-up if the tab was closed instead).
  */
 const props = defineProps<{ pageId: string; characters: Character[] }>();
-const emit = defineEmits<{ saved: [id: string]; busy: [busy: boolean] }>();
+const emit = defineEmits<{ saved: [id: string]; busy: [busy: boolean]; post: [id: string]; motion: [id: string] }>();
 
 const mode = ref<"generate" | "upload">("generate");
 const prompt = ref("");
@@ -89,6 +92,28 @@ const refWarning = computed(() => {
   return `${currentModel.value.label} can't use reference photos, so ${list} won't be sent. Pick a model that can.`;
 });
 
+// ---- Preview (Figma 35): shaped like the aspect; Uploads' checkered tiles while painting ----
+const RATIO: Record<Aspect, number> = { "16:9": 16 / 9, "9:16": 9 / 16, "1:1": 1, "4:5": 4 / 5 };
+const GRID: Record<Aspect, [number, number]> = { "16:9": [12, 7], "9:16": [6, 10], "1:1": [8, 8], "4:5": [6, 8] };
+const shownId = ref<string | null>(null);
+const shown = computed(() => made.value.find((i) => i.id === shownId.value) ?? made.value[0] ?? null);
+const revealing = ref(false);
+const tilesOn = computed(() => generating.value || revealing.value);
+/** While painting (or before anything is made) the box takes the aspect picked; after, the image's own. */
+const boxAspect = computed<Aspect>(() => (tilesOn.value || !shown.value ? aspect.value : ((shown.value.aspect as Aspect | null) ?? aspect.value)));
+// The tiles carry the character's photo colours when one is picked (as Uploads does with the current art).
+const tilesSrc = computed(() => (character.value?.setIds[0] ? aiImageUrl(character.value.setIds[0]) : shown.value ? aiImageUrl(shown.value.id) : undefined));
+async function rate(img: AiImage, rating: number | null) {
+  const before = img.rating;
+  img.rating = rating;
+  try {
+    await api.patchAiImage(img.id, { rating });
+  } catch (e) {
+    img.rating = before;
+    error.value = e instanceof Error ? e.message : String(e);
+  }
+}
+
 // ---- Generate ----------------------------------------------------------------------------
 const gen = useStopGeneration();
 const genJob = useAiJob();
@@ -123,6 +148,10 @@ async function generate() {
       gen.begin(),
     );
     made.value = [image, ...made.value];
+    shownId.value = image.id;
+    // Tiles shrink away from the centre to reveal it (instant with reduced motion).
+    revealing.value = true;
+    setTimeout(() => (revealing.value = false), matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 650);
     genJob.done("Saved to Assets");
     emit("saved", image.id);
   } catch (e) {
@@ -158,6 +187,8 @@ async function upload(file: File | undefined) {
 </script>
 
 <template>
+  <!-- Figma 35: form left, shaped preview right (sticky); on phones the preview comes first once it has something to show. -->
+  <div class="flex flex-col gap-5 lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,400px)] lg:items-start lg:gap-8">
   <section aria-labelledby="gen-image-h" class="flex flex-col gap-3">
     <div class="flex items-center justify-between gap-3">
       <h3 id="gen-image-h" class="text-body font-semibold">Image</h3>
@@ -298,15 +329,6 @@ async function upload(file: File | undefined) {
       <p v-if="refWarning" role="status" class="flex gap-2 rounded-md bg-warn-soft px-3 py-2 text-small text-warn"><Icon name="alert" class="mt-0.5" /> {{ refWarning }}</p>
       <p v-else-if="refPlan" class="text-cap text-fg-3">{{ refPlan }}</p>
 
-      <AiStatus
-        v-if="genJob.state.value"
-        :state="genJob.state.value"
-        :steps="genJob.steps.value"
-        :label="genJob.label.value"
-        :started-at="genJob.startedAt.value"
-        @retry="generate"
-      />
-      <p v-if="gen.stoppedNote.value" class="text-cap text-fg-3">If the model had already started painting, its provider may still bill that image.</p>
     </template>
 
     <template v-else>
@@ -337,22 +359,70 @@ async function upload(file: File | undefined) {
 
     <p v-if="error" role="alert" class="text-small text-bad">{{ error }}</p>
 
-    <!-- Made in this drawer: already saved to Assets -->
-    <div v-if="made.length || generating" class="border-t border-line pt-3">
-      <p class="label">Made here</p>
+  </section>
+
+  <aside
+    v-if="mode === 'generate'"
+    class="flex flex-col items-center gap-3 max-lg:order-first lg:sticky lg:top-0"
+    :class="{ 'max-lg:hidden': !tilesOn && !made.length }"
+    aria-label="Preview"
+  >
+    <div
+      class="relative overflow-hidden rounded-xl bg-black w-[min(100%,calc(40dvh*var(--r)))] lg:w-[min(100%,calc((100dvh_-_300px)*var(--r)))]"
+      :class="!tilesOn && !shown ? 'border border-dashed border-line-strong bg-transparent' : ''"
+      :style="{ aspectRatio: String(RATIO[boxAspect]), '--r': String(RATIO[boxAspect]) }"
+    >
+      <img v-if="shown" :src="aiImageUrl(shown.id)" :alt="shown.prompt || 'Generated image'" class="size-full object-cover" />
+      <span v-else-if="!tilesOn" class="absolute inset-0 grid place-items-center px-4 text-center text-cap text-fg-3">Your image appears here</span>
+      <GeneratingTiles v-if="tilesOn" :key="String(generating)" :src="tilesSrc" :grid="GRID[boxAspect]" :revealing="revealing" :steps="genJob.steps.value" />
+    </div>
+
+    <div class="flex w-full items-center gap-3">
+      <AiStatus
+        v-if="!generating && genJob.state.value && genJob.state.value !== 'working'"
+        class="min-w-0 flex-1"
+        :state="genJob.state.value"
+        :label="genJob.label.value"
+        @retry="generate"
+      />
+      <span v-else class="flex-1" />
+      <button v-if="generating" type="button" class="btn border border-bad/60 text-bad hover:bg-bad-soft" @click="gen.stop()">Stop</button>
+    </div>
+    <p v-if="gen.stoppedNote.value" class="w-full text-cap text-fg-3">If the model had already started painting, its provider may still bill that image.</p>
+
+    <template v-if="shown && !tilesOn">
+      <div class="flex w-full items-center gap-3">
+        <span class="tnum min-w-0 flex-1 truncate text-cap text-fg-3">{{ usage(shown) }} · Saved to Assets</span>
+        <StarRating :model-value="shown.rating" label="Rate this image" @update:model-value="rate(shown!, $event)" />
+      </div>
+      <div role="toolbar" aria-label="Image actions" class="flex self-start divide-x divide-line-strong rounded-md border border-line-strong">
+        <IconButton label="Use in new post" @click="emit('post', shown.id)"><Icon name="square-plus" /></IconButton>
+        <IconButton label="Use in Motion" @click="emit('motion', shown.id)"><Icon name="film" /></IconButton>
+        <a class="group/tip relative grid size-10 place-items-center text-fg-2 hover:bg-hover hover:text-fg" :href="aiImageUrl(shown.id)" :download="`asset-${shown.id.slice(0, 8)}.jpg`" aria-label="Download">
+          <Icon name="download" />
+          <span class="pointer-events-none absolute top-full left-1/2 z-30 mt-1.5 -translate-x-1/2 rounded-md bg-raised px-2 py-1 text-cap whitespace-nowrap text-fg opacity-0 shadow-lg ring-1 ring-line-strong transition-opacity group-hover/tip:opacity-100 group-focus-visible/tip:opacity-100" aria-hidden="true">Download</span>
+        </a>
+      </div>
+    </template>
+
+    <div v-if="made.length" class="w-full border-t border-line pt-3">
+      <p class="label">Made here <span class="tnum text-fg-3">· {{ made.length }}</span></p>
       <ul class="flex flex-wrap gap-2">
-        <li v-if="generating" class="bone aspect-[4/5] w-[88px] rounded-md" aria-hidden="true" />
-        <li v-for="(img, i) in made" :key="img.id" class="w-[88px]">
-          <img
-            :src="aiImageUrl(img.id)"
-            :alt="img.prompt"
-            loading="lazy"
-            class="aspect-[4/5] w-full rounded-md border-2 bg-black object-cover"
-            :class="i === 0 ? 'border-accent' : 'border-transparent'"
-          />
+        <li v-for="img in made" :key="img.id">
+          <button
+            type="button"
+            class="block w-12 overflow-hidden rounded-md border-2 bg-black"
+            :class="shown?.id === img.id ? 'border-accent' : 'border-transparent hover:border-line-strong'"
+            :aria-pressed="shown?.id === img.id"
+            :aria-label="`Show: ${usage(img)}`"
+            :disabled="tilesOn"
+            @click="shownId = img.id"
+          >
+            <img :src="aiImageUrl(img.id)" alt="" loading="lazy" class="aspect-[4/5] w-full object-cover" />
+          </button>
         </li>
       </ul>
-      <p v-if="made[0]" class="tnum mt-1.5 text-cap text-fg-3">Saved to Assets · {{ usage(made[0]) }}</p>
     </div>
-  </section>
+  </aside>
+  </div>
 </template>

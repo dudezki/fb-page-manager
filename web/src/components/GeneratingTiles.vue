@@ -8,15 +8,16 @@ import AiStatus from "./AiStatus.vue";
  * back to an accent checkerboard. When `revealing` turns on, the tiles shrink away from the centre
  * outward and expose the new artwork underneath. Reduced motion: no ripple, instant reveal.
  */
-const props = withDefaults(defineProps<{ vertical?: boolean; src?: string; revealing?: boolean; steps?: string[] }>(), {
+const props = withDefaults(defineProps<{ vertical?: boolean; src?: string; revealing?: boolean; steps?: string[]; grid?: [number, number] }>(), {
   steps: () => ["Writing the art prompt…", "Painting the artwork…"],
 });
 
 // Mounted when the painting starts, so the chip's timer counts from here.
 const startedAt = Date.now();
 
-const cols = computed(() => (props.vertical ? 6 : 12));
-const rows = computed(() => (props.vertical ? 9 : 8));
+// `grid` ([columns, rows]) fits the tiles to any aspect; otherwise the artwork's two shapes.
+const cols = computed(() => props.grid?.[0] ?? (props.vertical ? 6 : 12));
+const rows = computed(() => props.grid?.[1] ?? (props.vertical ? 9 : 8));
 
 const tiles = computed(() => {
   const out: { key: number; wait: string; out: string; alt: boolean; pos: string }[] = [];

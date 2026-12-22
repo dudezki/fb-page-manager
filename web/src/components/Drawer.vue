@@ -8,7 +8,8 @@ import Icon from "./Icon.vue";
  * Esc, the backdrop and the close button dismiss it (unless `locked`); focus stays inside while
  * open and returns to whatever opened it. Motion is skipped for people who prefer reduced motion.
  */
-const props = defineProps<{ open: boolean; title: string; subtitle?: string; locked?: boolean }>();
+/** `wide`: room for two columns on large screens (Generate asset, Figma 35). */
+const props = defineProps<{ open: boolean; title: string; subtitle?: string; locked?: boolean; wide?: boolean }>();
 const emit = defineEmits<{ close: [] }>();
 
 const panel = ref<HTMLElement | null>(null);
@@ -93,6 +94,7 @@ onBeforeUnmount(() => {
         :aria-labelledby="titleId"
         tabindex="-1"
         class="fixed z-50 flex w-full flex-col border-line-strong bg-raised shadow-[-16px_0_40px_-12px_rgb(0_0_0/0.6)] outline-none max-md:inset-x-0 max-md:bottom-0 max-md:max-h-[92dvh] max-md:rounded-t-[20px] max-md:border-t md:inset-y-0 md:right-0 md:max-w-[600px] md:border-l"
+        :class="{ 'lg:max-w-[1120px]': wide }"
         @keydown="onKeydown"
       >
         <span class="mx-auto mt-2 mb-[-4px] h-[5px] w-9 shrink-0 rounded-full bg-line-strong md:hidden" aria-hidden="true" />
