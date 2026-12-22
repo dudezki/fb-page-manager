@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { moodLine, outfitLine, shotLine } from "./presets.js";
+import { moodLine, outfitLine, placeLine, shotLine } from "./presets.js";
 import { z } from "zod";
 import { AiError, getProvider } from "../ai/providers.js";
 import { leaksPersonaNotes } from "./captionCheck.js";
@@ -355,18 +355,20 @@ export type Style = keyof typeof STYLES;
 export async function generatePostImage(
   pageId: string,
   userId: string,
-  o: { character: Character | null; prompt: string; style: Style; modelId: string; aspect: Aspect; postId: string | null; extra?: PostReferences; shot?: string | null; mood?: string | null; outfit?: string | null; outfitColour?: string | null },
+  o: { character: Character | null; prompt: string; style: Style; modelId: string; aspect: Aspect; postId: string | null; extra?: PostReferences; shot?: string | null; mood?: string | null; outfit?: string | null; outfitColour?: string | null; place?: string | null; environment?: string | null },
   stop?: AbortSignal,
 ) {
   const c = o.character;
-  // A clothes photo and an outfit do the same job; the photo wins if both are ever sent.
+  // A clothes photo and an outfit do the same job, as do a background photo and a place; the photo wins if both are sent.
   const outfit = o.extra?.clothesId ? null : outfitLine(o.outfit, o.outfitColour);
+  const place = o.extra?.backgroundId ? null : placeLine(o.place, o.environment);
   const prompt = [
     c ? `Photograph of ${c.name}, a fictional adult (not a real person).` : "",
     c?.look.trim() ? `Appearance: ${c.look.trim()}` : "",
     shotLine(o.shot) ? `Shot: ${shotLine(o.shot)}` : "",
     moodLine(o.mood) ? `Mood: ${moodLine(o.mood)}` : "",
     outfit ? `Outfit: ${outfit}` : "",
+    place ? `Place: ${place}` : "",
     o.prompt.trim() ? `Scene: ${o.prompt.trim()}` : "",
     STYLES[o.style],
     REAL,

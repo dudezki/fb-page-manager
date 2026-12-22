@@ -52,6 +52,8 @@ export const assetsApi = {
       mood: string | null;
       outfit: string | null;
       outfitColour: string | null;
+      place: string | null;
+      environment: string | null;
       model?: string;
       aspect: NonNullable<Artwork["aspect"]>;
       clothesId: string | null;

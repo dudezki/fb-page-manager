@@ -357,6 +357,8 @@ const migrations: string[] = [
    UPDATE photo_posts SET image_ids = ARRAY[image_id] WHERE image_id IS NOT NULL;`,
   // Outfit preset and its main colour (studio/presets.ts ids).
   `ALTER TABLE photo_posts ADD COLUMN outfit text, ADD COLUMN outfit_colour text;`,
+  // Place preset and its time or weather (studio/presets.ts ids).
+  `ALTER TABLE photo_posts ADD COLUMN place text, ADD COLUMN environment text;`,
 ];
 
 let readyPromise: Promise<void> | null = null;

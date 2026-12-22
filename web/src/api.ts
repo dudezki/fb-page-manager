@@ -444,11 +444,13 @@ export interface PhotoPost {
   backgroundId: string | null;
   prompt: string;
   style: PhotoStyle;
-  /** Shot, mood and outfit presets (ids from /api/image-presets), or null. */
+  /** Shot, mood, outfit and place presets (ids from /api/image-presets), or null. */
   shot: string | null;
   mood: string | null;
   outfit: string | null;
   outfitColour: string | null;
+  place: string | null;
+  environment: string | null;
   model: string | null;
   aspect: NonNullable<Artwork["aspect"]>;
   notes: string;
@@ -490,16 +492,16 @@ export interface PostStats {
   checkedAt: string;
 }
 export type DraftPatch = Partial<
-  Pick<PhotoPost, "characterId" | "imageId" | "imageIds" | "prompt" | "style" | "shot" | "mood" | "outfit" | "outfitColour" | "model" | "aspect" | "notes" | "caption" | "tagsText" | "aiLabel">
+  Pick<PhotoPost, "characterId" | "imageId" | "imageIds" | "prompt" | "style" | "shot" | "mood" | "outfit" | "outfitColour" | "place" | "environment" | "model" | "aspect" | "notes" | "caption" | "tagsText" | "aiLabel">
 >;
 
-/** A shot, mood or outfit preset: `line` is exactly what it adds to the image prompt. */
+/** A shot, mood, outfit or place preset: `line` is exactly what it adds to the image prompt. */
 export interface ImagePreset {
   id: string;
   label: string;
   /** Shots and moods: one short line on the card. */
   blurb?: string;
-  /** Outfits: the heading it's listed under. */
+  /** Outfits and places: the heading it's listed under. */
   group?: string;
   line: string;
 }
@@ -508,11 +510,18 @@ export interface OutfitColour {
   label: string;
   hex: string;
 }
+/** Time of day or weather at a place. */
+export interface PlaceEnvironment {
+  id: string;
+  label: string;
+}
 export interface ImagePresets {
   shots: ImagePreset[];
   moods: ImagePreset[];
   outfits: ImagePreset[];
   colours: OutfitColour[];
+  places: ImagePreset[];
+  environments: PlaceEnvironment[];
 }
 
 /** Photos in one post (server MAX_PHOTOS). */
@@ -615,7 +624,7 @@ export const api = {
   addAssetsToPost: (id: string, assetIds: string[]) => request<{ post: PhotoPost; images: AiImage[] }>("POST", `/api/photo-posts/${enc(id)}/assets`, { assetIds }),
   generatePostImage: (
     id: string,
-    body: { characterId: string | null; prompt: string; style: PhotoStyle; shot: string | null; mood: string | null; outfit: string | null; outfitColour: string | null; model: string; aspect: NonNullable<Artwork["aspect"]> },
+    body: { characterId: string | null; prompt: string; style: PhotoStyle; shot: string | null; mood: string | null; outfit: string | null; outfitColour: string | null; place: string | null; environment: string | null; model: string; aspect: NonNullable<Artwork["aspect"]> },
     signal?: AbortSignal,
   ) => request<{ image: AiImage; post: PhotoPost }>("POST", `/api/photo-posts/${enc(id)}/images`, body, signal),
   setPostReference: (id: string, kind: ReferenceKind, jpeg: string) =>

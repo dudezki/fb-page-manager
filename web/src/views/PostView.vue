@@ -80,6 +80,8 @@ const shot = ref<string | null>(null);
 const mood = ref<string | null>(null);
 const outfit = ref<string | null>(null);
 const outfitColour = ref<string | null>(null);
+const place = ref<string | null>(null);
+const environment = ref<string | null>(null);
 const STYLE_LABELS: Record<PhotoStyle, string> = { phone: "Phone photo", editorial: "Editorial", as_written: "As written" };
 const aspect = ref<Aspect>("4:5");
 const { imageModel, defaultModel, currentModel } = useImageModelChoice();
@@ -101,6 +103,8 @@ const snapshot = computed<DraftPatch>(() => ({
   mood: mood.value,
   outfit: outfit.value,
   outfitColour: outfitColour.value,
+  place: place.value,
+  environment: environment.value,
   model: imageModel.value || null,
   aspect: aspect.value,
   notes: notes.value,
@@ -125,6 +129,8 @@ function fill(p: PhotoPost) {
   mood.value = p.mood;
   outfit.value = p.outfit;
   outfitColour.value = p.outfitColour;
+  place.value = p.place;
+  environment.value = p.environment;
   aspect.value = p.aspect;
   if (p.model) imageModel.value = p.model;
   notes.value = p.notes;
@@ -284,16 +290,21 @@ async function setRef(file: File | undefined) {
   try {
     const r = await api.setPostReference(p.id, kind, await fileToJpegBase64(file, 1536));
     post.value = { ...p, clothesId: r.post.clothesId, backgroundId: r.post.backgroundId };
-    if (kind === "clothes") outfit.value = outfitColour.value = null; // same job: the photo replaces the outfit
+    // Same job: a photo replaces the matching pick.
+    if (kind === "clothes") outfit.value = outfitColour.value = null;
+    else place.value = environment.value = null;
   } catch (e) {
     refError.value = e instanceof Error ? e.message : String(e);
   } finally {
     refBusy.value = null;
   }
 }
-// An outfit replaces the clothes photo, and the other way round.
+// An outfit replaces the clothes photo and a place the background photo, and the other way round.
 watch(outfit, (o) => {
   if (o && post.value?.clothesId) void removeRef("clothes");
+});
+watch(place, (p) => {
+  if (p && post.value?.backgroundId) void removeRef("background");
 });
 async function removeRef(kind: ReferenceKind) {
   const p = post.value;
@@ -351,7 +362,7 @@ async function generate() {
   try {
     const { image } = await api.generatePostImage(
       p.id,
-      { characterId: c?.id ?? null, prompt: prompt.value.trim(), style: style.value, shot: shot.value, mood: mood.value, outfit: outfit.value, outfitColour: outfitColour.value, model: imageModel.value, aspect: aspect.value },
+      { characterId: c?.id ?? null, prompt: prompt.value.trim(), style: style.value, shot: shot.value, mood: mood.value, outfit: outfit.value, outfitColour: outfitColour.value, place: place.value, environment: environment.value, model: imageModel.value, aspect: aspect.value },
       gen.begin(),
     );
     images.value = [image, ...images.value];
@@ -645,7 +656,7 @@ const preview = computed(() => {
             @generate="generate"
             @stop="gen.stop()"
           />
-          <PresetPicker v-model:shot="shot" v-model:mood="mood" v-model:outfit="outfit" v-model:colour="outfitColour" :disabled="generating" />
+          <PresetPicker v-model:shot="shot" v-model:mood="mood" v-model:outfit="outfit" v-model:colour="outfitColour" v-model:place="place" v-model:environment="environment" :disabled="generating" />
           <label class="block">
             <span class="label">{{ shot ? "Add details" : "Describe the photo" }}<span v-if="shot" class="font-normal text-fg-3"> (optional)</span></span>
             <textarea

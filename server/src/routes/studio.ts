@@ -31,7 +31,7 @@ import {
 } from "../studio/studio.js";
 import { photoPostStats } from "../studio/postStats.js";
 import { addAssetsToDraft } from "../assets/assets.js";
-import { MOOD_IDS, MOOD_PRESETS, OUTFIT_COLOUR_IDS, OUTFIT_COLOURS, OUTFIT_IDS, OUTFIT_PRESETS, SHOT_IDS as PHOTO_SHOT_IDS, SHOT_PRESETS } from "../studio/presets.js";
+import { ENVIRONMENT_IDS, ENVIRONMENTS, MOOD_IDS, MOOD_PRESETS, OUTFIT_COLOUR_IDS, OUTFIT_COLOURS, OUTFIT_IDS, OUTFIT_PRESETS, PLACE_IDS, PLACE_PRESETS, SHOT_IDS as PHOTO_SHOT_IDS, SHOT_PRESETS } from "../studio/presets.js";
 import { MAX_PHOTOS, clearDraft, createDraft, removeReference, setReference, deleteDraft, DraftFields, getPhotoPost, listPhotoPosts, postedMeta, publishDraft, updateDraft } from "../studio/photoPosts.js";
 import { errorReply, HttpError, parse, stopSignal } from "./api.js";
 
@@ -98,12 +98,12 @@ export async function studioRoutes(app: FastifyInstance) {
     return c;
   };
 
-  // Shot, mood and outfit presets for post photos, with the line each adds to the prompt.
+  // Shot, mood, outfit and place presets for post photos, with the line each adds to the prompt.
   app.get(
     "/api/image-presets",
     route(async (req) => {
       requireOwner(req);
-      return { shots: SHOT_PRESETS, moods: MOOD_PRESETS, outfits: OUTFIT_PRESETS, colours: OUTFIT_COLOURS };
+      return { shots: SHOT_PRESETS, moods: MOOD_PRESETS, outfits: OUTFIT_PRESETS, colours: OUTFIT_COLOURS, places: PLACE_PRESETS, environments: ENVIRONMENTS.map(({ id, label }) => ({ id, label })) };
     }),
   );
 
@@ -299,6 +299,8 @@ export async function studioRoutes(app: FastifyInstance) {
             mood: z.enum(MOOD_IDS).nullable().optional(),
             outfit: z.enum(OUTFIT_IDS).nullable().optional(),
             outfitColour: z.enum(OUTFIT_COLOUR_IDS).nullable().optional(),
+            place: z.enum(PLACE_IDS).nullable().optional(),
+            environment: z.enum(ENVIRONMENT_IDS).nullable().optional(),
             model: ModelId,
             aspect: z.enum(ASPECTS),
           })
@@ -310,7 +312,7 @@ export async function studioRoutes(app: FastifyInstance) {
       const image = await generatePostImage(
         post.pageId,
         user.id,
-        { character, prompt: body.prompt, style: body.style, shot: body.shot, mood: body.mood, outfit: body.outfit, outfitColour: body.outfitColour, modelId: await pickModel(body.model), aspect: body.aspect, postId: post.id, extra: post },
+        { character, prompt: body.prompt, style: body.style, shot: body.shot, mood: body.mood, outfit: body.outfit, outfitColour: body.outfitColour, place: body.place, environment: body.environment, modelId: await pickModel(body.model), aspect: body.aspect, postId: post.id, extra: post },
         stopSignal(req, reply),
       );
       // The newest image becomes the chosen one, saved with the draft.

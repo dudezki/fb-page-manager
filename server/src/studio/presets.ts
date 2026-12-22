@@ -1,7 +1,7 @@
 /**
- * Shot, mood and outfit presets for post photos (Figma 32 and 36): each adds one fixed line to the image prompt, so
- * the framing, the light and the clothes are stated rather than guessed. The web app lists them from
- * GET /api/image-presets, with a sample image per id at /presets/<shot|mood|outfit>/<id>.jpg (web/public/presets).
+ * Shot, mood, outfit and place presets for post photos (Figma 32, 36, 37): each adds one fixed line to the image prompt,
+ * so the framing, light, clothes and setting are stated rather than guessed. The web app lists them from
+ * GET /api/image-presets, with a sample image per id at /presets/<shot|mood|outfit|place>/<id>.jpg (web/public/presets).
  */
 export interface Preset {
   id: string;
@@ -49,14 +49,14 @@ export const MOOD_IDS = MOOD_PRESETS.map((p) => p.id) as [string, ...string[]];
 export const shotLine = (id: string | null | undefined) => SHOT_PRESETS.find((p) => p.id === id)?.line ?? null;
 export const moodLine = (id: string | null | undefined) => MOOD_PRESETS.find((p) => p.id === id)?.line ?? null;
 
-/** An outfit, listed by group in the drawer. Its card shows only the label. */
-export interface OutfitPreset {
+/** An outfit or a place, listed by group in the drawer. Its card shows only the label. */
+export interface GroupedPreset {
   id: string;
   group: string;
   label: string;
   line: string;
 }
-export const OUTFIT_PRESETS: OutfitPreset[] = [
+export const OUTFIT_PRESETS: GroupedPreset[] = [
   { id: "white-tee-jeans", group: "Casual", label: "White tee & jeans", line: "Fitted white cotton T-shirt, straight blue jeans, white sneakers." },
   { id: "hoodie-leggings", group: "Casual", label: "Hoodie & leggings", line: "Oversized hoodie, black leggings, chunky trainers." },
   { id: "knit-sweater-jeans", group: "Casual", label: "Knit sweater & jeans", line: "Chunky knit sweater, light-wash jeans, ankle boots." },
@@ -119,4 +119,69 @@ export function outfitLine(id: string | null | undefined, colour?: string | null
   if (!line) return null;
   const c = OUTFIT_COLOURS.find((x) => x.id === colour)?.label.toLowerCase();
   return `${line}${c ? ` Main colour: ${c}, replacing any main colour named here.` : ""} The person wears exactly this, unless the scene says otherwise.`;
+}
+
+export const PLACE_PRESETS: GroupedPreset[] = [
+  { id: "cosy-bedroom", group: "Home", label: "Cosy bedroom", line: "A cosy bedroom with a made bed, soft bedding, a bedside lamp and a window." },
+  { id: "bright-living-room", group: "Home", label: "Bright living room", line: "A bright living room with a sofa, plants and large windows." },
+  { id: "kitchen", group: "Home", label: "Kitchen", line: "A tidy home kitchen with a counter, open shelves and a fruit bowl." },
+  { id: "balcony", group: "Home", label: "Balcony", line: "An apartment balcony with potted plants, a small table and a city view." },
+  { id: "home-desk", group: "Home", label: "Home desk", line: "A neat home desk with a laptop, books, a lamp and a plant." },
+  { id: "cafe-window", group: "Food & drink", label: "Café window", line: "A café window table with a wooden top, coffee cups and the street outside." },
+  { id: "rooftop-bar", group: "Food & drink", label: "Rooftop bar", line: "A rooftop bar with string lights and a skyline behind." },
+  { id: "restaurant-booth", group: "Food & drink", label: "Restaurant booth", line: "A stylish restaurant booth with warm lamps and a set table." },
+  { id: "bakery", group: "Food & drink", label: "Bakery", line: "A small bakery with bread on wooden shelves and a glass counter." },
+  { id: "night-market", group: "Food & drink", label: "Night market", line: "An outdoor night market with food stalls, lanterns and a crowd behind." },
+  { id: "city-street", group: "City", label: "City street", line: "A lively city street with shopfronts, parked cars and people in the distance." },
+  { id: "mural-wall", group: "City", label: "Mural wall", line: "A sidewalk beside a large colourful painted mural." },
+  { id: "crosswalk", group: "City", label: "Crosswalk", line: "A wide city crosswalk with tall buildings behind." },
+  { id: "train-platform", group: "City", label: "Train platform", line: "A clean train platform with a train and signs behind." },
+  { id: "old-town-alley", group: "City", label: "Old town alley", line: "A narrow old-town alley with stone walls, flower boxes and cobblestones." },
+  { id: "beach", group: "Nature", label: "Beach", line: "A sandy beach with gentle waves and an open horizon." },
+  { id: "forest-path", group: "Nature", label: "Forest path", line: "A forest path between tall trees with ferns at the sides." },
+  { id: "flower-field", group: "Nature", label: "Flower field", line: "A wide field of blooming flowers with hills behind." },
+  { id: "mountain-view", group: "Nature", label: "Mountain view", line: "A mountain viewpoint with layered peaks behind." },
+  { id: "lakeside", group: "Nature", label: "Lakeside", line: "A calm lakeside with a wooden dock and trees across the water." },
+  { id: "palm-lined-road", group: "Tropical", label: "Palm-lined road", line: "A coastal road lined with tall palm trees." },
+  { id: "rice-terraces", group: "Tropical", label: "Rice terraces", line: "Green stepped rice terraces with a misty valley behind." },
+  { id: "waterfall", group: "Tropical", label: "Waterfall", line: "A jungle waterfall with a clear pool and mossy rocks." },
+  { id: "island-cove", group: "Tropical", label: "Island cove", line: "A turquoise island cove with limestone cliffs and a wooden boat." },
+  { id: "resort-pool", group: "Tropical", label: "Resort pool", line: "A resort poolside with loungers, umbrellas and tropical plants." },
+  { id: "airport-lounge", group: "Travel", label: "Airport lounge", line: "An airport lounge with floor-to-ceiling windows and planes outside." },
+  { id: "hotel-lobby", group: "Travel", label: "Hotel lobby", line: "An elegant hotel lobby with marble floors and tall flowers." },
+  { id: "hotel-room-view", group: "Travel", label: "Hotel room view", line: "A hotel room with crisp bedding and a big window over the city." },
+  { id: "car-passenger-seat", group: "Travel", label: "Car passenger seat", line: "The passenger seat of a parked car with scenery outside the window." },
+  { id: "camper-van", group: "Travel", label: "Camper van", line: "A camper van with its side door open, blankets and fairy lights." },
+  { id: "modern-office", group: "Work & leisure", label: "Modern office", line: "A modern open office with glass walls, desks and plants." },
+  { id: "library", group: "Work & leisure", label: "Library", line: "A quiet library with tall wooden bookshelves and reading lamps." },
+  { id: "gym", group: "Work & leisure", label: "Gym", line: "A clean gym with weights, mirrors and good light." },
+  { id: "art-gallery", group: "Work & leisure", label: "Art gallery", line: "A white art gallery with large abstract paintings." },
+  { id: "shopping-mall", group: "Work & leisure", label: "Shopping mall", line: "A bright shopping mall with shop windows and escalators." },
+  { id: "white-studio", group: "Studio", label: "White studio", line: "A seamless white studio backdrop with a soft floor shadow." },
+  { id: "grey-studio", group: "Studio", label: "Grey studio", line: "A plain mid-grey studio backdrop." },
+  { id: "pastel-backdrop", group: "Studio", label: "Pastel backdrop", line: "A smooth pastel pink studio backdrop." },
+  { id: "draped-fabric", group: "Studio", label: "Draped fabric", line: "A studio backdrop of softly draped beige fabric." },
+  { id: "neon-studio", group: "Studio", label: "Neon studio", line: "A dark studio with pink and blue neon tubes behind." },
+];
+
+/** Time of day or weather at the place. None picked means "as shown". */
+export const ENVIRONMENTS = [
+  { id: "morning", label: "Morning", words: "early morning light" },
+  { id: "midday", label: "Midday", words: "bright midday sun" },
+  { id: "golden-hour", label: "Golden hour", words: "golden hour, low warm sun" },
+  { id: "night", label: "Night", words: "night" },
+  { id: "cloudy", label: "Cloudy", words: "cloudy, soft overcast light" },
+  { id: "rainy", label: "Rainy", words: "rainy, wet surfaces outside" },
+  { id: "snowy", label: "Snowy", words: "snowy" },
+  { id: "foggy", label: "Foggy", words: "foggy" },
+];
+
+export const PLACE_IDS = PLACE_PRESETS.map((p) => p.id) as [string, ...string[]];
+export const ENVIRONMENT_IDS = ENVIRONMENTS.map((e) => e.id) as [string, ...string[]];
+/** The setting. Studio backdrops have no time or weather; elsewhere it wins over the mood's own light. */
+export function placeLine(id: string | null | undefined, environment?: string | null) {
+  const p = PLACE_PRESETS.find((x) => x.id === id);
+  if (!p) return null;
+  const e = p.group === "Studio" ? undefined : ENVIRONMENTS.find((x) => x.id === environment)?.words;
+  return `${p.line}${e ? ` Time and weather: ${e} (indoors, seen through the windows), over any light or weather the mood names.` : ""} The photo is set here, unless the scene says otherwise.`;
 }
