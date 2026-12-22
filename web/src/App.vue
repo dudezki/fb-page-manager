@@ -34,6 +34,7 @@ const nav = computed(() => {
   if (store.isOwner)
     items.push(
       { to: "/posts", label: "Posts", icon: "square-plus" },
+      { to: "/calendar", label: "Calendar", icon: "calendar" },
       { to: "/assets", label: "Assets", icon: "image" },
       { to: "/page-data", label: "Page data", icon: "chart" },
       { to: "/characters", label: "Characters", icon: "user" },
@@ -42,6 +43,7 @@ const nav = computed(() => {
       { to: "/users", label: "People", icon: "users" },
       { to: "/settings", label: "Settings", icon: "settings" },
     );
+  else items.push({ to: "/calendar", label: "Calendar", icon: "calendar" });
   return items;
 });
 /** Phones (under 768px): bottom tabs. Detail screens hide them; they have their own sticky action bar. */
@@ -53,6 +55,7 @@ const tabs = computed(() => {
     { to: "/inbox", label: "Inbox", icon: "inbox" },
   ];
   if (store.isOwner) items.push({ to: "/posts", label: "Posts", icon: "square-plus" }, { to: "/videos", label: "Videos", icon: "image" });
+  else items.push({ to: "/calendar", label: "Calendar", icon: "calendar" });
   return items;
 });
 const showTabs = computed(() => route.name !== "batch" && route.name !== "new-batch" && route.name !== "post" && route.name !== "inbox-thread");
@@ -383,6 +386,9 @@ function choose(id: string) {
         <p v-if="!store.isOwner && store.me" class="tnum mt-3 rounded-xl bg-surface px-3 py-2.5 text-small text-fg-2">
           Today: {{ store.me.usage.uploads }}/{{ store.me.user.uploadsPerDay }} uploads · {{ store.me.usage.ai }}/{{ store.me.user.aiPerDay }} AI
         </p>
+        <RouterLink v-if="store.isOwner" to="/calendar" class="mt-3 flex min-h-12 items-center gap-2.5 rounded-xl bg-surface px-3 text-body text-fg active:bg-hover">
+          <Icon name="calendar" :size="18" class="text-fg-3" /> Calendar
+        </RouterLink>
         <RouterLink v-if="store.isOwner" to="/ai-spend" class="mt-3 flex min-h-12 items-center gap-2.5 rounded-xl bg-surface px-3 text-body text-fg active:bg-hover">
           <Icon name="coins" :size="18" class="text-fg-3" /> AI spend
         </RouterLink>

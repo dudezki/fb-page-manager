@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { onBeforeRouteLeave, onBeforeRouteUpdate, useRouter } from "vue-router";
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from "vue-router";
 import { aiImageUrl, api, MAX_PHOTOS, STUDIO_LIMITS, type AiImage, type Character, type DraftPatch, type PhotoPost, type PhotoStyle, type PostedMeta, type ReferenceKind } from "../api";
 import AiStatus from "../components/AiStatus.vue";
 import Icon from "../components/Icon.vue";
@@ -33,6 +33,7 @@ import { ago, when } from "../format";
 const props = defineProps<{ id: string }>();
 const store = useAppStore();
 const router = useRouter();
+const route = useRoute();
 const error = ref<string | null>(null);
 
 const post = ref<PhotoPost | null>(null);
@@ -542,6 +543,8 @@ async function publish() {
 }
 
 const scheduleOpen = ref(false);
+/** Started from a day on the calendar: Schedule opens on that time while it is still ahead. */
+const plannedAt = computed(() => (typeof route.query.at === "string" && Date.parse(route.query.at) > Date.now() ? route.query.at : null));
 /** Hands the post to Facebook to publish later. Throws the reason, which the drawer shows. */
 async function schedule(scheduledFor: string) {
   const p = post.value;
@@ -1062,5 +1065,5 @@ const preview = computed(() => {
       <button class="btn btn-primary min-w-0 flex-1" :disabled="!canPost" @click="publish"><span class="truncate">{{ posting ? "Posting…" : `Post to ${page.name}` }}</span></button>
     </div>
   </div>
-  <ScheduleDrawer v-if="post" :open="scheduleOpen" :post-id="post.id" :submit="schedule" @close="scheduleOpen = false" />
+  <ScheduleDrawer v-if="post" :open="scheduleOpen" :post-id="post.id" :suggested="plannedAt" :submit="schedule" @close="scheduleOpen = false" />
 </template>

@@ -18,6 +18,7 @@ const router = createRouter({
     { path: "/batches/:id", name: "batch", component: () => import("./views/BatchView.vue"), props: true, meta: { title: "Movie" } },
     { path: "/posts", name: "posts", component: () => import("./views/PostsView.vue"), meta: { title: "Posts", owner: true } },
     { path: "/posts/:id", name: "post", component: () => import("./views/PostView.vue"), props: true, meta: { title: "Post", owner: true } },
+    { path: "/calendar", name: "calendar", component: () => import("./views/CalendarView.vue"), meta: { title: "Calendar" } },
     { path: "/post", redirect: "/posts" }, // the first link to this page
     { path: "/characters", name: "characters", component: () => import("./views/CharactersView.vue"), meta: { title: "Characters", owner: true } },
     { path: "/assets", name: "assets", component: () => import("./views/AssetsView.vue"), meta: { title: "Assets", owner: true } },
@@ -49,7 +50,7 @@ const router = createRouter({
     },
     { path: "/:rest(.*)*", redirect: "/" },
   ],
-  scrollBehavior: (to) => (to.hash ? { el: to.hash, top: 16 } : { top: 0 }),
+  scrollBehavior: (to, from) => (to.hash ? { el: to.hash, top: 16 } : to.path === from.path ? undefined : { top: 0 }),
 });
 
 const pinia = createPinia();
