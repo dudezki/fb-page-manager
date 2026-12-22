@@ -8,6 +8,12 @@ export interface CalendarItem {
   at: string;
   state: "scheduled" | "sending" | "posted" | "failed";
   thumb: string | null;
+  /** The start of the caption, for the hover card. */
+  caption: string;
+  /** The pictures the hover card shows: up to five of a post with several photos. */
+  images: string[];
+  /** How many photos the post holds; 0 for a movie. */
+  photos: number;
   permalink: string | null;
 }
 

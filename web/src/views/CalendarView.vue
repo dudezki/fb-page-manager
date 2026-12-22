@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { api } from "../api";
+import CalendarHoverCard from "../components/CalendarHoverCard.vue";
 import CalendarItemLink from "../components/CalendarItemLink.vue";
 import Drawer from "../components/Drawer.vue";
 import Dropdown from "../components/Dropdown.vue";
@@ -12,6 +13,7 @@ import { useSkeleton } from "../composables/useSkeleton";
 import { when } from "../format";
 import { calendarApi, type CalendarItem } from "../lib/calendarApi";
 import { addDays, addMonths, clock, dayKey, daysFrom, monthGrid, parseDay, sameTimeOn, startOfMonth, startOfWeek } from "../lib/calendarDays";
+import { useHoverCard } from "../lib/hoverCard";
 import { useAppStore } from "../stores/app";
 
 /**
@@ -125,6 +127,10 @@ const STATE = { posted: "Posted", failed: "Failed", sending: "Uploading" } as co
 const meta = (i: CalendarItem) => `${clock(i.at)} · ${KIND[i.kind]}${i.state === "scheduled" ? "" : ` · ${STATE[i.state]}`}`;
 const tone = (i: CalendarItem) => (i.state === "failed" ? "text-bad" : i.state === "posted" ? "text-fg-3" : "text-fg");
 
+// ---- An entry up close, on hover or focus ----
+const peek = useHoverCard<CalendarItem>();
+watch([items, view, () => route.query.date], peek.close); // the entry under the pointer may be gone
+
 // ---- New post on a day ----
 const canAdd = (d: Date) => store.isOwner && !isPast(d) && !tooFar(d);
 const creating = ref(false);
@@ -174,6 +180,7 @@ const dragged = ref<CalendarItem | null>(null);
 const over = ref<string | null>(null);
 const accepts = (d: Date) => !!dragged.value && canSchedule(sameTimeOn(d, dragged.value.at));
 function onDragStart(e: DragEvent, i: CalendarItem) {
+  peek.close();
   if (!canMove(i)) return e.preventDefault();
   e.dataTransfer!.effectAllowed = "move";
   e.dataTransfer!.setData("text/plain", i.title);
@@ -373,7 +380,7 @@ const phoneMonth = computed({
                   view === 'week' ? 'p-1' : 'flex h-7 items-center gap-1.5 px-1',
                   { 'cursor-grab active:cursor-grabbing': canMove(i), 'opacity-40': dragged?.id === i.id, 'outline-1 outline-accent': move?.id === i.id },
                 ]"
-                :title="`${i.title}\n${meta(i)}`"
+                v-bind="peek.bind(i)"
                 @dragstart="onDragStart($event, i)"
                 @dragend="endDrag"
               >
@@ -389,6 +396,7 @@ const phoneMonth = computed({
                   <span class="tnum shrink-0 text-[11px]" :class="i.state === 'failed' ? 'text-bad' : 'text-fg-3'">{{ i.state === "failed" ? "Failed" : clock(i.at) }}</span>
                   <span class="min-w-0 truncate text-cap" :class="tone(i)">{{ i.title }}</span>
                 </template>
+                <span class="sr-only">{{ KIND[i.kind] }}{{ i.state === "scheduled" ? "" : `, ${STATE[i.state]}` }}{{ i.photos > 1 ? `, ${i.photos} photos` : "" }}</span>
               </CalendarItemLink>
             </li>
           </ul>
@@ -426,10 +434,12 @@ const phoneMonth = computed({
     <button type="button" class="btn btn-primary w-full" :disabled="creating" @click="newPost(canAdd(anchor) ? anchor : undefined)">{{ canAdd(anchor) && !isToday(anchor) ? `New post for ${listTitle(anchor)}` : "New post" }}</button>
   </div>
 
+  <CalendarHoverCard :item="peek.item.value" :anchor="peek.anchor.value" :open="peek.open.value" :meta="peek.item.value ? meta(peek.item.value) : ''" />
+
   <Drawer :open="!!openDay" :title="openDay ? dayTitle(openDay) : ''" @close="openDay = null">
     <ul v-if="openDay" class="-mt-2 divide-y divide-line">
       <li v-for="i in on(openDay)" :key="i.id" class="flex items-center gap-1">
-        <CalendarItemLink :item="i" class="flex min-w-0 flex-1 items-center gap-3 rounded-md py-2.5 hover:bg-hover">
+        <CalendarItemLink :item="i" class="flex min-w-0 flex-1 items-center gap-3 rounded-md py-2.5 hover:bg-hover" v-bind="peek.bind(i)">
           <img v-if="i.thumb" :src="i.thumb" alt="" class="size-10 shrink-0 rounded-sm bg-black object-cover" />
           <span v-else class="grid size-10 shrink-0 place-items-center rounded-sm bg-surface text-fg-3"><Icon :name="i.kind === 'movie' ? 'film' : 'image'" /></span>
           <span class="min-w-0 flex-1">

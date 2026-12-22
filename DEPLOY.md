@@ -32,7 +32,7 @@
 | See Home stats and movies | All Pages | Assigned Pages only |
 | See contributor figures on Home (uploads by status and views per person, last 28 days) | ✓ | – |
 | See AI spend and set the monthly AI budget | ✓ | – |
-| Calendar: see scheduled, posted and failed movies and photo posts | All Pages | Assigned Pages only |
+| Calendar: see scheduled, posted and failed movies and photo posts, with their captions and photos | All Pages | Assigned Pages only |
 | Calendar: move a scheduled photo post, start a post from a day | ✓ | – |
 
 ## First deploy

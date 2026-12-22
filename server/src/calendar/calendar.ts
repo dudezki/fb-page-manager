@@ -9,13 +9,24 @@ export interface CalendarItem {
   /** failed: a movie Facebook didn't take. (A photo post that fails goes back to being a draft, so it isn't here.) */
   state: "scheduled" | "sending" | "posted" | "failed";
   thumb: string | null;
+  /** The start of the caption. */
+  caption: string;
+  /** Pictures for the hover card: up to GALLERY of a post with several photos. */
+  images: string[];
+  /** How many photos the post holds; 0 for a movie. */
+  photos: number;
   permalink: string | null;
 }
+
+/** Photos shown of one post; the last one carries "+N" when there are more. */
+const GALLERY = 5;
 
 interface Row {
   id: string;
   kind: "movie" | "photo";
   title: string;
+  caption: string;
+  photos: number;
   at: Date;
   state: CalendarItem["state"];
   has_thumb: boolean;
@@ -36,7 +47,7 @@ export const firstLine = (text: string) =>
 export async function calendarItems(pageId: string, from: Date, to: Date): Promise<CalendarItem[]> {
   const rows = await q<Row>(
     `SELECT * FROM (
-       SELECT b.id, 'movie' AS kind, b.title,
+       SELECT b.id, 'movie' AS kind, b.title, left(btrim(b.caption), 300) AS caption, 0 AS photos,
          CASE WHEN b.status = 'published' THEN COALESCE(p.published_at, b.scheduled_for, b.submitted_at)
               ELSE COALESCE(b.scheduled_for, b.submitted_at) END AS at,
          CASE b.status WHEN 'published' THEN 'posted' WHEN 'uploading' THEN 'sending' ELSE b.status END AS state,
@@ -44,7 +55,8 @@ export async function calendarItems(pageId: string, from: Date, to: Date): Promi
        FROM batches b LEFT JOIN posts p ON p.id = b.fb_video_id
        WHERE b.page_id = $1 AND b.status IN ('uploading','scheduled','published','failed')
        UNION ALL
-       SELECT id::text, 'photo', COALESCE(NULLIF(btrim(caption), ''), prompt),
+       SELECT id::text, 'photo', COALESCE(NULLIF(btrim(caption), ''), prompt), left(btrim(caption), 300),
+         CASE WHEN image_id IS NULL THEN 0 ELSE greatest(cardinality(image_ids), 1) END,
          CASE WHEN status = 'scheduled' THEN scheduled_for ELSE COALESCE(posted_at, created_at) END,
          status, image_id IS NOT NULL, NULL, updated_at, permalink
        FROM photo_posts WHERE page_id = $1 AND status IN ('scheduled','posted')
@@ -54,13 +66,18 @@ export async function calendarItems(pageId: string, from: Date, to: Date): Promi
   return rows.map((r) => {
     const v = `?v=${r.version.getTime()}`;
     const own = r.kind === "movie" ? `/api/batches/${encodeURIComponent(r.id)}/thumbnail${v}` : `/api/calendar/photos/${r.id}/cover${v}`;
+    const thumb = r.has_thumb ? own : r.fb_thumb;
     return {
       id: r.id,
       kind: r.kind,
       title: firstLine(r.title) || (r.kind === "movie" ? "Untitled movie" : "Photo post"),
       at: r.at.toISOString(),
       state: r.state,
-      thumb: r.has_thumb ? own : r.fb_thumb,
+      thumb,
+      caption: r.caption,
+      // The first is the cover, so it is the same address as the thumbnail and already loaded.
+      images: r.photos > 1 ? Array.from({ length: Math.min(r.photos, GALLERY) }, (_, n) => (n ? `${own}&n=${n}` : own)) : thumb ? [thumb] : [],
+      photos: r.photos,
       permalink: r.permalink,
     };
   });

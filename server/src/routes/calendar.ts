@@ -6,7 +6,7 @@ import { calendarItems } from "../calendar/calendar.js";
 import { imageMime } from "../facebook/imageModels.js";
 import { getPage } from "../facebook/pages.js";
 import { timezoneFor } from "../pageSettings.js";
-import { getPhotoPost, reschedulePost, settleScheduled } from "../studio/photoPosts.js";
+import { getPhotoPost, MAX_PHOTOS, reschedulePost, settleScheduled } from "../studio/photoPosts.js";
 import { imageBytes } from "../studio/studio.js";
 import { errorReply, HttpError, parse } from "./api.js";
 
@@ -47,7 +47,8 @@ export async function calendarRoutes(app: FastifyInstance) {
     }),
   );
 
-  // Photo-post images are otherwise super admin only; this shows the cover of one that is scheduled or posted.
+  // Photo-post images are otherwise super admin only; this shows those of a post that is scheduled or posted: its cover,
+  // or with `n` another of its photos.
   app.get(
     "/api/calendar/photos/:id/cover",
     route(async (req, reply) => {
@@ -55,7 +56,9 @@ export async function calendarRoutes(app: FastifyInstance) {
       const post = await getPhotoPost(parse(z.object({ id: z.uuid() }), req.params).id);
       if (!post || post.status === "draft" || !post.imageId) throw new HttpError(404, "Image not found.");
       requirePage(user, post.pageId);
-      const bytes = await imageBytes(post.imageId);
+      const { n } = parse(z.object({ n: z.coerce.number().int().min(0).max(MAX_PHOTOS - 1).default(0) }), req.query);
+      const imageId = n ? post.imageIds[n] : post.imageId;
+      const bytes = imageId ? await imageBytes(imageId) : null;
       if (!bytes) throw new HttpError(404, "Image not found.");
       reply.header("content-type", imageMime(bytes) ?? "image/jpeg");
       reply.header("cache-control", "private, max-age=3600");

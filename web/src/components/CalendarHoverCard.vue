@@ -1,0 +1,74 @@
+<script setup lang="ts">
+import { computed, nextTick, ref, watch } from "vue";
+import type { CalendarItem } from "../lib/calendarApi";
+
+/**
+ * A calendar entry up close: its whole picture (or its photos as a gallery, the way Facebook lays them out) and the
+ * start of the caption. Informational only (no controls) and hidden from assistive tech: the entry itself carries the
+ * same facts.
+ */
+const props = defineProps<{ item: CalendarItem | null; anchor: HTMLElement | null; open: boolean; meta: string }>();
+
+const W = 320;
+const GAP = 10;
+const card = ref<HTMLElement | null>(null);
+const pos = ref({ left: 0, top: 0 });
+
+async function place() {
+  if (!props.open || !props.anchor) return;
+  await nextTick();
+  const r = props.anchor.getBoundingClientRect();
+  const h = card.value?.offsetHeight ?? 420;
+  // Beside the entry where there's room, else on its other side; never off screen.
+  const right = r.right + GAP + W <= window.innerWidth - 8;
+  pos.value = {
+    left: right ? r.right + GAP : Math.max(8, r.left - GAP - W),
+    top: Math.max(8, Math.min(r.top, window.innerHeight - h - 8)),
+  };
+}
+watch(() => [props.open, props.anchor, props.item], place, { flush: "post" });
+
+const gallery = computed(() => (props.item && props.item.images.length > 1 ? props.item.images : []));
+/** Six columns: one row of two, one wide over two, two by two, or two over three. */
+const tile = (n: number, of: number) => (of === 3 && n === 0 ? "col-span-6 aspect-[3/2]" : of === 5 && n > 1 ? "col-span-2 aspect-square" : of === 2 ? "col-span-3 aspect-[4/5]" : "col-span-3 aspect-square");
+const caption = computed(() => {
+  const i = props.item;
+  if (!i) return "";
+  const text = i.caption.replace(/\s+/g, " ").trim();
+  return i.kind === "photo" ? text || i.title : text;
+});
+</script>
+
+<template>
+  <Teleport to="body">
+    <Transition
+      enter-from-class="opacity-0 translate-y-1"
+      leave-to-class="opacity-0"
+      enter-active-class="transition duration-[120ms] ease-out motion-reduce:transition-none"
+      leave-active-class="transition-opacity duration-100 motion-reduce:transition-none"
+    >
+      <div
+        v-if="open && item"
+        ref="card"
+        aria-hidden="true"
+        class="pointer-events-none fixed z-[60] overflow-hidden rounded-[10px] border border-line-strong bg-raised shadow-[0_16px_36px_-8px_rgb(0_0_0/0.55)]"
+        :style="{ left: `${pos.left}px`, top: `${pos.top}px`, width: `${W}px` }"
+      >
+        <div v-if="gallery.length" :key="item.id" class="grid grid-cols-6 gap-0.5 bg-black">
+          <div v-for="(src, n) in gallery" :key="src" class="relative overflow-hidden" :class="tile(n, gallery.length)">
+            <img :src="src" alt="" class="size-full object-cover object-top" />
+            <span v-if="n === gallery.length - 1 && item.photos > gallery.length" class="tnum absolute inset-0 grid place-items-center bg-black/55 text-section font-semibold text-white">+{{ item.photos - gallery.length }}</span>
+          </div>
+        </div>
+        <div v-else-if="item.images.length" class="grid min-h-24 place-items-center bg-black">
+          <img :key="item.id" :src="item.images[0]" alt="" class="max-h-[min(400px,60vh)] w-auto max-w-full" @load="place" />
+        </div>
+        <div class="p-3">
+          <p v-if="item.kind === 'movie'" class="truncate text-small font-semibold text-fg">{{ item.title }}</p>
+          <p v-if="caption" class="line-clamp-3 text-small wrap-anywhere text-fg">{{ caption }}</p>
+          <p class="tnum mt-1.5 text-cap" :class="item.state === 'failed' ? 'text-bad' : 'text-fg-3'">{{ meta }}{{ item.photos > 1 ? ` · ${item.photos} photos` : "" }}</p>
+        </div>
+      </div>
+    </Transition>
+  </Teleport>
+</template>
