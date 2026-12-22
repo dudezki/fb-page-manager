@@ -1,20 +1,24 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef } from "vue";
-import { api, type ImagePreset } from "../api";
+import { api, type ImagePreset, type ImagePresets } from "../api";
 import Drawer from "./Drawer.vue";
 import Icon from "./Icon.vue";
 
 /**
- * Shot and mood for a post photo (Figma 32): one row shows the pick and opens a drawer listing every preset as a
- * card with a sample image and one line; hovering or focusing a card shows the exact line it adds to the prompt.
- * Sample images live in web/public/presets/<shot|mood>/<id>.jpg.
+ * Shot, mood and outfit for a post photo (Figma 32 and 36): one row shows the picks and opens a drawer listing every
+ * preset as a card with a sample image; hovering or focusing a card shows the exact line it adds to the prompt.
+ * Outfits are grouped and take a main colour. Sample images: web/public/presets/<shot|mood|outfit>/<id>.jpg.
  */
 const shot = defineModel<string | null>("shot", { required: true });
 const mood = defineModel<string | null>("mood", { required: true });
+const outfit = defineModel<string | null>("outfit", { required: true });
+const colour = defineModel<string | null>("colour", { required: true });
 defineProps<{ disabled?: boolean }>();
 
-type Kind = "shot" | "mood";
-const cache = shallowRef<{ shots: ImagePreset[]; moods: ImagePreset[] } | null>(null);
+const KINDS = ["shot", "mood", "outfit"] as const;
+type Kind = (typeof KINDS)[number];
+const models = { shot, mood, outfit };
+const cache = shallowRef<ImagePresets | null>(null);
 let loading: Promise<void> | null = null;
 const loadError = ref<string | null>(null);
 function load() {
@@ -30,15 +34,34 @@ function load() {
 void load();
 
 const sample = (kind: Kind, id: string) => `/presets/${kind}/${id}.jpg`;
-const find = (kind: Kind, id: string | null) => (id ? (cache.value?.[kind === "shot" ? "shots" : "moods"].find((p) => p.id === id) ?? null) : null);
-const summary = computed(() => [find("shot", shot.value)?.label, find("mood", mood.value)?.label].filter(Boolean).join(" · "));
+const listOf = (kind: Kind): ImagePreset[] => cache.value?.[`${kind}s`] ?? [];
+const find = (kind: Kind, id: string | null) => (id ? (listOf(kind).find((p) => p.id === id) ?? null) : null);
+const colourOf = (id: string | null) => cache.value?.colours.find((c) => c.id === id) ?? null;
+function describe(p: Record<Kind, string | null>, c: string | null) {
+  const wear = find("outfit", p.outfit)?.label;
+  const shade = colourOf(c)?.label.toLowerCase();
+  return [find("shot", p.shot)?.label, find("mood", p.mood)?.label, wear && shade ? `${wear}, ${shade}` : wear].filter(Boolean).join(" · ");
+}
+const summary = computed(() => describe({ shot: shot.value, mood: mood.value, outfit: outfit.value }, colour.value));
+
+/** Shots that crop most of an outfit away: the row says so and offers the one that shows it. */
+const HIDES: Record<string, string> = {
+  "close-up-selfie": "Close-up selfie shows only the neckline.",
+  "from-above": "From above shows only the top of the outfit.",
+  "lying-down": "Lying down shows only the top of the outfit.",
+  sitting: "Sitting shows only the top of the outfit.",
+};
+const hidden = computed(() => (outfit.value && shot.value ? HIDES[shot.value] : undefined));
 
 // ---- Drawer: picks are local until "Use these" -------------------------------------------
 const open = ref(false);
 const tab = ref<Kind>("shot");
-const pick = ref<Record<Kind, string | null>>({ shot: null, mood: null });
+const pick = ref<Record<Kind, string | null>>({ shot: null, mood: null, outfit: null });
+const pickColour = ref<string | null>(null);
+const group = ref<string | null>(null);
 function openDrawer(start: Kind = "shot") {
-  pick.value = { shot: shot.value, mood: mood.value };
+  pick.value = { shot: shot.value, mood: mood.value, outfit: outfit.value };
+  pickColour.value = colour.value;
   tab.value = start;
   open.value = true;
   void load();
@@ -47,17 +70,23 @@ function toggle(kind: Kind, id: string) {
   pick.value = { ...pick.value, [kind]: pick.value[kind] === id ? null : id };
 }
 function apply() {
-  shot.value = pick.value.shot;
-  mood.value = pick.value.mood;
+  for (const k of KINDS) models[k].value = pick.value[k];
+  colour.value = pick.value.outfit ? pickColour.value : null;
   open.value = false;
 }
 function none() {
-  shot.value = null;
-  mood.value = null;
+  for (const k of KINDS) models[k].value = null;
+  colour.value = null;
   open.value = false;
 }
-const list = computed(() => (tab.value === "shot" ? cache.value?.shots : cache.value?.moods) ?? []);
-const pickSummary = computed(() => [find("shot", pick.value.shot)?.label, find("mood", pick.value.mood)?.label].filter(Boolean).join(" · ") || "Nothing picked");
+const groups = computed(() => [...new Set((cache.value?.outfits ?? []).map((o) => o.group!))]);
+/** The cards on show: outfits under their headings (or just one group), shots and moods as one untitled list. */
+const sections = computed(() =>
+  tab.value === "outfit"
+    ? groups.value.filter((g) => !group.value || g === group.value).map((g) => ({ title: g, items: listOf("outfit").filter((o) => o.group === g) }))
+    : [{ title: "", items: listOf(tab.value) }],
+);
+const pickSummary = computed(() => describe(pick.value, pick.value.outfit ? pickColour.value : null) || "Nothing picked");
 const pickedLine = computed(() => find(tab.value, pick.value[tab.value])?.line ?? null);
 const hideBroken = (e: Event) => ((e.target as HTMLImageElement).style.visibility = "hidden");
 </script>
@@ -72,12 +101,13 @@ const hideBroken = (e: Event) => ((e.target as HTMLImageElement).style.visibilit
       @click="openDrawer()"
     >
       <span class="flex shrink-0 gap-1.5" aria-hidden="true">
-        <img v-if="shot" :src="sample('shot', shot)" alt="" class="h-[50px] w-10 rounded bg-raised object-cover" @error="hideBroken" />
-        <img v-if="mood" :src="sample('mood', mood)" alt="" class="h-[50px] w-10 rounded bg-raised object-cover" @error="hideBroken" />
+        <template v-for="k in KINDS" :key="k">
+          <img v-if="models[k].value" :src="sample(k, models[k].value!)" alt="" class="h-[50px] w-10 rounded bg-raised object-cover" @error="hideBroken" />
+        </template>
       </span>
       <span class="min-w-0 flex-1">
         <span class="block truncate text-body font-medium">{{ summary }}</span>
-        <span class="block text-cap text-fg-3">Shot and mood</span>
+        <span class="block text-cap text-fg-3">Shot, mood and outfit</span>
       </span>
       <span class="text-small font-medium text-accent">Change</span>
     </button>
@@ -88,15 +118,20 @@ const hideBroken = (e: Event) => ((e.target as HTMLImageElement).style.visibilit
       :disabled="disabled"
       @click="openDrawer()"
     >
-      <span class="flex-1 text-body font-medium text-fg-2">Choose a shot and mood</span>
+      <span class="flex-1 text-body font-medium text-fg-2">Choose a shot, mood and outfit</span>
       <span class="text-small font-medium text-accent">Browse</span>
     </button>
 
-    <Drawer :open="open" title="Shot and mood" @close="open = false">
+    <p v-if="hidden" class="mt-2 text-small text-fg-2">
+      {{ hidden }}
+      <button type="button" class="font-medium text-accent hover:underline max-md:min-h-11" :disabled="disabled" @click="shot = 'full-outfit'">Use Full outfit</button>
+    </p>
+
+    <Drawer :open="open" title="Shot, mood and outfit" @close="open = false">
       <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div class="flex rounded-md bg-hover/40 p-0.5" role="tablist" aria-label="Preset type">
           <button
-            v-for="k in ['shot', 'mood'] as const"
+            v-for="k in KINDS"
             :key="k"
             type="button"
             role="tab"
@@ -106,19 +141,36 @@ const hideBroken = (e: Event) => ((e.target as HTMLImageElement).style.visibilit
             @click="tab = k"
           >
             {{ k }}
-            <span class="tnum font-normal text-fg-3">· {{ (k === "shot" ? cache?.shots : cache?.moods)?.length ?? "" }}</span>
+            <span class="tnum font-normal text-fg-3">· {{ listOf(k).length || "" }}</span>
           </button>
         </div>
         <button type="button" class="text-small font-medium text-accent hover:underline max-md:min-h-11" @click="none">None: write it yourself</button>
+      </div>
+
+      <div v-if="tab === 'outfit' && groups.length" class="mb-4 flex flex-wrap gap-2 max-md:-mx-4 max-md:flex-nowrap max-md:overflow-x-auto max-md:px-4 max-md:[scrollbar-width:none]" role="group" aria-label="Outfit type">
+        <button
+          v-for="g in [null, ...groups]"
+          :key="g ?? 'all'"
+          type="button"
+          :aria-pressed="group === g"
+          class="h-8 shrink-0 rounded-full border px-3 text-small font-medium max-md:h-11"
+          :class="group === g ? 'border-accent bg-accent-soft text-fg' : 'border-line-strong text-fg-2 hover:text-fg'"
+          @click="group = g"
+        >
+          {{ g ?? "All" }}
+        </button>
       </div>
 
       <p v-if="loadError" role="alert" class="text-small text-bad">Couldn't load the presets: {{ loadError }}</p>
       <ul v-else-if="!cache" class="grid grid-cols-2 gap-4 sm:grid-cols-4" aria-hidden="true">
         <li v-for="i in 8" :key="i" class="bone aspect-[4/5] rounded-md" />
       </ul>
-      <div v-else role="radiogroup" :aria-label="tab === 'shot' ? 'Shot' : 'Mood'" class="grid grid-cols-2 gap-x-4 gap-y-5 sm:grid-cols-4">
+      <div v-else role="radiogroup" :aria-label="`${tab[0]!.toUpperCase()}${tab.slice(1)}`" class="flex flex-col gap-6">
+      <section v-for="s in sections" :key="`${tab}-${s.title}`" :aria-label="s.title || undefined">
+      <h3 v-if="s.title && !group" class="mb-2.5 text-small font-semibold">{{ s.title }}</h3>
+      <div class="grid grid-cols-2 gap-x-4 gap-y-5 sm:grid-cols-4">
         <button
-          v-for="p in list"
+          v-for="p in s.items"
           :key="p.id"
           type="button"
           role="radio"
@@ -144,8 +196,10 @@ const hideBroken = (e: Event) => ((e.target as HTMLImageElement).style.visibilit
             <span class="truncate">{{ p.label }}</span>
             <Icon v-if="pick[tab] === p.id" name="check" :size="14" class="shrink-0" />
           </span>
-          <span class="block text-cap text-fg-3">{{ p.blurb }}</span>
+          <span v-if="p.blurb" class="block text-cap text-fg-3">{{ p.blurb }}</span>
         </button>
+      </div>
+      </section>
       </div>
 
       <template #footer>
@@ -153,6 +207,38 @@ const hideBroken = (e: Event) => ((e.target as HTMLImageElement).style.visibilit
           <p v-if="pickedLine" class="text-cap text-fg-2 md:hidden">
             <span class="block font-semibold text-fg-3">Adds to the prompt</span>{{ pickedLine }}
           </p>
+          <div v-if="tab === 'outfit' && pick.outfit" class="flex flex-col gap-2 pb-1">
+            <span id="outfit-colour" class="text-cap font-medium text-fg-2">Main colour · {{ colourOf(pickColour)?.label ?? "As shown" }}</span>
+            <div class="flex flex-wrap items-center gap-2 max-md:gap-x-1 max-md:gap-y-0" role="radiogroup" aria-labelledby="outfit-colour">
+              <button
+                type="button"
+                role="radio"
+                :aria-checked="!pickColour"
+                class="h-8 rounded-full border px-3 text-small font-medium max-md:h-11"
+                :class="!pickColour ? 'border-accent bg-accent-soft text-fg' : 'border-line-strong text-fg-2 hover:text-fg'"
+                @click="pickColour = null"
+              >
+                As shown
+              </button>
+              <button
+                v-for="c in cache?.colours"
+                :key="c.id"
+                type="button"
+                role="radio"
+                :aria-checked="pickColour === c.id"
+                :aria-label="c.label"
+                :title="c.label"
+                class="group/dot grid size-8 place-items-center rounded-full max-md:size-11"
+                @click="pickColour = c.id"
+              >
+                <span
+                  class="block size-6 rounded-full border border-line-strong"
+                  :class="pickColour === c.id ? 'outline-2 outline-offset-2 outline-accent' : 'group-hover/dot:border-fg-3'"
+                  :style="{ background: c.hex }"
+                />
+              </button>
+            </div>
+          </div>
           <div class="flex items-center gap-3">
             <span class="min-w-0 flex-1 truncate text-small text-fg-2">{{ pickSummary }}</span>
             <button type="button" class="btn btn-primary" @click="apply">Use these</button>

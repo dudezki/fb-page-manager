@@ -355,6 +355,8 @@ const migrations: string[] = [
   // A post can carry up to 10 photos, in order; image_id stays the first (the cover) for lists and stats.
   `ALTER TABLE photo_posts ADD COLUMN image_ids uuid[] NOT NULL DEFAULT '{}';
    UPDATE photo_posts SET image_ids = ARRAY[image_id] WHERE image_id IS NOT NULL;`,
+  // Outfit preset and its main colour (studio/presets.ts ids).
+  `ALTER TABLE photo_posts ADD COLUMN outfit text, ADD COLUMN outfit_colour text;`,
 ];
 
 let readyPromise: Promise<void> | null = null;

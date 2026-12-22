@@ -5,7 +5,7 @@ import { referenceNote } from "./referenceNote.js";
 test("a character alone: the reference photos' clothes are not copied", () => {
   const note = referenceNote({ character: 3, clothes: false, background: false });
   assert.match(note, /^The reference images show this exact person\./);
-  assert.match(note, /Do not copy the reference photos' clothes, backgrounds or poses: the clothes come from the scene/);
+  assert.match(note, /Do not copy the reference photos' clothes, backgrounds or poses: the clothes come from the description/);
 });
 
 test("no references, no note", () => {
@@ -27,5 +27,5 @@ test("without a character, clothes and background start at image 1", () => {
 });
 
 test("a single character image reads naturally", () => {
-  assert.match(referenceNote({ character: 1, clothes: false, background: true }), /^Image 1 shows this exact person\..*Do not copy its clothes, backgrounds or poses\. The clothes come from the scene.*\nImage 2 shows the place/s);
+  assert.match(referenceNote({ character: 1, clothes: false, background: true }), /^Image 1 shows this exact person\..*Do not copy its clothes, backgrounds or poses\. The clothes come from the description.*\nImage 2 shows the place/s);
 });

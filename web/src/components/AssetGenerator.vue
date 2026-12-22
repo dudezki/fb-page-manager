@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { aiImageUrl, api, STUDIO_LIMITS, type AiImage, type Character, type PhotoStyle, type ReferenceKind } from "../api";
 import { useAiJob } from "../composables/useAiJob";
 import { assetsApi } from "../lib/assetsApi";
@@ -29,6 +29,8 @@ const character = computed(() => props.characters.find((c) => c.id === character
 const style = ref<PhotoStyle>("phone");
 const shot = ref<string | null>(null);
 const mood = ref<string | null>(null);
+const outfit = ref<string | null>(null);
+const outfitColour = ref<string | null>(null);
 const STYLE_LABELS: Record<PhotoStyle, string> = { phone: "Phone photo", editorial: "Editorial", as_written: "As written" };
 const aspect = ref<Aspect>("4:5");
 const { imageModel, defaultModel, currentModel } = useImageModelChoice();
@@ -58,6 +60,7 @@ async function setRef(file: File | undefined) {
     const { id } = await assetsApi.addReference(props.pageId, await fileToJpegBase64(file, 1536));
     const before = refs.value[kind];
     refs.value = { ...refs.value, [kind]: id };
+    if (kind === "clothes") outfit.value = outfitColour.value = null; // same job: the photo replaces the outfit
     if (before) void assetsApi.dropReference(props.pageId, before).catch(() => {});
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e);
@@ -70,6 +73,10 @@ function removeRef(kind: ReferenceKind) {
   refs.value = { ...refs.value, [kind]: null };
   if (id) void assetsApi.dropReference(props.pageId, id).catch(() => {});
 }
+// An outfit replaces the clothes photo, and the other way round.
+watch(outfit, (o) => {
+  if (o && refs.value.clothes) removeRef("clothes");
+});
 onBeforeUnmount(() => {
   for (const id of Object.values(refs.value)) if (id) void assetsApi.dropReference(props.pageId, id).catch(() => {});
 });
@@ -140,6 +147,8 @@ async function generate() {
         style: style.value,
         shot: shot.value,
         mood: mood.value,
+        outfit: outfit.value,
+        outfitColour: outfitColour.value,
         model: imageModel.value || undefined,
         aspect: aspect.value,
         clothesId: currentModel.value.references ? refs.value.clothes : null,
@@ -223,7 +232,7 @@ async function upload(file: File | undefined) {
         @generate="generate"
         @stop="gen.stop()"
       />
-      <PresetPicker v-model:shot="shot" v-model:mood="mood" :disabled="generating" />
+      <PresetPicker v-model:shot="shot" v-model:mood="mood" v-model:outfit="outfit" v-model:colour="outfitColour" :disabled="generating" />
       <label class="block">
         <span class="label">{{ shot ? "Add details" : "Describe the photo" }}<span v-if="shot" class="font-normal text-fg-3"> (optional)</span></span>
         <textarea

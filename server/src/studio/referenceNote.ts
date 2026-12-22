@@ -4,7 +4,7 @@
  */
 
 const SAME_PERSON =
-  "The reference images show this exact person. Keep them identical: same face and features, skin tone, eye colour, hair and build. Do not copy the reference photos' clothes, backgrounds or poses: the clothes come from the scene described above, or suit it when none are named.";
+  "The reference images show this exact person. Keep them identical: same face and features, skin tone, eye colour, hair and build. Do not copy the reference photos' clothes, backgrounds or poses: the clothes come from the description above, or suit it when none are named.";
 
 const span = (from: number, to: number) => (from === to ? `Image ${from} shows` : `Images ${from}–${to} show`);
 
@@ -15,7 +15,7 @@ export function referenceNote(o: { character: number; clothes: boolean; backgrou
   let n = 0;
   if (o.character) {
     lines.push(
-      `${span(1, o.character)} this exact person. Keep them identical: same face and features, skin tone, eye colour, hair and build. Do not copy ${o.character === 1 ? "its" : "their"} clothes, backgrounds or poses.${o.clothes ? "" : " The clothes come from the scene described above, or suit it when none are named."}`,
+      `${span(1, o.character)} this exact person. Keep them identical: same face and features, skin tone, eye colour, hair and build. Do not copy ${o.character === 1 ? "its" : "their"} clothes, backgrounds or poses.${o.clothes ? "" : " The clothes come from the description above, or suit it when none are named."}`,
     );
     n = o.character;
   }

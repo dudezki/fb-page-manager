@@ -50,6 +50,8 @@ export const assetsApi = {
       style: PhotoStyle;
       shot: string | null;
       mood: string | null;
+      outfit: string | null;
+      outfitColour: string | null;
       model?: string;
       aspect: NonNullable<Artwork["aspect"]>;
       clothesId: string | null;
