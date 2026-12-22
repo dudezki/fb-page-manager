@@ -263,7 +263,7 @@ onBeforeUnmount(() => document.removeEventListener("mousedown", onOutside));
         >
           <span
             class="relative grid size-6 place-items-center transition-opacity duration-[120ms] motion-reduce:transition-none"
-            :class="generating && 'group-hover/gen:opacity-0 group-focus-visible/gen:opacity-0'"
+            :class="generating && 'group-hover/gen:opacity-0 group-focus-visible/gen:opacity-0 [@media(hover:none)]:opacity-0'"
             aria-hidden="true"
           >
             <svg viewBox="0 0 24 24" class="size-5" :class="generating ? 'ai-twinkle' : 'gen-spark'">
@@ -283,9 +283,9 @@ onBeforeUnmount(() => document.removeEventListener("mousedown", onOutside));
             /></span>
           </span>
           <template v-if="generating">
-            <!-- Stop: shown on hover or keyboard focus while the AI works. -->
+            <!-- Stop: shown on hover or keyboard focus while the AI works; always on touch screens, which have no hover. -->
             <span
-              class="absolute size-3.5 rounded-[3px] bg-bad opacity-0 transition-opacity duration-[120ms] group-hover/gen:opacity-100 group-focus-visible/gen:opacity-100 motion-reduce:transition-none"
+              class="absolute size-3.5 rounded-[3px] bg-bad opacity-0 transition-opacity duration-[120ms] [@media(hover:none)]:opacity-100 group-hover/gen:opacity-100 group-focus-visible/gen:opacity-100 motion-reduce:transition-none"
               aria-hidden="true"
             />
             <span

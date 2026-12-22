@@ -136,7 +136,7 @@ async function generate() {
     ? (c ? Math.min(c.setIds.length, STUDIO_LIMITS.references) : 0) + (refs.value.clothes ? 1 : 0) + (refs.value.background ? 1 : 0)
     : 0;
   genJob.start([
-    sent ? `Painting ${c ? `${c.name} ` : ""}with ${currentModel.value.label} and ${sent} reference${sent > 1 ? "s" : ""}…` : `Painting with ${currentModel.value.label}…`,
+    sent ? `Painting ${c ? `${c.name} ` : ""}with ${sent} reference${sent > 1 ? "s" : ""}…` : `Painting with ${currentModel.value.label}…`,
   ]);
   try {
     const { image } = await assetsApi.generate(
@@ -386,17 +386,14 @@ async function upload(file: File | undefined) {
       <GeneratingTiles v-if="tilesOn" :key="String(generating)" :src="tilesSrc" :grid="GRID[boxAspect]" :revealing="revealing" :steps="genJob.steps.value" />
     </div>
 
-    <div class="flex w-full items-center gap-3">
-      <AiStatus
-        v-if="!generating && genJob.state.value && genJob.state.value !== 'working'"
-        class="min-w-0 flex-1"
-        :state="genJob.state.value"
-        :label="genJob.label.value"
-        @retry="generate"
-      />
-      <span v-else class="flex-1" />
-      <button v-if="generating" type="button" class="btn border border-bad/60 text-bad hover:bg-bad-soft" @click="gen.stop()">Stop</button>
-    </div>
+    <!-- Stop lives in the model bar, as on every other generator. -->
+    <AiStatus
+      v-if="!generating && genJob.state.value && genJob.state.value !== 'working'"
+      class="w-full"
+      :state="genJob.state.value"
+      :label="genJob.label.value"
+      @retry="generate"
+    />
     <p v-if="gen.stoppedNote.value" class="w-full text-cap text-fg-3">If the model had already started painting, its provider may still bill that image.</p>
 
     <template v-if="shown && !tilesOn">
