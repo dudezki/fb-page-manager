@@ -352,6 +352,9 @@ const migrations: string[] = [
   `ALTER TABLE motion_videos ADD COLUMN picture_path text;`,
   // Shot and mood presets picked for a post photo (studio/presets.ts ids).
   `ALTER TABLE photo_posts ADD COLUMN shot text, ADD COLUMN mood text;`,
+  // A post can carry up to 10 photos, in order; image_id stays the first (the cover) for lists and stats.
+  `ALTER TABLE photo_posts ADD COLUMN image_ids uuid[] NOT NULL DEFAULT '{}';
+   UPDATE photo_posts SET image_ids = ARRAY[image_id] WHERE image_id IS NOT NULL;`,
 ];
 
 let readyPromise: Promise<void> | null = null;

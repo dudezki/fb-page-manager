@@ -234,6 +234,12 @@ export async function rateImage(id: string, rating: number | null) {
 export async function deleteImage(id: string) {
   const r = await q("UPDATE ai_images SET image = NULL, in_set = false WHERE id = $1 AND image IS NOT NULL RETURNING id", [id]);
   if (!r.length) throw new StudioError("Image not found.", 404);
+  // A deleted image leaves any draft's photo list (the next one becomes the cover).
+  await q(
+    `UPDATE photo_posts SET image_ids = array_remove(image_ids, $1::uuid), image_id = (array_remove(image_ids, $1::uuid))[1], updated_at = now()
+     WHERE status = 'draft' AND $1::uuid = ANY(image_ids)`,
+    [id],
+  );
 }
 
 const isJpeg = (b: Buffer) => b.length > 4 && b[0] === 0xff && b[1] === 0xd8 && b[b.length - 2] === 0xff && b[b.length - 1] === 0xd9;

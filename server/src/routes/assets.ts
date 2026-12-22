@@ -7,6 +7,7 @@ import { getPage } from "../facebook/pages.js";
 import { generatePostImage, getCharacter, LIMITS, uploadImage } from "../studio/studio.js";
 import { errorReply, HttpError, parse, stopSignal } from "./api.js";
 import { needsPrompt, pickModel, STYLE_IDS } from "./studio.js";
+import { MAX_PHOTOS } from "../studio/photoPosts.js";
 import { MOOD_IDS, SHOT_IDS } from "../studio/presets.js";
 
 /** The Page's image library. Super admin only, like the studio it draws from (see the role table in DEPLOY.md). */
@@ -123,7 +124,17 @@ export async function assetRoutes(app: FastifyInstance) {
     "/api/pages/:id/assets/:assetId/new-post",
     route(async (req) => {
       const { user, pageId } = await ownerPage(req);
-      return { post: await useInNewPost(parse(AssetParams, req.params).assetId, pageId, user.id) };
+      return { post: await useInNewPost([parse(AssetParams, req.params).assetId], pageId, user.id) };
+    }),
+  );
+
+  // Several images, in the order picked, as one post (Figma 34).
+  app.post(
+    "/api/pages/:id/assets/new-post",
+    route(async (req) => {
+      const { user, pageId } = await ownerPage(req);
+      const { assetIds } = parse(z.object({ assetIds: z.array(z.uuid()).min(1).max(MAX_PHOTOS) }).strict(), req.body);
+      return { post: await useInNewPost([...new Set(assetIds)], pageId, user.id) };
     }),
   );
 

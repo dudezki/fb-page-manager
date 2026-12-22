@@ -87,6 +87,11 @@ export async function graphPost<T>(path: string, token: string, body: Params | F
   return (await parse(res, token)) as T;
 }
 
+export async function graphDelete<T = { success: boolean }>(path: string, token: string): Promise<T> {
+  const res = await fetch(graphUrl(path), { method: "DELETE", headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(30_000) });
+  return (await parse(res, token)) as T;
+}
+
 /** Raw request to an absolute URL (used for the Reels upload host). */
 export async function rawPost<T>(url: string, token: string, headers: Record<string, string>, body: Blob | ArrayBuffer, timeoutMs: number): Promise<T> {
   const res = await fetch(url, {

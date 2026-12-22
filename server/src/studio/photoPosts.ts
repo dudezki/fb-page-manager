@@ -1,8 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { MOOD_IDS, SHOT_IDS } from "./presets.js";
+
+/** Photos in one post. Facebook sets no documented limit for attached photos; 10 keeps posts readable. */
+export const MAX_PHOTOS = 10;
 import { z } from "zod";
 import { one, q } from "../db.js";
-import { graphGet, graphPost } from "../facebook/graph.js";
+import { graphDelete, graphGet, graphPost } from "../facebook/graph.js";
 import { imageMime } from "../facebook/imageModels.js";
 import { getPageToken } from "../facebook/pages.js";
 import { type MadeGroup, type PostSummary, summarize } from "./postSummary.js";
@@ -17,7 +20,10 @@ export interface PhotoPost {
   pageId: string;
   status: "draft" | "posted";
   characterId: string | null;
+  /** The cover: the first of imageIds. */
   imageId: string | null;
+  /** Every photo in the post, in order (up to MAX_PHOTOS). */
+  imageIds: string[];
   /** Clothes and background photos sent with the prompt (images with purpose "reference"). */
   clothesId: string | null;
   backgroundId: string | null;
@@ -38,7 +44,7 @@ export interface PhotoPost {
   postedAt: string | null;
 }
 
-const COLS = `id, page_id, status, character_id, image_id, clothes_id, background_id, prompt, style, shot, mood, model, aspect, notes, caption, tags_text, ai_label,
+const COLS = `id, page_id, status, character_id, image_id, image_ids, clothes_id, background_id, prompt, style, shot, mood, model, aspect, notes, caption, tags_text, ai_label,
   permalink, created_at, updated_at, posted_at`;
 const iso = (d: unknown) => (d ? (d as Date).toISOString() : null);
 const row = (r: Record<string, unknown>): PhotoPost => ({
@@ -47,6 +53,7 @@ const row = (r: Record<string, unknown>): PhotoPost => ({
   status: r.status as PhotoPost["status"],
   characterId: (r.character_id as string | null) ?? null,
   imageId: (r.image_id as string | null) ?? null,
+  imageIds: (r.image_ids as string[] | null) ?? [],
   clothesId: (r.clothes_id as string | null) ?? null,
   backgroundId: (r.background_id as string | null) ?? null,
   prompt: r.prompt as string,
@@ -126,6 +133,7 @@ export const DraftFields = z
   .object({
     characterId: z.uuid().nullable(),
     imageId: z.uuid().nullable(),
+    imageIds: z.array(z.uuid()).max(MAX_PHOTOS),
     prompt: z.string().max(LIMITS.prompt),
     style: z.enum(Object.keys(STYLES) as [keyof typeof STYLES, ...(keyof typeof STYLES)[]]),
     shot: z.enum(SHOT_IDS).nullable(),
@@ -144,6 +152,7 @@ export type DraftPatch = z.infer<typeof DraftFields>;
 const COLUMN: Record<keyof DraftPatch, string> = {
   characterId: "character_id",
   imageId: "image_id",
+  imageIds: "image_ids",
   prompt: "prompt",
   style: "style",
   shot: "shot",
@@ -159,9 +168,15 @@ const COLUMN: Record<keyof DraftPatch, string> = {
 /** Saves what changed in a draft. A chosen image must be one made for this draft. */
 export async function updateDraft(post: PhotoPost, patch: DraftPatch) {
   if (post.status !== "draft") throw new StudioError("This post is already on Facebook and can't be changed here.", 409);
-  if (patch.imageId) {
-    const img = await getImage(patch.imageId);
-    if (!img || img.postId !== post.id) throw new StudioError("That image isn't part of this draft.", 404);
+  // imageIds is the photo list; imageId alone (older clients) means a list of one. The cover is always the first.
+  if (patch.imageIds !== undefined) {
+    patch = { ...patch, imageIds: [...new Set(patch.imageIds)], imageId: patch.imageIds[0] ?? null };
+  } else if (patch.imageId !== undefined) {
+    patch = { ...patch, imageIds: patch.imageId ? [patch.imageId] : [] };
+  }
+  for (const id of patch.imageIds ?? []) {
+    const img = await getImage(id);
+    if (!img || img.postId !== post.id || img.purpose !== "post") throw new StudioError("That image isn't part of this draft.", 404);
   }
   const keys = (Object.keys(patch) as (keyof DraftPatch)[]).filter((k) => patch[k] !== undefined);
   if (!keys.length) return post;
@@ -179,7 +194,7 @@ export async function clearDraft(post: PhotoPost) {
   if (post.status !== "draft") throw new StudioError("This post is already on Facebook.", 409);
   await q("UPDATE ai_images SET image = NULL WHERE post_id = $1", [post.id]);
   const r = await one<Record<string, unknown>>(
-    `UPDATE photo_posts SET character_id = NULL, image_id = NULL, clothes_id = NULL, background_id = NULL, prompt = '', style = 'phone', shot = NULL, mood = NULL, notes = '', caption = '',
+    `UPDATE photo_posts SET character_id = NULL, image_id = NULL, image_ids = '{}', clothes_id = NULL, background_id = NULL, prompt = '', style = 'phone', shot = NULL, mood = NULL, notes = '', caption = '',
        tags_text = '', ai_label = true, updated_at = now()
      WHERE id = $1 AND status = 'draft' RETURNING ${COLS}`,
     [post.id],
@@ -235,17 +250,35 @@ export async function deleteDraft(post: PhotoPost) {
   await q("DELETE FROM photo_posts WHERE id = $1 AND status = 'draft'", [post.id]);
 }
 
-/** Posts the draft's chosen image with its caption to the Page's feed, now. */
+/** A photo ready to send: its bytes checked for what Facebook takes. */
+async function sendable(post: PhotoPost, id: string) {
+  const img = await getImage(id);
+  if (!img || img.postId !== post.id) throw new StudioError("A chosen image is no longer available. Pick another one.", 404);
+  const bytes = await imageBytes(img.id);
+  if (!bytes) throw new StudioError("A chosen image was deleted. Pick another one.", 410);
+  const mime = imageMime(bytes);
+  if (mime !== "image/jpeg" && mime !== "image/png") throw new StudioError("Facebook takes JPEG or PNG photos; a chosen image is another format. Generate it again.", 415);
+  if (bytes.length > 10 * 1024 ** 2) throw new StudioError("Facebook takes photos up to 10 MB; a chosen image is larger.", 413);
+  return { bytes, mime };
+}
+const photoForm = (p: { bytes: Buffer; mime: string }) => {
+  const form = new FormData();
+  form.set("source", new Blob([new Uint8Array(p.bytes)], { type: p.mime }), p.mime === "image/png" ? "photo.png" : "photo.jpg");
+  return form;
+};
+
+/**
+ * Posts the draft's photos with its caption to the Page's feed, now. One photo goes to /photos as before. Several are
+ * uploaded unpublished first, then one /feed post attaches them (Graph API multi-photo post); if anything fails, the
+ * unpublished photos are deleted (Facebook would drop them after 24 hours anyway) and the draft is handed back.
+ */
 export async function publishDraft(post: PhotoPost, hashtags: string[]) {
   if (post.status !== "draft") throw new StudioError("This post is already on Facebook.", 409);
-  if (!post.imageId) throw new StudioError("Choose an image first.");
-  const img = await getImage(post.imageId);
-  if (!img || img.postId !== post.id) throw new StudioError("That image is no longer available. Pick another one.", 404);
-  const bytes = await imageBytes(img.id);
-  if (!bytes) throw new StudioError("That image was deleted. Pick another one.", 410);
-  const mime = imageMime(bytes);
-  if (mime !== "image/jpeg" && mime !== "image/png") throw new StudioError("Facebook takes JPEG or PNG photos; this image is another format. Generate it again.", 415);
-  if (bytes.length > 10 * 1024 ** 2) throw new StudioError("Facebook takes photos up to 10 MB; this image is larger.", 413);
+  const ids = post.imageIds.length ? post.imageIds : post.imageId ? [post.imageId] : [];
+  if (!ids.length) throw new StudioError("Choose an image first.");
+  if (ids.length > MAX_PHOTOS) throw new StudioError(`A post holds up to ${MAX_PHOTOS} photos.`);
+  const photos = [];
+  for (const id of ids) photos.push(await sendable(post, id));
   const message = postMessage(post.caption, hashtags);
   if (!post.caption.trim()) throw new StudioError("Write a caption first.");
   const token = await getPageToken(post.pageId);
@@ -258,15 +291,33 @@ export async function publishDraft(post: PhotoPost, hashtags: string[]) {
   ]);
   if (!claimed.length) throw new StudioError("This draft is already being posted.", 409);
 
-  const form = new FormData();
-  form.set("source", new Blob([new Uint8Array(bytes)], { type: mime }), mime === "image/png" ? "photo.png" : "photo.jpg");
-  form.set("message", message);
-  form.set("published", "true");
   let res: { id: string; post_id?: string };
+  const uploaded: string[] = [];
   try {
-    res = await graphPost<{ id: string; post_id?: string }>(`${post.pageId}/photos`, token, form, 120_000);
+    if (photos.length === 1) {
+      const form = photoForm(photos[0]!);
+      form.set("message", message);
+      form.set("published", "true");
+      res = await graphPost<{ id: string; post_id?: string }>(`${post.pageId}/photos`, token, form, 120_000);
+    } else {
+      // Uploaded side by side; the order comes from attached_media's index, not from which finishes first.
+      const sent = await Promise.allSettled(
+        photos.map((p) => {
+          const form = photoForm(p);
+          form.set("published", "false");
+          return graphPost<{ id: string }>(`${post.pageId}/photos`, token, form, 120_000);
+        }),
+      );
+      for (const r of sent) if (r.status === "fulfilled") uploaded.push(r.value.id);
+      const failed = sent.find((r) => r.status === "rejected");
+      if (failed) throw failed.reason;
+      const feed: Record<string, string> = { message };
+      sent.forEach((r, i) => (feed[`attached_media[${i}]`] = JSON.stringify({ media_fbid: (r as PromiseFulfilledResult<{ id: string }>).value.id })));
+      res = await graphPost<{ id: string }>(`${post.pageId}/feed`, token, feed, 60_000);
+    }
   } catch (e) {
-    // Not posted: hand the draft back as it was.
+    // Not posted: drop the unpublished photos and hand the draft back as it was.
+    await Promise.all(uploaded.map((id) => graphDelete(id, token).catch(() => undefined)));
     await q("UPDATE photo_posts SET status = 'draft', message = NULL, fb_post_id = NULL, posted_at = NULL WHERE id = $1", [post.id]);
     throw new StudioError(friendly(e), 502);
   }

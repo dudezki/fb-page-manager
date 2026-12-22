@@ -61,6 +61,8 @@ export const assetsApi = {
   dropReference: (pageId: string, id: string) => request<{ ok: true }>("DELETE", `${base(pageId)}/references/${enc(id)}`),
   remove: (pageId: string, id: string) => request<{ ok: true }>("DELETE", `${base(pageId)}/${enc(id)}`),
   newPost: (pageId: string, id: string) => request<{ post: PhotoPost }>("POST", `${base(pageId)}/${enc(id)}/new-post`, {}),
+  /** Several images, in order, as one post. */
+  newPostFrom: (pageId: string, assetIds: string[]) => request<{ post: PhotoPost }>("POST", `${base(pageId)}/new-post`, { assetIds }),
   addToSet: (pageId: string, id: string, characterId: string) =>
     request<{ character: Character }>("POST", `${base(pageId)}/${enc(id)}/character-set`, { characterId }),
 };

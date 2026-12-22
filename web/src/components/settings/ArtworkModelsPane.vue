@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from "vue";
 import { onBeforeRouteLeave } from "vue-router";
 import { api, type CatalogImageModel, type ImageModel } from "../../api";
+import { useReorder } from "../../composables/useReorder";
 import { useSkeleton } from "../../composables/useSkeleton";
 import { loadImageModels } from "../../lib/imageModels";
 import Icon from "../Icon.vue";
@@ -68,133 +69,12 @@ function remove(r: Row) {
   saveMsg.value = null;
 }
 
-// Pointer drag to reorder; the grip is also a keyboard handle (arrow keys).
-// The grabbed row lifts and follows the pointer; the rows it passes slide aside to open its slot.
-// The order only changes once the row has settled into that slot, so nothing jumps.
-const listEl = ref<HTMLUListElement | null>(null);
-const rowEls: HTMLElement[] = [];
-type Drag = {
-  from: number;
-  to: number;
-  dy: number;
-  startY: number;
-  tops: number[];
-  heights: number[];
-  min: number;
-  max: number;
-  pointerId: number;
-  settling: boolean;
-};
-const drag = ref<Drag | null>(null);
-const instant = ref(false); // no transitions for the frame the new order is committed
-const SETTLE_MS = 200;
-
-const focusGrip = (i: number) =>
-  requestAnimationFrame(() =>
-    document.querySelector<HTMLButtonElement>(`[data-grip="${i}"]`)?.focus(),
-  );
-const relY = (e: PointerEvent) =>
-  e.clientY - listEl.value!.getBoundingClientRect().top;
-
-function onGripKey(e: KeyboardEvent, i: number) {
-  if (e.key === "Escape" && drag.value && !drag.value.settling) {
-    e.preventDefault();
-    settle(drag.value.from);
-    return;
-  }
-  if (drag.value || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
-  e.preventDefault();
-  const to = e.key === "ArrowUp" ? i - 1 : i + 1;
-  move(i, to);
-  focusGrip(to);
-}
-function onGripDown(e: PointerEvent, i: number) {
-  if (e.button !== 0 || drag.value || !listEl.value || !rows.value) return;
-  const top0 = listEl.value.getBoundingClientRect().top;
-  const rects = rows.value.map((_, k) => rowEls[k]!.getBoundingClientRect());
-  const tops = rects.map((r) => r.top - top0);
-  const heights = rects.map((r) => r.height);
-  const last = tops.length - 1;
-  const grip = e.currentTarget as HTMLElement;
-  grip.setPointerCapture(e.pointerId);
-  grip.focus();
-  e.preventDefault(); // no text selection while dragging
-  drag.value = {
-    from: i,
-    to: i,
-    dy: 0,
-    startY: relY(e),
-    tops,
-    heights,
-    // keep the row inside the list
-    min: tops[0]! - tops[i]!,
-    max: tops[last]! + heights[last]! - heights[i]! - tops[i]!,
-    pointerId: e.pointerId,
-    settling: false,
-  };
-}
-function onGripMove(e: PointerEvent) {
-  const d = drag.value;
-  if (!d || d.settling || e.pointerId !== d.pointerId) return;
-  d.dy = Math.min(d.max, Math.max(d.min, relY(e) - d.startY));
-  // A row makes way once the grabbed row's leading edge passes its middle.
-  const top = d.tops[d.from]! + d.dy;
-  const bottom = top + d.heights[d.from]!;
-  let to = d.from;
-  d.tops.forEach((t, k) => {
-    const mid = t + d.heights[k]! / 2;
-    if (k < d.from && top < mid) to--;
-    if (k > d.from && bottom > mid) to++;
-  });
-  d.to = to;
-}
-function onGripUp(e: PointerEvent) {
-  const d = drag.value;
-  if (!d || d.settling || e.pointerId !== d.pointerId) return;
-  settle(e.type === "pointercancel" ? d.from : d.to);
-}
-/** Glide the row into slot `to`, then commit the order. */
-function settle(to: number) {
-  const d = drag.value!;
-  const h = d.heights[d.from]!;
-  d.to = to;
-  d.settling = true;
-  d.dy = (to > d.from ? d.tops[to]! + d.heights[to]! - h : d.tops[to]!) - d.tops[d.from]!;
-  const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  setTimeout(
-    () => {
-      instant.value = true;
-      const from = d.from;
-      drag.value = null;
-      move(from, to);
-      focusGrip(to);
-      requestAnimationFrame(() =>
-        requestAnimationFrame(() => (instant.value = false)),
-      );
-    },
-    reduce ? 0 : SETTLE_MS,
-  );
-}
-function rowStyle(k: number) {
-  const d = drag.value;
-  if (!d) return undefined;
-  if (k === d.from)
-    return {
-      transform: `translateY(${d.dy}px) scale(${d.settling ? 1 : 1.015})`,
-      zIndex: 10,
-    };
-  const h = d.heights[d.from]!;
-  if (d.from < k && k <= d.to) return { transform: `translateY(${-h}px)` };
-  if (d.to <= k && k < d.from) return { transform: `translateY(${h}px)` };
-  return undefined;
-}
-function rowMotion(k: number) {
-  const d = drag.value;
-  if (instant.value || !d) return "";
-  // the grabbed row tracks the pointer 1:1 and only animates when it settles
-  if (k === d.from && !d.settling) return "";
-  return "transition-transform duration-200 ease-out motion-reduce:transition-none";
-}
+// Pointer drag or arrow keys on the grip (shared rule: composables/useReorder).
+const { listEl, rowEls, drag, onGripKey, onGripDown, onGripMove, onGripUp, rowStyle, rowMotion, gripProps } = useReorder({
+  name: "model",
+  count: () => rows.value?.length ?? 0,
+  move: (from, to) => move(from, to),
+});
 
 // ---- Add a model ----
 const catalog = ref<CatalogImageModel[] | null>(null);
@@ -337,7 +217,7 @@ onBeforeRouteLeave(
           >
             <button
               type="button"
-              :data-grip="i"
+              v-bind="gripProps(i)"
               class="grid h-9 w-6 shrink-0 cursor-grab touch-none place-items-center rounded text-fg-3 hover:text-fg-2 focus-visible:text-fg active:cursor-grabbing"
               :aria-label="`Move ${label(r)}, position ${i + 1} of ${rows.length}. Use the up and down arrow keys.`"
               @keydown="onGripKey($event, i)"

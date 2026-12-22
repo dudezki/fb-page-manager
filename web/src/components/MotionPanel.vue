@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { useRouter } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import {
   aiImageUrl,
   api,
@@ -241,6 +241,24 @@ watch(characterId, async (id) => {
 });
 
 onMounted(() => void loadPage(pageId.value));
+
+// Assets → "Use in Motion" (Figma 34 D/E): the library image arrives as ?asset=<id> and becomes the uploaded picture,
+// so it goes through the same checks as one picked from disk. The query is dropped once read.
+const route = useRoute();
+onMounted(async () => {
+  const id = typeof route.query.asset === "string" ? route.query.asset : null;
+  if (!id) return;
+  void router.replace({ query: { tab: "motion" } });
+  try {
+    const res = await fetch(aiImageUrl(id), { credentials: "same-origin" });
+    if (!res.ok) throw new Error();
+    const blob = await res.blob();
+    source.value = "upload";
+    await pickOwn(new File([blob], "From Assets", { type: blob.type || "image/jpeg" }));
+  } catch {
+    error.value = "Couldn't load that image from Assets. Choose a picture instead.";
+  }
+});
 
 // ---- Clip --------------------------------------------------------------------------------
 

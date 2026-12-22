@@ -30,8 +30,9 @@ import {
   type Style,
 } from "../studio/studio.js";
 import { photoPostStats } from "../studio/postStats.js";
+import { addAssetsToDraft } from "../assets/assets.js";
 import { MOOD_IDS, MOOD_PRESETS, SHOT_IDS as PHOTO_SHOT_IDS, SHOT_PRESETS } from "../studio/presets.js";
-import { clearDraft, createDraft, removeReference, setReference, deleteDraft, DraftFields, getPhotoPost, listPhotoPosts, postedMeta, publishDraft, updateDraft } from "../studio/photoPosts.js";
+import { MAX_PHOTOS, clearDraft, createDraft, removeReference, setReference, deleteDraft, DraftFields, getPhotoPost, listPhotoPosts, postedMeta, publishDraft, updateDraft } from "../studio/photoPosts.js";
 import { errorReply, HttpError, parse, stopSignal } from "./api.js";
 
 /**
@@ -367,6 +368,17 @@ export async function studioRoutes(app: FastifyInstance) {
       if (body.refinement && !body.current?.trim()) throw new HttpError(400, "Write a caption first.");
       const character = await characterOnPage(pageId, body.characterId);
       return writePhotoCaption(pageId, { character, scene: body.scene, notes: body.notes, refinement: body.refinement, current: body.current }, stopSignal(req, reply));
+    }),
+  );
+
+  // Library images added to a draft's photos (copies), after the ones there.
+  app.post(
+    "/api/photo-posts/:id/assets",
+    route(async (req) => {
+      const { user, post } = await ownerPost(req);
+      const { assetIds } = parse(z.object({ assetIds: z.array(z.uuid()).min(1).max(MAX_PHOTOS) }).strict(), req.body);
+      const r = await addAssetsToDraft(post, [...new Set(assetIds)], user.id);
+      return { post: r.post, images: await listImagesForPost(post.id) };
     }),
   );
 

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { one, q } from "../db.js";
-import { createDraft, getPhotoPost } from "../studio/photoPosts.js";
+import { createDraft, getPhotoPost, MAX_PHOTOS, type PhotoPost } from "../studio/photoPosts.js";
 import { getCharacter, getImage, LIMITS, StudioError, uploadImage } from "../studio/studio.js";
 
 /**
@@ -50,7 +50,7 @@ const FROM = `
   LEFT JOIN characters c ON c.id = i.character_id
   LEFT JOIN LATERAL (
     SELECT p.id, p.caption, p.posted_at, p.permalink FROM photo_posts p
-    WHERE p.image_id = i.id AND p.status = 'posted' ORDER BY p.posted_at DESC LIMIT 1
+    WHERE i.id = ANY(p.image_ids) AND p.status = 'posted' ORDER BY p.posted_at DESC LIMIT 1
   ) u ON TRUE
   LEFT JOIN photo_posts d ON d.id = i.post_id AND d.status = 'draft'
   WHERE i.page_id = $1 AND i.image IS NOT NULL AND i.purpose <> 'reference'`; // clothes/background photos belong to their post
@@ -124,7 +124,7 @@ async function assetImage(id: string, pageId: string) {
   return img;
 }
 
-const usedInPost = async (id: string) => !!(await one("SELECT 1 FROM photo_posts WHERE image_id = $1 AND status = 'posted'", [id]));
+const usedInPost = async (id: string) => !!(await one("SELECT 1 FROM photo_posts WHERE $1::uuid = ANY(image_ids) AND status = 'posted'", [id]));
 
 /** Drops the bytes (the row stays so model ratings still count). Images a post on Facebook used are kept. */
 export async function deleteAsset(id: string, pageId: string) {
@@ -172,15 +172,36 @@ async function copyImage(id: string, o: { purpose: "post" | "character"; charact
 }
 
 /**
- * Starts a new photo-post draft with this image chosen. The draft gets its own copy, so deleting or clearing the draft
- * never touches the library original. Cost is not copied: it was paid once, by the original.
+ * Starts a new photo-post draft with these images chosen, in this order. The draft gets its own copies, so deleting or
+ * clearing the draft never touches the library originals. Cost is not copied: it was paid once, by the original.
  */
-export async function useInNewPost(id: string, pageId: string, userId: string) {
-  const img = await assetImage(id, pageId);
+export async function useInNewPost(ids: string[], pageId: string, userId: string) {
+  if (!ids.length || ids.length > MAX_PHOTOS) throw new StudioError(`Pick 1 to ${MAX_PHOTOS} images.`);
+  const imgs = [];
+  for (const id of ids) imgs.push(await assetImage(id, pageId));
   const draft = await createDraft(pageId, userId);
-  const copy = await copyImage(id, { purpose: "post", characterId: null, postId: draft.id, inSet: false, userId });
-  await q("UPDATE photo_posts SET image_id = $2, prompt = $3, updated_at = now() WHERE id = $1", [draft.id, copy, img.source === "ai" ? img.prompt : ""]);
+  const copies = [];
+  for (const id of ids) copies.push(await copyImage(id, { purpose: "post", characterId: null, postId: draft.id, inSet: false, userId }));
+  const first = imgs[0]!;
+  await q("UPDATE photo_posts SET image_id = $2, image_ids = $3, prompt = $4, updated_at = now() WHERE id = $1", [
+    draft.id,
+    copies[0],
+    copies,
+    first.source === "ai" ? first.prompt : "",
+  ]);
   return (await getPhotoPost(draft.id))!;
+}
+
+/** Adds copies of library images to a draft's photos, after the ones there. */
+export async function addAssetsToDraft(post: PhotoPost, ids: string[], userId: string) {
+  if (post.status !== "draft") throw new StudioError("This post is already on Facebook and can't be changed here.", 409);
+  if (post.imageIds.length + ids.length > MAX_PHOTOS) throw new StudioError(`A post holds up to ${MAX_PHOTOS} photos; it has ${post.imageIds.length}.`);
+  for (const id of ids) await assetImage(id, post.pageId);
+  const copies = [];
+  for (const id of ids) copies.push(await copyImage(id, { purpose: "post", characterId: null, postId: post.id, inSet: false, userId }));
+  const list = [...post.imageIds, ...copies];
+  await q("UPDATE photo_posts SET image_id = $2, image_ids = $3, updated_at = now() WHERE id = $1 AND status = 'draft'", [post.id, list[0], list]);
+  return { post: (await getPhotoPost(post.id))!, imageIds: copies };
 }
 
 /** Adds a copy of the image to a character's reference set on the same Page. */

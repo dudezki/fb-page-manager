@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRouter } from "vue-router";
-import { aiImageUrl, api, STUDIO_LIMITS, type AiImage, type Character, type DraftPatch, type PhotoPost, type PhotoStyle, type PostedMeta, type ReferenceKind } from "../api";
+import { aiImageUrl, api, MAX_PHOTOS, STUDIO_LIMITS, type AiImage, type Character, type DraftPatch, type PhotoPost, type PhotoStyle, type PostedMeta, type ReferenceKind } from "../api";
 import AiStatus from "../components/AiStatus.vue";
 import Icon from "../components/Icon.vue";
 import ModelPicker from "../components/ModelPicker.vue";
@@ -9,6 +9,9 @@ import ImagePeek from "../components/ImagePeek.vue";
 import PostedDetails from "../components/PostedDetails.vue";
 import PresetPicker from "../components/PresetPicker.vue";
 import AiLabelSwitch from "../components/AiLabelSwitch.vue";
+import Drawer from "../components/Drawer.vue";
+import { useReorder } from "../composables/useReorder";
+import { assetsApi, type Asset } from "../lib/assetsApi";
 import CaptionTools from "../components/CaptionTools.vue";
 import { styledInHook } from "../lib/fancyText";
 import StarRating from "../components/StarRating.vue";
@@ -45,8 +48,29 @@ const characters = ref<Character[]>([]);
 const characterId = ref<string | null>(null);
 const character = computed(() => characters.value.find((c) => c.id === characterId.value) ?? null);
 const images = ref<AiImage[]>([]);
-const chosenId = ref<string | null>(null);
-const chosen = computed(() => images.value.find((i) => i.id === chosenId.value) ?? null);
+/** The post's photos, in order (Figma 34 B). The first is the cover; one photo posts as before. */
+const chosenIds = ref<string[]>([]);
+const photos = computed(() => chosenIds.value.map((id) => images.value.find((i) => i.id === id)).filter((i): i is AiImage => !!i));
+const chosen = computed(() => photos.value[0] ?? null);
+/** A new image replaces a single photo (pick-the-best flow); with several, it waits in the strip to be added. */
+function offer(id: string) {
+  if (chosenIds.value.length <= 1) chosenIds.value = [id];
+}
+function togglePhoto(id: string) {
+  if (chosenIds.value.includes(id)) chosenIds.value = chosenIds.value.filter((x) => x !== id);
+  else if (chosenIds.value.length < MAX_PHOTOS) chosenIds.value = [...chosenIds.value, id];
+}
+const reorder = useReorder({
+  name: "photo",
+  count: () => chosenIds.value.length,
+  move: (from, to) => {
+    const list = [...chosenIds.value];
+    const [id] = list.splice(from, 1);
+    list.splice(to, 0, id!);
+    chosenIds.value = list;
+  },
+});
+const { listEl: photoList, rowEls: photoRows, drag: photoDrag } = reorder;
 const mode = ref<"generate" | "upload">("generate");
 const prompt = ref("");
 const style = ref<PhotoStyle>("phone");
@@ -65,7 +89,8 @@ const captionEl = ref<HTMLTextAreaElement | null>(null);
 /** What the draft holds right now, as the server stores it. */
 const snapshot = computed<DraftPatch>(() => ({
   characterId: characterId.value,
-  imageId: chosenId.value,
+  imageId: chosenIds.value[0] ?? null,
+  imageIds: chosenIds.value,
   prompt: prompt.value,
   style: style.value,
   shot: shot.value,
@@ -87,7 +112,7 @@ function fill(p: PhotoPost) {
   hydrating = true;
   post.value = p;
   characterId.value = p.characterId;
-  chosenId.value = p.imageId;
+  chosenIds.value = p.imageIds.length ? [...p.imageIds] : p.imageId ? [p.imageId] : [];
   prompt.value = p.prompt;
   style.value = p.style;
   shot.value = p.shot;
@@ -317,8 +342,8 @@ async function generate() {
       gen.begin(),
     );
     images.value = [image, ...images.value];
-    chosenId.value = image.id;
-    genJob.done("New image chosen");
+    offer(image.id);
+    genJob.done(chosenIds.value.includes(image.id) ? "New image chosen" : "New image ready · add it from Images");
   } catch (e) {
     if (gen.handled(e)) genJob.fail(e instanceof Error ? e.message : "Stopped");
     else genJob.fail(e instanceof Error ? e.message : String(e));
@@ -338,7 +363,7 @@ async function upload(file: File | undefined) {
   try {
     const { image } = await api.uploadPostImage(p.id, await fileToJpegBase64(file));
     images.value = [image, ...images.value];
-    chosenId.value = image.id;
+    offer(image.id);
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e);
   } finally {
@@ -347,12 +372,55 @@ async function upload(file: File | undefined) {
   }
 }
 
+// ---- Add from Assets: library images copied into this draft, after its photos ----
+const libraryOpen = ref(false);
+const library = ref<Asset[] | null>(null);
+const libraryPicks = ref<string[]>([]);
+const libraryBusy = ref(false);
+const libraryError = ref<string | null>(null);
+const room = computed(() => MAX_PHOTOS - chosenIds.value.length);
+async function openLibrary() {
+  const p = post.value;
+  if (!p) return;
+  libraryOpen.value = true;
+  libraryPicks.value = [];
+  libraryError.value = null;
+  library.value = null;
+  try {
+    library.value = (await assetsApi.list(p.pageId, { filter: "all" })).assets;
+  } catch (e) {
+    libraryError.value = e instanceof Error ? e.message : String(e);
+  }
+}
+function pickLibrary(id: string) {
+  if (libraryPicks.value.includes(id)) libraryPicks.value = libraryPicks.value.filter((x) => x !== id);
+  else if (libraryPicks.value.length < room.value) libraryPicks.value = [...libraryPicks.value, id];
+}
+async function addFromLibrary() {
+  const p = post.value;
+  if (!p || !libraryPicks.value.length) return;
+  libraryBusy.value = true;
+  libraryError.value = null;
+  try {
+    await save(); // the server appends after the order it has
+    const r = await api.addAssetsToPost(p.id, libraryPicks.value);
+    images.value = r.images;
+    chosenIds.value = [...r.post.imageIds];
+    lastSaved = JSON.stringify(snapshot.value);
+    libraryOpen.value = false;
+  } catch (e) {
+    libraryError.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    libraryBusy.value = false;
+  }
+}
+
 async function removeDraft(img: AiImage) {
   if (!confirm("Delete this image? It can't be brought back.")) return;
   try {
     await api.deleteAiImage(img.id);
     images.value = images.value.filter((i) => i.id !== img.id);
-    if (chosenId.value === img.id) chosenId.value = null;
+    chosenIds.value = chosenIds.value.filter((id) => id !== img.id);
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e);
   }
@@ -422,7 +490,7 @@ const hashtags = computed(() => {
 // ---- Post --------------------------------------------------------------------------------
 const posting = ref(false);
 const ready = computed(() => [
-  { label: "Image", ok: !!chosen.value },
+  { label: "Image", ok: photos.value.length > 0 },
   { label: "Caption", ok: !!caption.value.trim() },
 ]);
 const canPost = computed(() => ready.value.every((r) => r.ok) && !posting.value && !generating.value && !!page.value?.connected && !isPosted.value);
@@ -452,6 +520,15 @@ const postedTitle = computed(() => {
 const postedWhen = computed(() =>
   post.value?.postedAt ? new Date(post.value.postedAt).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "",
 );
+
+/** Roughly how Facebook lays out 2–5+ photos in the feed; it shows up to 5 and puts "+N" on the last. */
+const layout = computed(() => {
+  const n = photos.value.length;
+  if (n === 2) return { shown: 2, grid: "grid-cols-2", cell: () => "" };
+  if (n === 3) return { shown: 3, grid: "grid-cols-2 grid-rows-2", cell: (i: number) => (i === 0 ? "row-span-2" : "") };
+  if (n === 4) return { shown: 4, grid: "grid-cols-3 grid-rows-[2fr_1fr]", cell: (i: number) => (i === 0 ? "col-span-3" : "") };
+  return { shown: 5, grid: "grid-cols-6 grid-rows-2", cell: (i: number) => (i < 2 ? "col-span-3" : "col-span-2") };
+});
 
 const preview = computed(() => {
   const text = caption.value.trim();
@@ -698,15 +775,22 @@ const preview = computed(() => {
               <button
                 type="button"
                 class="block w-full overflow-hidden rounded-md border-2 bg-black"
-                :class="chosenId === img.id ? 'border-accent' : 'border-transparent hover:border-line-strong'"
-                :aria-pressed="chosenId === img.id"
-                :aria-label="`Use image: ${usage(img)}`"
+                :class="chosenIds.includes(img.id) ? 'border-accent' : 'border-transparent hover:border-line-strong'"
+                :aria-pressed="chosenIds.includes(img.id)"
+                :aria-label="chosenIds.includes(img.id) ? `Remove from the post: ${usage(img)}` : `Add to the post: ${usage(img)}`"
+                :disabled="!chosenIds.includes(img.id) && chosenIds.length >= MAX_PHOTOS"
                 :data-peek="aiImageUrl(img.id)"
                 :data-peek-label="usage(img)"
-                @click="chosenId = img.id"
+                @click="togglePhoto(img.id)"
               >
                 <img :src="aiImageUrl(img.id)" alt="" loading="lazy" class="aspect-[4/5] w-full object-cover" />
               </button>
+              <span
+                v-if="chosenIds.length > 1 && chosenIds.includes(img.id)"
+                class="tnum pointer-events-none absolute top-1 left-1 grid size-5 place-items-center rounded-full bg-accent text-[11px] font-semibold text-accent-on"
+                aria-hidden="true"
+                >{{ chosenIds.indexOf(img.id) + 1 }}</span
+              >
               <button
                 type="button"
                 class="absolute -top-1.5 -right-1.5 grid size-6 place-items-center rounded-full border border-line-strong bg-raised text-fg-2 shadow hover:bg-hover hover:text-fg focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
@@ -717,6 +801,66 @@ const preview = computed(() => {
               </button>
             </li>
           </ul>
+        </div>
+
+        <!-- The post's photos, in order (Figma 34 B): drag the grip, or focus it and use the arrow keys. -->
+        <div v-if="!isPosted">
+          <div class="mb-2 flex items-center gap-3">
+            <p class="label mb-0">Photos <span class="tnum text-fg-3">· {{ photos.length }}</span></p>
+            <button v-if="room > 0" type="button" class="ml-auto text-cap font-medium text-accent hover:underline" @click="openLibrary">+ Add from Assets</button>
+          </div>
+          <ul
+            v-if="photos.length > 1"
+            ref="photoList"
+            class="rounded-md border border-line"
+            :class="photoDrag ? 'cursor-grabbing select-none' : 'overflow-hidden'"
+            aria-label="Photos in this post"
+          >
+            <li
+              v-for="(img, i) in photos"
+              :key="img.id"
+              :ref="(el) => (photoRows[i] = el as HTMLElement)"
+              class="relative flex items-center gap-3 bg-surface py-2 pr-2 pl-1"
+              :class="[
+                i ? 'border-t border-line' : '',
+                reorder.rowMotion(i),
+                photoDrag?.from === i ? 'rounded-md bg-raised shadow-[0_14px_36px_-10px_rgb(0_0_0/0.7)] ring-1 ring-line-strong' : '',
+              ]"
+              :style="reorder.rowStyle(i)"
+            >
+              <button
+                type="button"
+                v-bind="reorder.gripProps(i)"
+                class="grid h-11 w-7 shrink-0 cursor-grab touch-none place-items-center rounded text-fg-3 hover:text-fg-2 focus-visible:text-fg active:cursor-grabbing"
+                :aria-label="`Move photo ${i + 1}, ${usage(img)}, position ${i + 1} of ${photos.length}. Use the up and down arrow keys.`"
+                @keydown="reorder.onGripKey($event, i)"
+                @pointerdown="reorder.onGripDown($event, i)"
+                @pointermove="reorder.onGripMove"
+                @pointerup="reorder.onGripUp"
+                @pointercancel="reorder.onGripUp"
+                @dragstart.prevent
+              >
+                <svg width="10" height="16" viewBox="0 0 10 16" fill="currentColor" aria-hidden="true">
+                  <circle cx="2.5" cy="3" r="1.3" /><circle cx="7.5" cy="3" r="1.3" /><circle cx="2.5" cy="8" r="1.3" />
+                  <circle cx="7.5" cy="8" r="1.3" /><circle cx="2.5" cy="13" r="1.3" /><circle cx="7.5" cy="13" r="1.3" />
+                </svg>
+              </button>
+              <img :src="aiImageUrl(img.id)" alt="" class="aspect-[4/5] w-9 shrink-0 rounded object-cover" draggable="false" />
+              <span class="min-w-0 flex-1">
+                <span class="block truncate text-small">{{ i === 0 ? "Cover" : `Photo ${i + 1}` }}</span>
+                <span class="block truncate text-cap text-fg-3">{{ usage(img) }}</span>
+              </span>
+              <button
+                type="button"
+                class="grid size-9 shrink-0 place-items-center rounded text-fg-3 hover:bg-hover hover:text-fg"
+                :aria-label="`Take photo ${i + 1} out of the post`"
+                @click="togglePhoto(img.id)"
+              >
+                <Icon name="x" :size="14" />
+              </button>
+            </li>
+          </ul>
+          <p v-if="photos.length > 1" class="mt-1.5 text-cap text-fg-3">The first photo is the cover. Facebook shows the first few in the feed.</p>
         </div>
       </section>
 
@@ -781,7 +925,17 @@ const preview = computed(() => {
         <p v-if="preview.text" class="px-3.5 pb-3 text-small whitespace-pre-line">
           {{ preview.text }}<span v-if="preview.more" class="text-fg-3"> See more</span>
         </p>
-        <div class="grid place-items-center bg-black" :class="chosen ? ASPECT_CLASS[chosen.aspect ?? '4:5'] : 'aspect-[4/5]'">
+        <div v-if="photos.length > 1" class="grid aspect-[4/5] gap-0.5 bg-black" :class="layout.grid">
+          <div v-for="(img, i) in photos.slice(0, layout.shown)" :key="img.id" class="relative min-h-0 overflow-hidden" :class="layout.cell(i)">
+            <img :src="aiImageUrl(img.id)" :alt="`Photo ${i + 1}`" class="size-full object-cover" />
+            <span
+              v-if="i === layout.shown - 1 && photos.length > layout.shown"
+              class="absolute inset-0 grid place-items-center bg-black/55 text-section font-semibold text-white"
+              >+{{ photos.length - layout.shown }}</span
+            >
+          </div>
+        </div>
+        <div v-else class="grid place-items-center bg-black" :class="chosen ? ASPECT_CLASS[chosen.aspect ?? '4:5'] : 'aspect-[4/5]'">
           <img v-if="chosen" :src="aiImageUrl(chosen.id)" alt="Chosen photo" class="size-full object-cover" />
           <span v-else class="px-6 text-center text-small text-fg-3">Your photo shows here.</span>
         </div>
@@ -789,6 +943,41 @@ const preview = computed(() => {
       </div>
     </aside>
   </div>
+
+  <Drawer :open="libraryOpen" title="Add from Assets" :subtitle="`Up to ${room} more`" :locked="libraryBusy" @close="libraryOpen = false">
+    <p v-if="libraryError" role="alert" class="mb-3 rounded-md bg-bad-soft px-3 py-2 text-small text-bad">{{ libraryError }}</p>
+    <ul v-if="!library" class="grid grid-cols-3 gap-2" aria-hidden="true">
+      <li v-for="i in 9" :key="i" class="bone aspect-[4/5] rounded-md" />
+    </ul>
+    <p v-else-if="!library.length" class="text-small text-fg-3">No images in Assets yet.</p>
+    <ul v-else class="grid grid-cols-3 gap-2" aria-label="Images in Assets">
+      <li v-for="a in library" :key="a.id" class="relative">
+        <button
+          type="button"
+          class="block aspect-[4/5] w-full overflow-hidden rounded-md bg-raised"
+          :class="libraryPicks.includes(a.id) ? 'ring-2 ring-accent' : 'hover:opacity-90'"
+          :aria-pressed="libraryPicks.includes(a.id)"
+          :aria-label="a.prompt || (a.source === 'upload' ? 'Uploaded image' : 'Image')"
+          :disabled="!libraryPicks.includes(a.id) && libraryPicks.length >= room"
+          @click="pickLibrary(a.id)"
+        >
+          <img :src="aiImageUrl(a.id)" alt="" loading="lazy" class="size-full object-cover" />
+        </button>
+        <span
+          v-if="libraryPicks.includes(a.id)"
+          class="tnum pointer-events-none absolute top-1.5 right-1.5 grid size-6 place-items-center rounded-full bg-accent text-cap font-semibold text-accent-on"
+          aria-hidden="true"
+          >{{ libraryPicks.indexOf(a.id) + 1 }}</span
+        >
+      </li>
+    </ul>
+    <template #footer>
+      <span class="flex-1 self-center text-small text-fg-2">{{ libraryPicks.length ? `${libraryPicks.length} selected` : "Pick images to add" }}</span>
+      <button class="btn btn-primary" :disabled="!libraryPicks.length || libraryBusy" @click="addFromLibrary">
+        {{ libraryBusy ? "Adding…" : libraryPicks.length > 1 ? `Add ${libraryPicks.length}` : "Add" }}
+      </button>
+    </template>
+  </Drawer>
 
   <!-- Phones: the main action stays in reach; the spacer keeps the last field clear of it. -->
   <div v-if="page && post && !isPosted" class="h-20 md:hidden" aria-hidden="true" />

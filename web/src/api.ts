@@ -437,6 +437,8 @@ export interface PhotoPost {
   status: "draft" | "posted";
   characterId: string | null;
   imageId: string | null;
+  /** Every photo in the post, in order; the first is the cover. */
+  imageIds: string[];
   /** Clothes and background photos sent with the prompt. */
   clothesId: string | null;
   backgroundId: string | null;
@@ -486,7 +488,7 @@ export interface PostStats {
   checkedAt: string;
 }
 export type DraftPatch = Partial<
-  Pick<PhotoPost, "characterId" | "imageId" | "prompt" | "style" | "shot" | "mood" | "model" | "aspect" | "notes" | "caption" | "tagsText" | "aiLabel">
+  Pick<PhotoPost, "characterId" | "imageId" | "imageIds" | "prompt" | "style" | "shot" | "mood" | "model" | "aspect" | "notes" | "caption" | "tagsText" | "aiLabel">
 >;
 
 /** A shot or mood preset: `line` is exactly what it adds to the image prompt. */
@@ -496,6 +498,9 @@ export interface ImagePreset {
   blurb: string;
   line: string;
 }
+
+/** Photos in one post (server MAX_PHOTOS). */
+export const MAX_PHOTOS = 10;
 
 export const api = {
   imagePresets: () => request<{ shots: ImagePreset[]; moods: ImagePreset[] }>("GET", "/api/image-presets"),
@@ -591,6 +596,7 @@ export const api = {
   saveDraft: (id: string, patch: DraftPatch) => request<{ post: PhotoPost }>("PATCH", `/api/photo-posts/${enc(id)}`, patch),
   clearDraft: (id: string) => request<{ post: PhotoPost }>("POST", `/api/photo-posts/${enc(id)}/clear`, {}),
   deleteDraft: (id: string) => request<{ ok: true }>("DELETE", `/api/photo-posts/${enc(id)}`),
+  addAssetsToPost: (id: string, assetIds: string[]) => request<{ post: PhotoPost; images: AiImage[] }>("POST", `/api/photo-posts/${enc(id)}/assets`, { assetIds }),
   generatePostImage: (
     id: string,
     body: { characterId: string | null; prompt: string; style: PhotoStyle; shot: string | null; mood: string | null; model: string; aspect: NonNullable<Artwork["aspect"]> },

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useRouter } from "vue-router";
-import { aiImageUrl, api, type Character } from "../api";
+import { aiImageUrl, api, MAX_PHOTOS, type Character } from "../api";
 import AssetGenerator from "../components/AssetGenerator.vue";
 import Drawer from "../components/Drawer.vue";
 import Icon from "../components/Icon.vue";
@@ -135,6 +135,71 @@ const remove = (a: Asset) =>
     await load();
   });
 
+const useInMotion = (a: Asset) => router.push({ name: "new-batch", query: { tab: "motion", asset: a.id } });
+
+// ---- Select several for one post (Figma 34) ------------------------------------------------
+// Numbers show the order the photos will have. Shift-click picks a range; a long press starts selecting on phones.
+const selecting = ref(false);
+const picks = ref<string[]>([]);
+const note = ref<string | null>(null);
+function startSelecting(first?: Asset) {
+  selecting.value = true;
+  picks.value = first ? [first.id] : [];
+  note.value = null;
+}
+function stopSelecting() {
+  selecting.value = false;
+  picks.value = [];
+  note.value = null;
+}
+let anchor: string | null = null;
+function togglePick(a: Asset, e?: MouseEvent) {
+  note.value = null;
+  const list = data.value?.assets ?? [];
+  if (e?.shiftKey && anchor) {
+    const i = list.findIndex((x) => x.id === anchor);
+    const j = list.findIndex((x) => x.id === a.id);
+    const range = list.slice(Math.min(i, j), Math.max(i, j) + 1).map((x) => x.id);
+    const add = range.filter((id) => !picks.value.includes(id));
+    const room = MAX_PHOTOS - picks.value.length;
+    picks.value = [...picks.value, ...add.slice(0, room)];
+    if (add.length > room) note.value = `A post holds up to ${MAX_PHOTOS} photos.`;
+    return;
+  }
+  anchor = a.id;
+  if (picks.value.includes(a.id)) picks.value = picks.value.filter((id) => id !== a.id);
+  else if (picks.value.length >= MAX_PHOTOS) note.value = `A post holds up to ${MAX_PHOTOS} photos.`;
+  else picks.value = [...picks.value, a.id];
+}
+function onTile(a: Asset, e: MouseEvent) {
+  if (pressed) return void (pressed = false); // the long press already picked it
+  if (selecting.value) togglePick(a, e);
+  else selectedId.value = a.id;
+}
+// Long press (touch only) enters select mode with that image picked.
+let pressTimer: ReturnType<typeof setTimeout> | undefined;
+let pressed = false;
+function onPressStart(e: PointerEvent, a: Asset) {
+  if (e.pointerType !== "touch" || selecting.value) return;
+  pressTimer = setTimeout(() => {
+    pressed = true;
+    startSelecting(a);
+    navigator.vibrate?.(10);
+  }, 500);
+}
+const onPressEnd = () => clearTimeout(pressTimer);
+function onEsc(e: KeyboardEvent) {
+  if (e.key === "Escape" && selecting.value) stopSelecting();
+}
+window.addEventListener("keydown", onEsc);
+onBeforeUnmount(() => window.removeEventListener("keydown", onEsc));
+watch(() => page.value?.id, stopSelecting);
+const useSelected = () =>
+  act("post", async () => {
+    const { post } = await assetsApi.newPostFrom(page.value!.id, picks.value);
+    await router.push({ name: "post", params: { id: post.id } });
+  });
+
 // ---- Generate asset (Figma 31): New Post's generator in a drawer; Upload is its second tab ----
 const generatorOpen = ref(false);
 const generatorBusy = ref(false);
@@ -160,6 +225,9 @@ function onKey(e: KeyboardEvent, a: Asset) {
 <template>
   <header class="mb-4 flex flex-wrap items-end gap-3 md:mb-5">
     <h1 class="flex-1 text-page font-semibold">Assets</h1>
+    <button v-if="page" class="btn btn-ghost" :aria-pressed="selecting" @click="selecting ? stopSelecting() : startSelecting()">
+      {{ selecting ? "Done selecting" : "Select" }}
+    </button>
     <button class="btn btn-primary" :disabled="!page" @click="generatorOpen = true"><Icon name="sparkles" /> Generate asset</button>
   </header>
 
@@ -195,19 +263,39 @@ function onKey(e: KeyboardEvent, a: Asset) {
         </ul>
         <template v-else-if="data.assets.length">
           <ul class="grid grid-cols-[repeat(auto-fill,minmax(140px,1fr))] gap-x-3 gap-y-4" aria-label="Images">
-            <li v-for="a in data.assets" :key="a.id" class="min-w-0">
+            <li v-for="a in data.assets" :key="a.id" class="relative min-w-0">
               <button
                 :id="`asset-${a.id}`"
                 type="button"
-                class="block w-full overflow-hidden rounded-md bg-raised outline-offset-2"
-                :class="[ASPECT[a.aspect ?? ''] ?? 'aspect-[4/5]', a.id === selectedId ? 'ring-2 ring-accent' : 'hover:opacity-90']"
-                :aria-pressed="a.id === selectedId"
-                :aria-label="`${label(a)}: ${a.prompt || 'no description'}`"
-                @click="selectedId = a.id"
+                class="block w-full touch-manipulation overflow-hidden rounded-md bg-raised outline-offset-2 select-none [-webkit-touch-callout:none]"
+                :class="[
+                  ASPECT[a.aspect ?? ''] ?? 'aspect-[4/5]',
+                  (selecting ? picks.includes(a.id) : a.id === selectedId) ? 'ring-2 ring-accent' : 'hover:opacity-90',
+                ]"
+                :aria-pressed="selecting ? picks.includes(a.id) : a.id === selectedId"
+                :aria-label="
+                  selecting && picks.includes(a.id)
+                    ? `Photo ${picks.indexOf(a.id) + 1} of ${picks.length}: ${label(a)}`
+                    : `${label(a)}: ${a.prompt || 'no description'}`
+                "
+                @click="onTile(a, $event)"
                 @keydown="onKey($event, a)"
+                @pointerdown="onPressStart($event, a)"
+                @pointerup="onPressEnd"
+                @pointerleave="onPressEnd"
+                @pointercancel="onPressEnd"
+                @contextmenu="selecting || pressed ? $event.preventDefault() : undefined"
               >
-                <img :src="aiImageUrl(a.id)" alt="" loading="lazy" class="size-full object-cover" />
+                <img :src="aiImageUrl(a.id)" alt="" loading="lazy" draggable="false" class="size-full object-cover" />
               </button>
+              <span
+                v-if="selecting"
+                class="pointer-events-none absolute top-2 right-2 grid size-6 place-items-center rounded-full text-cap font-semibold tnum"
+                :class="picks.includes(a.id) ? 'bg-accent text-accent-on' : 'border-2 border-white/85 bg-black/25'"
+                aria-hidden="true"
+              >
+                {{ picks.includes(a.id) ? picks.indexOf(a.id) + 1 : "" }}
+              </span>
               <p class="mt-1.5 truncate text-cap" :class="a.source === 'upload' ? 'text-fg-3' : 'text-fg-2'">{{ label(a) }}</p>
             </li>
           </ul>
@@ -219,7 +307,7 @@ function onKey(e: KeyboardEvent, a: Asset) {
       </div>
 
       <!-- The selected image: where it came from and what you can do with it. -->
-      <aside v-if="selected" class="flex flex-col gap-3.5 lg:sticky lg:top-6 lg:self-start" aria-label="Selected image">
+      <aside v-if="selected && !selecting" class="flex flex-col gap-3.5 lg:sticky lg:top-6 lg:self-start" aria-label="Selected image">
         <img :src="aiImageUrl(selected.id)" alt="" class="w-full rounded-lg bg-raised object-contain" />
         <p v-if="selected.prompt" class="text-small">{{ selected.prompt }}</p>
         <p class="text-cap text-fg-3">{{ details(selected) }}</p>
@@ -238,6 +326,7 @@ function onKey(e: KeyboardEvent, a: Asset) {
         </RouterLink>
         <div class="flex flex-wrap gap-2">
           <button class="btn btn-secondary" :disabled="!!busy" @click="useInPost(selected)">{{ busy === "post" ? "Starting…" : "Use in new post" }}</button>
+          <button v-if="store.isOwner" class="btn btn-secondary" :disabled="!!busy" @click="useInMotion(selected)">Use in Motion</button>
           <a class="btn btn-ghost" :href="aiImageUrl(selected.id)" :download="`asset-${selected.id.slice(0, 8)}.jpg`"><Icon name="download" /> Download</a>
         </div>
         <div class="flex flex-wrap gap-2">
@@ -257,7 +346,21 @@ function onKey(e: KeyboardEvent, a: Asset) {
       </aside>
     </div>
 
-    <footer v-if="data" class="sticky bottom-0 -mx-4 mt-8 flex flex-wrap gap-x-4 border-t border-line bg-sidebar px-4 py-2.5 text-cap md:-mx-6 md:px-6 lg:-mx-8 lg:px-8">
+    <footer
+      v-if="data && selecting"
+      class="sticky bottom-0 -mx-4 mt-8 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line bg-sidebar px-4 py-2.5 pb-[calc(10px+env(safe-area-inset-bottom))] text-small md:-mx-6 md:px-6 lg:-mx-8 lg:px-8"
+    >
+      <span class="flex-1 text-fg-2" role="status">
+        <template v-if="note"><span class="text-warn">{{ note }}</span></template>
+        <template v-else-if="picks.length"><span class="tnum">{{ picks.length }}</span> selected · up to {{ MAX_PHOTOS }} in one post</template>
+        <template v-else>Pick the photos in the order you want them.</template>
+      </span>
+      <button v-if="picks.length" class="btn btn-ghost" @click="((picks = []), (note = null))">Clear</button>
+      <button class="btn btn-primary max-md:flex-1" :disabled="!picks.length || !!busy" @click="useSelected">
+        {{ busy === "post" ? "Starting…" : picks.length > 1 ? `Use ${picks.length} in new post` : "Use in new post" }}
+      </button>
+    </footer>
+    <footer v-else-if="data" class="sticky bottom-0 -mx-4 mt-8 flex flex-wrap gap-x-4 border-t border-line bg-sidebar px-4 py-2.5 text-cap md:-mx-6 md:px-6 lg:-mx-8 lg:px-8">
       <span class="flex-1 text-fg-2">{{ data.counts.all }} image{{ data.counts.all === 1 ? "" : "s" }} on {{ page.name }} · {{ bytes(data.bytes) }}</span>
       <span class="text-fg-3">AI images this month: {{ data.thisMonth.images }} · {{ usd(data.thisMonth.costUsd) }}</span>
     </footer>
