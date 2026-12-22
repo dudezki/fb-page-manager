@@ -8,6 +8,7 @@ import Drawer from "../components/Drawer.vue";
 import Dropdown from "../components/Dropdown.vue";
 import Icon from "../components/Icon.vue";
 import IconButton from "../components/IconButton.vue";
+import PlanWeekDrawer from "../components/PlanWeekDrawer.vue";
 import ScheduleDrawer from "../components/ScheduleDrawer.vue";
 import { useSkeleton } from "../composables/useSkeleton";
 import { when } from "../format";
@@ -150,6 +151,8 @@ async function newPost(d?: Date) {
   }
 }
 
+const planning = ref(false);
+
 // ---- Moving a scheduled photo post ----
 const notice = ref<{ text: string; bad?: boolean; undo?: { item: CalendarItem; to: string } } | null>(null);
 /** The move Facebook is working on: one at a time. */
@@ -280,7 +283,10 @@ const phoneMonth = computed({
           {{ v }}
         </button>
       </div>
-      <button v-if="store.isOwner" type="button" class="btn btn-primary !h-9" :disabled="!page || creating" @click="newPost()">New post</button>
+      <template v-if="store.isOwner">
+        <button type="button" class="btn btn-secondary !h-9" :disabled="!page || creating" @click="newPost()">New post</button>
+        <button type="button" class="btn btn-primary !h-9" :disabled="!page" @click="planning = true">Plan a week</button>
+      </template>
     </template>
   </header>
 
@@ -430,8 +436,9 @@ const phoneMonth = computed({
       </div>
     </footer>
   </template>
-  <div v-if="isPhone && store.isOwner && page" class="fixed inset-x-0 bottom-[calc(61px+env(safe-area-inset-bottom))] z-20 border-t border-line bg-sidebar px-4 py-3">
-    <button type="button" class="btn btn-primary w-full" :disabled="creating" @click="newPost(canAdd(anchor) ? anchor : undefined)">{{ canAdd(anchor) && !isToday(anchor) ? `New post for ${listTitle(anchor)}` : "New post" }}</button>
+  <div v-if="isPhone && store.isOwner && page" class="fixed inset-x-0 bottom-[calc(61px+env(safe-area-inset-bottom))] z-20 flex gap-2 border-t border-line bg-sidebar px-4 py-3">
+    <button type="button" class="btn btn-secondary min-w-0 flex-1" :disabled="creating" @click="newPost(canAdd(anchor) ? anchor : undefined)">{{ canAdd(anchor) && !isToday(anchor) ? `Post on ${listTitle(anchor)}` : "New post" }}</button>
+    <button type="button" class="btn btn-primary min-w-0 flex-1" @click="planning = true">Plan a week</button>
   </div>
 
   <CalendarHoverCard :item="peek.item.value" :anchor="peek.anchor.value" :open="peek.open.value" :meta="peek.item.value ? meta(peek.item.value) : ''" />
@@ -454,5 +461,6 @@ const phoneMonth = computed({
       <button type="button" class="btn btn-secondary max-md:w-full" :disabled="creating" @click="newPost(openDay!)">New post on this day</button>
     </template>
   </Drawer>
+  <PlanWeekDrawer v-if="page && store.isOwner" :open="planning" :page-id="page.id" :day="anchor" @close="planning = false" />
   <ScheduleDrawer v-if="pickedId" :open="!!picking" :post-id="pickedId" title="Move post" verb="Move to" :suggested="picking?.at" :submit="(to) => moveTo(picking!, to)" @close="picking = null" />
 </template>

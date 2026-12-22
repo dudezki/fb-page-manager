@@ -229,7 +229,10 @@ async function openTimes(pageId: string | null, tz: string, start: Date, days: n
 }
 
 /** The best open time on each day from `from` to `to` that can still be scheduled: one per day in `tz`. */
-export async function bestTimes(pageId: string, tz: string, from: Date, to: Date): Promise<string[]> {
+export const bestTimes = async (pageId: string, tz: string, from: Date, to: Date) => (await scoredTimes(pageId, tz, from, to)).map((t) => t.at.toISOString());
+
+/** The same times with how good each is, for choosing between days. */
+export async function scoredTimes(pageId: string, tz: string, from: Date, to: Date): Promise<{ at: Date; value: number }[]> {
   const start = Math.max(from.getTime(), Date.now());
   const end = Math.min(to.getTime(), Date.now() + MAX_AHEAD_MS);
   if (end <= start) return [];
@@ -241,7 +244,7 @@ export async function bestTimes(pageId: string, tz: string, from: Date, to: Date
     const day = `${p.year}-${p.month}-${p.day}`;
     if (c.value > (days.get(day)?.value ?? -Infinity)) days.set(day, c);
   }
-  return [...days.values()].map((c) => c.at.toISOString());
+  return [...days.values()].map(({ at, value }) => ({ at, value }));
 }
 
 /** Next open posting slots: the Page's best weekday/time blocks with enough history, otherwise labelled defaults. */

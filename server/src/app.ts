@@ -18,6 +18,7 @@ import { calendarRoutes } from "./routes/calendar.js";
 import { spendRoutes } from "./routes/spend.js";
 import { studioRoutes } from "./routes/studio.js";
 import { wardrobeRoutes } from "./routes/wardrobe.js";
+import { weekPlanRoutes } from "./routes/weekPlan.js";
 import { requestContext } from "./spend/context.js";
 
 const PUBLIC = new Set(["/api/auth/login", "/api/auth/logout", "/api/auth/forgot", "/api/auth/link", "/api/auth/set-password", "/api/cron/sync"]);
@@ -117,6 +118,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(motionRoutes);
   await app.register(spendRoutes);
   await app.register(calendarRoutes);
+  await app.register(weekPlanRoutes);
   app.setNotFoundHandler((_req, reply) => reply.code(404).send({ error: "Not found." }));
   return app;
 }

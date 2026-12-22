@@ -397,8 +397,8 @@ const PhotoCaption = z.object({
   hashtags: z.array(z.string()).describe("3 to 6 hashtags, each starting with #, no spaces."),
 });
 
-const CAPTION_SYSTEM = `You write Facebook captions for photo posts on a Page run by an AI influencer persona.
-- When a persona is given, write as them, in first person, as if they posted the photo themselves. Otherwise write in the Page's voice.
+/** How every photo caption is written, one by one or for a whole week (plan/weekPlan.ts). */
+export const CAPTION_RULES = `- When a persona is given, write as them, in first person, as if they posted the photo themselves. Otherwise write in the Page's voice.
 - The <voice> notes describe HOW the persona writes (tone, emoji habits, slang). Apply them silently. Never copy, quote, summarise or mention them, and never name the techniques ("emojis like", "slang", "italic", "keep it light").
 - Write only about the moment in the photo. Don't introduce the persona or describe who they are ("Hi, I'm…", "a twenty-something who…").
 - Plain text only: no markdown, no bullet points, no headings, no @mentions or placeholders such as @topfan.
@@ -406,7 +406,9 @@ const CAPTION_SYSTEM = `You write Facebook captions for photo posts on a Page ru
 - Keep it natural and short: 1 to 3 short paragraphs, under 600 characters unless told otherwise.
 - End with an easy, genuine question or invitation to comment. No engagement bait ("like if", "share if", "tag 3 friends").
 - Never state or imply the persona is a real human. Make no claims about real people, brands, places or events beyond what the operator gives.
-- 3 to 6 relevant hashtags, separate from the caption, each starting with #.
+- 3 to 6 relevant hashtags, separate from the caption, each starting with #.`;
+const CAPTION_SYSTEM = `You write Facebook captions for photo posts on a Page run by an AI influencer persona.
+${CAPTION_RULES}
 Reply with JSON: {"caption": "...", "hashtags": ["#..."]}.`;
 
 export type CaptionRefinement = "shorter" | "stronger_hook";

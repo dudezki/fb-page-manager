@@ -475,6 +475,10 @@ export interface PhotoPost {
   postedAt: string | null;
   /** While scheduled: when Facebook will publish it. */
   scheduledFor: string | null;
+  /** From Plan a week: its plan, the idea in a few words, and the time picked for it. */
+  planId: string | null;
+  ideaTitle: string | null;
+  plannedFor: string | null;
 }
 /** What went into a post, for the Posts list. Matches PostSummary in server/src/studio/postSummary.ts. */
 export interface PostSummary {

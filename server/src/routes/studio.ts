@@ -34,6 +34,7 @@ import { addAssetsToDraft } from "../assets/assets.js";
 import { ENVIRONMENT_IDS, ENVIRONMENTS, MOOD_IDS, MOOD_PRESETS, OUTFIT_COLOURS, PLACE_IDS, PLACE_PRESETS, SHOT_IDS as PHOTO_SHOT_IDS, SHOT_PRESETS } from "../studio/presets.js";
 import { MAX_PHOTOS, clearDraft, createDraft, deleteDraft, DraftFields, getPhotoPost, listPhotoPosts, postedMeta, publishDraft, cancelSchedule, scheduleDraft, settleScheduled, updateDraft } from "../studio/photoPosts.js";
 import { suggestSlots } from "../analytics/stats.js";
+import { forPlan } from "../spend/context.js";
 import { timezoneFor } from "../pageSettings.js";
 import { errorReply, HttpError, parse, stopSignal } from "./api.js";
 import { HairPickFields } from "../studio/hairPrompt.js";
@@ -323,11 +324,11 @@ export async function studioRoutes(app: FastifyInstance) {
       );
       needsPrompt(body);
       const character = await characterOnPage(post.pageId, body.characterId);
-      const image = await generatePostImage(
-        post.pageId,
-        user.id,
-        { character, prompt: body.prompt, style: body.style, shot: body.shot, mood: body.mood, outfit: body.outfit, outfitColour: body.outfitColour, outfitCustom: body.outfitCustom, outfitOccasion: body.outfitOccasion, hair: body.hair, hairColour: body.hairColour, hairBangs: body.hairBangs, place: body.place, environment: body.environment, modelId: await pickModel(body.model), aspect: body.aspect, postId: post.id },
-        stopSignal(req, reply),
+      const modelId = await pickModel(body.model);
+      const stop = stopSignal(req, reply);
+      // A photo for a week plan's idea counts towards what the plan cost.
+      const image = await forPlan(post.planId, () =>
+        generatePostImage(post.pageId, user.id, { ...body, character, modelId, postId: post.id }, stop),
       );
       // The newest image becomes the chosen one, saved with the draft.
       return { image, post: await updateDraft(post, { imageId: image.id }) };

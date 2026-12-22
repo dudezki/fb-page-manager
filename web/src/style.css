@@ -245,6 +245,10 @@
     border-radius: var(--radius-sm);
     background: var(--color-raised);
   }
+  /* Drawers are the raised colour themselves, so their placeholders go one step lighter. */
+  [role="dialog"] .bone {
+    background: var(--color-line-strong);
+  }
   .bone::after {
     content: "";
     position: absolute;

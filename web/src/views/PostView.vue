@@ -17,6 +17,7 @@ import { useReorder } from "../composables/useReorder";
 import { assetsApi, type Asset } from "../lib/assetsApi";
 import CaptionTools from "../components/CaptionTools.vue";
 import { styledInHook } from "../lib/fancyText";
+import { postHashtags } from "../lib/hashtags";
 import StarRating from "../components/StarRating.vue";
 import { useAiJob } from "../composables/useAiJob";
 import { fileToJpegBase64, type Aspect } from "../lib/cropImage";
@@ -453,19 +454,7 @@ async function writeCaption(refinement?: "shorter" | "stronger_hook") {
   }
 }
 
-/** Hashtags as typed, cleaned the way the server checks them; the AI label is added last when it's on. */
-const hashtags = computed(() => {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const raw of [...tagsText.value.split(/[\s,]+/), ...(aiLabel.value ? ["#AIGenerated"] : [])]) {
-    const body = raw.replace(/^#+/, "").replace(/[^\p{L}\p{N}_]/gu, "");
-    if (body && !seen.has(body.toLowerCase())) {
-      seen.add(body.toLowerCase());
-      out.push(`#${body}`);
-    }
-  }
-  return out.slice(0, 12);
-});
+const hashtags = computed(() => postHashtags(tagsText.value, aiLabel.value));
 
 // ---- Post --------------------------------------------------------------------------------
 const posting = ref(false);
@@ -493,8 +482,11 @@ async function publish() {
 }
 
 const scheduleOpen = ref(false);
-/** Started from a day on the calendar: Schedule opens on that time while it is still ahead. */
-const plannedAt = computed(() => (typeof route.query.at === "string" && Date.parse(route.query.at) > Date.now() ? route.query.at : null));
+/** Started from a day on the calendar or in a week plan: Schedule opens on that time while it is still ahead. */
+const plannedAt = computed(() => {
+  const at = typeof route.query.at === "string" ? route.query.at : post.value?.plannedFor;
+  return at && Date.parse(at) > Date.now() ? at : null;
+});
 /** Hands the post to Facebook to publish later. Throws the reason, which the drawer shows. */
 async function schedule(scheduledFor: string) {
   const p = post.value;

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { gatewayToken } from "../ai/gatewayKey.js";
 import { one, q } from "../db.js";
 import { getSettings } from "../settings.js";
-import { currentUserId } from "./context.js";
+import { currentPlanId, currentUserId } from "./context.js";
 import { amount, generationCost } from "./cost.js";
 import { budgetLevel, daysIn, monthAndDay, paceUsd, sharePct, type BudgetLevel } from "./month.js";
 
@@ -31,9 +31,9 @@ export interface SpendEntry {
 export async function recordSpend(e: SpendEntry): Promise<void> {
   try {
     await q(
-      `INSERT INTO ai_spend (id, feature, what, model, page_id, user_id, tokens_in, tokens_out, cost_usd, generation_id)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-      [randomUUID(), e.feature, e.what, e.model, e.pageId ?? null, currentUserId(), e.tokensIn ?? null, e.tokensOut ?? null, e.costUsd, e.generationId ?? null],
+      `INSERT INTO ai_spend (id, feature, what, model, page_id, user_id, tokens_in, tokens_out, cost_usd, generation_id, plan_id)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+      [randomUUID(), e.feature, e.what, e.model, e.pageId ?? null, currentUserId(), e.tokensIn ?? null, e.tokensOut ?? null, e.costUsd, e.generationId ?? null, currentPlanId()],
     );
   } catch (error) {
     console.error("AI spend could not be recorded:", error instanceof Error ? error.message : error);

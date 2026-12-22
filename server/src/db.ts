@@ -7,6 +7,7 @@ import { motionMigration } from "./migrations/motion.js";
 import { pageDataMigration } from "./migrations/pageData.js";
 import { spendMigration } from "./migrations/spend.js";
 import { wardrobeMigration } from "./migrations/wardrobe.js";
+import { weekPlanMigration } from "./migrations/weekPlan.js";
 
 export const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 5, idleTimeoutMillis: 10_000, connectionTimeoutMillis: 10_000 });
 if (config.isVercel) attachDatabasePool(pool);
@@ -402,6 +403,8 @@ const migrations: string[] = [
   wardrobeMigration,
   // Hairstyles, and the one a photo post uses. See migrations/hair.ts.
   hairMigration,
+  // Plan a week: plans, and the drafts that belong to one. See migrations/weekPlan.ts.
+  weekPlanMigration,
 ];
 
 let readyPromise: Promise<void> | null = null;

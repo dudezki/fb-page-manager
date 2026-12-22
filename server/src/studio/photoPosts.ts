@@ -59,10 +59,14 @@ export interface PhotoPost {
   postedAt: string | null;
   /** While scheduled: when Facebook will publish it. */
   scheduledFor: string | null;
+  /** From Plan a week: its plan, the idea in a few words, and the time picked for it. */
+  planId: string | null;
+  ideaTitle: string | null;
+  plannedFor: string | null;
 }
 
 const COLS = `id, page_id, status, character_id, image_id, image_ids, clothes_id, background_id, prompt, style, shot, mood, outfit, outfit_colour, outfit_custom, outfit_occasion, hair, hair_colour, hair_bangs, place, environment, model, aspect, notes, caption, tags_text, ai_label,
-  permalink, created_at, updated_at, posted_at, scheduled_for`;
+  permalink, created_at, updated_at, posted_at, scheduled_for, plan_id, idea_title, planned_for`;
 const iso = (d: unknown) => (d ? (d as Date).toISOString() : null);
 const row = (r: Record<string, unknown>): PhotoPost => ({
   id: r.id as string,
@@ -97,9 +101,17 @@ const row = (r: Record<string, unknown>): PhotoPost => ({
   updatedAt: iso(r.updated_at)!,
   postedAt: iso(r.posted_at),
   scheduledFor: iso(r.scheduled_for),
+  planId: (r.plan_id as string | null) ?? null,
+  ideaTitle: (r.idea_title as string | null) ?? null,
+  plannedFor: iso(r.planned_for),
 });
 
 const MAX_DRAFTS = 100;
+/** Refuses when `adding` more drafts would pass the Page's limit. */
+export async function assertDraftRoom(pageId: string, adding = 1) {
+  const n = (await one<{ n: number }>("SELECT count(*)::int AS n FROM photo_posts WHERE page_id = $1 AND status = 'draft'", [pageId]))?.n ?? 0;
+  if (n + adding > MAX_DRAFTS) throw new StudioError(n >= MAX_DRAFTS ? `This Page has ${MAX_DRAFTS} drafts. Post or delete some first.` : `This Page has ${n} drafts and can hold ${MAX_DRAFTS}. Post or delete some first.`, 409);
+}
 
 export type PhotoPostListItem = PhotoPost & { summary: PostSummary };
 
@@ -147,8 +159,7 @@ export async function postedMeta(id: string) {
 }
 
 export async function createDraft(pageId: string, userId: string) {
-  const n = (await one<{ n: number }>("SELECT count(*)::int AS n FROM photo_posts WHERE page_id = $1 AND status = 'draft'", [pageId]))?.n ?? 0;
-  if (n >= MAX_DRAFTS) throw new StudioError(`This Page has ${MAX_DRAFTS} drafts. Post or delete some first.`, 409);
+  await assertDraftRoom(pageId);
   const r = await one<Record<string, unknown>>(
     `INSERT INTO photo_posts (id, page_id, status, created_by) VALUES ($1, $2, 'draft', $3) RETURNING ${COLS}`,
     [randomUUID(), pageId, userId],
@@ -243,13 +254,13 @@ export async function updateDraft(post: PhotoPost, patch: DraftPatch) {
   return row(r);
 }
 
-/** Empties a draft: its fields go back to blank and its images are deleted (ratings are kept for model averages). */
+/** Empties a draft: its fields go back to blank, it leaves its week plan, and its images are deleted (ratings are kept for model averages). */
 export async function clearDraft(post: PhotoPost) {
   if (post.status !== "draft") throw new StudioError("This post is already on Facebook.", 409);
   await q("UPDATE ai_images SET image = NULL WHERE post_id = $1", [post.id]);
   const r = await one<Record<string, unknown>>(
     `UPDATE photo_posts SET character_id = NULL, image_id = NULL, image_ids = '{}', clothes_id = NULL, background_id = NULL, prompt = '', style = 'phone', shot = NULL, mood = NULL, outfit = NULL, outfit_colour = NULL, outfit_custom = NULL, outfit_occasion = NULL, hair = NULL, hair_colour = NULL, hair_bangs = NULL, place = NULL, environment = NULL, notes = '', caption = '',
-       tags_text = '', ai_label = true, updated_at = now()
+       tags_text = '', ai_label = true, plan_id = NULL, idea_title = NULL, planned_for = NULL, updated_at = now()
      WHERE id = $1 AND status = 'draft' RETURNING ${COLS}`,
     [post.id],
   );
