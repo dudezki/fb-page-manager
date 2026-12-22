@@ -3,10 +3,13 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { onBeforeRouteLeave, useRouter } from "vue-router";
 import { aiImageUrl, api, ApiError } from "../api";
 import AiStatus from "../components/AiStatus.vue";
+import CalendarHoverCard from "../components/CalendarHoverCard.vue";
 import { useSkeleton } from "../composables/useSkeleton";
 import { usd } from "../format";
+import type { CalendarItem } from "../lib/calendarApi";
 import { clock } from "../lib/calendarDays";
 import { postHashtags } from "../lib/hashtags";
+import { useHoverCard } from "../lib/hoverCard";
 import { IMAGE_MODELS, modelById, useImageModelChoice } from "../lib/imageModels";
 import { useStopGeneration } from "../lib/stopGeneration";
 import { about, planModel, weekLabel, weekPlanApi, type PlanPost, type WeekPlan } from "../lib/weekPlanApi";
@@ -176,6 +179,16 @@ const timeOf = (p: PlanPost) => {
   const d = new Date(at);
   return `${d.toLocaleDateString(undefined, { weekday: "short" })} ${d.getDate()} · ${clock(at)}`;
 };
+// ---- The whole photo and caption, on hovering a thumbnail or focusing a title (the Calendar's card) ----
+const peek = useHoverCard<CalendarItem & { setup: string }>();
+watch(posts, peek.close); // the row under the pointer may be gone
+const peekAt = (p: PlanPost) => {
+  if (!p.imageId || isOn(p, "photo")) return {};
+  const ids = p.imageIds.length ? p.imageIds : [p.imageId];
+  return peek.bind({ id: p.id, kind: "photo", title: p.ideaTitle ?? "", at: "", state: "scheduled", thumb: null, caption: p.caption, images: ids.slice(0, 5).map(aiImageUrl), photos: ids.length, permalink: null, setup: p.setup });
+};
+/** The title covers the row, so the pointer uses the thumbnail and only the keyboard uses the title. */
+const focusOnly = ({ onFocus, onBlur }: Partial<ReturnType<typeof peek.bind>>) => ({ onFocus, onBlur });
 const firstLine = (t: string) => t.trim().split("\n")[0] ?? "";
 const primary = computed(() => {
   if (job.value?.kind === "photo") return `Making ${n(queue.value.length + 1, "photo")}…`;
@@ -222,13 +235,19 @@ const bar = computed(() =>
         class="group/row relative grid items-center gap-x-4 border-b border-line transition-colors max-xl:grid-cols-[56px_minmax(0,1fr)] max-xl:gap-x-3 max-xl:pt-3 max-xl:pb-2 xl:min-h-[67px] xl:grid-cols-[120px_40px_minmax(0,1fr)_minmax(0,1.15fr)_240px] xl:px-4 xl:py-2 xl:hover:bg-surface xl:focus-within:bg-surface"
       >
         <span class="tnum text-small text-fg-2 max-xl:col-start-2 max-xl:row-start-1">{{ timeOf(p) }}</span>
-        <span class="relative overflow-hidden rounded-sm max-xl:col-start-1 max-xl:row-span-4 max-xl:row-start-1 max-xl:h-[70px] max-xl:w-14 max-xl:self-start xl:h-[50px] xl:w-10" :class="isOn(p, 'photo') ? 'grid place-items-center bg-raised' : p.imageId ? 'bg-black' : 'border border-dashed border-line-strong'">
+        <!-- Sits above the row's link so it can be hovered, and opens the draft like the rest of the row. -->
+        <RouterLink
+          :to="{ name: 'post', params: { id: p.id } }"
+          tabindex="-1"
+          aria-hidden="true"
+          v-bind="peekAt(p)"
+          class="relative z-10 block overflow-hidden rounded-sm max-xl:col-start-1 max-xl:row-span-4 max-xl:row-start-1 max-xl:h-[70px] max-xl:w-14 max-xl:self-start xl:h-[50px] xl:w-10" :class="isOn(p, 'photo') ? 'grid place-items-center bg-raised' : p.imageId ? 'bg-black' : 'border border-dashed border-line-strong'">
           <span v-if="isOn(p, 'photo')" class="size-2 animate-pulse rounded-full bg-accent" aria-hidden="true" />
           <img v-else-if="p.imageId" :src="aiImageUrl(p.imageId)" alt="" class="size-full object-cover" />
-        </span>
+        </RouterLink>
         <span class="min-w-0 max-xl:col-start-2">
           <!-- The whole row opens the draft; the buttons sit above this link. -->
-          <RouterLink :to="{ name: 'post', params: { id: p.id } }" class="block truncate text-body font-medium after:absolute after:inset-0 max-xl:text-[16px] max-xl:leading-6">{{ p.ideaTitle || "Untitled idea" }}</RouterLink>
+          <RouterLink :to="{ name: 'post', params: { id: p.id } }" v-bind="focusOnly(peekAt(p))" class="block truncate text-body font-medium after:absolute after:inset-0 max-xl:text-[16px] max-xl:leading-6">{{ p.ideaTitle || "Untitled idea" }}</RouterLink>
           <span class="block truncate text-small text-fg-3 max-xl:hidden">“{{ firstLine(p.caption) }}”</span>
         </span>
         <span class="truncate text-small text-fg-2 max-xl:col-start-2 max-xl:text-fg-3" :title="p.setup">{{ p.setup }}</span>
@@ -251,6 +270,7 @@ const bar = computed(() =>
         </span>
       </li>
     </ul>
+    <CalendarHoverCard :item="peek.item.value" :anchor="peek.anchor.value" :open="peek.open.value" :meta="peek.item.value?.setup ?? ''" />
 
     <!-- Docked bar: what's ready and what it cost, or what just happened. On phones the main action sits in it. -->
     <template v-if="posts.length">
