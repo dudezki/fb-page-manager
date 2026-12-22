@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import AiLabelSwitch from "../components/AiLabelSwitch.vue";
+import CaptionTools from "../components/CaptionTools.vue";
+import { styledInHook } from "../lib/fancyText";
 import { computed, nextTick, onUnmounted, reactive, ref, watch } from "vue";
 import { RouterLink, useRouter } from "vue-router";
 import { api, mediaUrl, type Batch, type FacebookStatus, type Preflight, type Slots } from "../api";
@@ -112,6 +114,7 @@ async function useBrowserZone() {
   }
 }
 
+const captionEl = ref<HTMLTextAreaElement | null>(null);
 const locked = computed(() => !!batch.value && ["uploading", "scheduled", "published", "removed"].includes(batch.value.status));
 const hashtags = computed(() =>
   form.value.hashtagText
@@ -504,6 +507,8 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
         <fieldset :disabled="locked" class="panel min-w-0 space-y-4 p-5">
           <div class="flex flex-wrap items-center gap-2">
             <label for="caption" class="label mb-0 flex-1">Caption</label>
+            <CaptionTools :target="captionEl" :disabled="!!generating || locked" />
+            <span class="mx-1 h-5 w-px bg-line-strong" aria-hidden="true" />
             <button type="button" class="btn btn-ghost" :disabled="!batch.caption || !!generating" @click="generate('shorter')">Shorter</button>
             <button type="button" class="btn btn-ghost" :disabled="!batch.caption || !!generating" @click="generate('stronger_hook')">Stronger hook</button>
           </div>
@@ -518,6 +523,7 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
           <textarea
             v-else
             id="caption"
+            ref="captionEl"
             :key="captionReveal"
             v-model="form.caption"
             class="field min-h-[200px] resize-y leading-relaxed"
@@ -525,6 +531,9 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
             maxlength="10000"
             @blur="save"
           />
+          <p v-if="!generating && styledInHook(form.caption)" class="-mt-2 text-cap text-warn">
+            Styled letters in the first 125 characters aren't found by Facebook search. Keep names and search words plain there.
+          </p>
           <AiStatus
             v-if="captionJob.state"
             class="-mt-2"

@@ -9,6 +9,8 @@ import ImagePeek from "../components/ImagePeek.vue";
 import PostedDetails from "../components/PostedDetails.vue";
 import PresetPicker from "../components/PresetPicker.vue";
 import AiLabelSwitch from "../components/AiLabelSwitch.vue";
+import CaptionTools from "../components/CaptionTools.vue";
+import { styledInHook } from "../lib/fancyText";
 import StarRating from "../components/StarRating.vue";
 import { useAiJob } from "../composables/useAiJob";
 import { fileToJpegBase64, type Aspect } from "../lib/cropImage";
@@ -57,6 +59,7 @@ const notes = ref("");
 const caption = ref("");
 const tagsText = ref("");
 const aiLabel = ref(true);
+const captionEl = ref<HTMLTextAreaElement | null>(null);
 
 // ---- Load and auto-save ------------------------------------------------------------------
 /** What the draft holds right now, as the server stores it. */
@@ -742,10 +745,12 @@ const preview = computed(() => {
         />
         <label class="block">
           <span class="sr-only">Caption</span>
-          <textarea v-model="caption" class="field min-h-[112px] resize-y" :maxlength="STUDIO_LIMITS.caption" placeholder="Write the caption, or have AI write it." />
+          <textarea ref="captionEl" v-model="caption" class="field min-h-[112px] resize-y" :maxlength="STUDIO_LIMITS.caption" placeholder="Write the caption, or have AI write it." />
         </label>
         <div class="flex flex-wrap items-center gap-2">
           <span class="tnum flex-1 text-cap text-fg-3">{{ caption.length }} characters</span>
+          <CaptionTools :target="captionEl" :disabled="captionJob.state.value === 'working'" />
+          <span class="mx-1 h-5 w-px bg-line-strong" aria-hidden="true" />
           <button type="button" class="btn btn-ghost" :disabled="!caption.trim() || captionJob.state.value === 'working'" @click="writeCaption('shorter')">Shorter</button>
           <button type="button" class="btn btn-ghost" :disabled="!caption.trim() || captionJob.state.value === 'working'" @click="writeCaption('stronger_hook')">Stronger hook</button>
         </div>
@@ -753,6 +758,9 @@ const preview = computed(() => {
           <span class="label">Hashtags</span>
           <input v-model="tagsText" class="field" placeholder="#coffee #lisbon" />
         </label>
+        <p v-if="styledInHook(caption)" class="text-cap text-warn">
+          Styled letters in the first 125 characters aren't found by Facebook search. Keep names and search words plain there.
+        </p>
         <AiLabelSwitch v-model="aiLabel" what="photo" />
       </section>
     </div>
