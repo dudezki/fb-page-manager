@@ -2,23 +2,27 @@
 import "@vue-flow/core/dist/style.css";
 import { BezierEdge, ConnectionMode, EdgeLabelRenderer, getBezierPath, Handle, MarkerType, Position, useVueFlow, VueFlow, type Connection, type Edge, type EdgeProps, type Node } from "@vue-flow/core";
 import { computed, nextTick, ref, watch } from "vue";
-import { addStep, CARD, exitFor, facing, MAX_STEPS, sidesOf, type Adding, type NewKind, type Side } from "../../lib/addStep";
-import { canDelete, CAPABILITY, CAPABILITY_ICON, describe, EXIT_LABEL, exitsOf, KIND, newStep, sideExit, type Capability, type Exit, type Graph, type Problem, type Step } from "../../lib/automationApi";
+import { addStep, CARD, exitFor, facing, makeRoom, MAX_STEPS, sidesOf, type Adding, type NewKind, type Side } from "../../lib/addStep";
+import { canDelete, capabilitiesOf, CAPABILITY, describe, EXIT_LABEL, exitsOf, KIND, newStep, sideExit, type Capability, type Exit, type Graph, type Part, type Problem, type Step } from "../../lib/automationApi";
 import type { Trace } from "../../lib/runPlayer";
 import Icon from "../Icon.vue";
+import AgentCapabilities, { PITCH, REACH, type Use } from "./AgentCapabilities.vue";
 
 /**
  * The workflow canvas (Figma 52), and the only file that knows Vue Flow: it draws the draft and turns clicks, drags
  * and keys back into changes to it. A step's four sides each carry a + (Figma 58): a click asks for a new step there, a
- * drag connects to another step. Cards are an icon and what the step does (Figma 59). Connectors are dashed, curved and moving, as the owner asked; they stand still for
+ * drag connects to another step. Cards are an icon and what the step does (Figma 59), and an
+ * Agent has what it may use under it (Figma 61). Connectors are dashed, curved and moving, as the owner asked; they stand still for
  * people who prefer reduced motion.
  */
 const graph = defineModel<Graph>({ required: true });
 const selected = defineModel<string | null>("selected", { required: true });
+/** The capability open for the selected Agent, instead of the Agent. */
+const part = defineModel<Part | null>("part", { default: null });
 /** The + that was clicked: the new step's place is drawn until one is chosen. */
 const adding = defineModel<Adding | null>("adding", { default: null });
 const props = defineProps<{ modelOf: (id: string) => string; problems: Problem[]; /** Only to look at: no adding, moving or connecting. */ preview?: boolean; /** With `preview`: a message on its way through (Figma 57). */ trace?: Trace | null }>();
-const emit = defineEmits<{ remove: [id: string]; cut: [before: Graph, what: string] }>();
+const emit = defineEmits<{ remove: [id: string]; cut: [before: Graph, what: string]; detach: [id: string, c: Capability] }>();
 
 const SIDES: Record<Side, { position: Position; label: string }> = {
   top: { position: Position.Top, label: "Add a step before" },
@@ -33,14 +37,14 @@ const flowId = props.preview ? "workflow-preview" : "workflow";
 const WIDTH = 232;
 const WIDER = WIDTH / CARD;
 const START = { x: 28, y: 24, zoom: 1 };
-const { viewport, zoomIn, zoomOut, zoomTo, setViewport, connectionStartHandle, findNode, fitView } = useVueFlow(flowId);
+const { viewport, zoomIn, zoomOut, zoomTo, setViewport, connectionStartHandle, findNode } = useVueFlow(flowId);
 const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 const troubled = computed(() => new Map(props.problems.filter((p) => p.nodeId).map((p) => [p.nodeId!, p.message])));
 const heightOf = (id: string) => findNode(id)?.dimensions.height;
 const NEW = "new-step";
-/** The workflow as drawn: the draft, with room made for the step being added. */
-const shown = computed(() => (adding.value && graph.value.nodes.length < MAX_STEPS ? addStep(graph.value, adding.value, { ...newStep("note", 0, 0), id: NEW }, heightOf) : graph.value));
+/** The workflow as drawn: the draft, with room made for the step being added. What is only looked at may be from before capabilities were drawn. */
+const shown = computed(() => (props.preview ? makeRoom(graph.value) : adding.value && graph.value.nodes.length < MAX_STEPS ? addStep(graph.value, adding.value, { ...newStep("note", 0, 0), id: NEW }, heightOf) : graph.value));
 const byId = computed(() => new Map(shown.value.nodes.map((n) => [n.id, n])));
 const edgeId = (e: { from: string; exit: string }) => `${e.from}:${e.exit}`;
 const nodes = computed<Node[]>(() => shown.value.nodes.map((s) => ({ id: s.id, type: "step", position: { x: s.x * WIDER, y: s.y }, data: s })));
@@ -53,13 +57,16 @@ const ways = computed(() => {
 const passed = computed(() => new Set(props.trace?.passed));
 /** The sides each connector runs between. Two ways out never share a line. */
 const sides = computed(() => {
-  const out = new Map<string, [Side, Side]>();
+  const out = new Map<string, [Side | "lower", Side]>();
   for (const e of shown.value.edges) {
     const [from, to] = [byId.value.get(e.from), byId.value.get(e.to)];
     if (!from || !to) continue;
     const [a, b] = facing(from, to, heightOf);
     const shares = exitsOf(from).length > 1 && a === "bottom" && sideExit(from) === e.exit && shown.value.edges.some((o) => o.from === e.from && o.exit !== e.exit && facing(from, byId.value.get(o.to) ?? to, heightOf)[0] === "bottom");
-    out.set(edgeId(e), shares ? ["right", "right"] : [a, b]);
+    // An Agent's two ways out leave one above the other, in the order of the steps they lead to.
+    const other = from.kind === "agent" ? byId.value.get(shown.value.edges.find((o) => o.from === e.from && o.exit !== e.exit)?.to ?? "") : null;
+    const lower = other && (to.y - other.y || (e.exit === "not_sure" ? 1 : -1)) > 0;
+    out.set(edgeId(e), shares ? ["right", "right"] : [lower ? "lower" : a, b]);
   }
   return out;
 });
@@ -143,6 +150,12 @@ function onConnect(c: Connection) {
 }
 
 const place = (id: string, x: number, y: number) => (graph.value = { ...graph.value, nodes: graph.value.nodes.map((n) => (n.id === id ? { ...n, x: Math.round(x), y: Math.round(y) } : n)) });
+function openPart(id: string, p: Part) {
+  pickedEdge.value = null;
+  adding.value = null;
+  selected.value = id;
+  part.value = p;
+}
 function ask(s: Step, side: Side) {
   pickedEdge.value = null;
   selected.value = null;
@@ -163,6 +176,7 @@ function open(id: string) {
   pickedEdge.value = null;
   adding.value = null;
   selected.value = id;
+  part.value = null;
 }
 function onCardKey(e: KeyboardEvent, s: Step) {
   const by = { ArrowUp: [0, -10], ArrowDown: [0, 10], ArrowLeft: [-10, 0], ArrowRight: [10, 0] }[e.key];
@@ -179,6 +193,11 @@ function onKey(e: KeyboardEvent) {
     adding.value = null;
   }
   if ((e.key !== "Delete" && e.key !== "Backspace") || adding.value) return;
+  const [agent, cap] = ((document.activeElement as HTMLElement | null)?.dataset.cap ?? (part.value ? `${selected.value}:${part.value}` : "")).split(":") as [string, Part | undefined];
+  if (cap && !pickedEdge.value) {
+    if (cap !== "add" && cap !== "handover") emit("detach", agent, cap);
+    return e.preventDefault();
+  }
   const focused = (document.activeElement as HTMLElement | null)?.dataset.step;
   const edge = graph.value.edges.find((x) => edgeId(x) === pickedEdge.value);
   const id = focused ?? selected.value;
@@ -189,13 +208,28 @@ function onKey(e: KeyboardEvent) {
 }
 /** Low enough for Fit to show the longest workflow, MAX_STEPS in one column. */
 const MIN_ZOOM = 0.05;
-const fit = () => void fitView({ padding: 0.12, maxZoom: 1, duration: calm ? 0 : 200 });
+/** Vue Flow's own fit only knows the cards, not what is drawn under an Agent. */
+function fit() {
+  const box = root.value?.getBoundingClientRect();
+  if (!box) return;
+  const all = shown.value.nodes.map((s) => {
+    const [x, y, h] = [s.x * WIDER, s.y, heightOf(s.id) || 60];
+    return s.kind === "agent" ? [x, y, x + Math.max(WIDTH, (capabilitiesOf(s).length + (props.preview ? 0 : 1)) * PITCH), y + h + REACH] : [x, y, x + WIDTH, y + h];
+  });
+  const [left, top, right, bottom] = [0, 1, 2, 3].map((i) => (i < 2 ? Math.min : Math.max)(...all.map((r) => r[i]!))) as [number, number, number, number];
+  const zoom = Math.max(MIN_ZOOM, Math.min(1, box.width / ((right - left) * 1.24), box.height / ((bottom - top) * 1.24)));
+  void setViewport({ x: box.width / 2 - ((left + right) / 2) * zoom, y: box.height / 2 - ((top + bottom) / 2) * zoom, zoom }, { duration: calm ? 0 : 200 });
+}
 /** Borders gain contrast as the workflow gets smaller. */
 const edgeColor = computed(() => `color-mix(in srgb, var(--color-fg-3) ${Math.round(Math.min(1, Math.max(0, (1 - viewport.value.zoom) / 0.6)) * 100)}%, var(--color-line-strong))`);
 /** Brings a step into view when the drawer or a message opens it. */
-function reveal(id: string) {
+const spot = (id: string, p?: Part | null) => root.value?.querySelector<HTMLElement>(p ? `[data-cap="${id}:${p}"]` : `[data-step="${id}"]`);
+function reveal(id: string, p?: Part | null) {
   void nextTick(() => {
-    const r = root.value?.querySelector(`[data-step="${id}"]`)?.getBoundingClientRect();
+    const at = spot(id, p)?.getBoundingClientRect();
+    // While a message is at an Agent, what it uses is worth seeing too.
+    const more = at && props.trace && byId.value.get(id)?.kind === "agent" ? REACH * viewport.value.zoom : 0;
+    const r = at && { left: at.left, right: at.right, top: at.top, bottom: at.bottom + more };
     const box = root.value?.getBoundingClientRect();
     if (!r || !box) return;
     // Only as far as it takes: the rest of the workflow stays where the person left it.
@@ -204,7 +238,7 @@ function reveal(id: string) {
     if (dx || dy) void setViewport({ x: viewport.value.x + dx, y: viewport.value.y + dy, zoom: viewport.value.zoom }, { duration: calm ? 0 : 200 });
   });
 }
-watch(selected, (id) => id && setTimeout(() => reveal(id), 30)); // after the drawer has taken its room
+watch([selected, part], ([id, p]) => id && setTimeout(() => reveal(id, p), 30)); // after the drawer has taken its room
 watch(adding, (a) => a && setTimeout(() => reveal(NEW), 60)); // and once the new place is drawn
 
 watch(graph, () => props.preview && void setViewport(START)); // another template starts from its top
@@ -225,8 +259,14 @@ const SAID: Record<State, string> = { working: "The message is here", waiting: "
 function look(s: Step) {
   const state = stateOf(s);
   if (state && BORDER[state]) return `ring-1 ring-inset ${BORDER[state]}`;
-  if (!state && selected.value === s.id) return "border-accent ring-1 ring-inset ring-accent";
+  if (!state && selected.value === s.id && !part.value) return "border-accent ring-1 ring-inset ring-accent";
   return !state && troubled.value.has(s.id) ? "border-warn/60" : "at-rest";
+}
+/** The way out the message took. */
+function leftBy(s: Step): Exit | null {
+  const t = props.trace!;
+  const next = t.passed[t.passed.indexOf(s.id) + 1] ?? t.current;
+  return graph.value.edges.find((e) => e.from === s.id && e.to === next)?.exit ?? null;
 }
 /** The smaller line: what the step is set to, or what is happening there. */
 function under(s: Step) {
@@ -236,18 +276,18 @@ function under(s: Step) {
   if (t && state === "waiting") return { text: t.line || "Waiting for an answer", tone: "text-fg-2" };
   const note = t?.notes[s.id];
   if (state === "done" && s.kind === "agent" && note?.time) {
-    const next = t!.passed[t!.passed.indexOf(s.id) + 1] ?? t!.current;
-    const way = graph.value.edges.find((e) => e.from === s.id && e.to === next);
-    return { text: `${way ? EXIT_LABEL[way.exit] : "Answered"} · ${note.time}`, tone: "text-fg-2" };
+    const way = leftBy(s);
+    return { text: `${way ? EXIT_LABEL[way] : "Answered"} · ${note.time}`, tone: "text-fg-2" };
   }
   return { text: describe(s, props).sub, tone: "text-fg-2" };
 }
-/** What an agent may use. Those it did use light up once it has answered: it answers in one go, so not sooner. */
-const chipsOf = (s: Step) => {
-  if (s.kind !== "agent") return [];
-  const used = props.trace?.notes[s.id]?.detail ?? "";
-  return (Object.keys(CAPABILITY) as Capability[]).filter((c) => s.config.capabilities[c]).map((c) => ({ id: c, used: used.includes(CAPABILITY[c]) }));
-};
+/** How one of an Agent's capabilities stands while a message goes through. */
+function useOf(s: Step, c: Capability): Use | null {
+  const [t, state] = [props.trace, stateOf(s)];
+  if (!t || state === "off") return t ? "off" : null;
+  if (state === "working") return t.using === c ? "using" : t.used.includes(c) ? "used" : "off";
+  return t.notes[s.id]?.used.includes(c) || (c === "handover" && leftBy(s) === "not_sure") ? "used" : "off";
+}
 /** The line's path, and where its button goes: on it, or beside its label. */
 function lineOf(p: EdgeProps) {
   const [path, x, y] = getBezierPath(p);
@@ -259,20 +299,22 @@ function lineOf(p: EdgeProps) {
 const label = (s: Step) => {
   const d = describe(s, props);
   const state = stateOf(s);
-  const may = chipsOf(s).map((c) => CAPABILITY[c.id]).join(", ");
-  return [KIND[s.kind].label, d.title, d.sub, may && `May: ${may}`, state && SAID[state], troubled.value.get(s.id)].filter(Boolean).join(". ");
+  const may = capabilitiesOf(s).map((c) => CAPABILITY[c].name.toLowerCase()).join(", ");
+  return [KIND[s.kind].label, d.title, d.sub, may && `Can use ${may}`, state && SAID[state], troubled.value.get(s.id)].filter(Boolean).join(". ");
 };
 /** Sides a connector touches keep their dot when the + is away. */
 const joined = computed(() => new Set(edges.value.flatMap((e) => [`${e.source}:${e.sourceHandle}`, `${e.target}:${e.targetHandle}`])));
+/** An Agent has nothing leaving from below: its capabilities are there. */
+const handlesOf = (s: Step) => (Object.entries(SIDES) as [Side, (typeof SIDES)[Side]][]).filter(([side]) => s.kind !== "agent" || side !== "bottom");
 const canAdd = (s: Step, side: Side) => !props.preview && s.id !== NEW && sidesOf(s).includes(side);
 /** Puts the keyboard on a step. Vue Flow hides a card until it has measured it, so this waits, unless the person went elsewhere. */
-function focus(id: string, tries = 40) {
-  const card = root.value?.querySelector<HTMLElement>(`[data-step="${id}"]`);
+function focus(id: string, p?: Part | null, tries = 40) {
+  const card = spot(id, p) ?? spot(id);
   if (!card || document.activeElement !== document.body) return;
   card.focus({ preventScroll: true });
-  if (document.activeElement !== card && tries) setTimeout(() => focus(id, tries - 1), 25);
+  if (document.activeElement !== card && tries) setTimeout(() => focus(id, p, tries - 1), 25);
 }
-defineExpose({ add, connect, reveal, focus: (id: string) => focus(id) });
+defineExpose({ add, connect, reveal, focus: (id: string, p?: Part | null) => focus(id, p) });
 </script>
 
 <template>
@@ -314,16 +356,16 @@ defineExpose({ add, connect, reveal, focus: (id: string) => focus(id) });
       >
         <template #node-step="{ data: s }: { data: Step }">
           <div v-if="s.id === NEW" :data-step="s.id" class="grid h-[60px] w-[232px] place-items-center rounded-lg border border-dashed border-accent bg-accent-soft text-small font-medium text-accent">New step</div>
-          <div v-else class="step relative" :class="{ 'is-off': stateOf(s) === 'off', 'is-open': selected === s.id }">
+          <div v-else class="step relative" :class="{ 'is-off': stateOf(s) === 'off', 'is-open': selected === s.id && !part }">
             <span v-if="stateOf(s) === 'working' || stateOf(s) === 'waiting'" class="run-ring" :class="{ 'is-ai': s.kind === 'agent' || s.kind === 'collect', 'is-waiting': stateOf(s) === 'waiting', 'is-start': s.kind === 'trigger' }" aria-hidden="true" />
             <div
               :role="preview ? 'group' : 'button'"
               :tabindex="preview ? undefined : 0"
               :data-step="s.id"
               :aria-label="label(s)"
-              :aria-pressed="preview ? undefined : selected === s.id"
-              class="card relative min-h-[60px] w-[232px] rounded-lg border bg-raised py-[11px] pr-3 text-left transition-colors duration-150"
-              :class="[look(s), s.kind === 'trigger' ? 'rounded-l-[30px] pl-[13px]' : 'pl-[11px]']"
+              :aria-pressed="preview ? undefined : selected === s.id && !part"
+              class="card relative w-[232px] rounded-lg border bg-raised py-[11px] pr-3 text-left transition-colors duration-150"
+              :class="[look(s), s.kind === 'agent' ? 'min-h-[80px]' : 'min-h-[60px]', s.kind === 'trigger' ? 'rounded-l-[30px] pl-[13px]' : 'pl-[11px]']"
               :title="troubled.get(s.id)"
               @keydown="onCardKey($event, s)"
             >
@@ -335,26 +377,25 @@ defineExpose({ add, connect, reveal, focus: (id: string) => focus(id) });
                 </span>
                 <Icon v-if="troubled.has(s.id)" name="alert" :size="14" class="mt-0.5 shrink-0 text-warn" />
               </span>
-              <span v-if="chipsOf(s).length" class="mt-2.5 flex gap-1">
-                <span v-for="c in chipsOf(s)" :key="c.id" class="grid size-[26px] place-items-center rounded-md border" :class="c.used ? 'border-ok text-ok' : 'border-line bg-app text-fg-2'" :title="CAPABILITY[c.id]"><Icon :name="CAPABILITY_ICON[c.id]" :size="14" /></span>
-              </span>
             </div>
             <span v-if="stateOf(s) === 'done' || stateOf(s) === 'held' || stateOf(s) === 'failed'" class="mark" :class="{ done: 'bg-ok', held: 'bg-warn', failed: 'bg-bad' }[stateOf(s) as string]" aria-hidden="true"><Icon :name="stateOf(s) === 'done' ? 'check' : 'alert'" :size="12" /></span>
             <span v-if="!preview && !adding && canDelete(s, graph)" class="tools"><button type="button" class="tool nodrag" :aria-label="`Delete “${describe(s, props).title}”`" title="Delete this step" @click.stop="emit('remove', s.id)" @keydown.stop><Icon name="trash" :size="14" /></button></span>
+            <AgentCapabilities v-if="s.kind === 'agent'" :step="s" :title="describe(s, props).title" :open="selected === s.id ? part : null" :preview="preview" :calm="calm" :state-of="(c) => useOf(s, c)" @open="(p) => openPart(s.id, p)" @detach="(c) => emit('detach', s.id, c)" />
           </div>
           <Handle
-            v-for="(d, side) in SIDES"
+            v-for="[side, d] in handlesOf(s)"
             :id="side"
             :key="side"
             type="source"
             :position="d.position"
             :connectable-start="canAdd(s, side)"
-            :class="{ 'is-quiet': !joined.has(`${s.id}:${side}`) && !connectionStartHandle, 'has-plus': canAdd(s, side), 'is-open': adding ? adding.id === s.id : selected === s.id, 'is-pressed': adding?.id === s.id && adding.side === side }"
+            :class="{ 'is-quiet': !joined.has(`${s.id}:${side}`) && !connectionStartHandle, 'has-plus': canAdd(s, side), 'is-open': adding ? adding.id === s.id : selected === s.id && !part, 'is-pressed': adding?.id === s.id && adding.side === side }"
           >
             <button v-if="canAdd(s, side)" type="button" class="plus" :aria-label="`${d.label} “${describe(s, props).title}”`" :title="side === 'top' ? 'Add a step before, or drag to connect' : 'Add a step after, or drag to connect'" :aria-pressed="adding?.id === s.id && adding.side === side" @click.stop="ask(s, side)" @keydown.enter.stop @keydown.space.stop>
               <Icon name="plus" :size="12" />
             </button>
           </Handle>
+          <Handle v-if="s.kind === 'agent'" id="lower" type="source" :position="Position.Right" :connectable="false" :class="{ 'is-quiet': !joined.has(`${s.id}:lower`) }" />
         </template>
         <template #edge-line="p">
           <BezierEdge v-bind="p" />
@@ -392,6 +433,9 @@ defineExpose({ add, connect, reveal, focus: (id: string) => focus(id) });
 .workflow .vue-flow__handle-left,
 .workflow .vue-flow__handle-right {
   top: 30px;
+}
+.workflow .vue-flow__handle-right[data-handleid="lower"] {
+  top: 60px;
 }
 /* A larger target than the dot itself. */
 .workflow .vue-flow__handle::after {
@@ -436,8 +480,8 @@ defineExpose({ add, connect, reveal, focus: (id: string) => focus(id) });
 .workflow .plus svg {
   stroke-width: 2.2;
 }
-.workflow .vue-flow__node:hover .plus,
-.workflow .vue-flow__node:focus-within .plus,
+.workflow .vue-flow__node:hover:not(:has(.caps:hover)) .plus,
+.workflow .vue-flow__node:focus-within:not(:has(.caps:focus-within)) .plus,
 .workflow .is-open .plus {
   opacity: 1;
 }
@@ -547,8 +591,8 @@ defineExpose({ add, connect, reveal, focus: (id: string) => focus(id) });
   pointer-events: none;
   transition: opacity 150ms;
 }
-.workflow .vue-flow__node:hover .tools,
-.workflow .vue-flow__node:focus-within .tools,
+.workflow .vue-flow__node:hover:not(:has(.caps:hover)) .tools,
+.workflow .vue-flow__node:focus-within:not(:has(.caps:focus-within)) .tools,
 .workflow .step.is-open .tools {
   opacity: 1;
   pointer-events: auto;

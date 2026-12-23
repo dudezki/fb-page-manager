@@ -1,5 +1,5 @@
 import { computed, onBeforeUnmount, ref, watch, type Ref } from "vue";
-import type { NodeKind, PathStep, RunView } from "./automationApi";
+import { CAPABILITY, usedIn, type Capability, type NodeKind, type PathStep, type RunView } from "./automationApi";
 
 /** What the canvas draws of a run: where the message has been, and where it is now. */
 export interface Trace {
@@ -12,7 +12,10 @@ export interface Trace {
   /** The step that is waiting for the customer to write. */
   waiting: string | null;
   /** What happened at each step it passed, and how long the slow ones took. */
-  notes: Record<string, { detail: string; time: string }>;
+  notes: Record<string, { detail: string; time: string; used: Capability[] }>;
+  /** The capability in use at the step it is on, and all used there so far. */
+  using: Capability | null;
+  used: Capability[];
 }
 export interface PanelStep extends PathStep {
   tone: "ok" | "now" | "warn" | "bad";
@@ -24,6 +27,9 @@ export interface PanelStep extends PathStep {
 const SHOWN_MS = 550;
 /** A replay doesn't keep anyone waiting as long as the AI did. */
 const REPLAY_AI_MS = 1600;
+/** Each capability is shown for at least this long, and as in use for at most this long: then the reply is being written. */
+const USE_MS = 900;
+const IN_USE_MS = 2000;
 const DOING: Partial<Record<NodeKind, string>> = { trigger: "Waiting for more", agent: "Writing a reply", collect: "Writing a reply" };
 const timeOf = (p: PathStep) => (p.ms && p.ms >= 950 ? whole(p.ms) : "");
 const whole = (ms: number) => `${Math.max(1, Math.round(ms / 1000))} s`;
@@ -34,6 +40,8 @@ const whole = (ms: number) => `${Math.max(1, Math.round(ms / 1000))} s`;
  */
 export function useRunPlayer(run: Ref<RunView | null>, stepOf: (id: string) => { kind: NodeKind; title: string } | null, live = false) {
   const shown = ref(0); // how many steps of the path are behind it
+  const uses = ref(0); // how many capabilities of the step it is on have been shown
+  const usedAt = ref(0);
   const replaying = ref(false);
   const now = ref(Date.now());
   let received = Date.now();
@@ -49,8 +57,25 @@ export function useRunPlayer(run: Ref<RunView | null>, stepOf: (id: string) => {
   const done = computed(() => !!run.value?.finished && shown.value >= run.value.path.length);
   const at = computed(() => (done.value ? null : (steps.value[shown.value] ?? null)));
 
+  const used = computed<Capability[]>(() => {
+    const p = steps.value[shown.value];
+    if (!p) return [];
+    return run.value!.path.includes(p) ? usedIn(p) : p.kind === "agent" ? (run.value!.using ?? []) : [];
+  });
+
   function advance() {
     clearTimeout(timer);
+    if (uses.value < used.value.length) {
+      timer = setTimeout(
+        () => {
+          uses.value++;
+          usedAt.value = now.value = Date.now();
+          advance();
+        },
+        Math.max(0, uses.value ? USE_MS - (Date.now() - usedAt.value) : SHOWN_MS - (Date.now() - entered)),
+      );
+      return;
+    }
     const r = run.value;
     const p = r?.path[shown.value];
     if (!p) return; // still there: the next answer from the server moves it on
@@ -58,15 +83,17 @@ export function useRunPlayer(run: Ref<RunView | null>, stepOf: (id: string) => {
     timer = setTimeout(
       () => {
         shown.value++;
+        uses.value = 0;
         entered = Date.now();
         advance();
       },
-      Math.max(0, (slow ? REPLAY_AI_MS : SHOWN_MS) - (Date.now() - entered)),
+      Math.max(0, uses.value ? USE_MS - (Date.now() - usedAt.value) : (slow ? REPLAY_AI_MS : SHOWN_MS) - (Date.now() - entered)),
     );
   }
   function start(from: number) {
     clearTimeout(timer);
     shown.value = from;
+    uses.value = 0;
     entered = Date.now();
     advance();
   }
@@ -90,10 +117,11 @@ export function useRunPlayer(run: Ref<RunView | null>, stepOf: (id: string) => {
     clearTimeout(timer);
   });
 
+  const using = computed(() => (at.value && uses.value && now.value - usedAt.value < IN_USE_MS ? used.value[uses.value - 1]! : null));
   const line = computed(() => {
     const [r, p] = [run.value, at.value];
     if (!r || !p) return "";
-    const what = DOING[p.kind] ?? "";
+    const what = using.value ? CAPABILITY[using.value].doing : (DOING[p.kind] ?? "");
     // The clock is real only while the run is truly on this step.
     return what && !r.finished && r.stepId === p.id ? `${what} · ${whole(r.stepMs + now.value - received)}` : what;
   });
@@ -120,7 +148,9 @@ export function useRunPlayer(run: Ref<RunView | null>, stepOf: (id: string) => {
       line: line.value,
       stopped: stopped.value,
       waiting: waiting.value,
-      notes: Object.fromEntries(behind.map((p) => [p.id, { detail: p.detail, time: timeOf(p) }])),
+      notes: Object.fromEntries(behind.map((p) => [p.id, { detail: p.detail, time: timeOf(p), used: usedIn(p) }])),
+      using: using.value,
+      used: used.value.slice(0, uses.value),
     };
   });
   const panel = computed<PanelStep[]>(() => {

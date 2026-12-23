@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { deployProblems, Graph } from "./graph.js";
-import { TEMPLATE_IDS, templateGraph, TEMPLATES } from "./templates.js";
+import { AGENT_ROOM, AGENT_ROOM_WIDE, TEMPLATE_IDS, templateGraph, TEMPLATES } from "./templates.js";
 import { walk, type Runners } from "./walk.js";
 
 const CLOSED = { id: "7f8d2c1e-5b1a-4f4e-9b0a-1d2c3b4a5f60", name: "We’re closed" };
@@ -24,15 +24,29 @@ test("each copy has its own step ids, and no two steps overlap", () => {
   }
 });
 
-test("connectors run right or down, the way the canvas draws them, so none cross", () => {
+test("connectors run right or down, the way the canvas draws them, and an agent's ways out open on its right", () => {
   for (const id of TEMPLATE_IDS) {
     const g = templateGraph(id);
     for (const e of g.edges) {
       const [from, to] = [e.from, e.to].map((x) => g.nodes.find((n) => n.id === x)!) as [(typeof g.nodes)[0], (typeof g.nodes)[0]];
-      // Same rule as sideExit in web/src/lib/automationApi.ts.
-      const side = from.kind === "condition" ? (from.config.test === "asks_person" ? "yes" : "no") : from.kind === "agent" ? "not_sure" : null;
+      if (from.kind === "agent") {
+        assert.ok(to.x > from.x && to.y >= from.y && to.y < from.y + AGENT_ROOM, `${id}: ${e.exit}`);
+        continue;
+      }
+      // Same rule as sideExit in web/src/lib/automationApi.ts. An agent's own steps carry on to the right.
+      const side = from.kind === "condition" ? (from.config.test === "asks_person" ? "yes" : "no") : from.kind === "tag" ? "next" : null;
       if (e.exit === side) assert.ok(to.x > from.x && to.y === from.y, `${id}: ${e.exit}`);
       else assert.ok(to.x === from.x && to.y > from.y, `${id}: ${e.exit}`);
+    }
+  }
+});
+
+test("nothing sits where an agent's capabilities are drawn", () => {
+  for (const id of TEMPLATE_IDS) {
+    const g = templateGraph(id);
+    for (const a of g.nodes.filter((n) => n.kind === "agent")) {
+      const under = g.nodes.filter((n) => n.id !== a.id && n.x + 190 > a.x && n.x < a.x + AGENT_ROOM_WIDE && n.y >= a.y + 170 && n.y < a.y + AGENT_ROOM);
+      assert.deepEqual(under.map((n) => n.kind), [], id);
     }
   }
 });

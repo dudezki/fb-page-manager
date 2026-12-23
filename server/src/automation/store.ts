@@ -214,6 +214,10 @@ export interface RunEnd {
 export const saveProgress = (id: string, stepId: string, path: PathStep[]) =>
   q("UPDATE automation_runs SET step_id = $2, step_at = now(), path = $3 WHERE id = $1 AND finished_at IS NULL", [id, stepId, JSON.stringify(path)]);
 
+/** What the Agent a run is on has used so far. Kept as a last, open step of the path until the step is done. */
+export const saveUsed = (id: string, path: PathStep[], on: PathStep) =>
+  q("UPDATE automation_runs SET path = $2 WHERE id = $1 AND finished_at IS NULL", [id, JSON.stringify([...path, { ...on, open: true }])]);
+
 export async function finishRun(id: string, e: RunEnd): Promise<boolean> {
   const r = await one(
     `UPDATE automation_runs SET outcome = $2, reason = $3, workflow_id = $4, path = $5, step_label = $6, why = $7, reply_text = $8, provider = $9, cost_usd = $10,
@@ -278,6 +282,8 @@ const FROM_RUNS = "FROM automation_runs r JOIN inbox_threads t ON t.id = r.threa
 
 function runView(r: Record<string, unknown>) {
   const lost = !r.finished && !!r.late;
+  const path = r.path as (PathStep & { open?: boolean })[];
+  const open = path.find((p) => p.open);
   return {
     id: r.id as string,
     threadId: r.thread_id as string,
@@ -285,7 +291,9 @@ function runView(r: Record<string, unknown>) {
     message: (r.message as string) ?? null,
     at: iso(r.started_at)!,
     mode: r.mode as Mode,
-    path: r.path as PathStep[],
+    path: path.filter((p) => !p.open),
+    /** What the Agent it is on has used so far. */
+    using: open?.used ?? [],
     /** The step it is on, and for how long. */
     stepId: (r.step_id as string) ?? null,
     stepMs: (r.step_ms as number) ?? 0,

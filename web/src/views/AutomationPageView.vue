@@ -13,13 +13,14 @@ import ConfirmDialog from "../components/automation/ConfirmDialog.vue";
 import LimitsDrawer from "../components/automation/LimitsDrawer.vue";
 import PastRun from "../components/automation/PastRun.vue";
 import PlaygroundDialog from "../components/automation/PlaygroundDialog.vue";
+import CapabilityDrawer from "../components/automation/CapabilityDrawer.vue";
 import StateNote from "../components/automation/StateNote.vue";
 import StepDrawer from "../components/automation/StepDrawer.vue";
 import TemplatePicker from "../components/automation/TemplatePicker.vue";
 import WatchLive from "../components/automation/WatchLive.vue";
 import { useSkeleton } from "../composables/useSkeleton";
-import { automationApi, canDelete, clockOrDay, describe, modelName, shortDay, type AutomationDetail, type Graph, type Mode } from "../lib/automationApi";
-import type { Adding, NewKind } from "../lib/addStep";
+import { automationApi, CAPABILITIES, CAPABILITY, canDelete, clockOrDay, describe, modelName, shortDay, type AutomationDetail, type Capability, type Graph, type Mode, type Part } from "../lib/automationApi";
+import { makeRoom, type Adding, type NewKind } from "../lib/addStep";
 import { useAppStore } from "../stores/app";
 
 /**
@@ -45,9 +46,11 @@ const skeleton = useSkeleton(() => store.isOwner && !detail.value && !failed.val
 // ---- The draft -------------------------------------------------------------------------------
 const graph = ref<Graph | null>(null);
 const selected = ref<string | null>(null);
+/** The capability open for the selected Agent, or the list to add one from. */
+const part = ref<Part | null>(null);
 /** The + that was clicked, while its step is being chosen. */
 const adding = ref<Adding | null>(null);
-const canvas = ref<{ add: (kind: NewKind) => void; connect: (from: string, exit: never, to: string | null) => void; reveal: (id: string) => void; focus: (id: string) => void } | null>(null);
+const canvas = ref<{ add: (kind: NewKind) => void; connect: (from: string, exit: never, to: string | null) => void; reveal: (id: string) => void; focus: (id: string, part?: Part | null) => void } | null>(null);
 const undo = ref<{ graph: string; what: string } | null>(null);
 const saveFailed = ref<string | null>(null);
 let saved = ""; // what the server has
@@ -57,8 +60,8 @@ const pending = () => !!graph.value && JSON.stringify(graph.value) !== saved;
 
 function take(d: AutomationDetail) {
   detail.value = d;
-  graph.value = d.draft;
-  saved = JSON.stringify(d.draft);
+  graph.value = d.draft && makeRoom(d.draft);
+  saved = JSON.stringify(graph.value);
   saveFailed.value = undo.value = null;
   if (!d.draft?.nodes.some((n) => n.id === selected.value)) selected.value = null;
   if (!d.draft?.nodes.some((n) => n.id === adding.value?.id)) adding.value = null;
@@ -189,9 +192,32 @@ function remove(id: string) {
 const cut = (before: Graph, what: string) => (undo.value = { graph: JSON.stringify(before), what });
 /** Closes the drawer and puts the keyboard back on its step. */
 function closeStep() {
-  const id = selected.value!;
+  const [id, at] = [selected.value!, part.value];
   selected.value = null;
-  void nextTick(() => canvas.value?.focus(id));
+  void nextTick(() => canvas.value?.focus(id, at));
+}
+const setCapability = (g: Graph, id: string, c: Capability, on: boolean): Graph => ({
+  // A way out it no longer has can't lead anywhere.
+  edges: on || c !== "quote" ? g.edges : g.edges.filter((e) => !(e.from === id && e.exit === "quote_ready")),
+  nodes: g.nodes.map((n) => (n.id === id && n.kind === "agent" ? { ...n, config: { ...n.config, capabilities: { ...n.config.capabilities, [c]: on } } } : n)),
+});
+/** Attached as soon as it is clicked. The list stays while there is more to add; quote details open, to be filled in. */
+function attach(c: Capability) {
+  const id = selected.value!;
+  graph.value = setCapability(graph.value!, id, c, true);
+  const s = step.value;
+  if (c === "quote") part.value = c;
+  else if (s?.kind === "agent" && CAPABILITIES.every((x) => s.config.capabilities[x])) {
+    part.value = c;
+    closeStep();
+  }
+}
+function detach(id: string, c: Capability) {
+  undo.value = { graph: JSON.stringify(graph.value), what: `“${CAPABILITY[c].name}”` };
+  graph.value = setCapability(graph.value!, id, c, false);
+  if (part.value) selected.value = null;
+  adding.value = null;
+  void nextTick(() => canvas.value?.focus(id, "add"));
 }
 /** Nothing was added: the keyboard goes back to the step whose + was clicked. */
 function closeAdding() {
@@ -204,7 +230,7 @@ function restore() {
   graph.value = JSON.parse(undo.value!.graph) as Graph;
   undo.value = null;
 }
-watch(selected, (id) => id && (undo.value = adding.value = null));
+watch(selected, (id) => (id ? (undo.value = adding.value = null) : (part.value = null)));
 /** The offer gives the status bar back after a while. */
 watch(undo, (u, _, done) => {
   const t = u && setTimeout(() => (undo.value = null), 10_000);
@@ -275,7 +301,9 @@ async function askDeploy() {
   else if (p.nodeId) show(p.nodeId);
 }
 function show(id: string) {
+  const s = graph.value?.nodes.find((n) => n.id === id);
   selected.value = id;
+  part.value = s?.kind === "agent" && s.config.capabilities.quote && !s.config.details.length ? "quote" : null; // what its problem is about
   canvas.value?.reveal(id);
 }
 function openRollback() {
@@ -414,8 +442,9 @@ const pausedText = computed(() => {
           <Icon name="alert" :size="15" /><span class="min-w-0 flex-1">Can’t deploy: {{ problems[0]!.message }}</span><span v-if="problems.length > 1" class="tnum text-cap">and {{ problems.length - 1 }} more</span>
         </button>
         <div class="flex min-h-0 flex-1">
-          <WorkflowCanvas ref="canvas" v-model="graph" v-model:selected="selected" v-model:adding="adding" :model-of="modelOf" :problems="problems" @remove="remove" @cut="cut" />
+          <WorkflowCanvas ref="canvas" v-model="graph" v-model:selected="selected" v-model:part="part" v-model:adding="adding" :model-of="modelOf" :problems="problems" @remove="remove" @detach="detach" @cut="cut" />
           <AddStepDrawer v-if="adding" :key="`${adding.id}:${adding.side}`" v-model="adding" :graph="graph" :model-of="modelOf" @close="closeAdding" @pick="(kind) => canvas?.add(kind)" />
+          <CapabilityDrawer v-else-if="step?.kind === 'agent' && part" :key="`${step.id}:${part}`" :step="step" :part="part" @close="closeStep" @attach="attach" @detach="(c) => detach(step!.id, c)" />
           <StepDrawer
             v-else-if="step"
             :key="step.id"

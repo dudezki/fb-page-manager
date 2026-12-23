@@ -3,7 +3,7 @@ import { AiError, getProvider, timeoutOr, type AiProvider } from "../ai/provider
 import type { PageSettings } from "../pageSettingsSchema.js";
 import { addNote, addTag, Call, describeUsed, nothingUsed, quoteSummary, runCall, usedLabel, type CapabilityContext } from "./capabilities.js";
 import { asksFor, hasKeyword, inHours } from "./conditions.js";
-import type { AgentConfig, Graph } from "./graph.js";
+import type { AgentConfig, Capability, Graph } from "./graph.js";
 import { agentPrompt, agentSystem, type ChatLine } from "./prompt.js";
 import { replyProblem, type ReplyProblem } from "./replyCheck.js";
 import { MAX_TOOL_STEPS } from "./settings.js";
@@ -36,6 +36,8 @@ export interface ExecuteInput extends CapabilityContext {
   what: string;
   signal?: AbortSignal;
   onStep?: Runners["onStep"];
+  /** Told each time the Agent step it is on uses another capability, with all it used so far. */
+  onUse?(used: Capability[]): Promise<void>;
 }
 
 export interface Usage {
@@ -103,7 +105,7 @@ export async function execute(o: ExecuteInput): Promise<ExecuteResult> {
     const provider = await getProvider(o.what, config.model ? { aiProvider: "gateway", aiModel: config.model } : o.settings, o.pageId);
     usage.provider = provider.label;
     given.push(config.instructions);
-    const used = nothingUsed();
+    const used = nothingUsed(name === "Agent" ? o.onUse : undefined);
     const system = agentSystem({ pageName: o.pageName, settings: o.settings, config });
     const when = new Intl.DateTimeFormat("en-US", { timeZone: o.tz, weekday: "long", month: "long", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
     const base = () =>
@@ -150,6 +152,7 @@ export async function execute(o: ExecuteInput): Promise<ExecuteResult> {
       detail: describeUsed(used, config.details, o.state.quote),
       label: name === "Agent" && label ? `Agent · ${label}` : name,
       photoId: used.photoId,
+      used: used.order,
     };
   };
 
