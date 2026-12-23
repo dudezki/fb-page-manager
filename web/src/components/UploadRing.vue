@@ -39,7 +39,9 @@ const dash = computed(() => `${(allDone.value ? 1 : shownPct.value / 100) * C} $
 
 const stageLabel = (j: UploadJob) =>
   j.status === "failed"
-    ? "Failed"
+    ? uploads.failedThumbs[j.batchId]
+      ? "No thumbnail"
+      : "Failed"
     : j.status === "done"
       ? j.stage === "storage"
         ? "Uploaded"

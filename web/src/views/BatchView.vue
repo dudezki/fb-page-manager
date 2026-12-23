@@ -12,7 +12,9 @@ import AiStatus from "../components/AiStatus.vue";
 import { useAiJob } from "../composables/useAiJob";
 import MovieSkeleton from "../components/skeletons/MovieSkeleton.vue";
 import { useSkeleton } from "../composables/useSkeleton";
-import MovieThumbnailDrawer, { type ThumbMode } from "../components/MovieThumbnailDrawer.vue";
+import MovieThumbnailDrawer from "../components/MovieThumbnailDrawer.vue";
+import ThumbnailMaker from "../components/ThumbnailMaker.vue";
+import { blobBase64 } from "../lib/cropImage";
 import StatusBadge from "../components/StatusBadge.vue";
 import { bytes, duration, toLocalInput, when } from "../format";
 import { useAppStore } from "../stores/app";
@@ -327,11 +329,51 @@ async function replaceFile(kind: "video" | "thumbnail", file: File | undefined) 
   }
 }
 
-const thumbMode = ref<ThumbMode | null>(null);
+const artworkOpen = ref(false);
 function thumbSaved(r: { batch: Batch; preflight: Preflight }) {
   batch.value = r.batch;
   preflight.value = r.preflight;
   store.upsertBatch(r.batch);
+  uploads.forgetThumb(r.batch.id);
+}
+
+const maker = ref<InstanceType<typeof ThumbnailMaker> | null>(null);
+const makerOpen = ref(false);
+// The media address changes with every save to the movie; the maker only starts over when the video itself does.
+const makerSrc = ref<string | null>(null);
+watch(
+  () => batch.value?.videoPath && `${batch.value.id} ${batch.value.videoPath}`,
+  (file) => (makerSrc.value = file ? mediaUrl(batch.value!, "video") : null),
+  { immediate: true },
+);
+const makerSaving = ref(false);
+const makerError = ref<string | null>(null);
+watch(makerOpen, () => (makerError.value = null));
+async function saveMade(jpeg: Blob, source: "frame" | "upload") {
+  if (!batch.value) return;
+  makerSaving.value = true;
+  makerError.value = null;
+  try {
+    thumbSaved(await api.setMovieThumbnail(batch.value.id, { jpeg: await blobBase64(jpeg), source }));
+    makerOpen.value = false;
+  } catch (e) {
+    makerError.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    makerSaving.value = false;
+  }
+}
+function chooseThumbImage(e: Event) {
+  const input = e.target as HTMLInputElement;
+  void maker.value?.openImage(input.files?.[0]);
+  input.value = ""; // so the same file can be picked again
+}
+
+// The movie arrived but its thumbnail didn't: it is still here to send again.
+const failedThumb = computed(() => uploads.failedThumbs[props.id] ?? null);
+async function retryThumb() {
+  if (!failedThumb.value) return;
+  await replaceFile("thumbnail", failedThumb.value);
+  if (!error.value) uploads.forgetThumb(props.id);
 }
 
 const canEdit = computed(() => !!batch.value && (store.isOwner || batch.value.uploadedBy === store.me?.user.id));
@@ -616,28 +658,29 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
               <input type="file" accept="video/mp4,.mp4" class="sr-only" @change="replaceFile('video', ($event.target as HTMLInputElement).files?.[0])" />
             </label>
           </div>
+          <div v-if="failedThumb && canEdit && !locked" role="alert" class="mt-3 text-small">
+            <p class="result-bad">The movie uploaded, but its thumbnail didn't.</p>
+            <button type="button" class="btn btn-secondary mt-2 h-8 text-small" :disabled="!!fileBusy" @click="retryThumb">{{ fileBusy === "thumbnail" ? "Sending…" : "Try again" }}</button>
+          </div>
           <div v-if="canEdit && !locked" class="mt-3">
             <p class="label mb-1.5">{{ batch.thumbPath ? "Change thumbnail" : "Add a thumbnail" }}</p>
             <div class="grid grid-cols-3 gap-1.5">
-              <button
-                type="button"
-                class="btn btn-secondary h-8 justify-center px-2 text-small whitespace-nowrap"
-                aria-haspopup="dialog"
-                aria-label="Upload an image"
+              <label
+                class="btn btn-secondary h-8 cursor-pointer justify-center px-2 text-small whitespace-nowrap focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-accent"
+                :class="{ 'pointer-events-none opacity-60': fileBusy }"
                 title="Upload an image"
-                :disabled="!!fileBusy"
-                @click="thumbMode = 'upload'"
               >
                 <Icon name="upload" /> Upload
-              </button>
+                <input type="file" accept="image/jpeg,image/png,image/webp" class="sr-only" aria-label="Upload an image" :disabled="!!fileBusy" @change="chooseThumbImage" />
+              </label>
               <button
                 type="button"
                 class="btn btn-secondary h-8 justify-center px-2 text-small whitespace-nowrap"
                 aria-haspopup="dialog"
-                aria-label="Pick a frame from the movie"
-                title="Pick a frame from the movie"
+                aria-label="Take a frame from the movie"
+                title="Take a frame from the movie"
                 :disabled="!!fileBusy || !batch.videoPath"
-                @click="thumbMode = 'frame'"
+                @click="maker?.openFrame()"
               >
                 <Icon name="film" /> Frame
               </button>
@@ -649,7 +692,7 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
                 aria-label="Generate AI artwork"
                 title="Generate AI artwork"
                 :disabled="!!fileBusy"
-                @click="thumbMode = 'artwork'"
+                @click="artworkOpen = true"
               >
                 <Icon name="sparkles" /> AI art
               </button>
@@ -789,7 +832,19 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
         </div>
       </div>
     </div>
-    <MovieThumbnailDrawer :batch="batch" :mode="thumbMode" @close="thumbMode = null" @saved="thumbSaved" />
+    <MovieThumbnailDrawer :batch="batch" :open="artworkOpen" @close="artworkOpen = false" @saved="thumbSaved" />
+    <ThumbnailMaker
+      ref="maker"
+      v-model:open="makerOpen"
+      :key="batch.id"
+      :video-src="makerSrc"
+      :video-size="{ width: batch.width, height: batch.height }"
+      :format="batch.format"
+      :title="batch.title"
+      :saving="makerSaving"
+      :error="makerError"
+      @use="saveMade"
+    />
   </template>
 
   <MovieSkeleton v-else-if="skeleton" />

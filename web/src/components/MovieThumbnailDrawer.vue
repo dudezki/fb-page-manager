@@ -2,7 +2,6 @@
 import { computed, ref, watch } from "vue";
 import { api, mediaUrl, movieArtworkUrl, type Artwork, type Batch, type Preflight } from "../api";
 import ArtDirectionFields from "./ArtDirectionFields.vue";
-import AspectPicker from "./AspectPicker.vue";
 import Drawer from "./Drawer.vue";
 import GeneratingTiles from "./GeneratingTiles.vue";
 import Icon from "./Icon.vue";
@@ -17,25 +16,16 @@ import { canvasJpegBase64, drawCropped, loadImage, type Aspect } from "../lib/cr
 import { useAppStore } from "../stores/app";
 
 /**
- * Thumbnail for a movie that isn't on Facebook yet: upload an image, capture a frame of the movie,
- * or generate AI artwork. Every source is cropped to a shape in the browser; AI artwork has its title
- * painted in by the model. The result is saved as the movie's thumbnail (one JPEG) and sent with the post.
+ * AI artwork as the thumbnail of a movie that isn't on Facebook yet. The model paints the title in; the result is
+ * saved as one JPEG and sent with the post. Frames, images and words are ThumbnailMaker's job.
  */
-export type ThumbMode = "upload" | "frame" | "artwork";
-
-const props = defineProps<{ batch: Batch; mode: ThumbMode | null }>();
+const props = defineProps<{ batch: Batch; open: boolean }>();
 const emit = defineEmits<{
   close: [];
   saved: [r: { batch: Batch; preflight: Preflight }];
 }>();
 const store = useAppStore();
 
-const TITLES: Record<ThumbMode, string> = {
-  upload: "Upload an image",
-  frame: "Pick a frame",
-  artwork: "Generate artwork",
-};
-const shownMode = ref<ThumbMode>("upload"); // keeps content while the drawer slides out
 const busy = ref<"loading" | "saving" | "generating" | null>(null);
 const error = ref<string | null>(null);
 
@@ -53,28 +43,27 @@ const FRAME: Record<Aspect, string> = {
   "4:5": "mx-auto aspect-[4/5] h-[60vh] max-w-full",
 };
 
-// AI drafts for this movie (artwork mode).
+// AI drafts for this movie.
 const artworks = ref<Artwork[]>([]);
 const chosen = ref<string | null>(null);
 const chosenArtwork = computed(() => artworks.value.find((a) => a.id === chosen.value) ?? null);
 
-// The picture being turned into the thumbnail (whatever the mode).
+// The picture being turned into the thumbnail.
 const source = ref<{ img: HTMLImageElement; label: string } | null>(null);
 const canvasEl = ref<HTMLCanvasElement | null>(null);
 const setCanvas = (el: unknown) => (canvasEl.value = (el as HTMLCanvasElement | null) ?? null);
 
 watch(
-  () => props.mode,
-  async (m) => {
-    if (!m) return;
-    shownMode.value = m;
+  () => props.open,
+  async (o) => {
+    if (!o) return;
     error.value = null;
     source.value = null;
     chosen.value = null;
     aspect.value = kindAspect();
     artTitle.value = "";
     artNotes.value = "";
-    if (m === "artwork") await openArtwork();
+    await openArtwork();
   },
 );
 
@@ -84,9 +73,8 @@ watch(
     const s = source.value;
     const c = canvasEl.value;
     if (!s || !c) return;
-    const shape = shownMode.value === "artwork" ? (chosenArtwork.value?.aspect ?? kindAspect()) : aspect.value;
     try {
-      drawCropped(c, s.img, shape);
+      drawCropped(c, s.img, chosenArtwork.value?.aspect ?? kindAspect());
     } catch (e) {
       error.value = e instanceof Error ? e.message : String(e);
     }
@@ -95,62 +83,10 @@ watch(
 );
 
 const previewLabel = computed(() => {
-  const t = shownMode.value === "artwork" && chosenArtwork.value?.lettered ? chosenArtwork.value.title : "";
+  const t = chosenArtwork.value?.lettered ? chosenArtwork.value.title : "";
   return t ? `Thumbnail titled ${t}` : "Thumbnail preview";
 });
-const previewShape = computed<Aspect>(() => (shownMode.value === "artwork" ? (chosenArtwork.value?.aspect ?? aspect.value) : aspect.value));
-
-// ---- Upload ----------------------------------------------------------------------------
-const UPLOAD_TYPES = ["image/jpeg", "image/png", "image/webp"];
-const MAX_SIDE = 2560; // plenty for a thumbnail; keeps the JPEG under the 3 MB send limit
-const fileInput = ref<HTMLInputElement | null>(null);
-const dragging = ref(false);
-
-async function shrink(img: HTMLImageElement) {
-  const scale = MAX_SIDE / Math.max(img.naturalWidth, img.naturalHeight);
-  if (scale >= 1) return img;
-  const c = document.createElement("canvas");
-  c.width = Math.round(img.naturalWidth * scale);
-  c.height = Math.round(img.naturalHeight * scale);
-  c.getContext("2d")!.drawImage(img, 0, 0, c.width, c.height);
-  return loadImage(c.toDataURL("image/jpeg", 0.92));
-}
-
-async function pickFile(file: File | undefined) {
-  if (!file) return;
-  error.value = null;
-  if (!UPLOAD_TYPES.includes(file.type)) return void (error.value = "Choose a JPEG, PNG or WebP image.");
-  if (file.size > 20 * 1024 ** 2) return void (error.value = "That image is over 20 MB. Choose a smaller one.");
-  const url = URL.createObjectURL(file);
-  try {
-    source.value = {
-      img: await shrink(await loadImage(url)),
-      label: file.name,
-    };
-  } catch {
-    error.value = "That file couldn't be opened as an image.";
-  } finally {
-    URL.revokeObjectURL(url);
-    if (fileInput.value) fileInput.value.value = "";
-  }
-}
-
-// ---- Frame -----------------------------------------------------------------------------
-const videoEl = ref<HTMLVideoElement | null>(null);
-async function captureFrame() {
-  const v = videoEl.value;
-  if (!v || !v.videoWidth) return void (error.value = "The video hasn't loaded yet. Play or seek it first.");
-  error.value = null;
-  const c = document.createElement("canvas");
-  c.width = v.videoWidth;
-  c.height = v.videoHeight;
-  c.getContext("2d")!.drawImage(v, 0, 0);
-  const t = Math.floor(v.currentTime);
-  source.value = {
-    img: await shrink(await loadImage(c.toDataURL("image/jpeg", 0.92))),
-    label: `Frame at ${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`,
-  };
-}
+const previewShape = computed<Aspect>(() => chosenArtwork.value?.aspect ?? aspect.value);
 
 // ---- Artwork ---------------------------------------------------------------------------
 const { imageModel, defaultModel, currentModel, reset: resetModel } = useImageModelChoice();
@@ -180,7 +116,6 @@ async function openArtwork() {
 }
 
 watch(chosenArtwork, async (a) => {
-  if (shownMode.value !== "artwork") return;
   if (!a) return void (source.value = null);
   if (!images.has(a.id)) images.set(a.id, loadImage(movieArtworkUrl(props.batch.id, a.id)));
   try {
@@ -268,8 +203,8 @@ async function save() {
     const jpeg = await canvasJpegBase64(canvasEl.value);
     const r = await api.setMovieThumbnail(props.batch.id, {
       jpeg,
-      source: shownMode.value,
-      artworkId: shownMode.value === "artwork" ? (chosen.value ?? undefined) : undefined,
+      source: "artwork",
+      artworkId: chosen.value ?? undefined,
     });
     emit("saved", r);
     busy.value = null;
@@ -288,85 +223,31 @@ function close() {
 </script>
 
 <template>
-  <Drawer :open="!!mode" :locked="busy === 'saving'" :title="TITLES[shownMode]" :subtitle="batch.title" @close="close">
+  <Drawer :open="open" :locked="busy === 'saving'" title="Generate artwork" :subtitle="batch.title" @close="close">
     <p v-if="error" role="alert" class="notice notice-bad mb-3">
       {{ error }}
     </p>
-    <input
-      ref="fileInput"
-      type="file"
-      accept="image/jpeg,image/png,image/webp"
-      class="sr-only"
-      tabindex="-1"
-      aria-hidden="true"
-      @change="pickFile(($event.target as HTMLInputElement).files?.[0])"
-    />
-
     <div class="flex flex-col gap-5">
-      <!-- Source -->
-      <button
-        v-if="shownMode === 'upload' && !source"
-        type="button"
-        class="flex w-full flex-col items-center justify-center gap-2 rounded-md border-2 border-dashed px-6 py-12 text-center transition-colors"
-        :class="dragging ? 'border-accent bg-accent/10' : 'border-line hover:border-line-strong'"
-        @click="fileInput?.click()"
-        @dragover.prevent="dragging = true"
-        @dragleave="dragging = false"
-        @drop.prevent="((dragging = false), pickFile($event.dataTransfer?.files[0]))"
-      >
-        <Icon name="image" :size="24" class="text-fg-3" />
-        <span class="text-body font-medium text-fg">Choose an image</span>
-        <span class="text-cap text-fg-3">or drop it here · JPEG, PNG or WebP, up to 20 MB</span>
-      </button>
-
-      <div v-if="shownMode === 'frame'">
-        <template v-if="batch.videoPath">
-          <video
-            ref="videoEl"
-            :src="mediaUrl(batch, 'video')"
-            controls
-            muted
-            playsinline
-            preload="metadata"
-            class="w-full rounded-md bg-black"
-            :class="kind === 'reel' ? 'mx-auto max-h-[45vh]' : 'aspect-video'"
-          />
-          <div class="mt-2 flex items-center gap-2">
-            <span class="text-cap text-fg-3">Pause or seek to the moment you want.</span>
-            <button type="button" class="btn btn-secondary ml-auto h-8 text-small" :disabled="busy === 'saving'" @click="captureFrame">
-              <Icon name="film" />
-              {{ source ? "Capture again" : "Capture this frame" }}
-            </button>
-          </div>
-        </template>
-        <p v-else class="text-small text-fg-3">Upload the movie first to pick a frame from it.</p>
-      </div>
-
-      <template v-if="shownMode === 'artwork'">
-        <p v-if="!batch.pageId" class="rounded-md bg-raised px-3 py-2 text-small text-fg-2">
-          Choose the Facebook Page for this movie first; artwork counts toward that Page's daily limit.
-        </p>
-        <ModelPicker
-          v-model="imageModel"
-          v-model:default="defaultModel"
-          v-model:aspect="aspect"
-          :kind="kind"
-          :ratings="ratings"
-          :disabled="busy === 'generating'"
-          :generate-label="`${artworks.length ? 'Generate another' : 'Generate'} with ${currentModel.label}`"
-          :generating="busy === 'generating'"
-          :can-generate="!busy && !!batch.pageId && !!currentModel.id"
-          @generate="generate"
-          @stop="gen.stop()"
-        />
-        <ArtDirectionFields v-model:title="artTitle" v-model:instructions="artNotes" />
-      </template>
-
-      <!-- Shape (upload and frame; artwork keeps the shape it was painted for) -->
-      <AspectPicker v-if="shownMode !== 'artwork' && source" v-model="aspect" :kind="kind" :disabled="busy === 'saving'" />
+      <p v-if="!batch.pageId" class="rounded-md bg-raised px-3 py-2 text-small text-fg-2">
+        Choose the Facebook Page for this movie first; artwork counts toward that Page's daily limit.
+      </p>
+      <ModelPicker
+        v-model="imageModel"
+        v-model:default="defaultModel"
+        v-model:aspect="aspect"
+        :kind="kind"
+        :ratings="ratings"
+        :disabled="busy === 'generating'"
+        :generate-label="`${artworks.length ? 'Generate another' : 'Generate'} with ${currentModel.label}`"
+        :generating="busy === 'generating'"
+        :can-generate="!busy && !!batch.pageId && !!currentModel.id"
+        @generate="generate"
+        @stop="gen.stop()"
+      />
+      <ArtDirectionFields v-model:title="artTitle" v-model:instructions="artNotes" />
 
       <!-- Preview -->
-      <div v-if="source || shownMode === 'artwork'" class="w-full">
+      <div class="w-full">
         <div class="relative grid place-items-center overflow-hidden rounded-md bg-black" :class="FRAME[busy === 'generating' ? aspect : previewShape]">
           <canvas v-if="source" :ref="setCanvas" role="img" :aria-label="previewLabel" class="h-auto max-h-full w-auto max-w-full" />
           <SkeletonRegion v-else-if="busy === 'loading'" label="Loading drafts…" class="absolute inset-0"><span class="bone absolute inset-0" /></SkeletonRegion>
@@ -402,19 +283,7 @@ function close() {
           </Transition>
         </div>
         <p v-if="gen.stoppedNote.value" class="mt-2 text-cap text-fg-3">If the model had already started painting, its provider may still bill that image.</p>
-        <div v-if="source && shownMode !== 'artwork'" class="mt-2 flex items-center gap-2 text-cap text-fg-3">
-          <span class="min-w-0 truncate">{{ source.label }} · cropped from the centre</span>
-          <button
-            v-if="shownMode === 'upload'"
-            type="button"
-            class="ml-auto shrink-0 font-medium text-accent hover:underline"
-            :disabled="busy === 'saving'"
-            @click="fileInput?.click()"
-          >
-            Choose another
-          </button>
-        </div>
-        <template v-if="shownMode === 'artwork' && chosenArtwork">
+        <template v-if="chosenArtwork">
           <details class="mt-2 text-cap text-fg-3">
             <summary class="cursor-pointer hover:text-fg">Prompt</summary>
             <p class="mt-1 leading-relaxed">{{ chosenArtwork.prompt }}</p>
@@ -433,7 +302,7 @@ function close() {
         </template>
       </div>
 
-      <div v-if="shownMode === 'artwork' && artworks.length">
+      <div v-if="artworks.length">
         <p class="label mb-1.5">
           Drafts <span class="tnum text-fg-3">({{ artworks.length }})</span>
         </p>
