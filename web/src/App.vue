@@ -265,8 +265,8 @@ function choose(id: string) {
               role="menuitemradio"
               :aria-checked="p.id === store.selectedPage?.id"
               tabindex="-1"
-              class="group relative flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left outline-offset-[-2px] hover:bg-hover focus-visible:bg-hover"
-              :class="{ 'bg-hover': p.id === store.selectedPage?.id }"
+              class="group relative flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left outline-offset-[-2px]"
+              :class="p.id === store.selectedPage?.id ? 'bg-accent-soft' : 'hover:bg-hover focus-visible:bg-hover'"
               @click="choose(p.id)"
             >
               <Avatar :name="p.name" :src="p.pictureUrl" :size="32" />
@@ -275,7 +275,6 @@ function choose(id: string) {
                 <span v-if="pageMeta(p)" class="tnum block truncate text-cap" :class="p.connected ? 'text-fg-3' : 'text-warn'">{{ pageMeta(p) }}</span>
               </span>
               <CountBadge v-if="live.total(p.id)" :n="live.total(p.id)" :label="splitText(p.id)" />
-              <Icon v-if="p.id === store.selectedPage?.id" name="check" class="text-accent" />
               <span
                 v-if="live.total(p.id)"
                 aria-hidden="true"
@@ -451,7 +450,6 @@ function choose(id: string) {
               <span v-if="pageMeta(p)" class="tnum block truncate text-cap" :class="p.connected ? 'text-fg-3' : 'text-warn'">{{ pageMeta(p) }}</span>
             </span>
             <CountBadge v-if="live.total(p.id)" :n="live.total(p.id)" :label="splitText(p.id)" />
-            <Icon v-if="p.id === store.selectedPage?.id" name="check" :size="20" class="text-accent" />
           </button>
           <p v-if="!store.pages.length" class="rounded-xl bg-surface px-3 py-3 text-small text-fg-3">{{ pageLabel }}</p>
         </div>
