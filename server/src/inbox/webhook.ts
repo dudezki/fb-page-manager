@@ -44,7 +44,13 @@ export interface MessageEvent {
   at: Date;
   /** On an echo: the Meta app that sent it. Absent for customers' messages. */
   appId: string | null;
+  /** On an echo of an automatic reply: the run that sent it. */
+  runId: string | null;
 }
+
+/** Sent with every automatic message and returned in its echo, which is how the assistant's own messages are told from a person's. */
+export const runMark = (runId: string) => `assistant:${runId}`;
+const runOf = (metadata: string) => /^assistant:([0-9a-f-]{36})$/.exec(metadata)?.[1] ?? null;
 
 export interface CommentEvent {
   type: "comment";
@@ -102,6 +108,7 @@ export function parseWebhook(body: unknown): InboxEvent[] {
         attachments,
         at: Number.isFinite(ts) && ts > 0 ? new Date(ts) : new Date(),
         appId: fromPage ? str(message.app_id) || null : null,
+        runId: fromPage ? runOf(str(message.metadata)) : null,
       });
     }
 

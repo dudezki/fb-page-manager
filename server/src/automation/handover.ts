@@ -17,9 +17,17 @@ export interface AutomationEvent {
 export const logEvent = (e: AutomationEvent) =>
   q("INSERT INTO automation_events (page_id, thread_id, kind, detail, user_id) VALUES ($1, $2, $3, $4, $5)", [e.pageId, e.threadId ?? null, e.kind, e.detail ?? null, e.userId]);
 
-/** The assistant passes the chat to the team: it counts as waiting until a person answers. */
+/**
+ * The assistant takes a chat it is about to answer. `was` is who had it when that was decided: false when that changed
+ * meanwhile, so a person who just stepped in keeps it.
+ */
+export async function assistantTakes(threadId: string, was: string): Promise<boolean> {
+  return !!(await one("UPDATE inbox_threads SET handler = 'assistant', handler_at = now() WHERE id = $1 AND handler = $2 RETURNING 1 AS ok", [threadId, was]));
+}
+
+/** The assistant passes the chat to the team: it counts as waiting until a person answers. A person who has it already keeps it as it is. */
 export async function handOver(threadId: string, reason: string) {
-  await q("UPDATE inbox_threads SET handler = 'person', handler_at = now(), handed_over_at = now(), handover_reason = $2 WHERE id = $1", [threadId, reason]);
+  await q("UPDATE inbox_threads SET handler = 'person', handler_at = now(), handed_over_at = now(), handover_reason = $2 WHERE id = $1 AND handler <> 'person'", [threadId, reason]);
 }
 
 /**

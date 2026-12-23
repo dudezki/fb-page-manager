@@ -1,31 +1,41 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { one } from "../db.js";
-import { clearAssistantDraft, getThread, listItems, saveAssistantDraft, type Item, type StoredMessage } from "../inbox/store.js";
+import { config } from "../config.js";
+import { AutoSendError, sendAutomatic } from "../inbox/send.js";
+import { clearAssistantDraft, getThread, listItems, saveAssistantDraft, type StoredMessage } from "../inbox/store.js";
 import { windowLeftMs } from "../inbox/text.js";
 import { BudgetError } from "../spend/spend.js";
 import { titleOf, type Node } from "./graph.js";
-import { chatState, NO_EFFECTS, pageContext } from "./context.js";
+import { chatState, heldEffects, NO_EFFECTS, pageContext } from "./context.js";
 import { execute, newUsage } from "./execute.js";
-import { personInCharge } from "./handover.js";
+import { assistantTakes, handOver, personInCharge } from "./handover.js";
+import { inReplyOrder, whoAnswered } from "./order.js";
 import { SETTLE_MS } from "./settings.js";
-import { claimRun, dailyUse, dayStart, finishRun, getAutomation, liveWorkflow, pause, saveProgress, type RunEnd } from "./store.js";
+import { customerSigns } from "./signs.js";
+import { answersIn, claimRun, dailyUse, dayStart, finishRun, getAutomation, liveWorkflow, pause, refusedInARow, saveProgress, stillOpen, type RunEnd } from "./store.js";
 import { saveSnapshot } from "./snapshot.js";
 import type { PathStep } from "./walk.js";
 
 /**
  * One automatic answer to one customer message, started from the webhook after Meta has its reply.
  *
- * Only Test is built: the workflow runs on the real message, and what it would have said is saved as the chat's draft
- * and logged. Nothing else is written: not the chat's tags or quote, nor the notes on the person. Nothing here sends to
- * Facebook, and a Page can't be switched On (see setMode).
+ * In Test the workflow runs on the real message, and what it would have said is saved as the chat's draft and logged.
+ * Nothing else is written: not the chat's tags or quote, nor the notes on the person.
+ *
+ * On, the assistant takes the chat, sends the reply and saves what it learned. Whatever stops a reply (a check, the AI,
+ * Facebook) hands the chat to the team with the reason, so a customer is never left without anyone. Each message is
+ * claimed once and its reply sent at most once. While automatic sending is locked a Page that is On runs nothing.
  */
 
 /** The whole run, AI included. Well inside the function's 300 seconds. */
 const RUN_MS = 100_000;
+/** After this many refused replies in a row something is wrong with the Page, not with one chat. */
+const MAX_REFUSED = 3;
 
 export async function handleMessage(m: StoredMessage, o: { settleMs?: number } = {}): Promise<void> {
   const state = await getAutomation(m.pageId);
-  if (state.mode !== "test" || state.paused) return;
+  const live = state.mode === "on";
+  if (state.mode === "off" || state.paused || (live && !config.automaticSending)) return;
   const workflow = await liveWorkflow(m.pageId);
   if (!workflow) return;
   const trigger = workflow.graph.nodes.find((n) => n.kind === "trigger")!;
@@ -38,6 +48,8 @@ export async function handleMessage(m: StoredMessage, o: { settleMs?: number } =
   let on: { n: Node; since: number } = { n: trigger, since: claimed };
   const end = (e: RunEnd) => finishRun(runId, { workflowId: workflow.id, path, ...e });
   /** The log is worth less than the answer: a problem here never stops a run. */
+  const typed = new Map<string, string | undefined>();
+  let signs: ReturnType<typeof customerSigns> | null = null;
   const note = (what: Promise<unknown>) => what.catch((e: unknown) => console.error("[automation] run not fully logged:", e instanceof Error ? e.message : e));
 
   try {
@@ -58,7 +70,7 @@ export async function handleMessage(m: StoredMessage, o: { settleMs?: number } =
     const thread = await getThread(m.threadId);
     if (!thread) return;
     const items = await listItems(thread.id, 40);
-    const answered = whoAnswered(items, m);
+    const answered = whoAnswered(items, m.at);
     if (answered) return void (await end({ outcome: "skipped", reason: `${answered} answered` }));
     const chat = await one<{ handler_at: Date | null }>("SELECT handler_at FROM inbox_threads WHERE id = $1", [thread.id]);
     if (personInCharge({ handler: thread.handler, since: chat?.handler_at ?? null, times: items.map((i) => new Date(i.createdAt)), quietHours: now.settings.quietHours })) {
@@ -73,12 +85,19 @@ export async function handleMessage(m: StoredMessage, o: { settleMs?: number } =
       return void (await end({ outcome: "skipped", reason: `the Page reached ${reason}` }));
     }
 
+    if (live && !(await assistantTakes(thread.id, thread.handler))) return void (await end({ outcome: "skipped", reason: "a person is in this chat" }));
+    signs = customerSigns({ live, pageId: m.pageId, personId: thread.personId, settings: now.settings });
+    waited.shown = signs.seen();
+    const learned = live ? heldEffects(m.pageId, thread.id, thread.personId) : null;
+    const withSigns = (steps: PathStep[]) => [waited, ...steps.slice(1).map((s) => (typed.get(s.id) ? { ...s, shown: typed.get(s.id) } : s))];
+    const ordered = live ? inReplyOrder(items, await answersIn(thread.id)) : items;
+
     const r = await execute({
       ...page,
       graph: workflow.graph,
-      items: items.map((i) => ({ fromPage: i.fromPage, text: i.text })),
+      items: ordered.map((i) => ({ fromPage: i.fromPage, text: i.text })),
       state: await chatState(m.pageId, thread.id, thread.personId),
-      effects: NO_EFFECTS,
+      effects: learned?.effects ?? NO_EFFECTS,
       now: new Date(),
       openingLine: today.ever ? "" : now.settings.openingLine,
       repliesToday: today.replies,
@@ -87,35 +106,66 @@ export async function handleMessage(m: StoredMessage, o: { settleMs?: number } =
       what: "Inbox auto-reply",
       signal: AbortSignal.timeout(RUN_MS),
       async onStep(n, before) {
-        path = [waited, ...before.slice(1)];
+        path = withSigns(before);
         on = { n, since: Date.now() };
         // Checks take milliseconds; only the steps that wait for the AI are worth a write.
-        if (n.kind === "agent" || n.kind === "collect") await note(saveProgress(runId, n.id, path));
+        if (n.kind !== "agent" && n.kind !== "collect") return;
+        typed.set(n.id, signs!.typing());
+        await note(saveProgress(runId, n.id, path));
       },
     });
-    const log: RunEnd = { outcome: null, path: [waited, ...r.path.slice(1)], label: r.label, why: r.why, reply: r.reply, provider: r.provider, costUsd: r.costUsd, requestIds: r.requestIds };
+    const log: RunEnd = { outcome: null, path: withSigns(r.path), label: r.label, why: r.why, reply: r.reply, provider: r.provider, costUsd: r.costUsd, requestIds: r.requestIds };
     // They wrote again while the AI was working: the newer message's run answers both. The cost still counts.
     if (!(await isNewest(m))) return void (await end({ ...log, reply: null }));
     // So did a person, perhaps: their answer stands, and a draft would only be in the way.
-    const beaten = whoAnswered(await listItems(thread.id, 40), m);
+    const beaten = whoAnswered(await listItems(thread.id, 40), m.at);
     if (beaten) return void (await end({ ...log, reply: null, outcome: "skipped", reason: `${beaten} answered` }));
+    if (live) return void (await answer());
     if (!(await end({ ...log, outcome: r.held ? "not_sent" : r.handedOver ? "handover" : "test", reason: r.held?.reason ?? (r.handedOver ? r.reason : null) }))) return;
     if (r.reply) await saveAssistantDraft(thread.id, r.reply, r.provider, runId, m.at);
+
+    /** On: the reply goes out, or the team gets the chat and the reason. */
+    async function answer() {
+      const [state, chat] = await Promise.all([getAutomation(m.pageId), getThread(m.threadId)]);
+      if (!chat) return;
+      if (state.mode !== "on" || state.paused || chat.handler !== "assistant") {
+        await signs!.stop();
+        const reason = state.paused ? "paused" : state.mode !== "on" ? "switched off" : chat.handler === "person" ? "a person took over" : "the assistant was stopped";
+        return void (await end({ ...log, reply: null, outcome: "skipped", reason }));
+      }
+      if (!r.reply || r.held) await signs!.stop();
+      else {
+        await signs!.settled(); // a late "typing…" would stay up after the reply
+        if (!(await stillOpen(runId!))) return;
+        try {
+          log.sentMid = await sendAutomatic(chat, runId!, r.reply, r.photoId);
+        } catch (e) {
+          await signs!.stop();
+          const reason = e instanceof AutoSendError ? e.message : "something went wrong in the app";
+          await end({ ...log, outcome: "failed", reason });
+          await saveAssistantDraft(chat.id, r.reply, r.provider, runId!, m.at);
+          if (e instanceof AutoSendError && e.refused && (await refusedInARow(m.pageId, MAX_REFUSED))) await pause([m.pageId], null, `Facebook refused ${MAX_REFUSED} replies in a row`);
+          return void (await handOver(chat.id, reason));
+        }
+      }
+      if (!(await end({ ...log, outcome: r.held ? "not_sent" : r.handedOver ? "handover" : "sent", reason: r.held?.reason ?? (r.handedOver ? r.reason : null) }))) return;
+      await note(learned!.save());
+      if (r.held) await saveAssistantDraft(chat.id, r.reply, r.provider, runId!, m.at);
+      if (r.held || r.handedOver) await handOver(chat.id, r.held?.reason ?? r.reason);
+    }
   } catch (e) {
     const budget = e instanceof BudgetError;
     if (budget) await pause([m.pageId], null, "this month’s AI budget is used up");
     else console.error("[automation] run failed:", e instanceof Error ? e.message : e);
     // No request left when the budget stopped it. Otherwise it counts, and its cost is unknown unless one was reported.
     const spent = budget && !usage.requestIds.length ? {} : { ...usage, costUsd: usage.costUsd || null };
-    const stopped: PathStep = { id: on.n.id, kind: on.n.kind, title: titleOf(on.n), detail: "Stopped here", ms: Date.now() - on.since };
+    const stopped: PathStep = { id: on.n.id, kind: on.n.kind, title: titleOf(on.n), detail: "Stopped here", ms: Date.now() - on.since, shown: typed.get(on.n.id) };
     await end({ outcome: "failed", path: [...path.filter((p) => p.id !== on.n.id), stopped], reason: budget ? "the AI budget is used up" : failure(e), ...spent });
+    if (!live) return;
+    await signs?.stop();
+    // When they wrote again, that message has a run of its own.
+    if (await isNewest(m)) await handOver(m.threadId, budget ? "the AI budget is used up" : "the assistant couldn’t answer");
   }
-}
-
-/** Who on the Page's side has written since the customer's message; null when nobody has. */
-function whoAnswered(items: Item[], m: StoredMessage): string | null {
-  const i = items.find((x) => x.fromPage && Date.parse(x.createdAt) >= m.at.getTime());
-  return i ? i.sentByName || "a person" : null;
 }
 
 /** The customer's newest message answers for the ones before it. */

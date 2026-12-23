@@ -31,6 +31,7 @@ const facts = computed(() => {
     ["Step", r.step],
     ["Why", r.why],
     ["Used", r.path.find((p) => p.kind === "agent" || p.kind === "collect")?.detail.replace(/^Used: /, "") ?? null],
+    [r.mode === "test" ? "Would show" : "Showed them", [...new Set(r.path.map((p) => p.shown).filter(Boolean))].join(", then ")],
     ["Model", r.provider ? modelName(r.provider) : null],
     ["Cost", cost],
     ["Answered in", r.reply && r.answeredInMs !== null ? `${seconds(r.answeredInMs)} after their message` : null],

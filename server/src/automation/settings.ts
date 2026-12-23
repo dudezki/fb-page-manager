@@ -8,10 +8,14 @@ export const AutomationSettings = z.object({
   quietHours: z.union([z.literal(0), z.literal(12), z.literal(24), z.literal(72)]),
   /** Said before the first automatic reply in a chat. Empty: it answers straight away. */
   openingLine: z.string().trim().max(300),
+  /** On only: the customer sees "Seen" once the assistant takes their message. */
+  markSeen: z.boolean(),
+  /** On only: the customer sees "typing…" while the AI writes. */
+  showTyping: z.boolean(),
 });
 export type AutomationSettings = z.infer<typeof AutomationSettings>;
 
-export const defaultSettings = (): AutomationSettings => ({ repliesPerPage: 300, quietHours: 24, openingLine: "" });
+export const defaultSettings = (): AutomationSettings => ({ repliesPerPage: 300, quietHours: 24, openingLine: "", markSeen: true, showTyping: true });
 
 /** Stored settings over the defaults; anything unreadable falls back to the defaults. */
 export function readSettings(stored: unknown): AutomationSettings {

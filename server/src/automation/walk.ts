@@ -13,6 +13,8 @@ export interface PathStep {
   detail: string;
   /** How long it took. Missing on runs from before this was kept. */
   ms?: number;
+  /** What the customer saw meanwhile: "Seen" or "typing…". In Test, what they would have seen. */
+  shown?: string;
 }
 
 export interface AgentResult {

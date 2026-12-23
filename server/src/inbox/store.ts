@@ -290,14 +290,14 @@ const TELL = "UPDATE pages SET inbox_rev = inbox_rev + 1 WHERE id = (SELECT t.pa
 
 /**
  * Saves what the assistant wrote as the draft. False, and nothing saved, when a person is working on a draft or the
- * Page has written since `at`, the message it answers.
+ * team has written since `at`, the message it answers.
  */
 export async function saveAssistantDraft(threadId: string, text: string, provider: string | null, runId: string, at: Date): Promise<boolean> {
   const r = await one(
     `WITH changed AS (
        INSERT INTO inbox_drafts (thread_id, text, provider, run_id)
        SELECT $1::uuid, $2::text, $3::text, $4::uuid
-       WHERE NOT EXISTS (SELECT 1 FROM inbox_items WHERE thread_id = $1::uuid AND from_page AND created_at >= $5::timestamptz)
+       WHERE NOT EXISTS (SELECT 1 FROM inbox_items WHERE thread_id = $1::uuid AND from_page AND NOT automated AND created_at >= $5::timestamptz)
        ON CONFLICT (thread_id) DO UPDATE SET text = EXCLUDED.text, provider = EXCLUDED.provider, run_id = EXCLUDED.run_id, updated_at = now()
        WHERE inbox_drafts.updated_by IS NULL
        RETURNING thread_id
@@ -449,7 +449,8 @@ export async function upsertItems(threadId: string, items: ItemInput[], flagsKno
  * Recomputes a thread's summary from its items. A new thread starts as `initialUnread`; an existing one
  * turns unread when new fan items arrived, and stays read otherwise (opening it in the app marks it read).
  * `readOnFacebook`: Facebook counts nothing unread, so a chat whose last message is the Page's was handled there.
- * Being answered is not enough on its own: an automatic reply would hide chats nobody has looked at.
+ * Being answered is not enough on its own: an automatic reply would hide chats nobody has looked at. Nor is it when
+ * the assistant answered last, because it marks messages as seen itself.
  */
 export async function refreshThread(threadId: string, o: { created: boolean; initialUnread: boolean; newFanItems: number; readOnFacebook?: boolean }) {
   await q(
@@ -458,11 +459,12 @@ export async function refreshThread(threadId: string, o: { created: boolean; ini
        last_fan_at = s.last_fan,
        snippet = COALESCE(s.snippet, ''),
        needs_reply = COALESCE(NOT s.last_from_page, false),
-       unread = CASE WHEN $2::boolean THEN $3::boolean ELSE (t.unread OR $4::boolean) AND NOT ($5::boolean AND COALESCE(s.last_from_page, false)) END
+       unread = CASE WHEN $2::boolean THEN $3::boolean ELSE (t.unread OR $4::boolean) AND NOT ($5::boolean AND COALESCE(s.last_from_page AND NOT s.last_automated, false)) END
      FROM (
        SELECT max(created_at) AS last_at, max(created_at) FILTER (WHERE NOT from_page) AS last_fan,
               (SELECT text FROM inbox_items WHERE thread_id = $1 ORDER BY created_at DESC LIMIT 1) AS snippet,
-              (SELECT from_page FROM inbox_items WHERE thread_id = $1 ORDER BY created_at DESC LIMIT 1) AS last_from_page
+              (SELECT from_page FROM inbox_items WHERE thread_id = $1 ORDER BY created_at DESC LIMIT 1) AS last_from_page,
+              (SELECT automated FROM inbox_items WHERE thread_id = $1 ORDER BY created_at DESC LIMIT 1) AS last_automated
        FROM inbox_items WHERE thread_id = $1
      ) s
      WHERE t.id = $1`,
@@ -470,15 +472,15 @@ export async function refreshThread(threadId: string, o: { created: boolean; ini
   );
 }
 
-/** Stores a reply a person sent from the app, with who sent it. */
-export async function addSentItem(threadId: string, fbId: string, text: string, userId: string, pageId: string, attachments: Attachment[] = []) {
+/** Stores a reply sent from the app, with who sent it; null for the assistant, whose replies leave the chat unread for the team. */
+export async function addSentItem(threadId: string, fbId: string, text: string, userId: string | null, pageId: string, attachments: Attachment[] = []) {
   await q(
-    `INSERT INTO inbox_items (thread_id, fb_id, from_page, sender_id, text, sent_by, created_at, attachments) VALUES ($1, $2, true, $3, $4, $5, now(), $6::jsonb)
-     ON CONFLICT (thread_id, fb_id) DO UPDATE SET sent_by = EXCLUDED.sent_by`,
+    `INSERT INTO inbox_items (thread_id, fb_id, from_page, sender_id, text, sent_by, created_at, attachments, automated) VALUES ($1, $2, true, $3, $4, $5, now(), $6::jsonb, $5::uuid IS NULL)
+     ON CONFLICT (thread_id, fb_id) DO UPDATE SET sent_by = EXCLUDED.sent_by, automated = EXCLUDED.automated`,
     [threadId, fbId, pageId, text, userId, JSON.stringify(attachments)],
   );
   await refreshThread(threadId, { created: false, initialUnread: false, newFanItems: 0 });
-  await q("UPDATE inbox_threads SET unread = false WHERE id = $1", [threadId]);
+  if (userId) await q("UPDATE inbox_threads SET unread = false WHERE id = $1", [threadId]);
 }
 
 export async function setItemFlags(itemId: string, flags: { hidden?: boolean; liked?: boolean }) {
@@ -552,9 +554,16 @@ async function applyMessage(ev: MessageEvent): Promise<StoredMessage | null> {
   const fresh = await upsertItems(t.id, [
     { fbId: ev.mid, fromPage: ev.fromPage, senderId: ev.fromPage ? ev.pageId : ev.personId, senderName: "", text: ev.text, createdAt: ev.at, attachments: ev.attachments },
   ]);
+  // The assistant's own reply coming back, which may be before the send call has returned.
+  const automatic = ev.fromPage && !!(await one(
+    `UPDATE inbox_items i SET automated = true WHERE i.thread_id = $1 AND i.fb_id = $2
+       AND (i.automated OR EXISTS (SELECT 1 FROM automation_runs r WHERE r.id = $3::uuid AND r.thread_id = $1)) RETURNING 1 AS ok`,
+    [t.id, ev.mid, ev.runId],
+  ));
   await refreshThread(t.id, { created: t.created, initialUnread: !ev.fromPage, newFanItems: fresh });
+  if (automatic) return null;
   if (!ev.fromPage) return { pageId: ev.pageId, threadId: t.id, mid: ev.mid, at: ev.at };
-  // Someone answered, here or in Meta Business Suite. The assistant doesn't send yet; when it does, its own mids are excluded here.
+  // Someone answered, here or in Meta Business Suite.
   await personReplied(t.id, null);
   return null;
 }

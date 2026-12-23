@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { test } from "node:test";
-import { ATTACHMENT_TEXT, parseWebhook, verifyChallenge, verifySignature } from "./webhook.js";
+import { ATTACHMENT_TEXT, parseWebhook, runMark, verifyChallenge, verifySignature } from "./webhook.js";
 
 const SECRET = "test-app-secret-0123456789";
 const sign = (raw: Buffer, secret = SECRET) => `sha256=${createHmac("sha256", secret).update(raw).digest("hex")}`;
@@ -47,7 +47,7 @@ test("parses Messenger messages and echoes", () => {
     ],
   });
   assert.equal(events.length, 3);
-  assert.deepEqual(events[0], { type: "message", pageId: "PAGE1", personId: "PSID9", fromPage: false, mid: "m_1", text: "omg where is that café??", attachments: [], at: new Date(1766300000000), appId: null });
+  assert.deepEqual(events[0], { type: "message", pageId: "PAGE1", personId: "PSID9", fromPage: false, mid: "m_1", text: "omg where is that café??", attachments: [], at: new Date(1766300000000), appId: null, runId: null });
   assert.equal(events[1]!.type === "message" && events[1]!.fromPage && events[1]!.personId, "PSID9");
   assert.equal(events[2]!.type === "message" && events[2]!.text, ATTACHMENT_TEXT);
 });
@@ -85,4 +85,12 @@ test("ignores other objects and junk", () => {
   assert.deepEqual(parseWebhook({ object: "instagram", entry: [{ id: "1", messaging: [] }] }), []);
   assert.deepEqual(parseWebhook(null), []);
   assert.deepEqual(parseWebhook({ object: "page", entry: "nope" }), []);
+});
+
+test("an echo names the automatic run that sent it, and only an echo can", () => {
+  const run = "0b1f6a52-3c1e-4c53-9d2e-0f1f2a3b4c5d";
+  const event = (message: object) => parseWebhook({ object: "page", entry: [{ id: "P", messaging: [{ sender: { id: "P1" }, recipient: { id: "P2" }, timestamp: 1766300000000, message: { mid: "m", text: "x", ...message } }] }] })[0] as { runId: string | null };
+  assert.equal(event({ is_echo: true, metadata: runMark(run) }).runId, run);
+  assert.equal(event({ is_echo: true, metadata: "something else" }).runId, null);
+  assert.equal(event({ metadata: runMark(run) }).runId, null);
 });

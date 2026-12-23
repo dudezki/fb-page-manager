@@ -28,5 +28,8 @@
     { "source": "/api/:path*", "destination": "/api" },
     { "source": "/((?!api/|assets/|fonts/|favicon).*)", "destination": "/index.html" }
   ],
-  "crons": [{ "path": "/api/cron/sync", "schedule": "0 21 * * *" }]
+  "crons": [
+    { "path": "/api/cron/sync", "schedule": "0 21 * * *" },
+    { "path": "/api/cron/automation", "schedule": "*/5 * * * *" }
+  ]
 }

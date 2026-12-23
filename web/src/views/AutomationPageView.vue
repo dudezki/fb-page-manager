@@ -232,23 +232,26 @@ const MODES: { value: Mode; label: string }[] = [
   { value: "test", label: "Test" },
   { value: "on", label: "On" },
 ];
-const NO_SENDING = "On isn’t available yet: the assistant can’t send replies by itself. In Test it writes them as drafts.";
+const NO_SENDING = "On is locked until a message from someone with no role on the Meta app has been tested. In Test the assistant writes its replies as drafts.";
 const blocked = (m: Mode) => m === "on" && !detail.value!.canSend;
 /** Changes only the mode: edits not saved yet stay on the canvas. */
 function setMode(m: Mode) {
   if (blocked(m)) return void (problem.value = NO_SENDING);
   if (m === detail.value!.mode) return;
-  void act(async () => {
-    const d = await automationApi.setMode(props.pageId, m);
-    Object.assign(detail.value!, { mode: d.mode, paused: d.paused });
-  });
+  if (m === "on") return void ((problem.value = null), (dialog.value = "on"));
+  void act(() => switchTo(m));
 }
+async function switchTo(m: Mode) {
+  const d = await automationApi.setMode(props.pageId, m);
+  Object.assign(detail.value!, { mode: d.mode, paused: d.paused });
+}
+const turnOn = async () => (await act(() => switchTo("on"))) && close();
 const setPaused = (on: boolean) =>
   act(async () => {
     Object.assign(detail.value!, await (on ? automationApi.pause(props.pageId) : automationApi.resume(props.pageId)));
   });
 
-const dialog = ref<"deploy" | "discard" | "rollback" | "limits" | "playground" | null>(null);
+const dialog = ref<"deploy" | "discard" | "rollback" | "limits" | "playground" | "on" | null>(null);
 const close = () => {
   dialog.value = null;
   problem.value = null;
@@ -290,7 +293,7 @@ const deployText = computed(() => {
   const first = live.value ? `It replaces the version ${d.page.name}’s customers get now (deployed ${shortDay(live.value.deployedAt)}).` : "";
   const then = d.paused
     ? "The assistant is paused, so nothing runs until someone resumes it."
-    : { on: "", test: "The Page is in Test, so nothing is sent: its replies land as drafts in the Inbox.", off: "The Page is Off, so nothing runs until you switch it to Test." }[d.mode];
+    : { on: "The Page is On, so it starts replying with the next new message.", test: "The Page is in Test, so nothing is sent: its replies land as drafts in the Inbox.", off: "The Page is Off, so nothing runs until you switch it to Test." }[d.mode];
   return [first, then].filter(Boolean).join(" ");
 });
 const pausedText = computed(() => {
@@ -444,7 +447,7 @@ const pausedText = computed(() => {
       </template>
 
       <LimitsDrawer :open="dialog === 'limits'" :detail="detail" @close="close" @saved="(d) => (detail!.settings = d.settings)" />
-      <PlaygroundDialog :open="dialog === 'playground'" :page-id="pageId" :prepare="flush" @close="close" />
+      <PlaygroundDialog :open="dialog === 'playground'" :page-id="pageId" :signs="detail.settings" :prepare="flush" @close="close" />
       <ConfirmDialog
         :open="dialog === 'deploy'"
         title="Deploy this workflow?"
@@ -454,6 +457,16 @@ const pausedText = computed(() => {
         :error="problem"
         @close="close"
         @confirm="confirm(() => automationApi.deploy(pageId))"
+      />
+      <ConfirmDialog
+        :open="dialog === 'on'"
+        :title="`Turn on for ${detail.page.name}?`"
+        text="It answers the next new messages by itself, without anyone checking them first. Messages already there wait for a person."
+        :action="`Turn on for ${detail.page.name}`"
+        :busy="busy"
+        :error="problem"
+        @close="close"
+        @confirm="turnOn"
       />
       <ConfirmDialog
         :open="dialog === 'discard'"

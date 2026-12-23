@@ -15,13 +15,13 @@ export interface ChatState {
 }
 
 /**
- * Where changes to the chat go. Nothing stores them yet (see NO_EFFECTS). `notes` is built from a copy read when the run
- * started, so automatic sending must add its line to the stored notes in one statement, never write this text over them.
+ * Where changes to the chat go. A note is one line to add: the notes a run knows were read when it started, so writing
+ * them back whole would undo what a person saved since.
  */
 export interface ChatEffects {
   saveQuote(quote: Record<string, string>): Promise<void>;
-  saveNotes(notes: string): Promise<void>;
-  saveTags(tags: string[]): Promise<void>;
+  addNote(line: string): Promise<void>;
+  addTag(tag: string): Promise<void>;
 }
 
 export interface CapabilityContext {
@@ -64,7 +64,7 @@ export async function addNote(ctx: Pick<CapabilityContext, "state" | "effects">,
   const next = [...lines, `• ${text}`].join("\n");
   if (next.length > NOTES_MAX) return false;
   ctx.state.notes = next;
-  await ctx.effects.saveNotes(next);
+  await ctx.effects.addNote(`• ${text}`);
   return true;
 }
 
@@ -72,7 +72,7 @@ export async function addTag(ctx: Pick<CapabilityContext, "state" | "effects">, 
   const tag = oneLine(raw).slice(0, 30);
   if (!tag || ctx.state.tags.length >= MAX_TAGS || ctx.state.tags.some((t) => t.toLowerCase() === tag.toLowerCase())) return false;
   ctx.state.tags = [...ctx.state.tags, tag];
-  await ctx.effects.saveTags(ctx.state.tags);
+  await ctx.effects.addTag(tag);
   return true;
 }
 
