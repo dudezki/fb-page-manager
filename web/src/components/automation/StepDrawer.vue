@@ -110,11 +110,14 @@ const clampReplies = (c: AgentConfig) => (c.repliesPerChat = Math.min(50, Math.m
     <div class="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-[18px] pb-4 [scrollbar-width:thin]">
       <p v-for="p in problems" :key="p.message" class="flex gap-2 text-small text-warn"><Icon name="alert" :size="14" class="mt-0.5" />{{ p.message }}</p>
 
-      <p v-if="step.kind === 'trigger'" class="text-small text-fg-2">Starts the workflow for each new message, only in the 24 hours after the customer writes.</p>
+      <template v-if="step.kind === 'trigger'">
+        <p class="text-small text-fg-2">Starts the workflow for each new message, only in the 24 hours after the customer writes.</p>
+        <p class="text-small text-fg-2">If someone says “stop”, the workflow doesn’t run: they get no reply and the chat goes to your team.</p>
+      </template>
 
       <template v-else-if="step.kind === 'condition'">
         <div><span class="label" aria-hidden="true">Check</span><Dropdown v-model="step.config.test" label="Check" :options="TEST_OPTIONS" class="w-full justify-between" /></div>
-        <p v-if="step.config.test === 'asks_person'" class="text-small text-fg-2">Looks for words like “agent”, “tao” or “stop”. It can be moved, but not removed.</p>
+        <p v-if="step.config.test === 'asks_person'" class="text-small text-fg-2">Looks for words like “agent”, “person” or “tao”. Without this check, an Agent decides when to hand over.</p>
         <template v-else-if="step.config.test === 'business_hours'">
           <fieldset>
             <legend class="label">Open on</legend>

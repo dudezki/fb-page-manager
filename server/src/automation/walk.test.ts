@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { asksFor, hasKeyword, inHours } from "./conditions.js";
-import { type Graph } from "./graph.js";
+import { deployProblems, type Graph } from "./graph.js";
 import { templateGraph } from "./templates.js";
 import { replyProblem, unknownPrices } from "./replyCheck.js";
 import { walk, type AgentResult, type Runners } from "./walk.js";
+
+// execute.ts reads the configuration when loaded; these values are never used to connect.
+process.env.DATABASE_URL ??= "postgres://test@127.0.0.1:1/none";
+process.env.TOKEN_ENCRYPTION_KEY ??= Buffer.alloc(32).toString("base64");
+const { execute } = await import("./execute.js");
 
 const CLOSED = { id: "7f8d2c1e-5b1a-4f4e-9b0a-1d2c3b4a5f60", name: "We’re closed" };
 const answer = (o: Partial<AgentResult> = {}): AgentResult => ({ reply: "We open at 8.", exit: null, why: "Asked for hours", detail: "", label: "Agent", ...o });
@@ -12,9 +17,10 @@ const answer = (o: Partial<AgentResult> = {}): AgentResult => ({ reply: "We open
 function runners(o: { person?: "person" | "stop"; open?: boolean; agent?: AgentResult } = {}) {
   const log: string[] = [];
   const r: Runners = {
+    stop: () => o.person === "stop",
     condition: (n) =>
       n.config.test === "asks_person"
-        ? { yes: !!o.person, detail: "", reason: o.person ? "asked" : undefined, silent: o.person === "stop" }
+        ? { yes: !!o.person, detail: "", reason: o.person ? "asked" : undefined }
         : { yes: o.open ?? true, detail: "" },
     savedReply: () => ({ text: "We're closed. We open at 8 AM.", name: CLOSED.name }),
     agent: async () => (log.push("agent"), o.agent ?? answer()),
@@ -36,16 +42,57 @@ test("an ordinary answer ends at the agent", async () => {
   assert.ok(x.notReached.includes("handover"));
 });
 
-test("asking for a person hands over with one line and no AI; asking to stop is met with silence", async () => {
+test("asking for a person hands over with one line and no AI", async () => {
   const a = runners({ person: "person" });
   const x = await walk(templateGraph("quotes", [CLOSED]), a.r);
   assert.equal(kinds(x), "trigger condition handover");
   assert.match(x.reply, /passed this to our team/);
   assert.deepEqual(a.log, []);
   assert.equal(x.label, "Asks for a person");
-  const y = await walk(templateGraph("quotes", [CLOSED]), runners({ person: "stop" }).r);
-  assert.equal(y.reply, "");
-  assert.equal(y.handedOver, true);
+});
+
+/** New Messenger message, then the Agent: no check for a person. */
+function straightToAgent(): Graph {
+  const g = templateGraph("creator_chat");
+  const [trigger, agent] = [g.nodes.find((n) => n.kind === "trigger")!, g.nodes.find((n) => n.kind === "agent")!];
+  const sure = g.edges.find((e) => e.from === agent.id)!;
+  return { nodes: [trigger, agent, g.nodes.find((n) => n.id === sure.to)!], edges: [{ from: trigger.id, exit: "next", to: agent.id }, sure] };
+}
+
+test("a workflow can go straight to the Agent, and stop is still met with silence before anything runs", async () => {
+  assert.deepEqual(deployProblems(straightToAgent()), []);
+  for (const g of [straightToAgent(), templateGraph("quotes", [CLOSED])]) {
+    const { r, log } = runners({ person: "stop" });
+    const x = await walk(g, r);
+    assert.deepEqual([kinds(x), x.reply, x.handedOver, x.reason, log], ["trigger", "", true, "asked to stop", []]);
+  }
+});
+
+test("the words themselves stop a real run, wherever they are in the latest messages, and no AI is asked", async () => {
+  const say = (...texts: string[]) =>
+    execute({
+      graph: straightToAgent(),
+      pageName: "Page",
+      settings: null,
+      personName: "Ana",
+      items: [{ fromPage: false, text: "hi" }, { fromPage: true, text: "Hello!" }, ...texts.map((text) => ({ fromPage: false, text }))],
+      tz: "Asia/Manila",
+      now: new Date(),
+      openingLine: "This is our automated assistant.",
+      repliesToday: 1,
+      usedToday: 99, // over the Agent's limit, so a message that does reach it hands over without asking the AI
+      what: "test",
+      state: { notes: "", tags: [], quote: {} },
+      effects: { saveQuote: async () => {}, addNote: async () => {}, addTag: async () => {} },
+      savedReplies: [],
+      pageData: async () => "",
+      findPhotos: async () => [],
+    });
+  for (const texts of [["Stop"], ["tama na po"], ["stop messaging me", "please"]]) {
+    const x = await say(...texts);
+    assert.deepEqual([x.reply, x.handedOver, x.reason, x.path.length, x.provider], ["", true, "asked to stop", 1, null], texts.join());
+  }
+  assert.match((await say("Which bus stop is closest?")).reason, /^reached/);
 });
 
 test("outside business hours the saved reply is said, then the chat waits for a person", async () => {

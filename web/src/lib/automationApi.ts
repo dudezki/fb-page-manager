@@ -295,7 +295,7 @@ export type AgentStep = Extract<Step, { kind: "agent" }>;
 export const capabilitiesOf = (s: Step) => (s.kind === "agent" ? CAPABILITIES.filter((c) => s.config.capabilities[c]) : []);
 export const usedIn = (p: PathStep): Capability[] => p.used ?? (p.kind === "agent" ? CAPABILITIES.filter((c) => p.detail.includes(CAPABILITY[c].log)) : []);
 export const TESTS: Record<ConditionTest, string> = {
-  asks_person: "Asks for a person, or says stop",
+  asks_person: "Asks for a person",
   business_hours: "In business hours",
   first_message: "First message of the chat",
   keywords: "Mentions a keyword",
@@ -379,6 +379,4 @@ export function newStep(kind: Exclude<NodeKind, "trigger">, x: number, y: number
       return { ...place, kind, config: { message: HANDOVER_LINE, summary: false } };
   }
 }
-/** The trigger, and the last check for someone asking for a person, stay on the canvas. */
-export const canDelete = (s: Step, g: Graph) =>
-  s.kind !== "trigger" && !(s.kind === "condition" && s.config.test === "asks_person" && g.nodes.filter((n) => n.kind === "condition" && n.config.test === "asks_person").length === 1);
+export const canDelete = (s: Step) => s.kind !== "trigger";

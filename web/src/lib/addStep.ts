@@ -186,6 +186,30 @@ export function addStep(g: Graph, a: Adding, step: Step, heightOf: HeightOf): Gr
   return makeRoom(ways.some((v, i) => i > 0 && v < ways[i - 1]!) ? roomFor(all, at.id, heightOf, true) : all, heightOf);
 }
 
+/**
+ * The workflow without a step. What led to it goes on to what followed it, which closes the gap. A hand over that only
+ * this step led to goes with it. An Agent has no way out that simply carries on, so what followed one is left as it is.
+ */
+export function removeStep(g: Graph, id: string, heightOf: HeightOf = () => undefined): Graph {
+  const s = g.nodes.find((n) => n.id === id)!;
+  const main = s.kind === "agent" ? null : mainExit(s);
+  const next = main ? goesTo(g, id, main) : undefined;
+  const alone = new Set(g.nodes.filter((n) => n.kind === "handover" && n.id !== next && g.edges.some((e) => e.to === n.id) && g.edges.every((e) => e.to !== n.id || e.from === id)).map((n) => n.id));
+  const nodes = g.nodes.filter((n) => n.id !== id && !alone.has(n.id));
+  const edges = g.edges.filter((e) => e.from !== id && (e.to !== id || (next && next !== e.from))).map((e) => (e.to === id ? { ...e, to: next! } : e));
+  const out = { nodes, edges };
+  const to = nodes.find((n) => n.id === next);
+  if (!to) return out;
+  // Steps that lead here some other way stay put, and so does everything if it would land on them.
+  const group = reach(out, to.id);
+  const up = reach(g, id, true);
+  if ([...group].some((x) => up.has(x)) || edges.some((e) => group.has(e.to) && !group.has(e.from) && !up.has(e.from))) return out;
+  const moved = nodes.map((n) => (group.has(n.id) ? { ...n, x: n.x + s.x - to.x, y: n.y + s.y - to.y } : n));
+  const rects = (n: Step) => covers(n, tall(n, heightOf));
+  const still = moved.filter((n) => !group.has(n.id)).flatMap(rects);
+  return moved.some((n) => group.has(n.id) && clash(rects(n), still)) ? out : { nodes: moved, edges };
+}
+
 /** The sides a connector leaves from and arrives at: the ones that face each other. */
 export function facing(from: Step, to: Step, heightOf: HeightOf): [Side, Side] {
   const [h1, h2] = [tall(from, heightOf), tall(to, heightOf)];

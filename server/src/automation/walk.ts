@@ -35,7 +35,9 @@ export interface AgentResult {
 }
 
 export interface Runners {
-  condition(n: NodeOf<"condition">): { yes: boolean; detail: string; reason?: string; silent?: boolean };
+  /** Whether they asked the Page to stop. Checked before any step, whatever the workflow looks like: Meta requires it. */
+  stop?(): boolean;
+  condition(n: NodeOf<"condition">): { yes: boolean; detail: string; reason?: string };
   savedReply(n: NodeOf<"saved_reply">): { text: string; name: string } | null;
   agent(n: NodeOf<"agent">): Promise<AgentResult>;
   collect(n: NodeOf<"collect">): Promise<AgentResult>;
@@ -68,7 +70,6 @@ export async function walk(g: Graph, run: Runners): Promise<WalkResult> {
   };
   const r: WalkResult = { path: [], reply: "", photoId: null, handedOver: false, reason: "", why: "", label: "", notReached: [] };
   const say = (text: string) => (r.reply = [r.reply, text.trim()].filter(Boolean).join("\n\n"));
-  let silent = false;
   const visited = new Set<string>();
 
   let at: Node | null = g.nodes.find((n) => n.kind === "trigger") ?? null;
@@ -81,6 +82,14 @@ export async function walk(g: Graph, run: Runners): Promise<WalkResult> {
     at = null;
     switch (n.kind) {
       case "trigger":
+        if (run.stop?.()) {
+          // Silence, and the team has the chat.
+          step("Asked to stop: to the team, without a reply");
+          r.handedOver = true;
+          r.reason = "asked to stop";
+          r.label = "Asked to stop";
+          break;
+        }
         step("Inside 24 hours");
         at = to(n, "next");
         break;
@@ -90,7 +99,6 @@ export async function walk(g: Graph, run: Runners): Promise<WalkResult> {
         if (c.yes && c.reason) {
           r.reason = c.reason;
           r.label ||= n.config.test === "asks_person" ? "Asks for a person" : titleOf(n);
-          silent ||= !!c.silent;
         }
         at = to(n, c.yes ? "yes" : "no");
         break;
@@ -144,9 +152,9 @@ export async function walk(g: Graph, run: Runners): Promise<WalkResult> {
         r.handedOver = true;
         r.reason ||= "the workflow says so";
         r.label ||= "Hand over";
-        // One goodbye at most: an answer already given says enough, and someone who said stop gets silence.
-        if (!r.reply && !silent) say(n.config.message);
-        step(silent ? "To the team, without a reply" : "To the team");
+        // One goodbye at most: an answer already given says enough.
+        if (!r.reply) say(n.config.message);
+        step("To the team");
         break;
     }
   }
