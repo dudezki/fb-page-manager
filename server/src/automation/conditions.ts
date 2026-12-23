@@ -15,6 +15,11 @@ const PERSON = [
   /\bcan (?:a|an|some) ?(?:real )?(?:person|human|one|body|agent)\b.{0,15}\b(?:help|reply|answer|call)\b/,
   /\b(?:i )?(?:want|need|gusto ko(?: ng| po ng)?) (?:a |an )?(?:real |live |human )?(?:person|human|agent|tao)\b/,
 ];
+/** Asking what they are talking to ("are you a real person?") is a question to answer, not a request for a person. */
+const WHO = new RegExp(
+  `\\b(?:(?:are|r) (?:you|u)|is (?:this|that|it)|am i (?:talking|speaking|chatting) (?:to|with)) (?:(?:really|actually|even|a|an) )*${SOMEONE}\\b|^${SOMEONE} (?:po )?(?:ka|kayo|ba)\\b`,
+  "g",
+);
 /** Only a message that is a request to stop, not one that mentions stopping ("which bus stop?"). */
 const STOP = /^(?:please |pls |paki ?)?(?:stop|unsubscribe|opt ?out|cancel messages|tigil|tama na)(?: (?:it|this|po|na|please|pls|now|messaging(?: me)?|texting(?: me)?|sending(?: me)?(?: messages)?|replying|messages))*[.! ]*$/;
 const STOP_LONG = /\b(?:stop|quit) (?:messaging|texting|contacting|sending me|replying to me)\b|\b(?:dont|do not) (?:message|contact|text) me\b|\bwag (?:nyo |niyo |mo )?(?:na )?(?:akong?|ako) (?:i-?)?(?:message|text|chat)\b/;
@@ -23,7 +28,8 @@ const STOP_LONG = /\b(?:stop|quit) (?:messaging|texting|contacting|sending me|re
 export function asksFor(text: string): "person" | "stop" | null {
   const t = flat(text);
   if (STOP.test(t) || STOP_LONG.test(t)) return "stop";
-  return PERSON.some((r) => r.test(t)) ? "person" : null;
+  const rest = t.replace(WHO, " ");
+  return PERSON.some((r) => r.test(rest)) ? "person" : null;
 }
 
 const minutes = (clock: string) => Number(clock.slice(0, 2)) * 60 + Number(clock.slice(3));

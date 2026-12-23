@@ -3,12 +3,16 @@ import { test } from "node:test";
 import { asksFor, hasKeyword, inHours } from "./conditions.js";
 import { deployProblems, type Graph } from "./graph.js";
 import { templateGraph } from "./templates.js";
+import type { PageSettings } from "../pageSettingsSchema.js";
 import { replyProblem, unknownPrices } from "./replyCheck.js";
 import { walk, type AgentResult, type Runners } from "./walk.js";
 
-// execute.ts reads the configuration when loaded; these values are never used to connect.
-process.env.DATABASE_URL ??= "postgres://test@127.0.0.1:1/none";
-process.env.TOKEN_ENCRYPTION_KEY ??= Buffer.alloc(32).toString("base64");
+/** The run with a stand-in AI reads the app's settings, so it needs TEST_DATABASE_URL: a throwaway local Postgres, never a real database. */
+const TEST_DB = process.env.TEST_DATABASE_URL;
+if (TEST_DB && !/@?(localhost|127\.0\.0\.1)[:/]/.test(TEST_DB)) throw new Error("TEST_DATABASE_URL must be on this computer.");
+process.env.VERCEL ??= "1"; // don't load .env
+process.env.DATABASE_URL = TEST_DB ?? "postgres://nobody@127.0.0.1:1/none";
+process.env.TOKEN_ENCRYPTION_KEY = Buffer.alloc(32, 1).toString("base64");
 const { execute } = await import("./execute.js");
 
 const CLOSED = { id: "7f8d2c1e-5b1a-4f4e-9b0a-1d2c3b4a5f60", name: "We’re closed" };
@@ -36,63 +40,98 @@ const kinds = (x: { path: { kind: string }[] }) => x.path.map((p) => p.kind).joi
 test("an ordinary answer ends at the agent", async () => {
   const { r } = runners();
   const x = await walk(templateGraph("quotes", [CLOSED]), r);
-  assert.equal(kinds(x), "trigger condition condition agent");
+  assert.equal(kinds(x), "trigger condition agent");
   assert.equal(x.reply, "We open at 8.");
   assert.equal(x.handedOver, false);
   assert.ok(x.notReached.includes("handover"));
 });
 
-test("asking for a person hands over with one line and no AI", async () => {
+/** Workflows from before the Agent decided this still have the step. */
+function withPersonCheck(): Graph {
+  const g = templateGraph("creator_chat");
+  const first = g.edges.find((e) => e.from === g.nodes[0]!.id)!;
+  const hours = { days: [1], from: "08:00", to: "21:00" };
+  return {
+    nodes: [...g.nodes, { id: "check", kind: "condition", x: 0, y: 0, config: { test: "asks_person", hours, keywords: [], tag: "" } }, { id: "team", kind: "handover", x: 0, y: 0, config: { message: "I’ve passed this to our team.", summary: false } }],
+    edges: [...g.edges.filter((e) => e !== first), { ...first, to: "check" }, { from: "check", exit: "yes", to: "team" }, { from: "check", exit: "no", to: first.to }],
+  };
+}
+
+test("an older workflow's check for a person still hands over with one line and no AI", async () => {
+  assert.deepEqual(deployProblems(withPersonCheck()), []);
   const a = runners({ person: "person" });
-  const x = await walk(templateGraph("quotes", [CLOSED]), a.r);
+  const x = await walk(withPersonCheck(), a.r);
   assert.equal(kinds(x), "trigger condition handover");
   assert.match(x.reply, /passed this to our team/);
   assert.deepEqual(a.log, []);
   assert.equal(x.label, "Asks for a person");
 });
 
-/** New Messenger message, then the Agent: no check for a person. */
-function straightToAgent(): Graph {
-  const g = templateGraph("creator_chat");
-  const [trigger, agent] = [g.nodes.find((n) => n.kind === "trigger")!, g.nodes.find((n) => n.kind === "agent")!];
-  const sure = g.edges.find((e) => e.from === agent.id)!;
-  return { nodes: [trigger, agent, g.nodes.find((n) => n.id === sure.to)!], edges: [{ from: trigger.id, exit: "next", to: agent.id }, sure] };
-}
-
 test("a workflow can go straight to the Agent, and stop is still met with silence before anything runs", async () => {
-  assert.deepEqual(deployProblems(straightToAgent()), []);
-  for (const g of [straightToAgent(), templateGraph("quotes", [CLOSED])]) {
+  assert.deepEqual(deployProblems(templateGraph("creator_chat")), []);
+  for (const g of [templateGraph("creator_chat"), templateGraph("quotes", [CLOSED])]) {
     const { r, log } = runners({ person: "stop" });
     const x = await walk(g, r);
     assert.deepEqual([kinds(x), x.reply, x.handedOver, x.reason, log], ["trigger", "", true, "asked to stop", []]);
   }
 });
 
-test("the words themselves stop a real run, wherever they are in the latest messages, and no AI is asked", async () => {
-  const say = (...texts: string[]) =>
-    execute({
-      graph: straightToAgent(),
-      pageName: "Page",
-      settings: null,
-      personName: "Ana",
-      items: [{ fromPage: false, text: "hi" }, { fromPage: true, text: "Hello!" }, ...texts.map((text) => ({ fromPage: false, text }))],
-      tz: "Asia/Manila",
-      now: new Date(),
-      openingLine: "This is our automated assistant.",
-      repliesToday: 1,
-      usedToday: 99, // over the Agent's limit, so a message that does reach it hands over without asking the AI
-      what: "test",
-      state: { notes: "", tags: [], quote: {} },
-      effects: { saveQuote: async () => {}, addNote: async () => {}, addTag: async () => {} },
-      savedReplies: [],
-      pageData: async () => "",
-      findPhotos: async () => [],
-    });
+/** A real run of the creator's workflow, up to the AI. */
+const run = (texts: string[], o: { settings?: PageSettings; usedToday?: number } = {}) =>
+  execute({
+    graph: templateGraph("creator_chat"),
+    pageId: "1",
+    pageName: "Page",
+    settings: o.settings ?? null,
+    personName: "Ana",
+    items: [{ fromPage: false, text: "hi" }, { fromPage: true, text: "Hello!" }, ...texts.map((text) => ({ fromPage: false, text }))],
+    tz: "Asia/Manila",
+    now: new Date(),
+    openingLine: "This is our automated assistant.",
+    repliesToday: 1,
+    usedToday: o.usedToday ?? 0,
+    what: "test",
+    state: { notes: "", tags: [], quote: {} },
+    effects: { saveQuote: async () => {}, addNote: async () => {}, addTag: async () => {} },
+    savedReplies: [],
+    pageData: async () => "",
+    findPhotos: async () => [],
+  });
+
+test("plain words stop a real run, wherever they are in the latest messages, and no AI is asked", async () => {
   for (const texts of [["Stop"], ["tama na po"], ["stop messaging me", "please"]]) {
-    const x = await say(...texts);
+    const x = await run(texts);
     assert.deepEqual([x.reply, x.handedOver, x.reason, x.path.length, x.provider], ["", true, "asked to stop", 1, null], texts.join());
   }
-  assert.match((await say("Which bus stop is closest?")).reason, /^reached/);
+  // Over the Agent's limit, a message that does reach it hands over without asking the AI.
+  assert.match((await run(["Which bus stop is closest?"], { usedToday: 99 })).reason, /^reached/);
+});
+
+test("the Agent decides what the words miss: a misspelled stop is silence, a misspelled person is the team", { skip: !TEST_DB && "needs TEST_DATABASE_URL" }, async (t) => {
+  const { pool } = await import("../db.js");
+  t.after(() => pool.end());
+  let turn = {};
+  const asked: string[] = [];
+  t.mock.method(globalThis, "fetch", async (_: unknown, init: { body: string }) => {
+    asked.push(init.body);
+    return Response.json({ message: { content: JSON.stringify({ calls: [], sources: [], reason: "", ...turn }) } });
+  });
+  const settings = { aiProvider: "ollama", aiModel: "stand-in", persona: "", language: "" } as unknown as PageSettings;
+
+  turn = { outcome: "stop", reply: "Okay, goodbye!" };
+  const stop = await run(["stpo mesaging me"], { settings });
+  assert.deepEqual([kinds(stop), stop.reply, stop.handedOver, stop.reason, stop.held], ["trigger agent", "", true, "asked to stop", null]);
+
+  turn = { outcome: "not_sure", reply: "" };
+  const person = await run(["cn i tlk to a hooman"], { settings });
+  assert.equal(kinds(person), "trigger agent handover");
+  assert.match(person.reply, /passed this to our team/);
+
+  turn = { outcome: "answered", reply: "I’m the Page’s automated assistant!" };
+  const question = await run(["are you a real person?"], { settings });
+  assert.equal(question.handedOver, false);
+  assert.match(question.reply, /automated assistant!$/);
+  assert.equal(asked.length, 3, "one request each");
 });
 
 test("outside business hours the saved reply is said, then the chat waits for a person", async () => {
@@ -107,7 +146,7 @@ test("outside business hours the saved reply is said, then the chat waits for a 
 test("a ready quote is tagged, summed up and handed over, keeping the agent's own words", async () => {
   const { r, log } = runners({ agent: answer({ reply: "Got it, the team will send the price.", exit: "quote_ready" }) });
   const x = await walk(templateGraph("quotes", [CLOSED]), r);
-  assert.equal(kinds(x), "trigger condition condition agent tag handover");
+  assert.equal(kinds(x), "trigger condition agent tag handover");
   assert.deepEqual(log, ["agent", "tag Quote", "summary"]);
   assert.equal(x.reply, "Got it, the team will send the price.");
   assert.equal(x.reason, "quote ready");
@@ -128,6 +167,9 @@ test("asks for a person or to stop, in English and Tagalog, without false alarms
   for (const t of ["Can I talk to a real person?", "human please", "agent", "pwede po makausap yung owner?", "I want to speak with someone", "Connect me to your staff"]) assert.equal(asksFor(t), "person", t);
   for (const t of ["STOP", "stop po", "Please stop messaging me", "unsubscribe", "don’t message me again", "tama na"]) assert.equal(asksFor(t), "stop", t);
   for (const t of ["Which bus stop is closest?", "Good for one person?", "How many person per table", "Do you stop serving at 9?", "magkano po?", "Is this for a team of 10?"]) assert.equal(asksFor(t), null, t);
+  // Asking what they are talking to is a question for the Agent, unless they also ask for a person.
+  for (const t of ["are you a human?", "Are you a real person?", "is this a real person", "am I talking to a real person?", "are you a real human or a bot?", "real person ka ba?", "tao ka ba?"]) assert.equal(asksFor(t), null, t);
+  for (const t of ["Are you a real person? I want to talk to a human", "are you a bot? human please", "pwede makausap ang owner ba?", "is there a real person here?"]) assert.equal(asksFor(t), "person", t);
 });
 
 test("business hours follow the Page's time zone and may run past midnight", () => {
@@ -160,6 +202,6 @@ test("each step is announced with the steps before it, and says how long it took
   const { r } = runners();
   const seen: string[] = [];
   const x = await walk(templateGraph("quotes", [CLOSED]), { ...r, onStep: async (n, before) => void seen.push(`${before.length} ${n.kind}`) });
-  assert.deepEqual(seen, ["0 trigger", "1 condition", "2 condition", "3 agent"]);
+  assert.deepEqual(seen, ["0 trigger", "1 condition", "2 agent"]);
   assert.ok(x.path.every((p) => typeof p.ms === "number"));
 });

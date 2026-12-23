@@ -1,4 +1,5 @@
 import { one, q } from "../db.js";
+import { ASKED_TO_STOP } from "./walk.js";
 
 /**
  * Who is answering a chat. On a Page whose assistant is On, a chat is with the assistant, with a person, or with
@@ -19,11 +20,19 @@ export const logEvent = (e: AutomationEvent) =>
 
 /**
  * The assistant takes a chat it is about to answer. `was` is who had it when that was decided: false when that changed
- * meanwhile, so a person who just stepped in keeps it.
+ * meanwhile, so a person who just stepped in keeps it. `waiting`: it was still waiting for the team (`stillWaiting`).
  */
-export async function assistantTakes(threadId: string, was: string): Promise<boolean> {
-  return !!(await one("UPDATE inbox_threads SET handler = 'assistant', handler_at = now() WHERE id = $1 AND handler = $2 RETURNING 1 AS ok", [threadId, was]));
+export async function assistantTakes(threadId: string, was: string, waiting = false): Promise<boolean> {
+  return !!(await one("UPDATE inbox_threads SET handler = 'assistant', handler_at = now() WHERE id = $1 AND handler = $2 AND (NOT $3::boolean OR handed_over_at = handler_at) RETURNING 1 AS ok", [threadId, was, waiting]));
 }
+
+/**
+ * Whether the assistant passed this chat to the team and nobody has picked it up. It goes on answering then, and the
+ * chat stays marked for the team: a handover nobody saw, or one after a hiccup, must not leave a customer with silence.
+ * Taking over moves `handler_at` on, and a person's reply clears the handover. Someone who asked to stop is left alone.
+ */
+export const stillWaiting = (o: { handler: string; since: Date | null; handedOverAt: Date | null; reason: string | null }): boolean =>
+  o.handler === "person" && !!o.since && o.handedOverAt?.getTime() === o.since.getTime() && o.reason !== ASKED_TO_STOP;
 
 /** The assistant passes the chat to the team: it counts as waiting until a person answers. A person who has it already keeps it as it is. */
 export async function handOver(threadId: string, reason: string) {

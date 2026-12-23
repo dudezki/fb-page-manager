@@ -8,13 +8,13 @@ import { BudgetError } from "../spend/spend.js";
 import { titleOf, type Node } from "./graph.js";
 import { chatState, heldEffects, NO_EFFECTS, pageContext } from "./context.js";
 import { execute, newUsage } from "./execute.js";
-import { assistantTakes, handOver, personInCharge } from "./handover.js";
+import { assistantTakes, handOver, personInCharge, stillWaiting } from "./handover.js";
 import { inReplyOrder, whoAnswered } from "./order.js";
 import { SETTLE_MS } from "./settings.js";
 import { customerSigns } from "./signs.js";
 import { answersIn, claimRun, dailyUse, dayStart, finishRun, getAutomation, liveWorkflow, pause, refusedInARow, saveProgress, saveUsed, SENDING, stillOpen, type RunEnd } from "./store.js";
 import { saveSnapshot } from "./snapshot.js";
-import type { PathStep } from "./walk.js";
+import { ASKED_TO_STOP, type PathStep } from "./walk.js";
 
 /**
  * One automatic answer to one customer message, started from the webhook after Meta has its reply.
@@ -72,9 +72,10 @@ export async function handleMessage(m: StoredMessage, o: { settleMs?: number } =
     const items = await listItems(thread.id, 40);
     const answered = whoAnswered(items, m.at);
     if (answered) return void (await end({ outcome: "skipped", reason: `${answered} answered` }));
-    const chat = await one<{ handler_at: Date | null }>("SELECT handler_at FROM inbox_threads WHERE id = $1", [thread.id]);
-    if (personInCharge({ handler: thread.handler, since: chat?.handler_at ?? null, times: items.map((i) => new Date(i.createdAt)), quietHours: now.settings.quietHours })) {
-      return void (await end({ outcome: "skipped", reason: "a person is in this chat" }));
+    const chat = await one<{ handler_at: Date | null; handed_over_at: Date | null }>("SELECT handler_at, handed_over_at FROM inbox_threads WHERE id = $1", [thread.id]);
+    const waiting = stillWaiting({ handler: thread.handler, since: chat?.handler_at ?? null, handedOverAt: chat?.handed_over_at ?? null, reason: thread.handoverReason });
+    if (!waiting && personInCharge({ handler: thread.handler, since: chat?.handler_at ?? null, times: items.map((i) => new Date(i.createdAt)), quietHours: now.settings.quietHours })) {
+      return void (await end({ outcome: "skipped", reason: thread.handedOverAt && thread.handoverReason === ASKED_TO_STOP ? "they asked to stop" : "a person is in this chat" }));
     }
 
     const page = await pageContext(m.pageId, thread.personName);
@@ -85,7 +86,7 @@ export async function handleMessage(m: StoredMessage, o: { settleMs?: number } =
       return void (await end({ outcome: "skipped", reason: `the Page reached ${reason}` }));
     }
 
-    if (live && !(await assistantTakes(thread.id, thread.handler))) return void (await end({ outcome: "skipped", reason: "a person is in this chat" }));
+    if (live && !(await assistantTakes(thread.id, thread.handler, waiting))) return void (await end({ outcome: "skipped", reason: "a person is in this chat" }));
     signs = customerSigns({ live, pageId: m.pageId, personId: thread.personId, settings: now.settings });
     waited.shown = signs.seen();
     const learned = live ? heldEffects(m.pageId, thread.id, thread.personId) : null;
@@ -100,6 +101,7 @@ export async function handleMessage(m: StoredMessage, o: { settleMs?: number } =
       effects: learned?.effects ?? NO_EFFECTS,
       now: new Date(),
       openingLine: today.ever ? "" : now.settings.openingLine,
+      waiting,
       repliesToday: today.replies,
       usedToday: today.chat,
       usage,

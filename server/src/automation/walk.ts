@@ -5,6 +5,9 @@ import { titleOf, type Capability, type Exit, type Graph, type Node, type NodeKi
  * serves real messages, the Playground and the tests. It decides; it never sends or saves anything itself.
  */
 
+/** Why a chat went to the team when they asked for no more messages. */
+export const ASKED_TO_STOP = "asked to stop";
+
 export interface PathStep {
   id: string;
   kind: NodeKind;
@@ -25,6 +28,8 @@ export interface AgentResult {
   exit: Exit | null;
   /** Why it answered like that, in a few words. */
   why: string;
+  /** They asked the Page to stop, in words the check at the trigger does not know. */
+  stopped?: boolean;
   /** Why it hands over, when it does. */
   reason?: string;
   detail: string;
@@ -35,8 +40,10 @@ export interface AgentResult {
 }
 
 export interface Runners {
-  /** Whether they asked the Page to stop. Checked before any step, whatever the workflow looks like: Meta requires it. */
+  /** Whether they plainly asked the Page to stop. Checked before any step, whatever the workflow looks like: Meta requires it. */
   stop?(): boolean;
+  /** Whether the customer was already told exactly this, so it is not repeated. */
+  said?(text: string): boolean;
   condition(n: NodeOf<"condition">): { yes: boolean; detail: string; reason?: string };
   savedReply(n: NodeOf<"saved_reply">): { text: string; name: string } | null;
   agent(n: NodeOf<"agent">): Promise<AgentResult>;
@@ -70,6 +77,9 @@ export async function walk(g: Graph, run: Runners): Promise<WalkResult> {
   };
   const r: WalkResult = { path: [], reply: "", photoId: null, handedOver: false, reason: "", why: "", label: "", notReached: [] };
   const say = (text: string) => (r.reply = [r.reply, text.trim()].filter(Boolean).join("\n\n"));
+  /** Silence, and the team has the chat. */
+  const stop = () => Object.assign(r, { reply: "", photoId: null, handedOver: true, reason: ASKED_TO_STOP, why: "", label: "Asked to stop" });
+  const STOPPED = "Asked to stop: to the team, without a reply";
   const visited = new Set<string>();
 
   let at: Node | null = g.nodes.find((n) => n.kind === "trigger") ?? null;
@@ -83,11 +93,8 @@ export async function walk(g: Graph, run: Runners): Promise<WalkResult> {
     switch (n.kind) {
       case "trigger":
         if (run.stop?.()) {
-          // Silence, and the team has the chat.
-          step("Asked to stop: to the team, without a reply");
-          r.handedOver = true;
-          r.reason = "asked to stop";
-          r.label = "Asked to stop";
+          step(STOPPED);
+          stop();
           break;
         }
         step("Inside 24 hours");
@@ -112,8 +119,9 @@ export async function walk(g: Graph, run: Runners): Promise<WalkResult> {
           r.reason = "its saved reply was deleted";
           break;
         }
-        step(`Said ${`“${s.name}”`}`);
-        say(s.text);
+        const said = run.said?.(s.text);
+        step(`${said ? "Already said" : "Said"} “${s.name}”`);
+        if (!said) say(s.text);
         at = to(n, "next");
         if (!at && n.config.thenWait) {
           r.handedOver = true;
@@ -124,7 +132,11 @@ export async function walk(g: Graph, run: Runners): Promise<WalkResult> {
       case "agent":
       case "collect": {
         const a = n.kind === "agent" ? await run.agent(n) : await run.collect(n);
-        step(a.detail, n.kind === "agent" ? a.used : undefined);
+        step(a.stopped ? STOPPED : a.detail, n.kind === "agent" ? a.used : undefined);
+        if (a.stopped) {
+          stop();
+          break;
+        }
         say(a.reply);
         r.photoId ??= a.photoId ?? null;
         r.why = a.why;
@@ -153,7 +165,7 @@ export async function walk(g: Graph, run: Runners): Promise<WalkResult> {
         r.reason ||= "the workflow says so";
         r.label ||= "Hand over";
         // One goodbye at most: an answer already given says enough.
-        if (!r.reply) say(n.config.message);
+        if (!r.reply && !run.said?.(n.config.message)) say(n.config.message);
         step("To the team");
         break;
     }

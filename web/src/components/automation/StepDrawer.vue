@@ -10,6 +10,7 @@ import {
   modelName,
   replyCost,
   TESTS,
+  WORD_TESTS,
   type AgentConfig,
   type AutomationDetail,
   type ConditionTest,
@@ -45,7 +46,10 @@ function onKey(e: KeyboardEvent) {
 
 const { gateway, gatewayLoading, loadGateway } = useAiModels();
 const pageId = computed(() => props.detail.page.id);
-const TEST_OPTIONS = (Object.keys(TESTS) as ConditionTest[]).map((value) => ({ value, label: TESTS[value] }));
+const tests = computed(() => {
+  const now = props.step.kind === "condition" ? props.step.config.test : null;
+  return (Object.keys(TESTS) as ConditionTest[]).filter((t) => t === now || !WORD_TESTS.includes(t)).map((value) => ({ value, label: TESTS[value] }));
+});
 const DAYS = [
   [1, "Mon"],
   [2, "Tue"],
@@ -112,12 +116,12 @@ const clampReplies = (c: AgentConfig) => (c.repliesPerChat = Math.min(50, Math.m
 
       <template v-if="step.kind === 'trigger'">
         <p class="text-small text-fg-2">Starts the workflow for each new message, only in the 24 hours after the customer writes.</p>
-        <p class="text-small text-fg-2">If someone says “stop”, the workflow doesn’t run: they get no reply and the chat goes to your team.</p>
+        <p class="text-small text-fg-2">It stays quiet once someone on your team replies or takes over, or when the person asks to stop. A chat you haven’t picked up yet still gets answers.</p>
       </template>
 
       <template v-else-if="step.kind === 'condition'">
-        <div><span class="label" aria-hidden="true">Check</span><Dropdown v-model="step.config.test" label="Check" :options="TEST_OPTIONS" class="w-full justify-between" /></div>
-        <p v-if="step.config.test === 'asks_person'" class="text-small text-fg-2">Looks for words like “agent”, “person” or “tao”. Without this check, an Agent decides when to hand over.</p>
+        <div><span class="label" aria-hidden="true">Check</span><Dropdown v-model="step.config.test" label="Check" :options="tests" class="w-full justify-between" /></div>
+        <p v-if="step.config.test === 'asks_person'" class="text-small text-fg-2">Matches set words, so typos and other wordings get past it. The Agent already decides this, so you can delete this step.</p>
         <template v-else-if="step.config.test === 'business_hours'">
           <fieldset>
             <legend class="label">Open on</legend>
@@ -141,7 +145,10 @@ const clampReplies = (c: AgentConfig) => (c.repliesPerChat = Math.min(50, Math.m
           </div>
           <p class="text-cap text-fg-3">{{ detail.timezone }} time</p>
         </template>
-        <ListField v-else-if="step.config.test === 'keywords'" v-model="step.config.keywords" label="Words or phrases" hint="One per line. Any of them counts." :max="30" :item-max="60" />
+        <template v-else-if="step.config.test === 'keywords'">
+          <p class="text-small text-fg-2">Matches exact words, so typos get past it. An Agent understands what people mean: say what to do in its instructions instead.</p>
+          <ListField v-model="step.config.keywords" label="Words or phrases" hint="One per line. Any of them counts." :max="30" :item-max="60" />
+        </template>
         <label v-else-if="step.config.test === 'has_tag'" class="block"><span class="label">Tag</span><input v-model="step.config.tag" maxlength="30" class="field" /></label>
       </template>
 

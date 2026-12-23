@@ -132,6 +132,8 @@ export function useRunPlayer(run: Ref<RunView | null>, stepOf: (id: string) => {
     const r = run.value;
     if (!r || !done.value || !r.path.length) return null;
     if (r.outcome === "failed") return { id: r.path.at(-1)!.id, tone: "bad", reason: r.reason ?? "" };
+    // Nobody was answered, and this is why: a check before the workflow, or a request to stop.
+    if (r.outcome === "skipped" || (r.outcome === "handover" && r.reason === "asked to stop")) return { id: r.path.at(-1)!.id, tone: "warn", reason: r.reason ?? "" };
     if (r.outcome !== "not_sent") return null;
     // Held back: the step that wrote the reply.
     return { id: (r.path.findLast((p) => p.kind === "agent" || p.kind === "collect" || p.kind === "saved_reply") ?? r.path.at(-1)!).id, tone: "warn", reason: r.reason ?? "" };

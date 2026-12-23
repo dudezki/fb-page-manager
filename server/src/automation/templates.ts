@@ -3,8 +3,8 @@ import { DEFAULT_DETAILS, type AgentConfig, type ConditionConfig, type Edge, typ
 
 /**
  * Ready-made workflows a Page can start from. A template is only a starting draft: it is copied, then it is the
- * owner's to change. Each one checks for a person first and ends every path, so it passes the deploy checks as it is
- * (apart from a saved reply the Page still has to choose).
+ * owner's to change. Each one ends every path, so it passes the deploy checks as it is (apart from a saved reply the
+ * Page still has to choose). The Agent decides who needs a person: matching words would miss typos and other wordings.
  */
 
 export const HANDOVER_LINE = "I’ve passed this to our team. They’ll reply to you here.";
@@ -47,15 +47,7 @@ function agent(instructions: string, details: string[]): AgentConfig {
   };
 }
 
-/** The trigger and the check for a person, which every workflow starts with. Returns the check. */
-function opening({ add, join }: Build): string {
-  const trigger = add("trigger", 0, 0, {});
-  const person = add("condition", 0, 140, condition("asks_person"));
-  const team = add("handover", 1, 140, { message: HANDOVER_LINE, summary: false });
-  join(trigger, "next", person);
-  join(person, "yes", team);
-  return person;
-}
+const start = ({ add }: Build) => add("trigger", 0, 0, {});
 
 /**
  * The room an agent with its capabilities takes, from its top, and the rows on its right (web/src/lib/addStep.ts). The
@@ -125,46 +117,43 @@ const fanAgent = (instructions: string, details: string[] = []): AgentConfig => 
 const BUILD: Record<TemplateId, (b: Build, savedReplies: SavedReply[]) => void> = {
   quotes(b, savedReplies) {
     const closed = savedReplies.find((r) => /clos|outside|after hours/i.test(r.name));
-    const person = opening(b);
-    const hours = b.add("condition", 0, 270, condition("business_hours"));
-    b.join(person, "no", hours);
-    b.join(hours, "no", b.add("saved_reply", 1, 270, { replyId: closed?.id ?? null, name: closed?.name ?? "", thenWait: true }));
-    b.join(hours, "yes", answering(b, 400, agent("Answer customers’ questions. When someone wants a quote, get the details, then pass it to us.", [...DEFAULT_DETAILS]), "Quote"));
+    const hours = b.add("condition", 0, 140, condition("business_hours"));
+    b.join(start(b), "next", hours);
+    b.join(hours, "no", b.add("saved_reply", 1, 140, { replyId: closed?.id ?? null, name: closed?.name ?? "", thenWait: true }));
+    b.join(hours, "yes", answering(b, 270, agent("Answer customers’ questions. When someone wants a quote, get the details, then pass it to us.", [...DEFAULT_DETAILS]), "Quote"));
   },
   orders(b) {
     const instructions = "Answer customers’ questions. When someone wants to order, get the details, then pass it to us. Don’t say the order is confirmed: our team confirms it with the total.";
-    b.join(opening(b), "no", answering(b, 270, agent(instructions, ["Item", "Quantity", "Delivery address", "Date needed", "Mobile number"]), "Order"));
+    b.join(start(b), "next", answering(b, 140, agent(instructions, ["Item", "Quantity", "Delivery address", "Date needed", "Mobile number"]), "Order"));
   },
   bookings(b) {
     const instructions = "Answer customers’ questions. When someone wants to book, get the details, then pass it to us. Don’t say the time is free or the booking is confirmed: our team checks and confirms it.";
-    b.join(opening(b), "no", answering(b, 270, agent(instructions, ["Service", "Date", "Time", "Number of people", "Name", "Mobile number"]), "Booking"));
+    b.join(start(b), "next", answering(b, 140, agent(instructions, ["Service", "Date", "Time", "Number of people", "Name", "Mobile number"]), "Booking"));
   },
   questions(b) {
-    b.join(opening(b), "no", answering(b, 270, agent("Answer customers’ questions. If the answer isn’t in what you know about the Page, pass it to us.", [])));
+    b.join(start(b), "next", answering(b, 140, agent("Answer customers’ questions. If the answer isn’t in what you know about the Page, pass it to us.", [])));
   },
   after_hours(b) {
-    const person = opening(b);
-    const hours = b.add("condition", 0, 270, condition("business_hours"));
-    b.join(person, "no", hours);
+    const hours = b.add("condition", 0, 140, condition("business_hours"));
+    b.join(start(b), "next", hours);
     // The team is there, so the customer hears from a person and not from a hand-over line.
-    b.join(hours, "yes", b.add("handover", 0, 400, { message: "", summary: false }));
-    b.join(hours, "no", answering(b, 270, agent("We’re closed right now. Answer customers’ questions, and tell them our team will reply when we open if they need more.", []), "", 1));
+    b.join(hours, "yes", b.add("handover", 0, 270, { message: "", summary: false }));
+    b.join(hours, "no", answering(b, 140, agent("We’re closed right now. Answer customers’ questions, and tell them our team will reply when we open if they need more.", []), "", 1));
   },
   creator_chat(b) {
-    b.join(opening(b), "no", answering(b, 270, fanAgent(CASUAL_CHAT)));
+    b.join(start(b), "next", answering(b, 140, fanAgent(CASUAL_CHAT)));
   },
   creator_welcome(b) {
-    const person = opening(b);
-    const first = b.add("condition", 0, 270, condition("first_message"));
-    b.join(person, "no", first);
-    b.join(first, "no", answering(b, 270, fanAgent(CASUAL_CHAT), "", 1));
-    b.join(first, "yes", answering(b, 270 + AGENT_ROOM + 40, fanAgent(WELCOME)));
+    const first = b.add("condition", 0, 140, condition("first_message"));
+    b.join(start(b), "next", first);
+    b.join(first, "no", answering(b, 140, fanAgent(CASUAL_CHAT), "", 1));
+    b.join(first, "yes", answering(b, 140 + AGENT_ROOM + 40, fanAgent(WELCOME)));
   },
   creator_games(b) {
-    b.join(opening(b), "no", answering(b, 270, fanAgent(GAMES)));
+    b.join(start(b), "next", answering(b, 140, fanAgent(GAMES)));
   },
   creator_collabs(b) {
-    b.join(opening(b), "no", answering(b, 270, fanAgent(COLLABS, ["Brand or name", "What they want", "Dates", "Budget", "Contact email"]), "Collab"));
+    b.join(start(b), "next", answering(b, 140, fanAgent(COLLABS, ["Brand or name", "What they want", "Dates", "Budget", "Contact email"]), "Collab"));
   },
 };
 
