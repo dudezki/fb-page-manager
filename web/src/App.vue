@@ -238,7 +238,7 @@ function choose(id: string) {
           >
             <span v-if="store.selectedPage" class="relative shrink-0">
               <Avatar :name="store.selectedPage.name" :src="store.selectedPage.pictureUrl" :size="36" />
-              <span v-if="elsewhere" class="absolute top-0 right-0 size-2 rounded-full bg-fg ring-2 ring-sidebar" />
+              <span v-if="elsewhere" class="absolute top-0 right-0 size-2 rounded-full bg-alert ring-2 ring-sidebar" />
             </span>
             <span v-else-if="!store.batchesLoaded" class="bone size-9 shrink-0 rounded-full" aria-hidden="true" />
             <span v-else class="grid size-9 shrink-0 place-items-center rounded-full bg-accent-soft text-accent"><Icon name="play" :size="14" /></span>
@@ -373,7 +373,7 @@ function choose(id: string) {
           >
             <span v-if="store.selectedPage" class="relative shrink-0">
               <Avatar :name="store.selectedPage.name" :src="store.selectedPage.pictureUrl" :size="32" />
-              <span v-if="elsewhere" class="absolute top-0 right-0 size-2 rounded-full bg-fg ring-2 ring-sidebar" />
+              <span v-if="elsewhere" class="absolute top-0 right-0 size-2 rounded-full bg-alert ring-2 ring-sidebar" />
             </span>
             <span v-else class="grid size-8 shrink-0 place-items-center rounded-full bg-accent-soft text-accent"><Icon name="play" :size="14" /></span>
             <span class="min-w-0">

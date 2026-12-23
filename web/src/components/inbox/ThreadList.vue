@@ -95,7 +95,7 @@ const name = (t: InboxThread) => t.personName || (t.kind === "message" ? "Messen
                 <span v-if="t.hasDraft" class="text-accent">Draft · </span>
                 <template v-if="t.kind === 'comment'">on “{{ postTitle(t.post?.message) }}”: </template>{{ t.snippet }}
               </span>
-              <span v-if="t.unread" class="size-2 shrink-0 rounded-full bg-fg"><span class="sr-only">Unread</span></span>
+              <span v-if="t.unread" class="size-2 shrink-0 rounded-full bg-alert"><span class="sr-only">Unread</span></span>
             </span>
             <span v-if="windowClosed(t)" class="mt-0.5 block text-cap text-warn">Reply window closed</span>
             <span v-else-if="t.hidden && filter !== 'hidden'" class="mt-0.5 block text-cap text-fg-3">Hidden</span>

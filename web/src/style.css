@@ -58,6 +58,8 @@
   --color-warn-soft: #2c2512;
   --color-bad: #f26d6a;
   --color-bad-soft: #2e1717;
+  /* New and waiting: count badges and unread dots only. White text on it is 4.7:1. Errors use --color-bad. */
+  --color-alert: #dc2f37;
   /* AI spend chart, beside the accent for photos. Checked on the app background: all four stay apart, also for colour-blind readers. */
   --color-chart-motion: #b36bff;
   --color-chart-artwork: #7443c4;
@@ -196,7 +198,7 @@
   .result-ok {
     --status-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m5 12.5 4.5 4.5L19 7.5'/%3E%3C/svg%3E");
   }
-  /* How many are new or waiting. Light, so it never reads as a button or an error. */
+  /* How many are new or waiting. Red with white numbers, so it asks for attention (Figma 49). */
   .count {
     display: grid;
     place-items: center;
@@ -204,11 +206,16 @@
     height: 18px;
     padding: 0 5px;
     border-radius: 999px;
-    background: var(--color-fg);
-    color: var(--color-app);
+    background: var(--color-alert);
+    color: #fff;
     font-size: 11px;
     font-weight: 600;
     font-variant-numeric: tabular-nums;
+  }
+  /* Progress, not something waiting: how many files are uploading. */
+  .count-quiet {
+    background: var(--color-fg);
+    color: var(--color-app);
   }
   /* The number may be old: the app can't reach the server. */
   .count-stale {

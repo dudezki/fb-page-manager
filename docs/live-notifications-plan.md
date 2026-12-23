@@ -8,6 +8,7 @@ Status: **built on 2026-12-23.** The design is board 49 on the Figma "Screens" p
 - **`LIVE_SOCKET` is on by default.** Set it to `off` for 15-second checks only.
 - **Unread clears after a reply made on Facebook** only when a sync says Facebook has nothing unread and the Page spoke last, so an automatic reply alone never hides an unread chat.
 - **The sidebar Page block keeps its outline;** the phone bar is flat. Both get a solid background on hover or press.
+- **Counts and unread dots are red** (`--color-alert`) with white numbers, the owner's change on 2026-12-23. They were light before. The selected Page in the switcher has a background, not a check mark.
 - **Owner's decisions:** both steps, shared read state, Messages counts unread chats, no sound or pop-ups.
 
 ## Recommendation
