@@ -19,7 +19,7 @@ import Icon from "./Icon.vue";
  * stops and the thumbnail is back. `compact` leaves only the play button, for small thumbnails.
  */
 const props = defineProps<{ pageId: string; videoId: string; label: string; lengthSec: number | null; current: boolean; compact?: boolean; autoplay?: boolean }>();
-const emit = defineEmits<{ start: [] }>();
+const emit = defineEmits<{ start: []; size: [width: number, height: number] }>();
 
 type State = "idle" | "loading" | "playing" | "paused" | "failed";
 const state = ref<State>("idle");
@@ -138,11 +138,12 @@ const played = computed(() => (total.value ? Math.min(100, (time.value / total.v
       class="absolute inset-0 size-full bg-black object-contain"
       :aria-label="label"
       @click="toggle"
-      @playing="((state = 'playing'), wake())"
+      @playing="src && ((state = 'playing'), wake())"
       @pause="state = active ? 'paused' : state"
-      @ended="((state = 'paused'), wake(true))"
+      @ended="active && ((state = 'paused'), wake(true))"
       @timeupdate="time = video?.currentTime ?? 0"
       @durationchange="total = Number.isFinite(video?.duration) && video!.duration > 0 ? video!.duration : total"
+      @loadedmetadata="video?.videoWidth && emit('size', video.videoWidth, video.videoHeight)"
       @error="fail"
     />
 
