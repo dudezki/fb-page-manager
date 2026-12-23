@@ -8,6 +8,7 @@ import AiStatus from "../components/AiStatus.vue";
 import ContributorsBand from "../components/ContributorsBand.vue";
 import { useAiJob } from "../composables/useAiJob";
 import HomeSkeleton from "../components/skeletons/HomeSkeleton.vue";
+import StrategyBones from "../components/skeletons/StrategyBones.vue";
 import { useSkeleton } from "../composables/useSkeleton";
 import { ago, duration, num, pct, when } from "../format";
 import { useAppStore } from "../stores/app";
@@ -18,6 +19,9 @@ const loading = ref(false);
 const error = ref<string | null>(null);
 const strategyBusy = ref(false);
 const strategyError = ref<string | null>(null);
+/** The written strategy, and its height when a refresh began, so the placeholders take up the same room. */
+const strategyList = ref<HTMLElement | null>(null);
+const strategyHeight = ref(0);
 const syncBusy = ref(false);
 // Also while the app is still fetching its Pages on first load.
 const skeleton = useSkeleton(() => loading.value || !store.batchesLoaded);
@@ -59,6 +63,7 @@ const strategyJob = reactive(useAiJob());
 
 async function makeStrategy() {
   if (!data.value) return;
+  strategyHeight.value = strategyList.value?.offsetHeight ?? 0;
   strategyBusy.value = true;
   strategyError.value = null;
   const n = data.value.postsWithInsights;
@@ -209,17 +214,11 @@ const confidenceLabel = { high: "High confidence", medium: "Medium confidence", 
           </p>
         </div>
       </div>
-      <ol v-else-if="strategyBusy" class="grid gap-3 md:grid-cols-2" aria-hidden="true">
-        <li v-for="i in 4" :key="i" class="rounded-md border border-line p-4">
-          <span class="ai-ghost h-3 w-1/2" />
-          <span class="ai-ghost mt-3 w-full" />
-          <span class="ai-ghost mt-2 w-3/4" />
-        </li>
-      </ol>
+      <StrategyBones v-else-if="strategyBusy" ai :count="data.strategy?.items.length ?? 4" :min-height="strategyHeight" />
       <p v-else-if="!data.strategy" class="text-small text-fg-2">
         Generate a strategy to get recommendations drawn from this Page's own posts. Each one cites the numbers behind it.
       </p>
-      <ol v-else :key="data.strategy.generatedAt" class="ai-reveal grid gap-3 md:grid-cols-2">
+      <ol v-else ref="strategyList" :key="data.strategy.generatedAt" class="ai-reveal grid gap-3 md:grid-cols-2">
         <li v-for="(item, i) in data.strategy.items" :key="i" class="rounded-md border border-line bg-raised p-4">
           <p class="text-body font-semibold">{{ item.title }}</p>
           <p class="mt-1 text-small text-fg-2">{{ item.detail }}</p>

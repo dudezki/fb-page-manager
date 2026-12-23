@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import SkeletonRegion from "../SkeletonRegion.vue";
+import StrategyBones from "./StrategyBones.vue";
 
 const stats = ["Followers", "Reach, 28 days", "Views, 28 days", "Engagements, 28 days"];
 const bars = [40, 62, 35, 80, 55, 90, 70, 48, 66, 100, 58, 74, 44, 85, 52, 68, 38, 76, 60, 92, 50, 72, 46, 82, 64, 56, 88, 70];
@@ -20,15 +21,9 @@ const bars = [40, 62, 35, 80, 55, 90, 70, 48, 66, 100, 58, 74, 44, 85, 52, 68, 3
       </div>
     </section>
 
-    <section class="panel mb-6 p-5">
-      <h2 class="mb-4 text-section font-semibold">Strategy for this week</h2>
-      <div class="grid gap-3 md:grid-cols-2">
-        <div v-for="i in 2" :key="i" class="rounded-md border border-line p-4">
-          <span class="bone h-3.5 w-48" />
-          <span class="bone mt-3 h-2.5 w-full" />
-          <span class="bone mt-2 h-2.5 w-3/4" />
-        </div>
-      </div>
+    <section class="panel mb-6 p-5 max-md:hidden">
+      <h2 class="mb-4 flex min-h-[32px] items-center text-section font-semibold">Strategy for this week</h2>
+      <StrategyBones :count="4" />
     </section>
 
     <div class="grid gap-6 lg:grid-cols-[1.4fr_1fr]">
