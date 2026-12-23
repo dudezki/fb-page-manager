@@ -138,6 +138,10 @@ const groupBy = ref<Partial<Record<Listed, string | null>>>({});
 /** The preset list on show; the outfit and hair tabs have their own. */
 const listed = computed<Listed>(() => (tab.value === "outfit" || tab.value === "hair" ? "shot" : tab.value));
 const group = computed(() => groupBy.value[listed.value] ?? null);
+/** What is typed in the search box, kept per tab until the drawer opens again. */
+const queryBy = ref<Record<Listed, string>>({ shot: "", mood: "", place: "" });
+/** Lower case without accents, so "cafe" finds "Café window". */
+const plain = (t: string) => t.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 
 /** Room for the outfit or hairstyle beside the list; otherwise it is a screen of its own in the same drawer. */
 const wideQuery = window.matchMedia("(min-width: 1024px)");
@@ -177,6 +181,7 @@ function openDrawer(start: Kind = "shot") {
   pickEnvironment.value = environment.value;
   hairDraft.start(hairPick.value);
   draft.start(worn.value);
+  queryBy.value = { shot: "", mood: "", place: "" };
   naming.value = false;
   ownScreen.value = false;
   tab.value = start;
@@ -217,12 +222,22 @@ const barTitle = computed(() => {
   return outfits.value.get(draft.outfit.value ?? "")?.name ?? null;
 });
 const groups = computed(() => [...new Set(listOf(listed.value).flatMap((p) => p.group ?? []))]);
-/** The cards on show: places under their headings (or just one group), shots and moods as one untitled list. */
-const sections = computed(() =>
-  groups.value.length
-    ? groups.value.filter((g) => !group.value || g === group.value).map((g) => ({ title: g, items: listOf(listed.value).filter((p) => p.group === g) }))
-    : [{ title: "", items: listOf(listed.value) }],
-);
+/** The cards that match the search: places under their headings (or just one group), shots and moods as one untitled list. */
+const sections = computed(() => {
+  const words = plain(queryBy.value[listed.value]).split(/\s+/).filter(Boolean);
+  const found = listOf(listed.value).filter((p) => {
+    const text = plain([p.label, p.blurb, p.group, p.line].join(" "));
+    return words.every((w) => text.includes(w));
+  });
+  const all = groups.value.length
+    ? groups.value.filter((g) => !group.value || g === group.value).map((g) => ({ title: g, items: found.filter((p) => p.group === g) }))
+    : [{ title: "", items: found }];
+  return all.filter((s) => s.items.length);
+});
+function clearFilters() {
+  queryBy.value = { ...queryBy.value, [listed.value]: "" };
+  groupBy.value = { ...groupBy.value, [listed.value]: null };
+}
 const pickSummary = computed(() => describe(pick.value, draft.result.value, hairDraft.result.value, pickEnvironment.value) || "Nothing picked");
 const pickedLine = computed(() => (tab.value === "outfit" || tab.value === "hair" ? null : (find(tab.value, pick.value[tab.value])?.line ?? null)));
 const nameInput = ref<HTMLInputElement | null>(null);
@@ -304,6 +319,12 @@ const hideBroken = (e: Event) => ((e.target as HTMLImageElement).style.visibilit
       <OutfitBrowser v-if="tab === 'outfit'" :draft="draft" />
       <HairBrowser v-else-if="tab === 'hair'" :draft="hairDraft" />
       <template v-else>
+      <label class="relative mb-4 block">
+        <span class="sr-only">Search {{ listed }}s</span>
+        <Icon name="search" class="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-fg-3" />
+        <input v-model="queryBy[listed]" type="search" class="field h-9 pl-9 max-md:h-[44px] max-md:text-[16px]" :placeholder="`Search ${listed}s`" />
+      </label>
+
       <div v-if="groups.length" class="mb-4 flex flex-wrap gap-2 max-md:-mx-4 max-md:flex-nowrap max-md:overflow-x-auto max-md:px-4 max-md:[scrollbar-width:none]" role="group" aria-label="Place type">
         <button
           v-for="g in [null, ...groups]"
@@ -322,6 +343,10 @@ const hideBroken = (e: Event) => ((e.target as HTMLImageElement).style.visibilit
       <ul v-else-if="!cache" class="grid grid-cols-2 gap-4 sm:grid-cols-4 lg:grid-cols-7" aria-hidden="true">
         <li v-for="i in 8" :key="i" class="bone aspect-[4/5] rounded-md" />
       </ul>
+      <div v-else-if="!sections.length" role="status" class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 rounded-md border border-line-strong px-3.5 py-3 text-small">
+        No {{ listed }}s match “{{ queryBy[listed].trim() }}”{{ group ? ` in ${group}` : "" }}.
+        <button type="button" class="font-medium text-accent hover:underline max-md:min-h-[44px]" @click="clearFilters">Clear filters</button>
+      </div>
       <div v-else role="radiogroup" :aria-label="`${tab[0]!.toUpperCase()}${tab.slice(1)}`" class="flex flex-col gap-6">
       <section v-for="s in sections" :key="`${tab}-${s.title}`" :aria-label="s.title || undefined">
       <h3 v-if="s.title && !group" class="mb-2.5 text-small font-semibold">{{ s.title }}</h3>
