@@ -8,6 +8,7 @@ import { sameSecret } from "./sameSecret.js";
 import { syncPage } from "./facebook/insights.js";
 import { listPages } from "./facebook/pages.js";
 import { recoverStuckUploads, releasePostedVideos } from "./facebook/publish.js";
+import { sweep } from "./automation/sweep.js";
 import { apiRoutes } from "./routes/api.js";
 import { automationRoutes } from "./routes/automation.js";
 import { assetRoutes } from "./routes/assets.js";
@@ -23,7 +24,7 @@ import { wardrobeRoutes } from "./routes/wardrobe.js";
 import { weekPlanRoutes } from "./routes/weekPlan.js";
 import { requestContext } from "./spend/context.js";
 
-const PUBLIC = new Set(["/api/auth/login", "/api/auth/logout", "/api/auth/forgot", "/api/auth/link", "/api/auth/set-password", "/api/cron/sync"]);
+const PUBLIC = new Set(["/api/auth/login", "/api/auth/logout", "/api/auth/forgot", "/api/auth/link", "/api/auth/set-password", "/api/cron/sync", "/api/cron/automation"]);
 /** Meta calls each Page's webhook without a session; the route checks that Page's own verify token and app secret. */
 const PUBLIC_PREFIXES = ["/api/webhooks/meta/", "/api/webhooks/motion/"];
 
@@ -101,6 +102,11 @@ export async function buildApp(): Promise<FastifyInstance> {
   app.get("/api/cron/sync", async (req, reply) => {
     if (!config.cronSecret || !sameSecret(req.headers.authorization, `Bearer ${config.cronSecret}`)) return reply.code(401).send({ error: "Unauthorized." });
     return await runScheduledWork();
+  });
+  /** Messages the Inbox assistant missed, and runs that never finished. Every 5 minutes (vercel.json). */
+  app.get("/api/cron/automation", async (req, reply) => {
+    if (!config.cronSecret || !sameSecret(req.headers.authorization, `Bearer ${config.cronSecret}`)) return reply.code(401).send({ error: "Unauthorized." });
+    return await sweep();
   });
 
   await app.register(apiRoutes);

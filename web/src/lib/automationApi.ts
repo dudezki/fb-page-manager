@@ -57,6 +57,9 @@ export interface AutomationSettings {
   repliesPerPage: number;
   quietHours: 0 | 12 | 24 | 72;
   openingLine: string;
+  /** On only: what the customer sees before a reply. */
+  markSeen: boolean;
+  showTyping: boolean;
 }
 export interface Version {
   id: string;
@@ -107,6 +110,8 @@ export interface PathStep {
   detail: string;
   /** Missing on runs from before this was kept. */
   ms?: number;
+  /** "Seen" or "typing…": what the customer saw, or in Test would have seen. */
+  shown?: string;
 }
 export type Outcome = "sent" | "test" | "handover" | "not_sent" | "skipped" | "failed";
 export interface ActivityRow {

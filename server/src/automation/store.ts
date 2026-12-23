@@ -1,4 +1,5 @@
 import { zonedParts, zonedToUtc } from "../analytics/time.js";
+import { config } from "../config.js";
 import { one, q, tx } from "../db.js";
 import { countChanges, Graph, type Graph as WorkflowGraph } from "./graph.js";
 import { logEvent } from "./handover.js";
@@ -42,12 +43,12 @@ export async function getAutomation(pageId: string): Promise<PageAutomation> {
   };
 }
 
-/** Chats the assistant had go back to the team the moment it stops, so none is left uncounted. */
-const RELEASE = "UPDATE inbox_threads SET handler = 'none', handler_at = NULL WHERE page_id = ANY($1::text[]) AND handler = 'assistant'";
+/** Chats the assistant had go back to the team the moment it stops: an unanswered one counts as waiting, one it answered is done. */
+const RELEASE = "UPDATE inbox_threads SET handler = 'none', handler_at = NULL, unread = unread AND needs_reply WHERE page_id = ANY($1::text[]) AND handler = 'assistant'";
 
-/** Off, or Test. On is refused here: nothing in this app sends automatically yet. */
+/** Off, Test or On. On is refused for every Page while automatic sending is locked (AUTOMATIC_SENDING, see DEPLOY.md). */
 export async function setMode(pageId: string, mode: Mode, userId: string) {
-  if (mode === "on") throw new AutomationError("Automatic sending isn’t built yet. It waits for the test from a Facebook account with no role on the app.");
+  if (mode === "on" && !config.automaticSending) throw new AutomationError("Automatic sending is locked. It waits for the test from a Facebook account with no role on the app.");
   if (mode !== "off" && !(await liveWorkflow(pageId))) throw new AutomationError("Deploy the workflow first. Until then there is nothing to run.");
   await q(
     `INSERT INTO automation_pages (page_id, mode, updated_by) VALUES ($1, $2, $3)
@@ -205,6 +206,8 @@ export interface RunEnd {
   provider?: string | null;
   costUsd?: number | null;
   requestIds?: string[];
+  /** Facebook's id of the reply it sent. */
+  sentMid?: string | null;
 }
 
 /** Where a run is now, and the steps behind it. */
@@ -215,11 +218,31 @@ export async function finishRun(id: string, e: RunEnd): Promise<boolean> {
   const r = await one(
     `UPDATE automation_runs SET outcome = $2, reason = $3, workflow_id = $4, path = $5, step_label = $6, why = $7, reply_text = $8, provider = $9, cost_usd = $10,
        tokens = (SELECT sum(COALESCE(tokens_in, 0) + COALESCE(tokens_out, 0))::int FROM ai_spend WHERE id = ANY($11::uuid[])),
-       duration_ms = GREATEST(0, extract(epoch FROM now() - started_at) * 1000)::int, finished_at = now()
+       duration_ms = GREATEST(0, extract(epoch FROM now() - started_at) * 1000)::int, finished_at = now(), sent_mid = $12
      WHERE id = $1 AND finished_at IS NULL RETURNING 1 AS ok`,
-    [id, e.outcome, e.reason ?? null, e.workflowId ?? null, JSON.stringify(e.path ?? []), e.label ?? null, e.why || null, e.reply || null, e.provider ?? null, e.costUsd ?? null, e.requestIds ?? []],
+    [id, e.outcome, e.reason ?? null, e.workflowId ?? null, JSON.stringify(e.path ?? []), e.label ?? null, e.why || null, e.reply || null, e.provider ?? null, e.costUsd ?? null, e.requestIds ?? [], e.sentMid ?? null],
   );
   return !!r;
+}
+
+/** Last look before a reply goes out: false when the run was closed meanwhile, so a late one stays silent. */
+export const stillOpen = async (id: string) => !!(await one("UPDATE automation_runs SET step_at = now() WHERE id = $1 AND finished_at IS NULL RETURNING 1 AS ok", [id]));
+
+/** Which customer message each automatic reply in a chat was for, by their Facebook ids. */
+export const answersIn = async (threadId: string) =>
+  new Map((await q<{ sent_mid: string; trigger_mid: string }>("SELECT sent_mid, trigger_mid FROM automation_runs WHERE thread_id = $1 AND sent_mid IS NOT NULL ORDER BY started_at DESC LIMIT 60", [threadId])).map((r) => [r.sent_mid, r.trigger_mid]));
+
+export const REFUSED = "Facebook refused the reply";
+/** Whether Facebook refused this many replies in a row on a Page, counting from when it was last switched or resumed. */
+export async function refusedInARow(pageId: string, n: number): Promise<boolean> {
+  const r = await one<{ n: number }>(
+    `SELECT count(*) FILTER (WHERE starts_with(reason, $3))::int AS n FROM (
+       SELECT reason FROM automation_runs WHERE page_id = $1 AND mode = 'on' AND (sent_mid IS NOT NULL OR (outcome = 'failed' AND starts_with(reason, $3)))
+         AND started_at > COALESCE((SELECT max(at) FROM automation_events WHERE page_id = $1 AND kind IN ('mode','resume')), '-infinity')
+       ORDER BY finished_at DESC LIMIT $2) x`,
+    [pageId, n, REFUSED],
+  );
+  return r!.n >= n;
 }
 
 /** Midnight of today in a time zone. */
@@ -362,7 +385,7 @@ export async function activity(pageId: string, o: { filter: (typeof ACTIVITY_FIL
            (SELECT i.text FROM inbox_items i WHERE i.thread_id = r.thread_id AND i.fb_id = r.trigger_mid) AS message
     ${RUNS} AND ($4 = 'all' OR r.outcome = $4)
     UNION ALL
-    SELECT e.id, 'event', e.at, e.thread_id, COALESCE(NULLIF(u.name, ''), u.email, 'The assistant'), NULL, NULL, e.detail, NULL, NULL, NULL, NULL,
+    SELECT e.id, 'event', e.at, e.thread_id, COALESCE(NULLIF(u.name, ''), u.email, CASE e.kind WHEN 'take_over' THEN 'A person' ELSE 'The assistant' END), NULL, NULL, e.detail, NULL, NULL, NULL, NULL,
            NULL, NULL, NULL, NULL, NULL, e.kind, u.role, et.person_name
     FROM automation_events e LEFT JOIN users u ON u.id = e.user_id LEFT JOIN inbox_threads et ON et.id = e.thread_id
     WHERE e.page_id = $1 AND e.at >= $2 AND $4 = 'all' AND ($3::text IS NULL OR u.name ILIKE $3 OR u.email ILIKE $3 OR et.person_name ILIKE $3)`;

@@ -99,7 +99,7 @@
 | Database | Postgres (built for Neon) |
 | File storage | Cloudflare R2, private bucket |
 | AI | Anthropic, Ollama or Vercel AI Gateway (text); AI Gateway image models (photos and artwork) |
-| Hosting | Vercel (static site, one function, a daily cron) |
+| Hosting | Vercel (static site, one function, two crons) |
 
 ## What you need
 

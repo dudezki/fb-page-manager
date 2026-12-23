@@ -12,7 +12,7 @@ import Modal from "../Modal.vue";
  * The Playground (Figma 52, B): the owner writes as a customer and the draft answers, with the path each message took
  * beside it. Nothing is sent or saved; closing it forgets the chat. `prepare` saves the draft's last edits first.
  */
-const props = defineProps<{ open: boolean; pageId: string; prepare?: () => Promise<void> }>();
+const props = defineProps<{ open: boolean; pageId: string; signs: { markSeen: boolean; showTyping: boolean }; prepare?: () => Promise<void> }>();
 const emit = defineEmits<{ close: [] }>();
 
 type AsIf = "now" | "open" | "closed";
@@ -46,6 +46,13 @@ const shown = computed(() => {
 const facts = computed(() => {
   const r = shown.value?.r;
   return r ? [r.model, r.model ? replyCost(r.costUsd) : "No AI used", seconds(r.ms)].filter(Boolean).join(" · ") : "";
+});
+
+/** What the customer would see before this reply on a Page that is On. */
+const live = computed(() => {
+  const seen = props.signs.markSeen && "“Seen”";
+  const typing = props.signs.showTyping && shown.value?.r.path.some((p) => p.kind === "agent") && "“typing…”";
+  return `Shown here only. Live, the customer would see ${[seen, typing, "this reply"].filter(Boolean).join(", then ")}.`;
 });
 
 function startOver() {
@@ -160,7 +167,7 @@ onBeforeUnmount(stop);
           </li>
           <li v-if="shown.r.reply" class="flex gap-2.5">
             <Icon :name="shown.r.held ? 'alert' : 'send'" :size="14" class="mt-0.5" :class="shown.r.held ? 'text-warn' : 'text-fg-2'" />
-            <span class="min-w-0"><span class="block text-small font-medium text-fg">Reply</span><span class="block text-cap" :class="shown.r.held ? 'text-warn' : 'text-fg-2'">{{ shown.r.held ? `Held back: ${shown.r.held}.` : "Shown here only. Nothing was sent to Facebook." }}</span></span>
+            <span class="min-w-0"><span class="block text-small font-medium text-fg">Reply</span><span class="block text-cap" :class="shown.r.held ? 'text-warn' : 'text-fg-2'">{{ shown.r.held ? `Held back: ${shown.r.held}.` : live }}</span></span>
           </li>
           <li v-if="shown.r.notReached.length" class="flex gap-2.5 text-fg-3"><Icon name="minus" :size="14" class="mt-0.5" /><span class="text-small">Not reached: {{ shown.r.notReached.map((k) => KIND[k].label).join(", ") }}</span></li>
         </ol>

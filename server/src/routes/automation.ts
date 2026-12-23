@@ -30,6 +30,7 @@ import {
   watch,
 } from "../automation/store.js";
 import { TEMPLATE_IDS, templateGraph, TEMPLATES } from "../automation/templates.js";
+import { config } from "../config.js";
 import { getPage, listPages } from "../facebook/pages.js";
 import { listSavedReplies } from "../inbox/savedReplies.js";
 import { getThread } from "../inbox/store.js";
@@ -97,8 +98,8 @@ export async function automationRoutes(app: FastifyInstance) {
       timezone,
       /** The AI an Agent uses until it is given its own model. */
       ai: { provider: ai.id, model: /\(([^()]+)\)\s*$/.exec(ai.label)?.[1] ?? "", name: modelName(ai.label) },
-      /** On stays off until automatic sending is built and tested. */
-      canSend: false,
+      /** False while automatic sending is locked: the server refuses On. */
+      canSend: config.automaticSending,
     };
   };
 

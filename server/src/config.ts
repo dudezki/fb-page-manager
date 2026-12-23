@@ -40,6 +40,9 @@ const Env = z.object({
 
   // The live connection for comment and message counts. "off" falls back to a check every 15 seconds.
   LIVE_SOCKET: z.enum(["on", "off"]).default("on"),
+  // Whether a Page's Inbox assistant may be switched On, which sends replies to customers by itself. Off until a message
+  // from a Facebook account with no role on the Meta app has been received and answered (docs/inbox-automation-plan.md).
+  AUTOMATIC_SENDING: z.enum(["on", "off"]).default("off"),
   AI_PROVIDER: z.enum(["anthropic", "ollama", "gateway"]).default("anthropic"),
   // Vercel AI Gateway model for text, as "creator/model". On Vercel the Gateway signs in by itself;
   // elsewhere it needs AI_GATEWAY_API_KEY.
@@ -72,6 +75,7 @@ export const config = {
   tokenKey: key,
   cronSecret: env.CRON_SECRET,
   liveSocket: env.LIVE_SOCKET === "on",
+  automaticSending: env.AUTOMATIC_SENDING === "on",
   facebook: { graphVersion: env.FB_GRAPH_VERSION },
   ai: {
     defaultProvider: env.AI_PROVIDER,

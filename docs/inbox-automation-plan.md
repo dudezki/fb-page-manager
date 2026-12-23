@@ -113,12 +113,19 @@ Recommendation: **the existing webhook, `waitUntil`, and a database claim**, wit
 5. **Checks**, in order, each with a logged reason: state On/Test; "Runs" setting and hours; no person in charge; chat cap; Page cap; AI budget (`assertBudget`); still inside 24 hours (outside: logged as skipped, no reply, left for a person).
 6. **Walk the deployed workflow** from the Trigger: Conditions are plain code (no AI); a Saved reply step costs nothing. At an Agent step, one AI call with the enabled capabilities as tools, at most 4 tool steps, returns the reply and an outcome (for example "quote ready", "not sure") that picks the exit. The Playground uses the same walker with sending switched off.
 7. **Reply checks**: no `[blank]` (`findGaps`), no persona leak (`leaksPersonaNotes`), no request for card or bank numbers, length limit. Any failure → hand over, keep the text as a draft.
-8. **Send** as `RESPONSE` (never a tag), store the item marked automated, record the cost, close the run. `typing_on` may be sent while the AI writes.
+8. **Send** as `RESPONSE` (never a tag), store the item marked automated, record the cost, close the run. Seen and typing: see below.
 9. **Any error** (AI timeout after one retry, Graph error, missing token) → no reply, hand over, run closed as failed with the reason. Never silent.
 
-**A person in charge.** Set when anyone sends from the app (`sendMessage`) or when a `message_echoes` event arrives that this app did not send (compare `app_id`, and keep the mids of the assistant's own sends). Cleared after 24 idle hours or by "Give back".
+**Seen and typing** (owner asked for these on 23 Dec 2026; drawn on board 52, section A4; approved the same day, "Approve switches"; built, and locked with automatic sending). Two per-Page switches in the Limits drawer, both on by default: "Mark it as seen" and "Show typing while it writes". They use Meta's sender actions ([docs](https://developers.facebook.com/docs/messenger-platform/send-messages/sender-actions)): `POST /{page-id}/messages` with only `recipient` and `sender_action` (`mark_seen`, `typing_on`, `typing_off`), each in its own request, never together with a message.
+- Order: checks pass -> `mark_seen` -> `typing_on` when the Agent starts -> the reply. On a hand over, a held reply or an error after `typing_on`, send `typing_off`.
+- Only in On. Test, Off, Paused, skipped chats and chats a person is handling send neither, so a customer is never shown "Seen" or "typing" with no reply coming.
+- They are best effort: a failure is logged and never stops the reply.
+- Not stated on Meta's page: how long `typing_on` lasts, and whether the 24-hour window applies to sender actions. Test both; the design only uses them inside the window anyway.
+- They are visible to the customer, so they belong to the same build step as automatic sending and wait for the no-role test.
 
-**Safety net.** A cron every 5 minutes finds customer messages on On/Test Pages with no finished run. Under 15 minutes old: run now. Older: hand over (a late automatic answer reads worse than a person's). It also closes runs stuck longer than 2 minutes. This needs a Pro cron (DEPLOY.md still says Hobby; the notes say the account is on Pro: confirm).
+**A person in charge.** Set when anyone sends from the app (`sendMessage`) or when a `message_echoes` event arrives that this app did not send (each automatic message carries its run's id as `metadata`, which its echo returns). Cleared after 24 idle hours or by "Give back".
+
+**Safety net.** A cron every 5 minutes finds customer messages on On/Test Pages with no finished run. Under 15 minutes old: run now. Older: hand over (a late automatic answer reads worse than a person's). It also closes runs stuck longer than 5 minutes, the longest a function may run. This needs a Pro cron (DEPLOY.md still says Hobby; the notes say the account is on Pro: confirm).
 
 Why not Vercel Queues or Workflow: both work, but they add a dependency for a job that is short, idempotent and already covered by a claim row and a sweep. Revisit only if volume or multi-step waits (for example, a follow-up the next morning, which Facebook's 24 hours mostly rules out anyway) appear.
 

@@ -6,10 +6,15 @@ import { getPageToken } from "../facebook/pages.js";
 import { getImage, imageBytes } from "../studio/studio.js";
 import type { Attachment } from "./attachments.js";
 import { addSentItem, clearDraft, setItemFlags, type Thread } from "./store.js";
+import { config } from "../config.js";
 import { friendlyError, InboxError, isPermissionError } from "./sync.js";
 import { agentWindowLeftMs, findGaps, windowLeftMs } from "./text.js";
+import { runMark } from "./webhook.js";
 
-/** Everything that reaches Facebook from the Inbox. Each call follows a person pressing a button; nothing is automatic. */
+/**
+ * Everything that reaches Facebook from the Inbox. Each call follows a person pressing a button, except the two at the
+ * end, which the assistant uses on a Page that is On (automation/run.ts).
+ */
 
 async function tokenFor(pageId: string) {
   const token = await getPageToken(pageId);
@@ -175,4 +180,60 @@ export async function likeComment(pageId: string, item: { id: string; fbId: stri
     throw new InboxError(friendlyError(e), 502);
   }
   await setItemFlags(item.id, { liked: true });
+}
+
+// ---- Automatic replies ---------------------------------------------------------------------------
+
+/** An automatic reply that did not go out, or may not have. */
+export class AutoSendError extends Error {
+  constructor(
+    message: string,
+    /** Facebook said no. Otherwise it was never asked, or never answered. */
+    readonly refused: boolean,
+  ) {
+    super(message);
+  }
+}
+
+/** The assistant's requests fail sooner than a person's: its whole run has to fit in one function call. */
+const AUTO_TIMEOUT_MS = 20_000;
+
+/**
+ * Sends one automatic reply, as a normal response inside the 24 hours and never with a message tag. A photo goes first
+ * as its own message. Nothing is tried twice: after a timeout Facebook may have delivered it, and a customer must not
+ * get the same answer again. Returns the text's Facebook id.
+ */
+export async function sendAutomatic(thread: Thread, runId: string, text: string, photoId: string | null): Promise<string> {
+  if (!config.automaticSending) throw new AutoSendError("automatic sending is locked", false);
+  if (thread.kind !== "message" || !thread.personId || !text.trim() || findGaps(text).length) throw new AutoSendError("the reply can’t be sent as it is", false);
+  if (!windowLeftMs(thread.lastFanAt)) throw new AutoSendError("the 24 hours to reply are over", false);
+  const post = async (work: (token: string) => Promise<{ message_id?: string }>) => {
+    const token = await getPageToken(thread.pageId);
+    if (!token) throw new AutoSendError("this Page has no token. Connect it in Settings", false);
+    try {
+      return (await work(token)).message_id ?? `local:${Date.now()}`;
+    } catch (e) {
+      if (e instanceof GraphError) throw new AutoSendError(`Facebook refused the reply: ${e.friendly}`, true);
+      throw new AutoSendError("Facebook didn’t confirm the reply, so it may not have arrived", false);
+    }
+  };
+  const to = { recipient: JSON.stringify({ id: thread.personId }), messaging_type: "RESPONSE" };
+  const metadata = runMark(runId);
+  if (photoId) {
+    const photo = await replyPhoto(photoId, thread.pageId).catch((e: unknown) => {
+      throw new AutoSendError(e instanceof InboxError ? e.message : "its photo couldn’t be read", false);
+    });
+    const message = JSON.stringify({ attachment: { type: "image", payload: {} }, metadata });
+    const mid = await post((token) => graphPost(`${thread.pageId}/messages`, token, form({ ...to, message }, "filedata", photo), AUTO_TIMEOUT_MS));
+    await record(() => addSentItem(thread.id, mid, "Sent a photo", null, thread.pageId, [photo.attachment]));
+  }
+  const mid = await post((token) => graphPost(`${thread.pageId}/messages`, token, { ...to, message: JSON.stringify({ text, metadata }) }, AUTO_TIMEOUT_MS));
+  await record(() => addSentItem(thread.id, mid, text, null, thread.pageId));
+  return mid;
+}
+
+/** "Seen" and "typing…", shown to the customer. Meta wants each in a request of its own, without a message. */
+export async function senderAction(pageId: string, personId: string, action: "mark_seen" | "typing_on" | "typing_off") {
+  if (!config.automaticSending || !personId) return;
+  await graphPost(`${pageId}/messages`, await tokenFor(pageId), { recipient: JSON.stringify({ id: personId }), sender_action: action }, 5_000);
 }
