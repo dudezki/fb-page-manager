@@ -128,6 +128,9 @@ test("asks for a person or to stop, in English and Tagalog, without false alarms
   for (const t of ["Can I talk to a real person?", "human please", "agent", "pwede po makausap yung owner?", "I want to speak with someone", "Connect me to your staff"]) assert.equal(asksFor(t), "person", t);
   for (const t of ["STOP", "stop po", "Please stop messaging me", "unsubscribe", "don’t message me again", "tama na"]) assert.equal(asksFor(t), "stop", t);
   for (const t of ["Which bus stop is closest?", "Good for one person?", "How many person per table", "Do you stop serving at 9?", "magkano po?", "Is this for a team of 10?"]) assert.equal(asksFor(t), null, t);
+  // Asking what they are talking to is a question for the Agent, unless they also ask for a person.
+  for (const t of ["are you a human?", "Are you a real person?", "is this a real person", "am I talking to a real person?", "are you a real human or a bot?", "real person ka ba?", "tao ka ba?"]) assert.equal(asksFor(t), null, t);
+  for (const t of ["Are you a real person? I want to talk to a human", "are you a bot? human please", "pwede makausap ang owner ba?", "is there a real person here?"]) assert.equal(asksFor(t), "person", t);
 });
 
 test("business hours follow the Page's time zone and may run past midnight", () => {
