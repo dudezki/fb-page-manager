@@ -501,7 +501,7 @@ export async function syncsDue(pageIds: string[], watched: string[], o: { watche
     `SELECT p.id AS page_id, k.kind FROM pages p CROSS JOIN (VALUES ('message'), ('comment')) k(kind)
      LEFT JOIN inbox_sync s ON s.page_id = p.id AND s.kind = k.kind
      WHERE p.id = ANY($1) AND p.token_enc IS NOT NULL
-       AND COALESCE(s.started_at, 'epoch') < now() - make_interval(secs => CASE WHEN p.id = ANY($2) THEN $3 ELSE $4 END)
+       AND COALESCE(s.started_at, 'epoch') < now() - make_interval(secs => CASE WHEN p.id = ANY($2) THEN $3::int ELSE $4::int END)
      ORDER BY (p.id = ANY($2)) DESC, COALESCE(s.started_at, 'epoch') LIMIT $5`,
     [pageIds, watched, o.watchedSeconds, o.otherSeconds, o.limit],
   );
