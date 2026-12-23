@@ -41,7 +41,7 @@ function onKey(e: KeyboardEvent) {
       <h2 class="flex-1 text-section font-semibold">{{ title }}</h2>
       <button type="button" class="btn btn-ghost size-8 p-0" aria-label="Close" @click="emit('close')"><Icon name="x" /></button>
     </header>
-    <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-4 [scrollbar-width:thin]">
+    <div class="relative min-h-0 flex-1 overflow-y-auto overscroll-contain pb-4 [scrollbar-width:thin]">
       <template v-if="part === 'add'">
         <p class="px-[18px] text-small text-fg-2">For “{{ describe(step, { modelOf: (m) => m }).title }}”</p>
         <ul class="mt-3.5" aria-label="Capabilities">

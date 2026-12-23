@@ -48,7 +48,7 @@ function onKey(e: KeyboardEvent) {
       <h2 class="flex-1 text-section font-semibold">Add a step</h2>
       <button type="button" class="btn btn-ghost size-8 p-0" aria-label="Close" @click="emit('close')"><Icon name="x" /></button>
     </header>
-    <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-4 [scrollbar-width:thin]">
+    <div class="relative min-h-0 flex-1 overflow-y-auto overscroll-contain pb-4 [scrollbar-width:thin]">
       <p v-if="full" class="px-[18px] text-small text-fg-2">This workflow has {{ MAX_STEPS }} steps, the most it can hold. Delete one to add another.</p>
       <template v-else>
         <p class="line-clamp-3 px-[18px] text-small text-fg-2 wrap-anywhere">{{ where }}</p>

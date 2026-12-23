@@ -111,7 +111,8 @@ const clampReplies = (c: AgentConfig) => (c.repliesPerChat = Math.min(50, Math.m
       <button type="button" class="btn btn-ghost size-8 p-0" aria-label="Close" @click="emit('close')"><Icon name="x" /></button>
     </header>
 
-    <div class="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-[18px] pb-4 [scrollbar-width:thin]">
+    <!-- `relative`: hidden labels are placed against this scrolling area, so they can’t stretch the page. -->
+    <div class="relative min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-[18px] pt-1 pb-4 [scrollbar-width:thin]">
       <p v-for="p in problems" :key="p.message" class="flex gap-2 text-small text-warn"><Icon name="alert" :size="14" class="mt-0.5" />{{ p.message }}</p>
 
       <template v-if="step.kind === 'trigger'">
@@ -153,10 +154,7 @@ const clampReplies = (c: AgentConfig) => (c.repliesPerChat = Math.min(50, Math.m
       </template>
 
       <template v-else-if="step.kind === 'agent'">
-        <div>
-          <span class="label" aria-hidden="true">Instructions</span>
-          <AiTextBox :key="step.id" v-model="step.config.instructions" label="Instructions" noun="instructions" view-key="agent-instructions" :rows="6" :page-id="pageId" :write="write" placeholder="What should it help customers with?" />
-        </div>
+        <AiTextBox :key="step.id" v-model="step.config.instructions" label="Instructions" noun="instructions" heading view-key="agent-instructions" :rows="6" :page-id="pageId" :write="write" placeholder="What should it help customers with?" />
         <div>
           <span class="label" aria-hidden="true">Model</span>
           <TextModelPicker v-if="detail.ai.provider === 'gateway'" v-model="step.config.model" label="Model" :list="gateway" :loading="gatewayLoading" :default-id="detail.ai.model" @retry="loadGateway" />
@@ -164,7 +162,7 @@ const clampReplies = (c: AgentConfig) => (c.repliesPerChat = Math.min(50, Math.m
         </div>
         <label class="block">
           <span class="label">Replies per chat</span>
-          <span class="flex items-center gap-2.5 text-small text-fg-2"><input v-model.number="step.config.repliesPerChat" type="number" min="1" max="50" class="field tnum w-14" @blur="clampReplies(step.config)" />a day, then it hands over</span>
+          <span class="flex items-center gap-2.5 text-small text-fg-2"><input v-model.number="step.config.repliesPerChat" type="number" min="1" max="50" class="field tnum w-18" @blur="clampReplies(step.config)" />a day, then it hands over</span>
         </label>
       </template>
 
