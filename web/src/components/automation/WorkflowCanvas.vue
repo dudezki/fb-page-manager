@@ -187,6 +187,8 @@ function onKey(e: KeyboardEvent) {
   else return;
   e.preventDefault();
 }
+/** Low enough for Fit to show the longest workflow, MAX_STEPS in one column. */
+const MIN_ZOOM = 0.05;
 const fit = () => void fitView({ padding: 0.12, maxZoom: 1, duration: calm ? 0 : 200 });
 /** Borders gain contrast as the workflow gets smaller. */
 const edgeColor = computed(() => `color-mix(in srgb, var(--color-fg-3) ${Math.round(Math.min(1, Math.max(0, (1 - viewport.value.zoom) / 0.6)) * 100)}%, var(--color-line-strong))`);
@@ -286,7 +288,7 @@ defineExpose({ add, connect, reveal, focus: (id: string) => focus(id) });
         :nodes="nodes"
         :edges="edges"
         :default-viewport="START"
-        :min-zoom="0.4"
+        :min-zoom="MIN_ZOOM"
         :max-zoom="1.6"
         :connection-mode="ConnectionMode.Loose"
         :connection-radius="36"
