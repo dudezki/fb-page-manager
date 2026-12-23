@@ -120,10 +120,12 @@ async function useBrowserZone() {
 }
 
 const captionEl = ref<HTMLTextAreaElement | null>(null);
+// Facebook no longer has the video: found by a sync, or by the check this page just made.
+const goneFromFacebook = computed(() => batch.value?.status === "removed" || fbStatus.value?.state === "missing");
 // Only the super admin may play a Page's videos from Facebook (DEPLOY.md, roles); others keep the link.
 const playsFromFacebook = computed(() => {
   const b = batch.value;
-  return !!b?.videoRemovedAt && !!b.fbVideoId && !!b.pageId && b.status !== "removed" && store.isOwner;
+  return !!b?.videoRemovedAt && !!b.fbVideoId && !!b.pageId && !goneFromFacebook.value && store.isOwner;
 });
 const facebookRatio = computed(() => {
   const { width, height, format } = batch.value!;
@@ -658,7 +660,7 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
             <p class="mt-2 text-cap text-fg-3">Plays from Facebook. The stored copy was deleted on {{ when(batch.videoRemovedAt) }}.</p>
           </template>
           <div v-else-if="batch.videoRemovedAt" class="rounded-md bg-raised px-3 py-3 text-small">
-            <p v-if="batch.status !== 'removed'" class="text-fg">The video is on Facebook.</p>
+            <p v-if="!goneFromFacebook" class="text-fg">The video is on Facebook.</p>
             <p class="mt-0.5 text-cap text-fg-3">Its stored copy was deleted on {{ when(batch.videoRemovedAt) }} to save storage.</p>
             <a v-if="batch.fbPermalink" :href="batch.fbPermalink" target="_blank" rel="noopener noreferrer" class="btn btn-secondary mt-2.5 h-8 text-small">
               View on Facebook <Icon name="arrow-up-right" />
