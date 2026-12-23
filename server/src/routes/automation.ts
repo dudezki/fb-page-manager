@@ -37,10 +37,11 @@ import { getThread } from "../inbox/store.js";
 import { getPageSettings, timezoneFor } from "../pageSettings.js";
 import { getProvider } from "../ai/providers.js";
 import { modelName } from "../automation/modelName.js";
+import { getPostAutomation, pausePosts, postOverview, PostAutomationSettings, resumePosts, runNow, savePostAutomation } from "../plan/postAutomation.js";
 import { errorReply, HttpError, parse, stopSignal } from "./api.js";
 
 /**
- * Inbox automation. Setting it up is the super admin's: the workflow, its switch, its limits, the Playground and the
+ * Inbox automation and Post automation. Setting them up is the super admin's: the workflow, its switch, its limits, the Playground and the
  * log. Pausing a Page and taking a chat over belong to everyone who can answer on that Page, and are logged by name.
  */
 const PageParam = z.object({ id: z.string().min(1).max(64) });
@@ -110,7 +111,9 @@ export async function automationRoutes(app: FastifyInstance) {
     const days = Object.fromEntries(await Promise.all(pages.map(async (p) => [p.id, dayStart(now, await timezoneFor(p.id))] as const)));
     const tz = await timezoneFor(null);
     const p = zonedParts(now, tz);
-    return { pages: await overview(days, zonedToUtc(p.year, p.month, 1, 0, tz)) };
+    const month = zonedToUtc(p.year, p.month, 1, 0, tz);
+    const [inbox, posts] = await Promise.all([overview(days, month), postOverview(Object.keys(days), month)]);
+    return { pages: inbox.map((x) => ({ ...x, posts: posts[x.id]! })) };
   };
   app.get(
     "/api/automation",
@@ -123,8 +126,43 @@ export async function automationRoutes(app: FastifyInstance) {
     "/api/automation/pause-all",
     route(async (req) => {
       const user = requireOwner(req);
-      const paused = await pause(null, user.id);
-      return { ...(await listAll()), paused: paused.length };
+      await Promise.all([pause(null, user.id), pausePosts(null, user.id)]);
+      return listAll();
+    }),
+  );
+
+  // ---- One Page: Post automation (owner) -----------------------------------------------------
+  app.get("/api/pages/:id/post-automation", route(async (req) => getPostAutomation((await ownerPage(req)).page.id)));
+  app.put(
+    "/api/pages/:id/post-automation",
+    route(async (req) => {
+      const { user, page } = await ownerPage(req);
+      await savePostAutomation(page.id, parse(PostAutomationSettings, req.body), user.id);
+      return getPostAutomation(page.id);
+    }),
+  );
+  app.post(
+    "/api/pages/:id/post-automation/run",
+    route(async (req, reply) => {
+      const { user, page } = await ownerPage(req);
+      const body = parse(PostAutomationSettings.pick({ posts: true, characterId: true, steer: true }), req.body);
+      return { planId: await runNow(page.id, body, user.id, stopSignal(req, reply)) };
+    }),
+  );
+  app.post(
+    "/api/pages/:id/post-automation/pause",
+    route(async (req) => {
+      const { user, page } = await ownerPage(req);
+      await pausePosts(page.id, user.id);
+      return getPostAutomation(page.id);
+    }),
+  );
+  app.post(
+    "/api/pages/:id/post-automation/resume",
+    route(async (req) => {
+      const { page } = await ownerPage(req);
+      await resumePosts(page.id);
+      return getPostAutomation(page.id);
     }),
   );
 

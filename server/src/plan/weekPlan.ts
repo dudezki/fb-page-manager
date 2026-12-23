@@ -10,7 +10,7 @@ import { forPlan } from "../spend/context.js";
 import { leaksPersonaNotes } from "../studio/captionCheck.js";
 import { assertDraftRoom, getPhotoPost, updateDraft, type PhotoPost } from "../studio/photoPosts.js";
 import { CAPTION_RULES, getCharacter, LIMITS, normalizeHashtags, StudioError, type Character } from "../studio/studio.js";
-import { bySlot, catalogText, freeTimes, pickTimes, REPEAT_DAYS, repeats, setupLine, slotLabel, weekBounds, WeekIdeas, type PlanIdea } from "./ideas.js";
+import { bySlot, catalogText, dayIn, freeTimes, pickTimes, REPEAT_DAYS, repeats, setupLine, slotLabel, weekBounds, WeekIdeas, type PlanIdea } from "./ideas.js";
 
 /**
  * Plan a week (Figma 40): the AI drafts up to seven photo posts, one a day, at the Page's best free times. Each idea is
@@ -31,21 +31,23 @@ const STOPPED = () => new StudioError("Stopped · nothing saved. The provider ma
 
 /** Times something already sits at in this week: scheduled posts and movies, and drafts another plan put there. */
 async function takenTimes(pageId: string, from: Date, to: Date) {
-  const rows = await q<{ at: Date }>(
-    `SELECT scheduled_for AS at FROM batches WHERE page_id = $1 AND status IN ('scheduled','uploading') AND scheduled_for >= $2 AND scheduled_for < $3
-     UNION ALL SELECT scheduled_for FROM photo_posts WHERE page_id = $1 AND status = 'scheduled' AND scheduled_for >= $2 AND scheduled_for < $3
-     UNION ALL SELECT planned_for FROM photo_posts WHERE page_id = $1 AND status = 'draft' AND planned_for >= $2 AND planned_for < $3`,
+  return q<{ at: Date; photo: boolean }>(
+    `SELECT scheduled_for AS at, false AS photo FROM batches WHERE page_id = $1 AND status IN ('scheduled','uploading') AND scheduled_for >= $2 AND scheduled_for < $3
+     UNION ALL SELECT scheduled_for, true FROM photo_posts WHERE page_id = $1 AND status = 'scheduled' AND scheduled_for >= $2 AND scheduled_for < $3
+     UNION ALL SELECT planned_for, true FROM photo_posts WHERE page_id = $1 AND status = 'draft' AND planned_for >= $2 AND planned_for < $3`,
     [pageId, from, to],
   );
-  return rows.map((r) => r.at);
 }
 
-/** One open time on each day of the week that has no post yet. Best times use the Page's time zone, days the person's. */
+/** One open time on each day of the week that has no post yet, and on how many days a photo post already sits. Best times use the Page's time zone, days the person's. */
 async function openDays(pageId: string, start: string, tz: string) {
   const { from, to } = weekBounds(start, tz);
   const [times, taken] = await Promise.all([scoredTimes(pageId, await timezoneFor(pageId), from, to), takenTimes(pageId, from, to)]);
-  return freeTimes(times, taken, tz);
+  return { free: freeTimes(times, taken.map((t) => t.at), tz), photoDays: new Set(taken.filter((t) => t.photo).map((t) => dayIn(t.at, tz))).size };
 }
+
+/** The Page has a category, persona or audience for the ideas to fit. */
+export const hasFacts = (s: Awaited<ReturnType<typeof getPageSettings>>) => !!(s && (s.category || s.persona || s.audience));
 
 /** Average cost of recent photos by model, for the estimates. Models without a known cost are left out. */
 async function photoCosts() {
@@ -59,7 +61,7 @@ async function photoCosts() {
 /** What the drawer needs for one week: how many days are free, whether the Page has facts, and what things cost. */
 export async function planSetup(pageId: string, start: string, tz: string) {
   const { from, to } = weekBounds(start, tz);
-  const [free, settings, open, ideas, photos] = await Promise.all([
+  const [{ free }, settings, open, ideas, photos] = await Promise.all([
     openDays(pageId, start, tz),
     getPageSettings(pageId),
     one<{ id: string }>(
@@ -76,7 +78,7 @@ export async function planSetup(pageId: string, start: string, tz: string) {
   ]);
   return {
     free: free.length,
-    hasFacts: !!(settings && (settings.category || settings.persona || settings.audience)),
+    hasFacts: hasFacts(settings),
     openPlanId: open?.id ?? null,
     ideasCostUsd: ideas?.cost ?? null,
     photoCostsUsd: photos,
@@ -214,10 +216,12 @@ async function askForIdeas(o: Parameters<typeof writePrompt>[0] & { what: string
   return { ideas, provider: provider.label };
 }
 
-async function prepare(pageId: string, r: PlanRequest) {
+/** `fill`: `posts` is what the week should have in all, so only the missing ones are asked for, as far as days are free. */
+async function prepare(pageId: string, r: PlanRequest, fill = false) {
   const character = await getCharacter(r.characterId);
   if (!character || character.pageId !== pageId) throw new StudioError("Character not found on this Page.", 404);
-  const free = await openDays(pageId, r.start, r.tz);
+  const { free, photoDays } = await openDays(pageId, r.start, r.tz);
+  if (fill) return { character, slots: pickTimes(free, Math.max(0, r.posts - photoDays)) };
   if (!free.length) throw new StudioError("Every day in this week has a post. Pick another week.", 409);
   if (free.length < r.posts) throw new StudioError(`Only ${free.length} ${free.length === 1 ? "day is" : "days are"} still free in this week. Ask for fewer posts.`, 409);
   return { character, slots: pickTimes(free, r.posts) };
@@ -241,14 +245,21 @@ const fields = (i: PlanIdea) => ({
   tagsText: normalizeHashtags(i.hashtags).join(" "),
 });
 
-/** Drafts the week. All of it is saved together at the end, so Stop before then leaves nothing behind. */
-export async function draftWeek(pageId: string, userId: string, r: PlanRequest, stop: AbortSignal): Promise<string> {
-  const { character, slots } = await prepare(pageId, r);
+/**
+ * Drafts the week. All of it is saved together at the end, so Stop before then leaves nothing behind. `automatic` (Post
+ * automation) tops the week up to `posts` instead, and returns null when it already has them.
+ */
+export async function draftWeek(pageId: string, userId: string | null, r: PlanRequest, stop: AbortSignal): Promise<string>;
+export async function draftWeek(pageId: string, userId: string | null, r: PlanRequest, stop: AbortSignal, o: { automatic: true }): Promise<string | null>;
+export async function draftWeek(pageId: string, userId: string | null, r: PlanRequest, stop: AbortSignal, o?: { automatic: true }): Promise<string | null> {
+  const automatic = !!o?.automatic;
+  const { character, slots } = await prepare(pageId, r, automatic);
+  if (!slots.length) return null;
   await assertDraftRoom(pageId, slots.length);
   const id = randomUUID();
   const { ideas, provider } = await forPlan(id, () => askForIdeas({ what: "Week ideas", pageId, character, steer: r.steer, slots, tz: r.tz }, stop));
   await tx(async (c) => {
-    await c.query("INSERT INTO week_plans (id, page_id, character_id, first_day, timezone, steer, provider, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)", [
+    await c.query("INSERT INTO week_plans (id, page_id, character_id, first_day, timezone, steer, provider, created_by, automatic) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)", [
       id,
       pageId,
       character.id,
@@ -257,6 +268,7 @@ export async function draftWeek(pageId: string, userId: string, r: PlanRequest, 
       r.steer.trim(),
       provider,
       userId,
+      automatic,
     ]);
     for (const [slot, idea] of ideas) {
       const f = fields(idea);

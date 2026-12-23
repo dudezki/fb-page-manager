@@ -8,6 +8,7 @@ import { motionMigration } from "./migrations/motion.js";
 import { pageDataMigration } from "./migrations/pageData.js";
 import { spendDurationMigration, spendMigration, spendTokensMigration, textRatingMigration } from "./migrations/spend.js";
 import { wardrobeMigration } from "./migrations/wardrobe.js";
+import { postAutomationMigration } from "./migrations/postAutomation.js";
 import { weekPlanMigration } from "./migrations/weekPlan.js";
 
 export const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 5, idleTimeoutMillis: 10_000, connectionTimeoutMillis: 10_000 });
@@ -422,6 +423,8 @@ const migrations: string[] = [
   automationWatchMigration,
   // Chat psychology: how a person chats, beside the notes about them. See migrations/inbox.ts.
   chatStyleMigration,
+  // Post automation: Plan a week on a schedule. See migrations/postAutomation.ts.
+  postAutomationMigration,
 ];
 
 let readyPromise: Promise<void> | null = null;

@@ -1,5 +1,6 @@
 import { request } from "../api";
 import type { IconName } from "../components/Icon.vue";
+import type { PostLine } from "./postAutomationApi";
 
 /** Inbox automation API and the workflow's shape. Mirrors server/src/automation/graph.ts and routes/automation.ts. */
 
@@ -81,6 +82,7 @@ export interface OverviewPage {
   waiting: number;
   monthCostUsd: number | null;
   lastReplyAt: string | null;
+  posts: PostLine;
 }
 export interface AutomationDetail {
   page: { id: string; name: string; pictureUrl: string | null };
@@ -213,7 +215,7 @@ const at = (pageId: string, path = "") => `/api/pages/${enc(pageId)}/automation$
 
 export const automationApi = {
   overview: () => request<{ pages: OverviewPage[] }>("GET", "/api/automation"),
-  pauseAll: () => request<{ pages: OverviewPage[]; paused: number }>("POST", "/api/automation/pause-all", {}),
+  pauseAll: () => request<{ pages: OverviewPage[] }>("POST", "/api/automation/pause-all", {}),
   get: (pageId: string) => request<AutomationDetail>("GET", at(pageId)),
   templates: (pageId: string) => request<{ templates: Template[] }>("GET", at(pageId, "/templates")),
   /** Makes a template the draft. `replace`: over the draft there is. */
