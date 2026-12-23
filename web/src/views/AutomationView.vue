@@ -84,7 +84,7 @@ const phoneLine = computed(() => {
     <header class="flex items-center gap-4 border-b border-line px-4 py-3 md:px-6 md:py-5">
       <div class="min-w-0 flex-1">
         <h1 class="text-page font-semibold">Automation</h1>
-        <p class="mt-1.5 text-small text-fg-2 max-md:hidden">Automatic Messenger replies. Each Page has its own workflow and stays off until you turn it on.</p>
+        <p class="mt-1.5 text-small text-fg-2 max-md:hidden">Automatic Messenger replies. Each Page has its own workflow. In Test, its replies are saved as drafts and nothing is sent.</p>
       </div>
       <button v-if="running.length" type="button" class="btn btn-secondary max-md:hidden" :disabled="!!busy" @click="pauseAll"><Icon name="pause" /> Pause all</button>
     </header>

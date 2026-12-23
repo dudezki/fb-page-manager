@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from "vue";
-import { useRoute } from "vue-router";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, type RouteLocationNormalized } from "vue-router";
 import Avatar from "../components/Avatar.vue";
 import Dropdown from "../components/Dropdown.vue";
 import Icon from "../components/Icon.vue";
 import Modal from "../components/Modal.vue";
 import SkeletonRegion from "../components/SkeletonRegion.vue";
+import WorkflowCanvas from "../components/automation/asyncCanvas";
 import ActivityTable from "../components/automation/ActivityTable.vue";
 import ConfirmDialog from "../components/automation/ConfirmDialog.vue";
 import LimitsDrawer from "../components/automation/LimitsDrawer.vue";
@@ -21,7 +22,6 @@ import { useAppStore } from "../stores/app";
  * One Page's automation (Figma 52 and 53): its workflow on a canvas and its activity log. Edits go to the draft, which
  * saves itself; customers keep the deployed version until Deploy. The canvas needs 1024px; below it, Activity and Pause.
  */
-const WorkflowCanvas = defineAsyncComponent(() => import("../components/automation/WorkflowCanvas.vue"));
 const props = defineProps<{ pageId: string }>();
 const store = useAppStore();
 const route = useRoute();
@@ -41,7 +41,7 @@ const skeleton = useSkeleton(() => store.isOwner && !detail.value && !failed.val
 // ---- The draft -------------------------------------------------------------------------------
 const graph = ref<Graph | null>(null);
 const selected = ref<string | null>(null);
-const canvas = ref<{ connect: (from: string, exit: never, to: string | null) => void; reveal: (id: string) => void } | null>(null);
+const canvas = ref<{ connect: (from: string, exit: never, to: string | null) => void; reveal: (id: string) => void; focus: (id: string) => void } | null>(null);
 const undo = ref<{ graph: string; what: string } | null>(null);
 const saveFailed = ref<string | null>(null);
 let saved = ""; // what the server has
@@ -102,7 +102,7 @@ watch(
 watch(
   () => props.pageId,
   () => {
-    saveSoon();
+    clearTimeout(timer); // the route guard saved what there was
     detail.value = graph.value = null;
     selected.value = undo.value = template.value = null;
     picking.value = false;
@@ -110,10 +110,22 @@ watch(
   },
 );
 void load();
+/** Saves before the person goes elsewhere, and asks when that fails. The two tabs share this screen, so nothing is lost between them. */
+async function settle(to: RouteLocationNormalized) {
+  if (to.params.pageId === props.pageId && (to.name === "automation-page" || to.name === "automation-activity")) return true;
+  try {
+    await flush();
+    return true;
+  } catch {
+    return window.confirm(`Your last changes to ${detail.value?.page.name ?? "this Page"}’s workflow couldn’t be saved. Leave without them?`);
+  }
+}
+onBeforeRouteLeave(settle);
+onBeforeRouteUpdate(settle);
 const leaving = (e: BeforeUnloadEvent) => pending() && e.preventDefault();
 window.addEventListener("beforeunload", leaving);
 onBeforeUnmount(() => {
-  saveSoon();
+  clearTimeout(timer);
   window.removeEventListener("beforeunload", leaving);
   wideQuery.removeEventListener("change", onWide);
 });
@@ -142,9 +154,17 @@ const modelOf = (id: string) => (id ? modelName(id) : (detail.value?.ai.name ?? 
 function remove(id: string) {
   const g = graph.value!;
   const s = g.nodes.find((n) => n.id === id)!;
+  const before = g.edges.find((e) => e.to === id)?.from ?? g.nodes.find((n) => n.kind === "trigger")!.id;
   undo.value = { graph: JSON.stringify(g), what: describe(s, { pageName: detail.value!.page.name, modelOf }).title };
   graph.value = { nodes: g.nodes.filter((n) => n.id !== id), edges: g.edges.filter((e) => e.from !== id && e.to !== id) };
   if (selected.value === id) selected.value = null;
+  void nextTick(() => canvas.value?.focus(before));
+}
+/** Closes the drawer and puts the keyboard back on its step. */
+function closeStep() {
+  const id = selected.value!;
+  selected.value = null;
+  void nextTick(() => canvas.value?.focus(id));
 }
 function restore() {
   graph.value = JSON.parse(undo.value!.graph) as Graph;
@@ -178,13 +198,17 @@ const MODES: { value: Mode; label: string }[] = [
   { value: "test", label: "Test" },
   { value: "on", label: "On" },
 ];
+const NO_SENDING = "On isn’t available yet: the assistant can’t send replies by itself. In Test it writes them as drafts.";
+const blocked = (m: Mode) => m === "on" && !detail.value!.canSend;
 /** Changes only the mode: edits not saved yet stay on the canvas. */
-const setMode = (m: Mode) =>
-  m !== detail.value!.mode &&
-  act(async () => {
+function setMode(m: Mode) {
+  if (blocked(m)) return void (problem.value = NO_SENDING);
+  if (m === detail.value!.mode) return;
+  void act(async () => {
     const d = await automationApi.setMode(props.pageId, m);
     Object.assign(detail.value!, { mode: d.mode, paused: d.paused });
   });
+}
 const setPaused = (on: boolean) =>
   act(async () => {
     Object.assign(detail.value!, await (on ? automationApi.pause(props.pageId) : automationApi.resume(props.pageId)));
@@ -221,8 +245,9 @@ function openRollback() {
   version.value = older.value[0]!.id;
   dialog.value = "rollback";
 }
-const discard = () => {
-  clearTimeout(timer); // a save still waiting would bring the draft back
+const discard = async () => {
+  clearTimeout(timer); // a save still waiting, or on its way, would bring the draft back
+  await saving?.catch(() => {});
   return automationApi.discardDraft(props.pageId);
 };
 const confirm = async (work: () => Promise<AutomationDetail>) => (await act(work)) && close();
@@ -231,7 +256,7 @@ const deployText = computed(() => {
   const first = live.value ? `It replaces the version ${d.page.name}’s customers get now (deployed ${shortDay(live.value.deployedAt)}).` : "";
   const then = d.paused
     ? "The assistant is paused, so nothing runs until someone resumes it."
-    : { on: "The Page is On, so it starts replying with the next new message.", test: "The Page is in Test, so nothing is sent: its replies land as drafts in the Inbox.", off: "The Page is Off, so nothing runs until you switch it to Test." }[d.mode];
+    : { on: "", test: "The Page is in Test, so nothing is sent: its replies land as drafts in the Inbox.", off: "The Page is Off, so nothing runs until you switch it to Test." }[d.mode];
   return [first, then].filter(Boolean).join(" ");
 });
 const pausedText = computed(() => {
@@ -264,8 +289,10 @@ const pausedText = computed(() => {
               role="radio"
               :aria-checked="detail.mode === m.value"
               :disabled="busy"
+              :aria-disabled="blocked(m.value) || undefined"
+              :title="blocked(m.value) ? NO_SENDING : undefined"
               class="h-8 border-line-strong px-3.5 text-small font-medium outline-offset-[-2px] first:rounded-l-[5px] last:rounded-r-[5px] not-first:border-l"
-              :class="detail.mode === m.value ? 'bg-accent-soft text-accent' : 'text-fg-2 hover:bg-hover hover:text-fg'"
+              :class="detail.mode === m.value ? 'bg-accent-soft text-accent' : blocked(m.value) ? 'cursor-not-allowed text-fg-3' : 'text-fg-2 hover:bg-hover hover:text-fg'"
               @click="setMode(m.value)"
             >
               {{ m.label }}
@@ -304,6 +331,11 @@ const pausedText = computed(() => {
         <span class="min-w-0 flex-1">{{ problem }}</span><button type="button" class="btn btn-ghost size-7 p-0" aria-label="Dismiss" @click="problem = null"><Icon name="x" :size="14" /></button>
       </p>
 
+      <!-- The builder's status bar says this too, but it is not on every tab. -->
+      <p v-if="saveFailed && (tab === 'activity' || !wide || choosing)" role="alert" class="flex items-center gap-3 border-b border-line bg-bad-soft px-4 py-2 text-small text-bad md:px-6">
+        <span class="min-w-0 flex-1">Couldn’t save the draft: {{ saveFailed }}</span><button type="button" class="btn btn-secondary" @click="saveSoon">Try again</button>
+      </p>
+
       <ActivityTable v-if="tab === 'activity'" :page-id="pageId" :can-try="!!graph" @playground="dialog = 'playground'" />
 
       <StateNote v-else-if="!wide" text="The builder needs a wider screen. Activity and Pause work here.">
@@ -339,7 +371,7 @@ const pausedText = computed(() => {
             :detail="detail"
             :problems="problems.filter((p) => p.nodeId === step!.id)"
             :deletable="canDelete(step, graph)"
-            @close="selected = null"
+            @close="closeStep"
             @connect="(exit, to) => canvas?.connect(step!.id, exit as never, to)"
             @remove="remove(step!.id)"
           />

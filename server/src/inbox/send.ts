@@ -69,6 +69,18 @@ function checkText(text: string) {
 }
 
 /**
+ * What this app writes down once Facebook has the reply. A database error here must not look like a failed send: the
+ * person would send it again. A reply that wasn't recorded comes back with the next sync, without its sender's name.
+ */
+async function record(work: () => Promise<unknown>) {
+  try {
+    await work();
+  } catch (e) {
+    console.error("[inbox] sent, but not recorded:", e instanceof Error ? e.message : e);
+  }
+}
+
+/**
  * Sends a Messenger reply and records who sent it. Within 24 hours of the person's last message it is a normal
  * response; from 24 hours to 7 days it goes with Meta's HUMAN_AGENT tag, which is only for replies a person writes
  * and sends (as here: nothing is sent without pressing Send). Facebook refuses the tag unless the app has Meta's
@@ -96,10 +108,10 @@ export async function sendMessage(thread: Thread, text: string, user: User, phot
     } catch (e) {
       return facebookRefused(e, "pages_messaging", "photo");
     }
-    await addSentItem(thread.id, sent.message_id ?? `local:${Date.now()}`, "Sent a photo", user.id, thread.pageId, [photo.attachment]);
-    await personReplied(thread.id, user.id);
+    await record(() => addSentItem(thread.id, sent.message_id ?? `local:${Date.now()}`, "Sent a photo", user.id, thread.pageId, [photo.attachment]));
+    await record(() => personReplied(thread.id, user.id));
     if (!text) {
-      await clearDraft(thread.id);
+      await record(() => clearDraft(thread.id));
       return { warning: null };
     }
   }
@@ -120,9 +132,9 @@ export async function sendMessage(thread: Thread, text: string, user: User, phot
     if (photo) return { warning: `The photo was sent, but not the text: ${friendlyError(e)} Your text is kept.` };
     facebookRefused(e, "pages_messaging");
   }
-  await addSentItem(thread.id, r.message_id ?? `local:${Date.now()}`, text, user.id, thread.pageId);
-  await clearDraft(thread.id);
-  await personReplied(thread.id, user.id);
+  await record(() => addSentItem(thread.id, r.message_id ?? `local:${Date.now()}`, text, user.id, thread.pageId));
+  await record(() => clearDraft(thread.id));
+  await record(() => personReplied(thread.id, user.id));
   return { warning: null };
 }
 
@@ -137,8 +149,8 @@ export async function replyToComment(thread: Thread, text: string, user: User, p
   } catch (e) {
     facebookRefused(e, "pages_manage_engagement", photo ? "photo" : "text");
   }
-  await addSentItem(thread.id, r.id ?? `local:${Date.now()}`, text, user.id, thread.pageId, photo ? [photo.attachment] : []);
-  await clearDraft(thread.id);
+  await record(() => addSentItem(thread.id, r.id ?? `local:${Date.now()}`, text, user.id, thread.pageId, photo ? [photo.attachment] : []));
+  await record(() => clearDraft(thread.id));
 }
 
 /** Hides or unhides a comment on Facebook (visible only to its writer and their friends while hidden). */

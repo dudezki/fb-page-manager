@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, ref } from "vue";
+import { computed, ref } from "vue";
 import { useSkeleton } from "../../composables/useSkeleton";
 import { automationApi, type Template } from "../../lib/automationApi";
 import SkeletonRegion from "../SkeletonRegion.vue";
+import WorkflowCanvas from "./asyncCanvas";
 import StateNote from "./StateNote.vue";
 
 /** Ready-made workflows (Figma 56): the list, and the steps of the chosen one to look at. The page's header uses it. */
-const WorkflowCanvas = defineAsyncComponent(() => import("./WorkflowCanvas.vue"));
 const chosen = defineModel<string | null>({ required: true });
 const props = defineProps<{ pageId: string; pageName: string; modelOf: (id: string) => string }>();
 

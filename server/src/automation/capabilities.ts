@@ -14,7 +14,10 @@ export interface ChatState {
   quote: Record<string, string>;
 }
 
-/** Where changes to the chat go. The Playground's do nothing outside the open page. */
+/**
+ * Where changes to the chat go. Nothing stores them yet (see NO_EFFECTS). `notes` is built from a copy read when the run
+ * started, so automatic sending must add its line to the stored notes in one statement, never write this text over them.
+ */
 export interface ChatEffects {
   saveQuote(quote: Record<string, string>): Promise<void>;
   saveNotes(notes: string): Promise<void>;

@@ -1,19 +1,20 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { one } from "../db.js";
-import { clearAssistantDraft, getThread, listItems, saveAssistantDraft, saveNotes, type Item, type StoredMessage } from "../inbox/store.js";
+import { clearAssistantDraft, getThread, listItems, saveAssistantDraft, type Item, type StoredMessage } from "../inbox/store.js";
 import { windowLeftMs } from "../inbox/text.js";
 import { BudgetError } from "../spend/spend.js";
-import { chatEffects, chatState, pageContext } from "./context.js";
-import { execute } from "./execute.js";
+import { chatState, NO_EFFECTS, pageContext } from "./context.js";
+import { execute, newUsage } from "./execute.js";
 import { personInCharge } from "./handover.js";
 import { SETTLE_MS } from "./settings.js";
-import { claimRun, dayStart, finishRun, getAutomation, liveWorkflow, pause, replyCounts, type RunEnd } from "./store.js";
+import { claimRun, dailyUse, dayStart, finishRun, getAutomation, liveWorkflow, pause, type RunEnd } from "./store.js";
 
 /**
  * One automatic answer to one customer message, started from the webhook after Meta has its reply.
  *
  * Only Test is built: the workflow runs on the real message, and what it would have said is saved as the chat's draft
- * and logged. Nothing here sends to Facebook, and a Page can't be switched On (see setMode).
+ * and logged. Nothing else is written: not the chat's tags or quote, nor the notes on the person. Nothing here sends to
+ * Facebook, and a Page can't be switched On (see setMode).
  */
 
 /** The whole run, AI included. Well inside the function's 300 seconds. */
@@ -26,6 +27,7 @@ export async function handleMessage(m: StoredMessage, o: { settleMs?: number } =
   if (!workflow) return;
   const runId = await claimRun({ ...m, mode: state.mode });
   if (!runId) return; // Meta delivered it again
+  const usage = newUsage();
   const end = (e: RunEnd) => finishRun(runId, { workflowId: workflow.id, ...e });
 
   try {
@@ -48,9 +50,9 @@ export async function handleMessage(m: StoredMessage, o: { settleMs?: number } =
     }
 
     const page = await pageContext(m.pageId, thread.personName);
-    const counts = await replyCounts(m.pageId, thread.id, state.mode, dayStart(new Date(), page.tz));
-    if (counts.page >= now.settings.repliesPerPage) {
-      const reason = `${now.settings.repliesPerPage} ${now.settings.repliesPerPage === 1 ? "reply" : "replies"} today`;
+    const today = await dailyUse(m.pageId, thread.id, state.mode, dayStart(new Date(), page.tz));
+    if (today.page >= now.settings.repliesPerPage) {
+      const reason = `its limit of ${now.settings.repliesPerPage} a day`;
       await pause([m.pageId], null, reason);
       return void (await end({ outcome: "skipped", reason: `the Page reached ${reason}` }));
     }
@@ -60,10 +62,12 @@ export async function handleMessage(m: StoredMessage, o: { settleMs?: number } =
       graph: workflow.graph,
       items: items.map((i) => ({ fromPage: i.fromPage, text: i.text })),
       state: await chatState(m.pageId, thread.id, thread.personId),
-      effects: chatEffects(m.pageId, thread.id, thread.personId, (notes) => saveNotes(m.pageId, thread.personId, notes, null)),
+      effects: NO_EFFECTS,
       now: new Date(),
-      openingLine: counts.ever ? "" : now.settings.openingLine,
-      repliesToday: counts.chat,
+      openingLine: today.ever ? "" : now.settings.openingLine,
+      repliesToday: today.replies,
+      usedToday: today.chat,
+      usage,
       what: "Inbox auto-reply",
       signal: AbortSignal.timeout(RUN_MS),
     });
@@ -79,7 +83,9 @@ export async function handleMessage(m: StoredMessage, o: { settleMs?: number } =
     const budget = e instanceof BudgetError;
     if (budget) await pause([m.pageId], null, "this month’s AI budget is used up");
     else console.error("[automation] run failed:", e instanceof Error ? e.message : e);
-    await end({ outcome: "failed", reason: budget ? "the AI budget is used up" : failure(e) });
+    // No request left when the budget stopped it. Otherwise it counts, and its cost is unknown unless one was reported.
+    const spent = budget && !usage.requestIds.length ? {} : { ...usage, costUsd: usage.costUsd || null };
+    await end({ outcome: "failed", reason: budget ? "the AI budget is used up" : failure(e), ...spent });
   }
 }
 

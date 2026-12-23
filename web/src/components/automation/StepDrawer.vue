@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { useAiModels } from "../../lib/aiModels";
 import {
   automationApi,
@@ -34,6 +34,16 @@ import SwitchRow from "./SwitchRow.vue";
  */
 const props = defineProps<{ step: Step; graph: Graph; detail: AutomationDetail; problems: Problem[]; deletable: boolean }>();
 const emit = defineEmits<{ close: []; connect: [exit: Exit, to: string | null]; remove: [] }>();
+
+/** The keyboard goes where the person looks. Delete still removes the step they just opened, as it does on the canvas. */
+const drawer = ref<HTMLElement | null>(null);
+onMounted(() => drawer.value?.focus({ preventScroll: true }));
+function onKey(e: KeyboardEvent) {
+  if (e.key === "Escape") emit("close");
+  else if ((e.key === "Delete" || e.key === "Backspace") && e.target === drawer.value && props.deletable) emit("remove");
+  else return;
+  e.preventDefault();
+}
 
 const { gateway, gatewayLoading, loadGateway } = useAiModels();
 const pageId = computed(() => props.detail.page.id);
@@ -93,7 +103,7 @@ const clampReplies = (c: AgentConfig) => (c.repliesPerChat = Math.min(50, Math.m
 </script>
 
 <template>
-  <aside class="flex w-[334px] shrink-0 flex-col border-l border-line-strong bg-raised" :aria-label="`${KIND[step.kind].label} step`">
+  <aside ref="drawer" tabindex="-1" class="flex w-[334px] shrink-0 flex-col border-l border-line-strong bg-raised outline-none" @keydown="onKey" :aria-label="`${KIND[step.kind].label} step`">
     <header class="flex h-12 shrink-0 items-center gap-2 pr-3 pl-[18px]">
       <Icon :name="KIND[step.kind].icon" :size="15" :class="step.kind === 'agent' ? 'text-accent' : 'text-fg-2'" />
       <h2 class="flex-1 text-section font-semibold">{{ KIND[step.kind].label }}</h2>
