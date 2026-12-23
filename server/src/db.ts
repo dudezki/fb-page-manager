@@ -1,7 +1,7 @@
 import pg from "pg";
 import { attachDatabasePool } from "@vercel/functions";
 import { config } from "./config.js";
-import { automationMigration } from "./migrations/automation.js";
+import { automationMigration, automationWatchMigration } from "./migrations/automation.js";
 import { hairMigration } from "./migrations/hair.js";
 import { inboxAttachmentsMigration, inboxLiveMigration, inboxMigration, savedRepliesMigration } from "./migrations/inbox.js";
 import { motionMigration } from "./migrations/motion.js";
@@ -418,6 +418,8 @@ const migrations: string[] = [
   spendDurationMigration,
   // Inbox automation: workflows, their runs, and who is answering each chat. See migrations/automation.ts.
   automationMigration,
+  // Watch live: the step a run is on, and a copy of the workflow it used
+  automationWatchMigration,
 ];
 
 let readyPromise: Promise<void> | null = null;

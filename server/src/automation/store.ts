@@ -3,6 +3,7 @@ import { one, q, tx } from "../db.js";
 import { countChanges, Graph, type Graph as WorkflowGraph } from "./graph.js";
 import { logEvent } from "./handover.js";
 import { readSettings, type AutomationSettings } from "./settings.js";
+import type { Snapshot } from "./snapshot.js";
 import type { PathStep } from "./walk.js";
 
 /** Automation storage: a Page's switch and limits, its workflow versions, the runs and the activity log. */
@@ -97,10 +98,23 @@ const parsed = (graph: unknown): WorkflowGraph | null => {
   return r.success ? r.data : null;
 };
 
-export async function liveWorkflow(pageId: string): Promise<{ id: string; graph: WorkflowGraph } | null> {
-  const r = await one<{ id: string; graph: unknown }>("SELECT id, graph FROM automation_workflows WHERE page_id = $1 AND status = 'live'", [pageId]);
+interface WorkflowRow extends Record<string, unknown> {
+  id: string;
+  graph: unknown;
+  deployed_at: Date;
+}
+export interface LiveWorkflow {
+  id: string;
+  graph: WorkflowGraph;
+  deployedAt: string;
+}
+function workflowOf(r: WorkflowRow | null | undefined): LiveWorkflow | null {
   const graph = r && parsed(r.graph);
-  return graph ? { id: r!.id, graph } : null;
+  return graph ? { id: r.id, graph, deployedAt: r.deployed_at.toISOString() } : null;
+}
+
+export async function liveWorkflow(pageId: string): Promise<LiveWorkflow | null> {
+  return workflowOf(await one<WorkflowRow>("SELECT id, graph, deployed_at FROM automation_workflows WHERE page_id = $1 AND status = 'live'", [pageId]));
 }
 
 export async function getWorkflow(pageId: string) {
@@ -170,11 +184,11 @@ export async function discardDraft(pageId: string) {
 export type Outcome = "sent" | "test" | "handover" | "not_sent" | "skipped" | "failed";
 
 /** Claims a message, so it is handled once however often Meta delivers it. Null when it was claimed before. */
-export async function claimRun(o: { pageId: string; threadId: string; mid: string; mode: Exclude<Mode, "off">; at: Date }): Promise<string | null> {
+export async function claimRun(o: { pageId: string; threadId: string; mid: string; mode: Exclude<Mode, "off">; at: Date; /** Its workflow and that one's trigger, where it now waits. */ on?: { workflowId: string; stepId: string } }): Promise<string | null> {
   const r = await one<{ id: string }>(
-    `INSERT INTO automation_runs (page_id, thread_id, trigger_mid, mode, message_at) VALUES ($1, $2, $3, $4, $5)
+    `INSERT INTO automation_runs (page_id, thread_id, trigger_mid, mode, message_at, workflow_id, step_id, step_at) VALUES ($1, $2, $3, $4, $5, $6, $7, now())
      ON CONFLICT (page_id, trigger_mid) DO NOTHING RETURNING id`,
-    [o.pageId, o.threadId, o.mid, o.mode, o.at],
+    [o.pageId, o.threadId, o.mid, o.mode, o.at, o.on?.workflowId ?? null, o.on?.stepId ?? null],
   );
   return r?.id ?? null;
 }
@@ -192,6 +206,10 @@ export interface RunEnd {
   costUsd?: number | null;
   requestIds?: string[];
 }
+
+/** Where a run is now, and the steps behind it. */
+export const saveProgress = (id: string, stepId: string, path: PathStep[]) =>
+  q("UPDATE automation_runs SET step_id = $2, step_at = now(), path = $3 WHERE id = $1 AND finished_at IS NULL", [id, stepId, JSON.stringify(path)]);
 
 export async function finishRun(id: string, e: RunEnd): Promise<boolean> {
   const r = await one(
@@ -224,6 +242,69 @@ export async function dailyUse(pageId: string, threadId: string, mode: Mode, fro
     [pageId, threadId, mode, from],
   );
   return r!;
+}
+
+// ---- Watching a run ----------------------------------------------------------------------------
+
+/** A run that hasn't finished by now never will: its server stopped. */
+const LOST = "2 minutes";
+const RUN = `SELECT r.id, r.thread_id, t.person_name, r.mode, r.workflow_id, r.path, r.step_id, r.outcome, r.reason, r.reply_text, r.provider, r.cost_usd::float8 AS cost, r.started_at,
+    GREATEST(0, round(extract(epoch FROM now() - r.step_at) * 1000))::float8 AS step_ms, r.finished_at IS NOT NULL AS finished, r.started_at < now() - interval '${LOST}' AS late,
+    (SELECT i.text FROM inbox_items i WHERE i.thread_id = r.thread_id AND i.fb_id = r.trigger_mid) AS message`;
+const FROM_RUNS = "FROM automation_runs r JOIN inbox_threads t ON t.id = r.thread_id WHERE r.page_id = $1";
+
+function runView(r: Record<string, unknown>) {
+  const lost = !r.finished && !!r.late;
+  return {
+    id: r.id as string,
+    threadId: r.thread_id as string,
+    who: (r.person_name as string) || "Someone on Facebook",
+    message: (r.message as string) ?? null,
+    at: iso(r.started_at)!,
+    mode: r.mode as Mode,
+    path: r.path as PathStep[],
+    /** The step it is on, and for how long. */
+    stepId: (r.step_id as string) ?? null,
+    stepMs: (r.step_ms as number) ?? 0,
+    finished: !!r.finished || lost,
+    /** Null once finished: a newer message answers for this one. */
+    outcome: lost ? ("failed" as const) : ((r.outcome as Outcome) ?? null),
+    reason: lost ? "it took too long" : ((r.reason as string) ?? null),
+    reply: (r.reply_text as string) ?? null,
+    provider: (r.provider as string) ?? null,
+    costUsd: (r.cost as number) ?? null,
+  };
+}
+
+/**
+ * What Watch live asks for every second: the run it follows (or the newest one), which run is newest, and the workflow
+ * to draw when that isn't the one it has.
+ */
+export async function watch(pageId: string, o: { run?: string; workflow?: string }) {
+  const [state, newest, followed] = await Promise.all([
+    getAutomation(pageId),
+    one(`${RUN} ${FROM_RUNS} AND (r.finished_at IS NULL OR r.outcome IS NOT NULL) ORDER BY r.started_at DESC, r.id LIMIT 1`, [pageId]),
+    o.run ? one(`${RUN} ${FROM_RUNS} AND r.id = $2`, [pageId, o.run]) : null,
+  ]);
+  const row = (followed ?? newest) as Record<string, unknown> | null | undefined;
+  const run = row ? runView(row) : null;
+  // A run keeps the version it started with; between runs it is the one the next message gets.
+  const own = row && (followed || !run!.finished) ? (row.workflow_id as string | null) : null;
+  const drawn = (own && workflowOf(await one<WorkflowRow>("SELECT id, graph, deployed_at FROM automation_workflows WHERE id = $1 AND page_id = $2", [own, pageId]))) || (await liveWorkflow(pageId));
+  return {
+    mode: state.mode,
+    paused: state.paused,
+    run,
+    newestId: (newest?.id as string) ?? null,
+    workflow: drawn && drawn.id !== o.workflow ? drawn : null,
+  };
+}
+
+/** One run with the copy of the workflow it used; `snapshot` is null on runs from before copies were kept. */
+export async function getRun(pageId: string, runId: string) {
+  const r = await one<Record<string, unknown>>(`${RUN}, r.snapshot ${FROM_RUNS} AND r.id = $2`, [pageId, runId]);
+  if (!r) throw new AutomationError("That run is no longer here.", 404);
+  return { ...runView(r), snapshot: (r.snapshot as Snapshot) ?? null };
 }
 
 // ---- What the screens show ---------------------------------------------------------------------

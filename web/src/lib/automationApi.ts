@@ -105,6 +105,8 @@ export interface PathStep {
   kind: NodeKind;
   title: string;
   detail: string;
+  /** Missing on runs from before this was kept. */
+  ms?: number;
 }
 export type Outcome = "sent" | "test" | "handover" | "not_sent" | "skipped" | "failed";
 export interface ActivityRow {
@@ -160,6 +162,36 @@ export interface AssistantState {
   paused: Paused | null;
 }
 
+/** One message going through the workflow, or done. */
+export interface RunView {
+  id: string;
+  threadId: string;
+  who: string;
+  message: string | null;
+  at: string;
+  mode: Mode;
+  path: PathStep[];
+  /** The step it is on, and for how long. */
+  stepId: string | null;
+  stepMs: number;
+  finished: boolean;
+  /** Null once finished: a newer message answers for this one. */
+  outcome: Outcome | null;
+  reason: string | null;
+  reply: string | null;
+  provider: string | null;
+  costUsd: number | null;
+}
+export interface LiveWorkflow {
+  id: string;
+  graph: Graph;
+  deployedAt: string;
+}
+/** `snapshot`: the workflow and all that shaped the answer, as it was then. Null on older runs. */
+export interface PastRun extends RunView {
+  snapshot: { deployedAt: string; graph: Graph; model: string } | null;
+}
+
 const enc = encodeURIComponent;
 const at = (pageId: string, path = "") => `/api/pages/${enc(pageId)}/automation${path}`;
 
@@ -183,6 +215,11 @@ export const automationApi = {
   prompt: (pageId: string, config: AgentConfig) => request<{ system: string; prompt: string }>("POST", at(pageId, "/prompt"), { config }),
   activity: (pageId: string, o: { filter: ActivityFilter; range: ActivityRange; q: string; page: number }) =>
     request<Activity>("GET", at(pageId, `/activity?${new URLSearchParams({ filter: o.filter, range: o.range, q: o.q, page: String(o.page) })}`)),
+  watch: (pageId: string, o: { run?: string; workflow?: string }) => {
+    const known = Object.entries(o).filter((x): x is [string, string] => !!x[1]);
+    return request<AssistantState & { run: RunView | null; newestId: string | null; workflow: LiveWorkflow | null }>("GET", at(pageId, `/watch?${new URLSearchParams(known)}`));
+  },
+  run: (pageId: string, runId: string) => request<PastRun>("GET", at(pageId, `/runs/${enc(runId)}`)),
   // Everyone who answers on the Page:
   state: (pageId: string) => request<AssistantState>("GET", at(pageId, "/state")),
   pause: (pageId: string) => request<AssistantState>("POST", at(pageId, "/pause"), {}),

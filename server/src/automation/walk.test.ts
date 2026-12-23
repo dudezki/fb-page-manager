@@ -108,3 +108,11 @@ test("a reply with a blank, a made-up price, a card request or a claim to be a p
   assert.equal(replyProblem("Iced latte is ₱120.00, minimum P1500 for delivery. We never ask for card numbers.", o), null);
   assert.deepEqual(unknownPrices("₱120 or 99 pesos", o.sources), ["99 pesos"]);
 });
+
+test("each step is announced with the steps before it, and says how long it took", async () => {
+  const { r } = runners();
+  const seen: string[] = [];
+  const x = await walk(templateGraph("quotes", [CLOSED]), { ...r, onStep: async (n, before) => void seen.push(`${before.length} ${n.kind}`) });
+  assert.deepEqual(seen, ["0 trigger", "1 condition", "2 condition", "3 agent"]);
+  assert.ok(x.path.every((p) => typeof p.ms === "number"));
+});

@@ -93,3 +93,15 @@ DROP INDEX IF EXISTS inbox_threads_waiting;
 CREATE INDEX inbox_threads_waiting ON inbox_threads (page_id, kind)
   WHERE (kind = 'message' AND (handed_over_at IS NOT NULL OR (unread AND handler <> 'assistant'))) OR (kind = 'comment' AND needs_reply AND NOT hidden);
 `;
+
+/**
+ * - snapshot: the workflow and everything else that shaped a run, as it was then (automation/snapshot.ts). Empty on
+ *   runs from before this.
+ * - step_id, step_at: the step a run is on and since when, for Watch live.
+ */
+export const automationWatchMigration = `
+ALTER TABLE automation_runs
+  ADD COLUMN snapshot jsonb,
+  ADD COLUMN step_id  text,
+  ADD COLUMN step_at  timestamptz;
+`;

@@ -3,11 +3,11 @@ import { AiError, getProvider, timeoutOr, type AiProvider } from "../ai/provider
 import type { PageSettings } from "../pageSettingsSchema.js";
 import { addNote, addTag, Call, describeUsed, nothingUsed, quoteSummary, runCall, usedLabel, type CapabilityContext } from "./capabilities.js";
 import { asksFor, hasKeyword, inHours } from "./conditions.js";
-import type { AgentConfig, Graph, Node } from "./graph.js";
+import type { AgentConfig, Graph } from "./graph.js";
 import { agentPrompt, agentSystem, type ChatLine } from "./prompt.js";
 import { replyProblem, type ReplyProblem } from "./replyCheck.js";
 import { MAX_TOOL_STEPS } from "./settings.js";
-import { walk, type AgentResult, type WalkResult } from "./walk.js";
+import { walk, type AgentResult, type Runners, type WalkResult } from "./walk.js";
 
 /** Runs a workflow for one chat: the walker, the AI and the reply checks. Used by real messages and by the Playground. */
 
@@ -35,7 +35,7 @@ export interface ExecuteInput extends CapabilityContext {
   /** How the AI requests are listed on AI spend. */
   what: string;
   signal?: AbortSignal;
-  onStep?: (n: Node) => void;
+  onStep?: Runners["onStep"];
 }
 
 export interface Usage {
