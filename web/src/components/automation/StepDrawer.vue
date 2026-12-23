@@ -4,7 +4,7 @@ import { useAiModels } from "../../lib/aiModels";
 import {
   automationApi,
   CAPABILITY,
-  describe,
+  nameOf,
   EXIT_LABEL,
   exitsOf,
   KIND,
@@ -93,10 +93,10 @@ async function showPrompt(config: AgentConfig) {
 }
 
 const exits = computed(() => exitsOf(props.step));
-const ctx = computed(() => ({ pageName: props.detail.page.name, modelOf: (id: string) => (id ? modelName(id) : props.detail.ai.name) }));
+const ctx = computed(() => ({ modelOf: (id: string) => (id ? modelName(id) : props.detail.ai.name) }));
 const targets = computed(() => [
   { value: "", label: "Nothing yet" },
-  ...props.graph.nodes.filter((n) => n.id !== props.step.id && n.kind !== "trigger").map((n) => ({ value: n.id, label: `${KIND[n.kind].label}: ${describe(n, ctx.value).title}` })),
+  ...props.graph.nodes.filter((n) => n.id !== props.step.id && n.kind !== "trigger").map((n) => ({ value: n.id, label: nameOf(n, ctx.value) })),
 ]);
 const goesTo = (x: Exit) => props.graph.edges.find((e) => e.from === props.step.id && e.exit === x)?.to ?? "";
 const clampReplies = (c: AgentConfig) => (c.repliesPerChat = Math.min(50, Math.max(1, Math.round(Number(c.repliesPerChat) || 1))));

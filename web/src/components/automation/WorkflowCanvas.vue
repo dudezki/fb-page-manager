@@ -1,24 +1,24 @@
 <script setup lang="ts">
 import "@vue-flow/core/dist/style.css";
-import { BezierEdge, ConnectionMode, getBezierPath, Handle, MarkerType, Position, useVueFlow, VueFlow, type Connection, type Edge, type EdgeProps, type Node } from "@vue-flow/core";
+import { BezierEdge, ConnectionMode, EdgeLabelRenderer, getBezierPath, Handle, MarkerType, Position, useVueFlow, VueFlow, type Connection, type Edge, type EdgeProps, type Node } from "@vue-flow/core";
 import { computed, nextTick, ref, watch } from "vue";
-import { addStep, exitFor, facing, MAX_STEPS, sidesOf, type Adding, type NewKind, type Side } from "../../lib/addStep";
-import { canDelete, describe, EXIT_LABEL, exitsOf, KIND, newStep, sideExit, type Exit, type Graph, type Problem, type Step } from "../../lib/automationApi";
+import { addStep, CARD, exitFor, facing, MAX_STEPS, sidesOf, type Adding, type NewKind, type Side } from "../../lib/addStep";
+import { canDelete, CAPABILITY, CAPABILITY_ICON, describe, EXIT_LABEL, exitsOf, KIND, newStep, sideExit, type Capability, type Exit, type Graph, type Problem, type Step } from "../../lib/automationApi";
 import type { Trace } from "../../lib/runPlayer";
 import Icon from "../Icon.vue";
 
 /**
  * The workflow canvas (Figma 52), and the only file that knows Vue Flow: it draws the draft and turns clicks, drags
  * and keys back into changes to it. A step's four sides each carry a + (Figma 58): a click asks for a new step there, a
- * drag connects to another step. Connectors are dashed, curved and moving, as the owner asked; they stand still for
+ * drag connects to another step. Cards are an icon and what the step does (Figma 59). Connectors are dashed, curved and moving, as the owner asked; they stand still for
  * people who prefer reduced motion.
  */
 const graph = defineModel<Graph>({ required: true });
 const selected = defineModel<string | null>("selected", { required: true });
 /** The + that was clicked: the new step's place is drawn until one is chosen. */
 const adding = defineModel<Adding | null>("adding", { default: null });
-const props = defineProps<{ pageName: string; modelOf: (id: string) => string; problems: Problem[]; /** Only to look at: no adding, moving or connecting. */ preview?: boolean; /** With `preview`: a message on its way through (Figma 57). */ trace?: Trace | null }>();
-const emit = defineEmits<{ remove: [id: string] }>();
+const props = defineProps<{ modelOf: (id: string) => string; problems: Problem[]; /** Only to look at: no adding, moving or connecting. */ preview?: boolean; /** With `preview`: a message on its way through (Figma 57). */ trace?: Trace | null }>();
+const emit = defineEmits<{ remove: [id: string]; cut: [before: Graph, what: string] }>();
 
 const SIDES: Record<Side, { position: Position; label: string }> = {
   top: { position: Position.Top, label: "Add a step before" },
@@ -29,8 +29,11 @@ const SIDES: Record<Side, { position: Position; label: string }> = {
 const root = ref<HTMLElement | null>(null);
 const pickedEdge = ref<string | null>(null);
 const flowId = props.preview ? "workflow-preview" : "workflow";
+/** Steps are saved for cards CARD wide; drawn wider, their columns move apart to match, and nothing saved changes. */
+const WIDTH = 232;
+const WIDER = WIDTH / CARD;
 const START = { x: 28, y: 24, zoom: 1 };
-const { viewport, zoomIn, zoomOut, zoomTo, setViewport, connectionStartHandle, findNode } = useVueFlow(flowId);
+const { viewport, zoomIn, zoomOut, zoomTo, setViewport, connectionStartHandle, findNode, fitView } = useVueFlow(flowId);
 const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 const troubled = computed(() => new Map(props.problems.filter((p) => p.nodeId).map((p) => [p.nodeId!, p.message])));
@@ -40,7 +43,7 @@ const NEW = "new-step";
 const shown = computed(() => (adding.value && graph.value.nodes.length < MAX_STEPS ? addStep(graph.value, adding.value, { ...newStep("note", 0, 0), id: NEW }, heightOf) : graph.value));
 const byId = computed(() => new Map(shown.value.nodes.map((n) => [n.id, n])));
 const edgeId = (e: { from: string; exit: string }) => `${e.from}:${e.exit}`;
-const nodes = computed<Node[]>(() => shown.value.nodes.map((s) => ({ id: s.id, type: "step", position: { x: s.x, y: s.y }, data: s })));
+const nodes = computed<Node[]>(() => shown.value.nodes.map((s) => ({ id: s.id, type: "step", position: { x: s.x * WIDER, y: s.y }, data: s })));
 /** The connectors the message went along, and the one it is coming in on. */
 const ways = computed(() => {
   const t = props.trace;
@@ -75,14 +78,15 @@ const edges = computed<Edge[]>(() =>
         sourceHandle: sides.value.get(edgeId(e))![0],
         target: e.to,
         targetHandle: sides.value.get(edgeId(e))![1],
-        type: way === "moving" && !calm ? "moving" : "default",
+        type: "line",
         class: props.trace && !way ? "is-faded" : "",
         animated: !calm && (!props.trace || way === "moving"),
         label: EXIT_LABEL[e.exit] || undefined,
         labelStyle: { fill: lit ?? "var(--color-fg-2)", fontSize: "12px" },
         labelBgStyle: { fill: "var(--color-app)" },
         labelBgPadding: [5, 2] as [number, number],
-        style: { stroke: color, strokeWidth: 1.5, strokeDasharray: 5 },
+        style: { stroke: color, strokeWidth: way ? 2 : 1.5, strokeDasharray: way === "passed" ? "none" : 5 },
+        data: { moving: way === "moving" && !calm },
         markerEnd: { type: MarkerType.ArrowClosed, color, width: 16, height: 16 },
         ariaLabel: `${describe(from, props).title}, ${EXIT_LABEL[e.exit] || "next"}, to ${describe(to, props).title}`,
       },
@@ -116,6 +120,22 @@ const valid = (c: Connection) => {
 function connect(from: string, exit: Exit, to: string | null) {
   const rest = graph.value.edges.filter((e) => !(e.from === from && e.exit === exit));
   graph.value = { ...graph.value, edges: to && !loops(from, to) ? [...rest, { from, exit, to }] : rest };
+}
+function removeEdge(id: string) {
+  const e = graph.value.edges.find((x) => edgeId(x) === id);
+  if (!e) return;
+  const before = graph.value;
+  connect(e.from, e.exit, null);
+  pickedEdge.value = pointed.value = null;
+  emit("cut", before, `the line${EXIT_LABEL[e.exit] ? ` “${EXIT_LABEL[e.exit]}”` : ""}`);
+}
+/** The line under the pointer. It lingers, so the pointer can get to its button. */
+const pointed = ref<string | null>(null);
+let leaving: ReturnType<typeof setTimeout> | undefined;
+function pointAt(id: string | null) {
+  clearTimeout(leaving);
+  if (id) pointed.value = id;
+  else leaving = setTimeout(() => (pointed.value = null), 150);
 }
 function onConnect(c: Connection) {
   const { from, to, exit } = ends(c);
@@ -162,12 +182,16 @@ function onKey(e: KeyboardEvent) {
   const focused = (document.activeElement as HTMLElement | null)?.dataset.step;
   const edge = graph.value.edges.find((x) => edgeId(x) === pickedEdge.value);
   const id = focused ?? selected.value;
-  if (edge) connect(edge.from, edge.exit, null);
+  if (edge) removeEdge(edgeId(edge));
   else if (id && byId.value.has(id) && canDelete(byId.value.get(id)!, graph.value)) emit("remove", id);
   else return;
-  pickedEdge.value = null;
   e.preventDefault();
 }
+/** Low enough for Fit to show the longest workflow, MAX_STEPS in one column. */
+const MIN_ZOOM = 0.05;
+const fit = () => void fitView({ padding: 0.12, maxZoom: 1, duration: calm ? 0 : 200 });
+/** Borders gain contrast as the workflow gets smaller. */
+const edgeColor = computed(() => `color-mix(in srgb, var(--color-fg-3) ${Math.round(Math.min(1, Math.max(0, (1 - viewport.value.zoom) / 0.6)) * 100)}%, var(--color-line-strong))`);
 /** Brings a step into view when the drawer or a message opens it. */
 function reveal(id: string) {
   void nextTick(() => {
@@ -186,20 +210,57 @@ watch(adding, (a) => a && setTimeout(() => reveal(NEW), 60)); // and once the ne
 watch(graph, () => props.preview && void setViewport(START)); // another template starts from its top
 watch(() => props.trace?.current, (id) => id && reveal(id)); // follows the message down a long workflow
 
-/** A card's look while a message goes through. */
-function look(s: Step) {
-  const t = props.trace!;
-  if (t.stopped?.id === s.id) return t.stopped.tone === "bad" ? "border-bad" : "border-warn";
-  if (t.current === s.id) return "is-current border-accent ring-1 ring-accent";
-  return passed.value.has(s.id) ? "border-ok" : "border-line-strong opacity-45";
+/** Where a step stands while a message goes through. */
+type State = "working" | "waiting" | "done" | "held" | "failed" | "off";
+function stateOf(s: Step): State | null {
+  const t = props.trace;
+  if (!t) return null;
+  if (t.stopped?.id === s.id) return t.stopped.tone === "bad" ? "failed" : "held";
+  if (t.waiting === s.id) return "waiting";
+  if (t.current === s.id) return "working";
+  return passed.value.has(s.id) ? "done" : "off";
 }
-const pathOf = (p: EdgeProps) => getBezierPath(p)[0];
+const BORDER: Record<State, string> = { working: "", waiting: "", done: "border-ok ring-ok", held: "border-warn ring-warn", failed: "border-bad ring-bad", off: "" };
+const SAID: Record<State, string> = { working: "The message is here", waiting: "Waiting for the customer", done: "Passed", held: "Held back here", failed: "Failed here", off: "Not reached" };
+function look(s: Step) {
+  const state = stateOf(s);
+  if (state && BORDER[state]) return `ring-1 ring-inset ${BORDER[state]}`;
+  if (!state && selected.value === s.id) return "border-accent ring-1 ring-inset ring-accent";
+  return !state && troubled.value.has(s.id) ? "border-warn/60" : "at-rest";
+}
+/** The smaller line: what the step is set to, or what is happening there. */
+function under(s: Step) {
+  const [t, state] = [props.trace, stateOf(s)];
+  if (t && (state === "held" || state === "failed") && t.stopped!.reason) return { text: t.stopped!.reason[0]!.toUpperCase() + t.stopped!.reason.slice(1), tone: state === "held" ? "text-warn" : "text-bad" };
+  if (t && state === "working" && t.line) return { text: t.line, tone: "text-accent" };
+  if (t && state === "waiting") return { text: t.line || "Waiting for an answer", tone: "text-fg-2" };
+  const note = t?.notes[s.id];
+  if (state === "done" && s.kind === "agent" && note?.time) {
+    const next = t!.passed[t!.passed.indexOf(s.id) + 1] ?? t!.current;
+    const way = graph.value.edges.find((e) => e.from === s.id && e.to === next);
+    return { text: `${way ? EXIT_LABEL[way.exit] : "Answered"} · ${note.time}`, tone: "text-fg-2" };
+  }
+  return { text: describe(s, props).sub, tone: "text-fg-2" };
+}
+/** What an agent may use. Those it did use light up once it has answered: it answers in one go, so not sooner. */
+const chipsOf = (s: Step) => {
+  if (s.kind !== "agent") return [];
+  const used = props.trace?.notes[s.id]?.detail ?? "";
+  return (Object.keys(CAPABILITY) as Capability[]).filter((c) => s.config.capabilities[c]).map((c) => ({ id: c, used: used.includes(CAPABILITY[c]) }));
+};
+/** The line's path, and where its button goes: on it, or beside its label. */
+function lineOf(p: EdgeProps) {
+  const [path, x, y] = getBezierPath(p);
+  const upright = Math.abs(p.targetX - p.sourceX) < Math.abs(p.targetY - p.sourceY);
+  const beside = typeof p.label === "string" ? p.label.length * 3.5 + 24 : 0;
+  return { path, at: `translate(-50%, -50%) translate(${upright ? x + beside : x}px, ${upright || !beside ? y : y - 24}px)` };
+}
 
 const label = (s: Step) => {
   const d = describe(s, props);
-  const t = props.trace;
-  const where = t && (t.current === s.id ? "The message is here" : passed.value.has(s.id) ? "Passed" : "Not reached");
-  return [KIND[s.kind].label, d.title, d.sub, where, troubled.value.get(s.id)].filter(Boolean).join(". ");
+  const state = stateOf(s);
+  const may = chipsOf(s).map((c) => CAPABILITY[c.id]).join(", ");
+  return [KIND[s.kind].label, d.title, d.sub, may && `May: ${may}`, state && SAID[state], troubled.value.get(s.id)].filter(Boolean).join(". ");
 };
 /** Sides a connector touches keep their dot when the + is away. */
 const joined = computed(() => new Set(edges.value.flatMap((e) => [`${e.source}:${e.sourceHandle}`, `${e.target}:${e.targetHandle}`])));
@@ -219,7 +280,7 @@ defineExpose({ add, connect, reveal, focus: (id: string) => focus(id) });
     <div
       ref="root"
       class="workflow relative min-w-0 flex-1 overflow-hidden"
-      :style="{ backgroundSize: `${20 * viewport.zoom}px ${20 * viewport.zoom}px`, backgroundPosition: `${viewport.x}px ${viewport.y}px` }"
+      :style="{ backgroundSize: `${20 * viewport.zoom}px ${20 * viewport.zoom}px`, backgroundPosition: `${viewport.x}px ${viewport.y}px`, '--card-edge': edgeColor }"
       @keydown="onKey"
     >
       <VueFlow
@@ -227,7 +288,7 @@ defineExpose({ add, connect, reveal, focus: (id: string) => focus(id) });
         :nodes="nodes"
         :edges="edges"
         :default-viewport="START"
-        :min-zoom="0.4"
+        :min-zoom="MIN_ZOOM"
         :max-zoom="1.6"
         :connection-mode="ConnectionMode.Loose"
         :connection-radius="36"
@@ -245,31 +306,41 @@ defineExpose({ add, connect, reveal, focus: (id: string) => focus(id) });
         :zoom-on-double-click="false"
         @connect="onConnect"
         @node-click="open($event.node.id)"
-        @node-drag-stop="place($event.node.id, $event.node.position.x, $event.node.position.y)"
+        @node-drag-stop="place($event.node.id, $event.node.position.x / WIDER, $event.node.position.y)"
         @edge-click="!preview && ((pickedEdge = $event.edge.id), root?.querySelector<HTMLElement>('.vue-flow')?.focus())"
+        @edge-mouse-enter="!preview && pointAt($event.edge.id)"
+        @edge-mouse-leave="pointAt(null)"
         @pane-click="((pickedEdge = null), (selected = null), (adding = null))"
       >
         <template #node-step="{ data: s }: { data: Step }">
-          <div v-if="s.id === NEW" :data-step="s.id" class="grid h-20 w-[190px] place-items-center rounded-lg border border-dashed border-accent bg-accent-soft text-small font-medium text-accent">New step</div>
-          <div
-            v-else
-            :role="preview ? 'group' : 'button'"
-            :tabindex="preview ? undefined : 0"
-            :data-step="s.id"
-            :aria-label="label(s)"
-            :aria-pressed="preview ? undefined : selected === s.id"
-            class="w-[190px] rounded-lg border bg-raised px-3 py-2.5 text-left transition-colors duration-150"
-            :class="trace ? look(s) : selected === s.id ? 'border-accent ring-1 ring-accent' : troubled.has(s.id) ? 'border-warn/60' : preview ? 'border-line-strong' : 'border-line-strong hover:border-fg-3'"
-            :title="troubled.get(s.id)"
-            @keydown="onCardKey($event, s)"
-          >
-            <span class="flex items-center gap-1.5 text-cap" :class="s.kind === 'agent' ? 'text-accent' : 'text-fg-2'">
-              <Icon :name="KIND[s.kind].icon" :size="14" />{{ KIND[s.kind].label }}<Icon v-if="troubled.has(s.id)" name="alert" :size="13" class="ml-auto text-warn" />
-              <Icon v-if="trace && passed.has(s.id)" :name="trace.stopped?.id === s.id ? 'alert' : 'check'" :size="14" class="ml-auto" :class="trace.stopped?.id !== s.id ? 'text-ok' : trace.stopped.tone === 'bad' ? 'text-bad' : 'text-warn'" />
-            </span>
-            <span class="mt-1 line-clamp-3 text-small leading-snug font-medium text-fg wrap-anywhere">{{ describe(s, props).title }}</span>
-            <span v-if="trace?.current === s.id && trace.line" class="tnum mt-0.5 block text-cap leading-snug text-accent">{{ trace.line }}</span>
-            <span v-else-if="describe(s, props).sub" class="mt-0.5 block text-cap leading-snug text-fg-2 wrap-anywhere">{{ describe(s, props).sub }}</span>
+          <div v-if="s.id === NEW" :data-step="s.id" class="grid h-[60px] w-[232px] place-items-center rounded-lg border border-dashed border-accent bg-accent-soft text-small font-medium text-accent">New step</div>
+          <div v-else class="step relative" :class="{ 'is-off': stateOf(s) === 'off', 'is-open': selected === s.id }">
+            <span v-if="stateOf(s) === 'working' || stateOf(s) === 'waiting'" class="run-ring" :class="{ 'is-ai': s.kind === 'agent' || s.kind === 'collect', 'is-waiting': stateOf(s) === 'waiting', 'is-start': s.kind === 'trigger' }" aria-hidden="true" />
+            <div
+              :role="preview ? 'group' : 'button'"
+              :tabindex="preview ? undefined : 0"
+              :data-step="s.id"
+              :aria-label="label(s)"
+              :aria-pressed="preview ? undefined : selected === s.id"
+              class="card relative min-h-[60px] w-[232px] rounded-lg border bg-raised py-[11px] pr-3 text-left transition-colors duration-150"
+              :class="[look(s), s.kind === 'trigger' ? 'rounded-l-[30px] pl-[13px]' : 'pl-[11px]']"
+              :title="troubled.get(s.id)"
+              @keydown="onCardKey($event, s)"
+            >
+              <span class="flex items-start gap-2.5">
+                <span class="mt-0.5 grid size-8 shrink-0 place-items-center" :class="[s.kind === 'trigger' ? 'rounded-full' : 'rounded-[8px]', s.kind === 'agent' ? 'bg-accent-soft text-accent' : 'bg-hover text-fg']"><Icon :name="KIND[s.kind].icon" :size="18" /></span>
+                <span class="flex min-h-9 min-w-0 flex-1 flex-col justify-center">
+                  <span class="line-clamp-2 text-small font-medium text-fg wrap-anywhere">{{ describe(s, props).title }}</span>
+                  <span v-if="under(s).text" class="tnum mt-0.5 line-clamp-2 text-cap wrap-anywhere" :class="under(s).tone">{{ under(s).text }}</span>
+                </span>
+                <Icon v-if="troubled.has(s.id)" name="alert" :size="14" class="mt-0.5 shrink-0 text-warn" />
+              </span>
+              <span v-if="chipsOf(s).length" class="mt-2.5 flex gap-1">
+                <span v-for="c in chipsOf(s)" :key="c.id" class="grid size-[26px] place-items-center rounded-md border" :class="c.used ? 'border-ok text-ok' : 'border-line bg-app text-fg-2'" :title="CAPABILITY[c.id]"><Icon :name="CAPABILITY_ICON[c.id]" :size="14" /></span>
+              </span>
+            </div>
+            <span v-if="stateOf(s) === 'done' || stateOf(s) === 'held' || stateOf(s) === 'failed'" class="mark" :class="{ done: 'bg-ok', held: 'bg-warn', failed: 'bg-bad' }[stateOf(s) as string]" aria-hidden="true"><Icon :name="stateOf(s) === 'done' ? 'check' : 'alert'" :size="12" /></span>
+            <span v-if="!preview && !adding && canDelete(s, graph)" class="tools"><button type="button" class="tool nodrag" :aria-label="`Delete “${describe(s, props).title}”`" title="Delete this step" @click.stop="emit('remove', s.id)" @keydown.stop><Icon name="trash" :size="14" /></button></span>
           </div>
           <Handle
             v-for="(d, side) in SIDES"
@@ -285,9 +356,12 @@ defineExpose({ add, connect, reveal, focus: (id: string) => focus(id) });
             </button>
           </Handle>
         </template>
-        <template #edge-moving="p">
+        <template #edge-line="p">
           <BezierEdge v-bind="p" />
-          <circle r="4.5" class="fill-accent"><animateMotion :path="pathOf(p)" dur="0.9s" repeatCount="indefinite" calcMode="spline" keyTimes="0;1" keySplines="0.3 0 0.3 1" /></circle>
+          <circle v-if="p.data.moving" r="4.5" class="fill-accent"><animateMotion :path="lineOf(p).path" dur="0.9s" repeatCount="indefinite" calcMode="spline" keyTimes="0;1" keySplines="0.3 0 0.3 1" /></circle>
+          <EdgeLabelRenderer v-if="!preview && !adding && (pointed === p.id || pickedEdge === p.id)">
+            <button type="button" class="tool nopan pointer-events-auto absolute z-10" :style="{ transform: lineOf(p).at }" aria-label="Remove this line" title="Remove this line" @mouseenter="pointAt(p.id)" @mouseleave="pointAt(null)" @click.stop="removeEdge(p.id)"><Icon name="trash" :size="14" /></button>
+          </EdgeLabelRenderer>
         </template>
       </VueFlow>
 
@@ -295,6 +369,7 @@ defineExpose({ add, connect, reveal, focus: (id: string) => focus(id) });
         <button type="button" class="grid h-full w-8 place-items-center hover:text-fg" aria-label="Zoom out" @click="zoomOut()"><Icon name="minus" :size="13" /></button>
         <button type="button" class="tnum w-10 text-center hover:text-fg" aria-label="Reset the zoom" @click="zoomTo(1)">{{ Math.round(viewport.zoom * 100) }}%</button>
         <button type="button" class="grid h-full w-8 place-items-center hover:text-fg" aria-label="Zoom in" @click="zoomIn()"><Icon name="plus" :size="13" /></button>
+        <button type="button" class="h-full border-l border-line-strong px-2.5 hover:text-fg" aria-label="Fit the whole workflow" @click="fit">Fit</button>
       </div>
       <p v-if="!preview" class="pointer-events-none absolute right-4 bottom-4 text-cap text-fg-3 max-xl:hidden">Click + to add · Drag it to connect</p>
     </div>
@@ -312,6 +387,11 @@ defineExpose({ add, connect, reveal, focus: (id: string) => focus(id) });
   border-radius: 50%;
   background: var(--color-fg-3);
   transition: background-color 150ms;
+}
+/* Side lines meet every card at its title, so steps in a row are joined by a straight one. */
+.workflow .vue-flow__handle-left,
+.workflow .vue-flow__handle-right {
+  top: 30px;
 }
 /* A larger target than the dot itself. */
 .workflow .vue-flow__handle::after {
@@ -375,20 +455,110 @@ defineExpose({ add, connect, reveal, focus: (id: string) => focus(id) });
 .workflow .vue-flow__edge.is-faded {
   opacity: 0.45;
 }
-/* The step the message is on breathes for as long as it is there. */
-.workflow .is-current {
-  box-shadow: 0 0 14px 1px color-mix(in srgb, var(--color-accent) 45%, transparent);
-  animation: step-pulse 1.4s ease-in-out infinite alternate;
+.workflow .step {
+  transition: opacity 200ms;
 }
-@keyframes step-pulse {
-  from {
-    box-shadow: 0 0 6px 0 color-mix(in srgb, var(--color-accent) 25%, transparent);
+.workflow .step.is-off {
+  opacity: 0.45;
+}
+.workflow .card.at-rest {
+  border-color: var(--card-edge);
+}
+.workflow .vue-flow__node.draggable .card.at-rest:hover {
+  border-color: var(--color-fg-3);
+}
+/* A light runs around the step at work: the gradient stands still and the element turns, which costs the browser far
+   less. Blue to violet is for AI only. */
+.workflow .run-ring {
+  position: absolute;
+  inset: -4px;
+  overflow: hidden;
+  border-radius: 14px;
+}
+.workflow .run-ring.is-start {
+  border-radius: 34px 14px 14px 34px;
+}
+.workflow .run-ring::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 360px;
+  height: 360px;
+  margin: -180px;
+  background: conic-gradient(transparent 15%, var(--color-accent));
+  animation: ring-turn 1.5s linear infinite;
+}
+.workflow .run-ring.is-ai::before {
+  background: conic-gradient(transparent 15%, var(--color-ai-2) 60%, var(--color-ai-1));
+}
+.workflow .run-ring.is-waiting::before {
+  opacity: 0.6;
+  animation-duration: 4.5s;
+}
+@keyframes ring-turn {
+  to {
+    transform: rotate(1turn);
   }
+}
+.workflow .mark {
+  position: absolute;
+  right: -9px;
+  bottom: -7px;
+  display: grid;
+  width: 20px;
+  height: 20px;
+  place-items: center;
+  border-radius: 50%;
+  outline: 2px solid var(--color-app);
+  color: var(--color-accent-on);
+  animation: mark-in 200ms var(--ease-out-expo);
+}
+.workflow .mark svg {
+  stroke-width: 2.4;
+}
+@keyframes mark-in {
+  from {
+    transform: scale(0.4);
+    opacity: 0;
+  }
+}
+.workflow .tool {
+  display: grid;
+  width: 28px;
+  height: 26px;
+  place-items: center;
+  border: 1px solid var(--color-line-strong);
+  border-radius: 6px;
+  background: var(--color-raised);
+  color: var(--color-fg-2);
+}
+.workflow .tool:hover {
+  border-color: var(--color-bad);
+  color: var(--color-bad);
+}
+/* Its padding keeps the step pointed at on the way up to the button. */
+.workflow .tools {
+  position: absolute;
+  right: 0;
+  bottom: 100%;
+  padding: 0 0 6px 20px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 150ms;
+}
+.workflow .vue-flow__node:hover .tools,
+.workflow .vue-flow__node:focus-within .tools,
+.workflow .step.is-open .tools {
+  opacity: 1;
+  pointer-events: auto;
 }
 @media (prefers-reduced-motion: reduce) {
-  .workflow .is-current {
+  .workflow .run-ring::before {
+    background: var(--color-accent) !important;
     animation: none;
   }
+  .workflow .mark,
   .workflow .vue-flow__edge.animated path {
     animation: none;
   }

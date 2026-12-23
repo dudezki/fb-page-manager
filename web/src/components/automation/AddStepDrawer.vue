@@ -6,7 +6,7 @@ import Icon from "../Icon.vue";
 
 /** The steps to choose from after a click on a step's + (Figma 58). It takes the step drawer's place beside the canvas. */
 const adding = defineModel<Adding>({ required: true });
-const props = defineProps<{ graph: Graph; pageName: string; modelOf: (id: string) => string }>();
+const props = defineProps<{ graph: Graph; modelOf: (id: string) => string }>();
 const emit = defineEmits<{ close: []; pick: [kind: NewKind] }>();
 
 const ABOUT: Record<NewKind, string> = {

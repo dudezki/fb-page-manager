@@ -8,7 +8,7 @@ import StateNote from "./StateNote.vue";
 
 /** Ready-made workflows (Figma 56): the list, and the steps of the chosen one to look at. The page's header uses it. */
 const chosen = defineModel<string | null>({ required: true });
-const props = defineProps<{ pageId: string; pageName: string; modelOf: (id: string) => string }>();
+const props = defineProps<{ pageId: string; modelOf: (id: string) => string }>();
 
 const templates = ref<Template[] | null>(null);
 const failed = ref(false);
@@ -48,6 +48,6 @@ void load();
         </label>
       </fieldset>
     </div>
-    <WorkflowCanvas v-if="graph" preview :model-value="graph" :selected="null" :page-name="pageName" :model-of="modelOf" :problems="[]" />
+    <WorkflowCanvas v-if="graph" preview :model-value="graph" :selected="null" :model-of="modelOf" :problems="[]" />
   </div>
 </template>

@@ -7,7 +7,7 @@ import Icon from "../Icon.vue";
 import WorkflowCanvas from "./asyncCanvas";
 
 /** A run on its workflow (Figma 57): the path it takes on the canvas, and what happened at each step beside it. */
-const props = defineProps<{ pageId: string; pageName: string; modelOf: (id: string) => string; graph: Graph | null; run: RunView | null; trace: Trace | null; panel: PanelStep[]; done: boolean }>();
+const props = defineProps<{ pageId: string; modelOf: (id: string) => string; graph: Graph | null; run: RunView | null; trace: Trace | null; panel: PanelStep[]; done: boolean }>();
 const app = useAppStore(); // the Inbox opens on the selected Page, so the link selects this one first
 
 /** Steps carry the names on their cards; the log's own are for runs without a workflow copy. */
@@ -38,7 +38,7 @@ const spoken = computed(() => ending.value?.text ?? (props.done ? "Done" : [step
 
 <template>
   <div class="flex min-h-0 flex-1">
-    <WorkflowCanvas v-if="graph" :model-value="graph" :selected="null" :page-name="pageName" :model-of="modelOf" :problems="[]" :trace="trace" preview />
+    <WorkflowCanvas v-if="graph" :model-value="graph" :selected="null" :model-of="modelOf" :problems="[]" :trace="trace" preview />
     <div v-else class="min-w-0 flex-1"><slot name="no-graph" /></div>
 
     <aside aria-label="This message" class="flex w-[336px] shrink-0 flex-col overflow-y-auto border-l border-line-strong bg-raised px-[18px] py-4">
