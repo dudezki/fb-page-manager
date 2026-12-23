@@ -17,11 +17,10 @@ const rows = [
   <SkeletonRegion label="Loading uploads…">
     <!-- Desktop: the loaded table's own columns, header and row boxes. -->
     <div class="panel overflow-x-auto max-md:hidden">
-      <table class="w-full min-w-[680px] table-fixed text-left">
+      <table class="w-full min-w-[560px] table-fixed text-left">
         <colgroup>
           <col />
           <col class="w-48" />
-          <col class="w-36" />
           <col class="w-24" />
           <col class="w-28" />
           <col class="w-10" />
@@ -30,7 +29,6 @@ const rows = [
           <tr>
             <th class="px-4 py-2.5 font-medium">Movie</th>
             <th class="px-3 py-2.5 font-medium">Files</th>
-            <th class="px-3 py-2.5 font-medium">Page</th>
             <th class="px-3 py-2.5"><BoneLine :line="16" class="w-12" /></th>
             <th class="px-3 py-2.5 font-medium">Status</th>
             <th class="px-4 py-2.5" />
@@ -51,7 +49,6 @@ const rows = [
               <BoneLine :line="18" class="w-32 max-w-full" />
               <BoneLine :line="16" class="w-24 max-w-full" />
             </td>
-            <td class="px-3 py-3"><BoneLine :line="18" class="w-24 max-w-full" /></td>
             <td class="px-3 py-3"><BoneLine :line="18" class="w-14 max-w-full" /></td>
             <td class="px-3 py-3"><span class="bone h-[22px] w-16 rounded-full" /></td>
             <td class="px-4 py-3" />
