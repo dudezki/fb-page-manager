@@ -9,6 +9,7 @@ import { syncPage } from "./facebook/insights.js";
 import { listPages } from "./facebook/pages.js";
 import { recoverStuckUploads, releasePostedVideos } from "./facebook/publish.js";
 import { apiRoutes } from "./routes/api.js";
+import { automationRoutes } from "./routes/automation.js";
 import { assetRoutes } from "./routes/assets.js";
 import { inboxRoutes } from "./routes/inbox.js";
 import { motionRoutes } from "./routes/motion.js";
@@ -108,6 +109,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(assetRoutes);
   await app.register(pageDataRoutes);
   await app.register(inboxRoutes);
+  await app.register(automationRoutes);
   await app.register(motionRoutes);
   await app.register(spendRoutes);
   await app.register(calendarRoutes);

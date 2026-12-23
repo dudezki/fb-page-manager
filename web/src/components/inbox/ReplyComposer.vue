@@ -14,6 +14,7 @@ import PhotoPicker from "./PhotoPicker.vue";
 import { aiImageUrl } from "../../api";
 import { useAiJob } from "../../composables/useAiJob";
 import { useAppStore } from "../../stores/app";
+import { modelName, replyCost } from "../../lib/automationApi";
 import { ApiError, findGaps, gapParts, INBOX_LIMITS, inboxApi, type SavedReply, type ThreadDetail } from "../../lib/inboxApi";
 
 /**
@@ -25,7 +26,7 @@ import { ApiError, findGaps, gapParts, INBOX_LIMITS, inboxApi, type SavedReply, 
  * approves this app's Human Agent permission the reply is copied and sent from Facebook.
  * Mount one per thread (keyed by thread id).
  */
-const props = defineProps<{ detail: ThreadDetail; pageName: string; mode: "open" | "agent" | "closed" | null }>();
+const props = defineProps<{ detail: ThreadDetail; pageName: string; mode: "open" | "agent" | "closed" | null; testing?: boolean }>();
 const emit = defineEmits<{ sent: [ThreadDetail]; draft: [boolean] }>();
 
 /** Flip when Meta approves Human Agent: replies from 24 hours to 7 days then send from here again. */
@@ -41,6 +42,24 @@ const copyMode = computed(() => props.mode === "closed" || (props.mode === "agen
 
 const text = ref(props.detail.draft?.text ?? "");
 const provider = ref<string | null>(props.detail.draft?.provider ?? null);
+/** The assistant's reply waiting here because it was not sent: from Test, or held back. */
+const autoRun = ref(props.detail.draft?.run ?? null);
+const autoLine = computed(() => {
+  const r = autoRun.value;
+  if (!r || !text.value) return null;
+  const what = props.testing || r.outcome === "test" ? "Test reply · not sent" : `The assistant didn’t send this${r.reason ? `: ${r.reason}` : ""}`;
+  return [what, r.provider && modelName(r.provider), r.provider && replyCost(r.costUsd)].filter(Boolean).join(" · ");
+});
+// One that arrives while the chat is open goes into an empty box; it never replaces what someone wrote.
+watch(
+  () => props.detail.draft,
+  (d) => {
+    if (!d?.run || text.value || saved || working.value || sending.value) return;
+    text.value = saved = d.text;
+    provider.value = d.provider;
+    autoRun.value = d.run;
+  },
+);
 const error = ref<string | null>(null);
 const sending = ref(false);
 const copied = ref(false);
@@ -134,7 +153,7 @@ async function save() {
 }
 function onInput() {
   error.value = null;
-  if (!text.value.trim()) provider.value = null; // an emptied box is no longer an AI draft
+  if (!text.value.trim()) provider.value = autoRun.value = null; // an emptied box is no longer an AI draft
   clearTimeout(timer);
   timer = setTimeout(save, 800);
 }
@@ -286,6 +305,7 @@ async function run(a: Action) {
   try {
     const r = await inboxApi.aiDraft(thread.value.id, { instruction: a.instruction || undefined, current: rewrite ? before : undefined }, ctl.signal);
     provider.value = r.provider;
+    autoRun.value = null;
     job.clear();
     if (rewrite && r.text !== before) {
       // The server saved the new text as the draft; Undo saves the old one back.
@@ -538,6 +558,7 @@ function onBoxKey(e: KeyboardEvent) {
       </div>
     </template>
 
+    <p v-if="autoLine" class="tnum flex items-center gap-1.5 text-cap text-fg-3"><Icon name="flask" :size="13" /> {{ autoLine }}</p>
     <!-- The box: text, then one toolbar row. -->
     <div data-reply-box class="rounded-lg border bg-surface" :class="menuOpen ? 'border-accent' : 'border-line-strong focus-within:border-accent'">
       <div v-if="photo" class="flex items-center gap-3 border-b border-line p-2">
@@ -636,7 +657,7 @@ function onBoxKey(e: KeyboardEvent) {
         </template>
         <AiStatus v-if="working" state="working" :steps="job.steps.value" :started-at="job.startedAt.value" class="min-w-0 flex-1" />
         <span v-else-if="review" class="min-w-0 flex-1 truncate text-cap text-fg-3">{{ review.label }}{{ provider ? ` · ${provider}` : "" }}</span>
-        <span v-else-if="text && provider" class="min-w-0 flex-1 truncate text-cap text-fg-3">AI draft · {{ provider }}</span>
+        <span v-else-if="text && provider && !autoLine" class="min-w-0 flex-1 truncate text-cap text-fg-3">AI draft · {{ provider }}</span>
         <span v-else class="flex-1" />
 
         <button v-if="working" type="button" class="btn shrink-0 bg-bad text-app max-md:min-h-[44px]" @click="ctl?.abort()">Stop</button>
@@ -664,6 +685,7 @@ function onBoxKey(e: KeyboardEvent) {
     <AiStatus v-if="job.state.value === 'failed'" state="failed" :label="job.label.value" class="min-w-0" @retry="openMenu" />
     <p v-if="stoppedNote" class="text-cap text-fg-3">The provider may still charge for this draft.</p>
     <p v-if="gapLine" :id="`${uid}-gap`" class="flex items-start gap-1.5 text-small text-warn"><Icon name="alert" class="mt-0.5 shrink-0" /> {{ gapLine }}</p>
+    <slot />
     <p v-if="saveFailed" class="text-cap text-bad">Draft not saved</p>
     <template v-if="error">
       <p role="alert" class="flex items-start gap-1.5 text-small text-bad"><Icon name="alert" class="mt-0.5 shrink-0" /> {{ error }}</p>

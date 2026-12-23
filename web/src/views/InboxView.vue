@@ -8,6 +8,7 @@ import PersonPanel from "../components/inbox/PersonPanel.vue";
 import ThreadList from "../components/inbox/ThreadList.vue";
 import ThreadPane from "../components/inbox/ThreadPane.vue";
 import { ago } from "../format";
+import { automationApi, clockOrDay, type AssistantState } from "../lib/automationApi";
 import { inboxApi, type InboxList, type ThreadDetail, type ThreadKind } from "../lib/inboxApi";
 import { useAppStore } from "../stores/app";
 import { useLiveStore } from "../stores/live";
@@ -62,7 +63,7 @@ async function loadList(o: { force?: boolean; quiet?: boolean; stored?: boolean 
     listError.value = null;
     // Keep the open thread fresh when something new arrived in it. Reading marks it read, so only when someone can see it.
     const row = detail.value && r.threads.find((t) => t.id === detail.value!.thread.id);
-    if (row && !document.hidden && detail.value && row.lastActivityAt !== detail.value.thread.lastActivityAt) void loadDetail(row.id, true);
+    if (row && !document.hidden && detail.value && (row.lastActivityAt !== detail.value.thread.lastActivityAt || row.handler !== detail.value.thread.handler || row.handedOverAt !== detail.value.thread.handedOverAt || (row.hasDraft && !detail.value.draft))) void loadDetail(row.id, true);
   } catch (e) {
     if (seq === listSeq) listError.value = e instanceof Error ? e.message : String(e);
   } finally {
@@ -81,6 +82,42 @@ const permissionBlocked = computed(() => !!sync.value?.permissionMissing && !thr
 function switchKind(k: ThreadKind) {
   if (k === kind.value && !props.threadId) return;
   void router.push({ name: "inbox", query: k === "comment" ? { kind: "comment" } : {} });
+}
+
+// ---- The assistant on this Page (Figma 53): on or in test, and paused or not ------------------
+const assistant = ref<AssistantState | null>(null);
+const assistantBusy = ref(false);
+async function loadAssistant() {
+  const id = page.value?.id;
+  if (!id) return;
+  try {
+    const s = await automationApi.state(id);
+    if (id === page.value?.id) assistant.value = s;
+  } catch {
+    /* the Inbox works without it; the next check tries again */
+  }
+}
+const assistantLine = computed(() => {
+  const a = assistant.value;
+  if (!a || a.mode === "off" || kind.value !== "message") return null;
+  const p = a.paused;
+  if (p) return { text: p.by ? `Assistant paused by ${p.by.split(/\s+/)[0]}` : "Assistant paused itself", title: p.by ? `Since ${clockOrDay(p.at)}` : (p.reason ?? ""), paused: true };
+  return { text: a.mode === "on" ? "Assistant on" : "Assistant in Test", title: a.mode === "test" ? "It writes drafts and sends nothing" : "", paused: false };
+});
+async function toggleAssistant() {
+  const id = page.value?.id;
+  if (!id || assistantBusy.value) return;
+  assistantBusy.value = true;
+  try {
+    assistant.value = await (assistantLine.value?.paused ? automationApi.resume(id) : automationApi.pause(id));
+    listError.value = null;
+    void loadList({ quiet: true, stored: true });
+    if (detail.value) void loadDetail(detail.value.thread.id, true);
+  } catch (e) {
+    listError.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    assistantBusy.value = false;
+  }
 }
 
 // ---- One thread -----------------------------------------------------------------------------
@@ -158,7 +195,8 @@ watch(
   () => page.value?.id,
   (id, before) => {
     if (!id || id === before) return;
-    list.value = null;
+    list.value = assistant.value = null;
+    void loadAssistant();
     if (detail.value && detail.value.thread.pageId !== id) void router.replace({ name: "inbox", query: kind.value === "comment" ? { kind: "comment" } : {} });
     void loadList();
   },
@@ -168,7 +206,10 @@ watch(
 watch(
   () => [page.value?.id, live.of(page.value?.id).rev] as const,
   ([id, rev], [idBefore, before]) => {
-    if (id && id === idBefore && before && rev > before) void loadList({ quiet: true, stored: true });
+    if (id && id === idBefore && before && rev > before) {
+      void loadList({ quiet: true, stored: true });
+      void loadAssistant();
+    }
   },
 );
 const onVisible = () => {
@@ -181,9 +222,14 @@ function onFilter(waiting: boolean) {
 
 // Re-check every minute while the Inbox is open and visible; the server syncs with Facebook at most once a minute.
 const poll = setInterval(() => {
-  if (document.visibilityState === "visible") void loadList({ quiet: true });
+  if (document.visibilityState !== "visible") return;
+  void loadList({ quiet: true });
+  void loadAssistant();
 }, 60_000);
-onMounted(() => void loadList());
+onMounted(() => {
+  void loadList();
+  void loadAssistant();
+});
 onBeforeUnmount(() => {
   clearInterval(poll);
   document.removeEventListener("visibilitychange", onVisible);
@@ -195,7 +241,7 @@ onBeforeUnmount(() => {
 // ---- Status bar -----------------------------------------------------------------------------
 const statusLine = computed(() => {
   const parts: string[] = [];
-  if (kind.value === "message" && counts.value.message) parts.push(`${counts.value.message} unread`);
+  if (kind.value === "message" && counts.value.message) parts.push(`${counts.value.message} waiting`);
   if (kind.value === "comment" && counts.value.comment) parts.push(`${counts.value.comment} ${counts.value.comment === 1 ? "comment" : "comments"} without a reply`);
   if (sync.value?.syncedAt) parts.push(`last synced ${ago(sync.value.syncedAt)}`);
   return parts.join(" · ");
@@ -208,6 +254,10 @@ const pageName = computed(() => page.value?.name ?? "the Page");
   <div class="-mx-4 -mt-4 flex flex-col md:-mx-6 md:-my-6 md:h-dvh lg:-mx-8">
     <header class="flex items-center gap-3 border-b border-line px-4 py-3 md:px-6 md:py-4">
       <h1 class="flex-1 text-page font-semibold">Inbox</h1>
+      <p v-if="page?.connected && assistantLine" class="flex items-center gap-2.5 text-small" :title="assistantLine.title || undefined">
+        <span class="max-md:sr-only" :class="assistantLine.paused ? 'text-warn' : 'text-fg-2'">{{ assistantLine.text }}</span>
+        <button type="button" class="font-medium text-accent hover:underline max-md:min-h-11 max-md:px-1" :aria-label="`${assistantLine.paused ? 'Resume' : 'Pause'} the assistant`" :disabled="assistantBusy" @click="toggleAssistant">{{ assistantLine.paused ? "Resume" : "Pause" }}</button>
+      </p>
       <div v-if="page?.connected" role="tablist" aria-label="Inbox" class="flex rounded-md border border-line p-0.5">
         <button
           v-for="k in ['message', 'comment'] as const"
@@ -281,6 +331,7 @@ const pageName = computed(() => page.value?.name ?? "the Page");
           :page-name="pageName"
           :now="now"
           :person-button="!wide"
+          :assistant="assistant"
           @updated="onUpdated"
           @draft="onDraft"
           @person="personOpen = true"

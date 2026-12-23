@@ -17,7 +17,7 @@ const props = withDefaults(
   defineProps<{
     label: string;
     /** What the text is, for messages: "instruction" or "rules". */
-    noun: "instruction" | "rules";
+    noun: "instruction" | "instructions" | "rules";
     /** Remembers preview or edit per box, e.g. "page-instruction". */
     viewKey: string;
     rows?: number;
@@ -27,6 +27,8 @@ const props = withDefaults(
     /** The Page whose AI writes the polish; the workspace default when left out. */
     pageId?: string;
     ai?: Pick<PageSettings, "aiProvider" | "aiModel">;
+    /** Replaces the wand's polish: it also writes when the box is empty, and says what it read and cost (Figma 52, A3). */
+    write?: Pick<Job, "steps" | "fetch">;
   }>(),
   { rows: 8, maxlength: 12000, mono: false, placeholder: "" },
 );
@@ -69,7 +71,11 @@ const runs = computed(() => (result.value ? wordDiff(original.value, result.valu
 const hadText = computed(() => !!original.value.trim());
 const html = computed(() => renderMarkdown(text.value));
 const othersBusy = computed(() => aiOwner.value !== null && aiOwner.value !== me);
-const canPolish = computed(() => state.value === "idle" && !othersBusy.value && !!text.value.trim());
+const canPolish = computed(() => state.value === "idle" && !othersBusy.value && (!!props.write || !!text.value.trim()));
+/** What a `write` job read and cost, under its result; "Stopped" after a stop. */
+const written = computed(() => (job.value?.tag === "write" ? (result.value?.meta as { sources: string[]; model: string; cost: string | null } | undefined) : undefined));
+const stopped = ref(false);
+const plural = computed(() => props.noun !== "instruction");
 const sizeStyle = computed(() => (boxHeight.value ? { height: `${boxHeight.value}px` } : { minHeight: `calc(${props.rows} * 1.65em + 1.25rem)` }));
 
 function setState(s: State) {
@@ -121,6 +127,7 @@ async function start(j: Job) {
   original.value = text.value;
   measure();
   startedAt.value = Date.now();
+  stopped.value = false;
   setState("loading");
   try {
     const r = await j.fetch(abort.signal);
@@ -137,13 +144,14 @@ async function start(j: Job) {
 
 function polish() {
   if (!canPolish.value) return;
-  start({
+  if (props.write) return void start({ tag: "write", ...props.write });
+  void start({
     tag: "polish",
     steps: props.noun === "rules" ? ["Reading your rules…", "Polishing the wording…"] : ["Reading your instruction…", "Polishing the wording…"],
     fetch: (signal) =>
       api.polish(
         {
-          kind: props.noun,
+          kind: props.noun === "rules" ? "rules" : "instruction",
           text: text.value,
           pageId: props.pageId,
           ai: props.pageId && props.ai ? { aiProvider: props.ai.aiProvider, aiModel: props.ai.aiModel } : undefined,
@@ -157,6 +165,7 @@ function cancel() {
   run++;
   abort?.abort();
   const tag = job.value?.tag ?? "";
+  stopped.value = tag === "write";
   setState("idle");
   emit("discarded", tag);
 }
@@ -197,8 +206,8 @@ defineExpose({ start, busy: computed(() => state.value === "loading" || state.va
     <div v-if="state === 'error'" role="alert" class="mb-3 flex items-start gap-3 rounded-lg bg-bad-soft px-4 py-3">
       <Icon name="alert" class="mt-0.5 text-bad" />
       <div class="min-w-0 flex-1">
-        <p class="text-small font-medium">{{ job?.tag === "polish" ? "Couldn't polish it." : "Couldn't get a draft." }}</p>
-        <p class="mt-0.5 text-small text-fg-2">{{ message }} Your {{ noun }} {{ noun === "rules" ? "are" : "is" }} unchanged.</p>
+        <p class="text-small font-medium">{{ job?.tag === "polish" ? "Couldn't polish it." : job?.tag === "write" ? "Couldn't write it." : "Couldn't get a draft." }}</p>
+        <p class="mt-0.5 text-small text-fg-2">{{ message }} Your {{ noun }} {{ plural ? "are" : "is" }} unchanged.</p>
         <div class="mt-2.5 flex flex-wrap gap-2">
           <button type="button" class="btn btn-secondary" @click="job && start(job)">Try again</button>
           <button type="button" class="btn btn-ghost" @click="closeError">Close</button>
@@ -278,7 +287,7 @@ defineExpose({ start, busy: computed(() => state.value === "loading" || state.va
             type="button"
             class="grid size-8 place-items-center rounded-md border border-line-strong bg-raised text-accent transition-colors hover:border-accent hover:bg-accent-soft focus-visible:border-accent disabled:pointer-events-none disabled:opacity-40"
             :disabled="!canPolish"
-            :aria-label="`Polish the ${noun} with AI`"
+            :aria-label="write ? `Write the ${noun} with AI` : `Polish the ${noun} with AI`"
             @click="polish"
           >
             <Icon name="wand" :size="15" />
@@ -287,7 +296,7 @@ defineExpose({ start, busy: computed(() => state.value === "loading" || state.va
             role="tooltip"
             class="pointer-events-none absolute top-1/2 right-full mr-2 -translate-y-1/2 rounded-md border border-line-strong bg-raised px-2 py-1 text-cap font-medium whitespace-nowrap text-fg opacity-0 transition-opacity group-hover:opacity-100 group-has-focus-visible:opacity-100 motion-reduce:transition-none"
           >
-            {{ text.trim() ? "Polish with AI" : `Write ${noun === "rules" ? "some rules" : "an instruction"} first` }}
+            {{ write ? (text.trim() ? "Improve with AI" : "Write with AI") : text.trim() ? "Polish with AI" : `Write ${noun === "rules" ? "some rules" : "an instruction"} first` }}
           </span>
         </span>
       </div>
@@ -301,7 +310,7 @@ defineExpose({ start, busy: computed(() => state.value === "loading" || state.va
           class="pointer-events-auto absolute top-3 left-3 flex max-w-[calc(100%-4.5rem)] items-center gap-1 rounded-full border border-line-strong bg-raised py-0.5 pr-1 pl-2.5"
         >
           <AiStatus state="working" :steps="job?.steps ?? []" :started-at="startedAt" class="min-w-0" />
-          <button type="button" class="btn btn-ghost h-7 rounded-full px-2.5 text-small" @click="cancel">Cancel</button>
+          <button type="button" class="btn h-7 rounded-full px-2.5 text-small" :class="write ? 'bg-bad text-app hover:brightness-110' : 'btn-ghost'" @click="cancel">{{ write ? "Stop" : "Cancel" }}</button>
         </div>
         <div class="absolute inset-x-4 top-16 space-y-3" aria-hidden="true">
           <span v-for="w in ['72%', '86%', '58%', '66%', '50%']" :key="w" class="ai-ghost" :style="{ width: w }" />
@@ -309,9 +318,14 @@ defineExpose({ start, busy: computed(() => state.value === "loading" || state.va
       </div>
     </div>
 
+    <p v-if="stopped && state === 'idle'" class="mt-1.5 text-cap text-fg-3">Stopped · nothing changed. The provider may still charge for this.</p>
+    <template v-if="state === 'review' && written">
+      <p v-if="written.sources.length" class="mt-2 text-cap text-fg-2">Written from: {{ written.sources.join(" · ") }}</p>
+      <p class="tnum mt-1 text-cap text-fg-3">{{ [written.model, written.cost].filter(Boolean).join(" · ") }}</p>
+    </template>
     <div v-if="state === 'review'" class="mt-3 flex flex-wrap items-center gap-x-2 gap-y-2">
       <button type="button" class="btn bg-ok text-app hover:brightness-110" @click="accept"><Icon name="check" /> Accept</button>
-      <button v-if="hadText" type="button" class="btn btn-secondary" @click="discard">Discard</button>
+      <button v-if="hadText || write" type="button" class="btn btn-secondary" @click="discard">Discard</button>
       <p v-if="hadText" class="ml-auto flex items-center gap-3.5 text-cap text-fg-3">
         <span class="flex items-center gap-1.5"><span class="size-2.5 rounded-sm bg-accent" aria-hidden="true" /> New wording</span>
         <span class="flex items-center gap-1.5"><span class="size-2.5 rounded-sm bg-fg" aria-hidden="true" /> Kept from yours</span>

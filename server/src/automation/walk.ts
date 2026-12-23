@@ -1,0 +1,152 @@
+import { titleOf, type Exit, type Graph, type Node, type NodeKind, type NodeOf } from "./graph.js";
+
+/**
+ * Follows a workflow from its trigger for one message. Pure apart from the runners it is given, so the same walker
+ * serves real messages, the Playground and the tests. It decides; it never sends or saves anything itself.
+ */
+
+export interface PathStep {
+  id: string;
+  kind: NodeKind;
+  title: string;
+  /** What happened there, in a few words. */
+  detail: string;
+}
+
+export interface AgentResult {
+  reply: string;
+  /** Null when the reply is the whole answer; otherwise the way out it takes. */
+  exit: Exit | null;
+  /** Why it answered like that, in a few words. */
+  why: string;
+  /** Why it hands over, when it does. */
+  reason?: string;
+  detail: string;
+  /** For the log: "Agent · quote details". */
+  label: string;
+  photoId?: string | null;
+}
+
+export interface Runners {
+  condition(n: NodeOf<"condition">): { yes: boolean; detail: string; reason?: string; silent?: boolean };
+  savedReply(n: NodeOf<"saved_reply">): { text: string; name: string } | null;
+  agent(n: NodeOf<"agent">): Promise<AgentResult>;
+  collect(n: NodeOf<"collect">): Promise<AgentResult>;
+  tag(n: NodeOf<"tag">): Promise<void>;
+  note(n: NodeOf<"note">): Promise<void>;
+  summary(n: NodeOf<"handover">): Promise<void>;
+  /** Told about each step as it starts, for the Playground's activity line. */
+  onStep?(n: Node): void;
+}
+
+export interface WalkResult {
+  path: PathStep[];
+  reply: string;
+  photoId: string | null;
+  handedOver: boolean;
+  /** Why it was handed over: "quote ready", "asked for a person". */
+  reason: string;
+  why: string;
+  /** The step that answered, for the log. */
+  label: string;
+  /** The kinds of step this message did not reach. */
+  notReached: NodeKind[];
+}
+
+export async function walk(g: Graph, run: Runners): Promise<WalkResult> {
+  const byId = new Map(g.nodes.map((n) => [n.id, n]));
+  const to = (n: Node, exit: Exit) => {
+    const e = g.edges.find((x) => x.from === n.id && x.exit === exit);
+    return e ? (byId.get(e.to) ?? null) : null;
+  };
+  const r: WalkResult = { path: [], reply: "", photoId: null, handedOver: false, reason: "", why: "", label: "", notReached: [] };
+  const say = (text: string) => (r.reply = [r.reply, text.trim()].filter(Boolean).join("\n\n"));
+  let silent = false;
+  const visited = new Set<string>();
+
+  let at: Node | null = g.nodes.find((n) => n.kind === "trigger") ?? null;
+  while (at && !visited.has(at.id)) {
+    const n: Node = at;
+    visited.add(n.id);
+    run.onStep?.(n);
+    const step = (detail: string) => r.path.push({ id: n.id, kind: n.kind, title: titleOf(n), detail });
+    at = null;
+    switch (n.kind) {
+      case "trigger":
+        step("Inside 24 hours");
+        at = to(n, "next");
+        break;
+      case "condition": {
+        const c = run.condition(n);
+        step(c.detail);
+        if (c.yes && c.reason) {
+          r.reason = c.reason;
+          r.label ||= n.config.test === "asks_person" ? "Asks for a person" : titleOf(n);
+          silent ||= !!c.silent;
+        }
+        at = to(n, c.yes ? "yes" : "no");
+        break;
+      }
+      case "saved_reply": {
+        const s = run.savedReply(n);
+        r.label ||= "Saved reply";
+        if (!s) {
+          step("This saved reply no longer exists");
+          r.handedOver = true;
+          r.reason = "its saved reply was deleted";
+          break;
+        }
+        step(`Said ${`“${s.name}”`}`);
+        say(s.text);
+        at = to(n, "next");
+        if (!at && n.config.thenWait) {
+          r.handedOver = true;
+          r.reason ||= `after “${s.name}”`;
+        }
+        break;
+      }
+      case "agent":
+      case "collect": {
+        const a = n.kind === "agent" ? await run.agent(n) : await run.collect(n);
+        step(a.detail);
+        say(a.reply);
+        r.photoId ??= a.photoId ?? null;
+        r.why = a.why;
+        r.label = a.label;
+        if (a.exit) {
+          r.reason = a.reason || (a.exit === "quote_ready" ? "quote ready" : a.exit === "complete" ? "details complete" : "not sure of the answer");
+          at = to(n, a.exit);
+          // A live workflow was checked, so this is a draft in the Playground: say where it stops instead of going quiet.
+          if (!at) r.handedOver = true;
+        }
+        break;
+      }
+      case "tag":
+        await run.tag(n);
+        step("Tagged");
+        at = to(n, "next");
+        break;
+      case "note":
+        await run.note(n);
+        step("Written in the notes");
+        at = to(n, "next");
+        break;
+      case "handover":
+        if (n.config.summary) await run.summary(n);
+        r.handedOver = true;
+        r.reason ||= "the workflow says so";
+        r.label ||= "Hand over";
+        // One goodbye at most: an answer already given says enough, and someone who said stop gets silence.
+        if (!r.reply && !silent) say(n.config.message);
+        step(silent ? "To the team, without a reply" : "To the team");
+        break;
+    }
+  }
+  // Nothing said and nobody told would leave the customer waiting for ever.
+  if (!r.reply && !r.handedOver) {
+    r.handedOver = true;
+    r.reason = "the workflow had no answer";
+  }
+  r.notReached = [...new Set(g.nodes.filter((n) => !visited.has(n.id)).map((n) => n.kind))];
+  return r;
+}

@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import type { InboxThread, ThreadKind } from "../../lib/inboxApi";
+import { isWaiting, type InboxThread, type ThreadKind } from "../../lib/inboxApi";
 import Avatar from "../Avatar.vue";
+import Icon from "../Icon.vue";
 import { listTime, postTitle } from "./time";
 
 /** The conversation list: filter chips, then one row per thread. The row is the link. */
@@ -26,7 +27,7 @@ const chips = computed(() => {
   return props.kind === "message"
     ? [
         { key: "all" as const, label: "All", n: 0 },
-        { key: "unread" as const, label: "Unread", n: ts.filter((t) => t.unread).length },
+        { key: "unread" as const, label: "Waiting", n: ts.filter(isWaiting).length },
         { key: "needs" as const, label: "Needs reply", n: ts.filter((t) => t.needsReply).length },
       ]
     : [
@@ -38,7 +39,7 @@ const chips = computed(() => {
 const rows = computed(() => {
   const f = filter.value;
   const ts = props.threads;
-  if (f === "unread") return ts.filter((t) => t.unread);
+  if (f === "unread") return ts.filter(isWaiting);
   if (f === "needs") return ts.filter((t) => t.needsReply);
   if (f === "unanswered") return ts.filter((t) => t.needsReply && !t.hidden);
   if (f === "hidden") return ts.filter((t) => t.hidden);
@@ -46,7 +47,7 @@ const rows = computed(() => {
 });
 const emptyLine = computed(() => {
   if (props.threads.length === 0) return props.kind === "message" ? "No messages yet." : "No comments yet.";
-  return { all: "Nothing here.", unread: "Nothing unread.", needs: "Every chat has a reply.", unanswered: "Every comment has a reply.", hidden: "No hidden comments." }[filter.value];
+  return { all: "Nothing here.", unread: "Nothing waiting.", needs: "Every chat has a reply.", unanswered: "Every comment has a reply.", hidden: "No hidden comments." }[filter.value];
 });
 
 const windowClosed = (t: InboxThread) => t.kind === "message" && t.needsReply && (!t.lastFanAt || props.now - Date.parse(t.lastFanAt) > 7 * 24 * 3600_000);
@@ -92,10 +93,15 @@ const name = (t: InboxThread) => t.personName || (t.kind === "message" ? "Messen
             </span>
             <span class="mt-0.5 flex items-center gap-2">
               <span class="min-w-0 flex-1 truncate text-small" :class="t.unread ? 'text-fg' : 'text-fg-2'">
-                <span v-if="t.hasDraft" class="text-accent">Draft · </span>
-                <template v-if="t.kind === 'comment'">on “{{ postTitle(t.post?.message) }}”: </template>{{ t.snippet }}
+                <template v-if="t.handedOverAt">Handed over: {{ t.handoverReason ?? "to the team" }}</template>
+                <template v-else>
+                  <span v-if="t.hasDraft" class="text-accent">Draft · </span>
+                  <template v-if="t.kind === 'comment'">on “{{ postTitle(t.post?.message) }}”: </template>{{ t.snippet }}
+                </template>
               </span>
-              <span v-if="t.unread" class="size-2 shrink-0 rounded-full bg-alert"><span class="sr-only">Unread</span></span>
+              <span v-if="t.handedOverAt" class="size-2 shrink-0 rounded-full bg-warn"><span class="sr-only">Needs a person</span></span>
+              <span v-else-if="t.handler === 'assistant'" class="shrink-0 text-fg-3"><Icon name="wand" :size="14" /><span class="sr-only">The assistant is replying</span></span>
+              <span v-else-if="t.unread" class="size-2 shrink-0 rounded-full bg-alert"><span class="sr-only">Unread</span></span>
             </span>
             <span v-if="windowClosed(t)" class="mt-0.5 block text-cap text-warn">Reply window closed</span>
             <span v-else-if="t.hidden && filter !== 'hidden'" class="mt-0.5 block text-cap text-fg-3">Hidden</span>

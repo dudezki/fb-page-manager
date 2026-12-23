@@ -25,6 +25,10 @@ const router = createRouter({
     { path: "/assets", name: "assets", component: () => import("./views/AssetsView.vue"), meta: { title: "Assets", owner: true } },
     { path: "/inbox", name: "inbox", component: () => import("./views/InboxView.vue"), meta: { title: "Inbox" } },
     { path: "/inbox/:threadId", name: "inbox-thread", component: () => import("./views/InboxView.vue"), props: true, meta: { title: "Inbox" } },
+    // Contributors get a line saying whose job it is, not a silent redirect (Figma 51), so no `owner` here.
+    { path: "/automation", name: "automation", component: () => import("./views/AutomationView.vue"), meta: { title: "Automation" } },
+    { path: "/automation/:pageId", name: "automation-page", component: () => import("./views/AutomationPageView.vue"), props: true, meta: { title: "Automation" } },
+    { path: "/automation/:pageId/activity", name: "automation-activity", component: () => import("./views/AutomationPageView.vue"), props: true, meta: { title: "Automation activity" } },
     { path: "/page-data", name: "page-data", component: () => import("./views/PageDataView.vue"), meta: { title: "Page data", owner: true } },
     { path: "/videos", name: "videos", component: () => import("./views/VideosView.vue"), meta: { title: "Videos", owner: true } },
     { path: "/ai-spend", name: "ai-spend", component: () => import("./views/SpendView.vue"), meta: { title: "AI spend", owner: true } },

@@ -1,4 +1,5 @@
 import type { Attachment } from "./attachments.js";
+import { personReplied } from "../automation/handover.js";
 import { one, q } from "../db.js";
 import type { CommentEvent, InboxEvent, MessageEvent } from "./webhook.js";
 
@@ -24,6 +25,12 @@ export interface Thread {
   needsReply: boolean;
   hidden: boolean;
   hasDraft: boolean;
+  /** Who is answering this chat on a Page whose assistant is On: nobody in particular, the assistant, or a person. */
+  handler: "none" | "assistant" | "person";
+  /** Set while a chat the assistant handed over still waits for a person, with why. */
+  handedOverAt: string | null;
+  handoverReason: string | null;
+  tags: string[];
 }
 
 export interface Item {
@@ -36,6 +43,8 @@ export interface Item {
   liked: boolean;
   attachments: Attachment[];
   sentByName: string | null;
+  /** Sent by the assistant, not by a person. */
+  automated: boolean;
   createdAt: string;
 }
 
@@ -44,12 +53,14 @@ export interface Draft {
   provider: string | null;
   updatedAt: string;
   updatedByName: string | null;
+  /** The automatic run that wrote it: a test reply, or one held back with the reason. */
+  run: { outcome: string; reason: string | null; provider: string | null; costUsd: number | null } | null;
 }
 
 const iso = (d: unknown) => (d instanceof Date ? d.toISOString() : null);
 
 const THREAD_COLS = `t.id, t.page_id, t.kind, t.fb_id, t.person_id, t.person_name, t.person_picture, t.post_id, t.post_message, t.post_permalink, t.post_picture,
-  t.post_created_at, t.permalink, t.snippet, t.last_fan_at, t.last_activity_at, t.unread, t.needs_reply, t.hidden,
+  t.post_created_at, t.permalink, t.snippet, t.last_fan_at, t.last_activity_at, t.unread, t.needs_reply, t.hidden, t.handler, t.handed_over_at, t.handover_reason, t.tags,
   EXISTS (SELECT 1 FROM inbox_drafts d WHERE d.thread_id = t.id) AS has_draft`;
 
 const threadFromRow = (r: Record<string, unknown>): Thread => ({
@@ -77,6 +88,10 @@ const threadFromRow = (r: Record<string, unknown>): Thread => ({
   needsReply: r.needs_reply as boolean,
   hidden: r.hidden as boolean,
   hasDraft: r.has_draft as boolean,
+  handler: r.handler as Thread["handler"],
+  handedOverAt: iso(r.handed_over_at),
+  handoverReason: (r.handover_reason as string) ?? null,
+  tags: (r.tags as string[] | null) ?? [],
 });
 
 // ---- Reading -----------------------------------------------------------------------------
@@ -97,13 +112,16 @@ export interface PageCounts {
   rev: number;
 }
 
-/** What is waiting on each Page: unread chats, and visible comments without a reply. `null` means every Page. */
+/**
+ * What is waiting on each Page: unread chats the assistant isn't answering, chats it handed over, and visible comments
+ * without a reply. `null` means every Page. The condition matches the index inbox_threads_waiting.
+ */
 export async function countsByPage(pageIds: string[] | null): Promise<Record<string, PageCounts>> {
   if (pageIds && !pageIds.length) return {};
   const rows = await q<{ id: string; rev: string; m: string; c: string }>(
     `SELECT p.id, p.inbox_rev AS rev, count(t.id) FILTER (WHERE t.kind = 'message') AS m, count(t.id) FILTER (WHERE t.kind = 'comment') AS c
      FROM pages p LEFT JOIN inbox_threads t
-       ON t.page_id = p.id AND ((t.kind = 'message' AND t.unread) OR (t.kind = 'comment' AND t.needs_reply AND NOT t.hidden))
+       ON t.page_id = p.id AND ((t.kind = 'message' AND (t.handed_over_at IS NOT NULL OR (t.unread AND t.handler <> 'assistant'))) OR (t.kind = 'comment' AND t.needs_reply AND NOT t.hidden))
      WHERE $1::text[] IS NULL OR p.id = ANY($1)
      GROUP BY p.id`,
     [pageIds],
@@ -129,7 +147,7 @@ export async function getThread(id: string): Promise<Thread | null> {
 export async function listItems(threadId: string, limit = 200): Promise<Item[]> {
   const rows = await q<Record<string, unknown>>(
     `SELECT * FROM (
-       SELECT i.id, i.fb_id, i.from_page, i.sender_name, i.text, i.hidden, i.liked, i.created_at, i.attachments, NULLIF(u.name, '') AS sent_by_name, u.email AS sent_by_email
+       SELECT i.id, i.fb_id, i.from_page, i.sender_name, i.text, i.hidden, i.liked, i.created_at, i.attachments, i.automated, NULLIF(u.name, '') AS sent_by_name, u.email AS sent_by_email
        FROM inbox_items i LEFT JOIN users u ON u.id = i.sent_by
        WHERE i.thread_id = $1 ORDER BY i.created_at DESC LIMIT $2
      ) x ORDER BY created_at`,
@@ -145,6 +163,7 @@ export async function listItems(threadId: string, limit = 200): Promise<Item[]> 
     liked: r.liked as boolean,
     attachments: (r.attachments as Attachment[] | null) ?? [],
     sentByName: (r.sent_by_name as string) ?? (r.sent_by_email as string) ?? null,
+    automated: r.automated as boolean,
     createdAt: iso(r.created_at)!,
   }));
 }
@@ -190,8 +209,8 @@ export async function getNotes(pageId: string, personId: string): Promise<string
   return (await one<{ notes: string }>("SELECT notes FROM inbox_person_notes WHERE page_id = $1 AND person_id = $2", [pageId, personId]))?.notes ?? "";
 }
 
-/** Saves the notes. `readThrough` is set when they come from an AI reading: the newest message it saw. */
-export async function saveNotes(pageId: string, personId: string, notes: string, userId: string, readThrough?: string) {
+/** Saves the notes; `userId` is null when the assistant wrote them. `readThrough` is set when they come from an AI reading: the newest message it saw. */
+export async function saveNotes(pageId: string, personId: string, notes: string, userId: string | null, readThrough?: string) {
   await q(
     `INSERT INTO inbox_person_notes (page_id, person_id, notes, updated_by, insight_at) VALUES ($1, $2, $3, $4, $5)
      ON CONFLICT (page_id, person_id) DO UPDATE SET notes = EXCLUDED.notes, updated_by = EXCLUDED.updated_by, updated_at = now(),
@@ -232,11 +251,19 @@ export async function personHistory(pageId: string, personId: string, limit: num
 
 export async function getDraft(threadId: string): Promise<Draft | null> {
   const r = await one<Record<string, unknown>>(
-    `SELECT d.text, d.provider, d.updated_at, COALESCE(NULLIF(u.name, ''), u.email) AS by_name
-     FROM inbox_drafts d LEFT JOIN users u ON u.id = d.updated_by WHERE d.thread_id = $1`,
+    `SELECT d.text, d.provider, d.updated_at, COALESCE(NULLIF(u.name, ''), u.email) AS by_name, a.outcome, a.reason, a.provider AS run_provider, a.cost_usd::float8 AS cost
+     FROM inbox_drafts d LEFT JOIN users u ON u.id = d.updated_by LEFT JOIN automation_runs a ON a.id = d.run_id WHERE d.thread_id = $1`,
     [threadId],
   );
-  return r ? { text: r.text as string, provider: (r.provider as string) ?? null, updatedAt: iso(r.updated_at)!, updatedByName: (r.by_name as string) ?? null } : null;
+  return r
+    ? {
+        text: r.text as string,
+        provider: (r.provider as string) ?? null,
+        updatedAt: iso(r.updated_at)!,
+        updatedByName: (r.by_name as string) ?? null,
+        run: r.outcome ? { outcome: r.outcome as string, reason: (r.reason as string) ?? null, provider: (r.run_provider as string) ?? null, costUsd: (r.cost as number) ?? null } : null,
+      }
+    : null;
 }
 
 /** Saves the draft; `provider` undefined keeps the stored one (a person editing an AI draft). Empty text removes it. */
@@ -248,10 +275,28 @@ export async function saveDraft(threadId: string, text: string, userId: string, 
   await q(
     `INSERT INTO inbox_drafts (thread_id, text, provider, updated_by) VALUES ($1, $2, $3, $4)
      ON CONFLICT (thread_id) DO UPDATE SET text = EXCLUDED.text, updated_by = EXCLUDED.updated_by, updated_at = now(),
-       provider = CASE WHEN $5::boolean THEN EXCLUDED.provider ELSE inbox_drafts.provider END`,
+       provider = CASE WHEN $5::boolean THEN EXCLUDED.provider ELSE inbox_drafts.provider END,
+       run_id = CASE WHEN $5::boolean THEN NULL ELSE inbox_drafts.run_id END`,
     [threadId, text, provider ?? null, userId, provider !== undefined],
   );
   return getDraft(threadId);
+}
+
+/** Saves what the assistant wrote as the draft. A draft a person is working on is left alone; false then. */
+export async function saveAssistantDraft(threadId: string, text: string, provider: string | null, runId: string): Promise<boolean> {
+  const r = await one(
+    `INSERT INTO inbox_drafts (thread_id, text, provider, run_id) VALUES ($1, $2, $3, $4)
+     ON CONFLICT (thread_id) DO UPDATE SET text = EXCLUDED.text, provider = EXCLUDED.provider, run_id = EXCLUDED.run_id, updated_at = now()
+     WHERE inbox_drafts.updated_by IS NULL
+     RETURNING 1 AS ok`,
+    [threadId, text, provider, runId],
+  );
+  return !!r;
+}
+
+/** Removes a draft the assistant wrote and nobody touched: a newer message made it out of date. */
+export async function clearAssistantDraft(threadId: string) {
+  await q("DELETE FROM inbox_drafts WHERE thread_id = $1 AND updated_by IS NULL AND run_id IS NOT NULL", [threadId]);
 }
 
 export async function clearDraft(threadId: string) {
@@ -480,12 +525,24 @@ export async function syncState(pageId: string, kind: ThreadKind): Promise<SyncS
 
 // ---- Webhook events -------------------------------------------------------------------------
 
-async function applyMessage(ev: MessageEvent) {
+/** A customer's message that was just stored, for the automation. */
+export interface StoredMessage {
+  pageId: string;
+  threadId: string;
+  mid: string;
+  at: Date;
+}
+
+async function applyMessage(ev: MessageEvent): Promise<StoredMessage | null> {
   const t = await upsertThread({ pageId: ev.pageId, kind: "message", fbId: ev.personId, personId: ev.personId, personName: "" });
   const fresh = await upsertItems(t.id, [
     { fbId: ev.mid, fromPage: ev.fromPage, senderId: ev.fromPage ? ev.pageId : ev.personId, senderName: "", text: ev.text, createdAt: ev.at, attachments: ev.attachments },
   ]);
   await refreshThread(t.id, { created: t.created, initialUnread: !ev.fromPage, newFanItems: fresh });
+  if (!ev.fromPage) return { pageId: ev.pageId, threadId: t.id, mid: ev.mid, at: ev.at };
+  // Someone answered, here or in Meta Business Suite. The assistant doesn't send yet; when it does, its own mids are excluded here.
+  await personReplied(t.id, null);
+  return null;
 }
 
 async function applyComment(ev: CommentEvent) {
@@ -531,18 +588,19 @@ async function applyComment(ev: CommentEvent) {
   await refreshThread(threadId, { created, initialUnread: !fromPage, newFanItems: fresh });
 }
 
-/** Stores webhook events for Pages we manage; events for other Pages are ignored. */
-export async function applyEvents(events: InboxEvent[]): Promise<number> {
-  if (!events.length) return 0;
+/** Stores webhook events for Pages we manage; events for other Pages are ignored. Returns the customers' Messenger messages. */
+export async function applyEvents(events: InboxEvent[]): Promise<StoredMessage[]> {
+  if (!events.length) return [];
   const known = new Set(
     (await q<{ id: string }>("SELECT id FROM pages WHERE id = ANY($1::text[])", [[...new Set(events.map((e) => e.pageId))]])).map((r) => r.id),
   );
-  let applied = 0;
+  const messages: StoredMessage[] = [];
   for (const ev of events) {
     if (!known.has(ev.pageId)) continue;
-    if (ev.type === "message") await applyMessage(ev);
-    else await applyComment(ev);
-    applied++;
+    if (ev.type === "message") {
+      const m = await applyMessage(ev);
+      if (m) messages.push(m);
+    } else await applyComment(ev);
   }
-  return applied;
+  return messages;
 }

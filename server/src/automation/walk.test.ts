@@ -1,0 +1,110 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { asksFor, hasKeyword, inHours } from "./conditions.js";
+import { type Graph } from "./graph.js";
+import { templateGraph } from "./templates.js";
+import { replyProblem, unknownPrices } from "./replyCheck.js";
+import { walk, type AgentResult, type Runners } from "./walk.js";
+
+const CLOSED = { id: "7f8d2c1e-5b1a-4f4e-9b0a-1d2c3b4a5f60", name: "We’re closed" };
+const answer = (o: Partial<AgentResult> = {}): AgentResult => ({ reply: "We open at 8.", exit: null, why: "Asked for hours", detail: "", label: "Agent", ...o });
+
+function runners(o: { person?: "person" | "stop"; open?: boolean; agent?: AgentResult } = {}) {
+  const log: string[] = [];
+  const r: Runners = {
+    condition: (n) =>
+      n.config.test === "asks_person"
+        ? { yes: !!o.person, detail: "", reason: o.person ? "asked" : undefined, silent: o.person === "stop" }
+        : { yes: o.open ?? true, detail: "" },
+    savedReply: () => ({ text: "We're closed. We open at 8 AM.", name: CLOSED.name }),
+    agent: async () => (log.push("agent"), o.agent ?? answer()),
+    collect: async () => answer(),
+    tag: async (n) => void log.push(`tag ${n.config.tag}`),
+    note: async () => void log.push("note"),
+    summary: async () => void log.push("summary"),
+  };
+  return { r, log };
+}
+const kinds = (x: { path: { kind: string }[] }) => x.path.map((p) => p.kind).join(" ");
+
+test("an ordinary answer ends at the agent", async () => {
+  const { r } = runners();
+  const x = await walk(templateGraph("quotes", [CLOSED]), r);
+  assert.equal(kinds(x), "trigger condition condition agent");
+  assert.equal(x.reply, "We open at 8.");
+  assert.equal(x.handedOver, false);
+  assert.ok(x.notReached.includes("handover"));
+});
+
+test("asking for a person hands over with one line and no AI; asking to stop is met with silence", async () => {
+  const a = runners({ person: "person" });
+  const x = await walk(templateGraph("quotes", [CLOSED]), a.r);
+  assert.equal(kinds(x), "trigger condition handover");
+  assert.match(x.reply, /passed this to our team/);
+  assert.deepEqual(a.log, []);
+  assert.equal(x.label, "Asks for a person");
+  const y = await walk(templateGraph("quotes", [CLOSED]), runners({ person: "stop" }).r);
+  assert.equal(y.reply, "");
+  assert.equal(y.handedOver, true);
+});
+
+test("outside business hours the saved reply is said, then the chat waits for a person", async () => {
+  const { r, log } = runners({ open: false });
+  const x = await walk(templateGraph("quotes", [CLOSED]), r);
+  assert.equal(x.reply, "We're closed. We open at 8 AM.");
+  assert.equal(x.handedOver, true);
+  assert.equal(x.reason, "after “We’re closed”");
+  assert.deepEqual(log, []);
+});
+
+test("a ready quote is tagged, summed up and handed over, keeping the agent's own words", async () => {
+  const { r, log } = runners({ agent: answer({ reply: "Got it, the team will send the price.", exit: "quote_ready" }) });
+  const x = await walk(templateGraph("quotes", [CLOSED]), r);
+  assert.equal(kinds(x), "trigger condition condition agent tag handover");
+  assert.deepEqual(log, ["agent", "tag Quote", "summary"]);
+  assert.equal(x.reply, "Got it, the team will send the price.");
+  assert.equal(x.reason, "quote ready");
+});
+
+test("a draft with a missing connector or a loop still ends with a person, never in silence", async () => {
+  const g = templateGraph("quotes", [CLOSED]);
+  const agent = g.nodes.find((n) => n.kind === "agent")!;
+  g.edges = g.edges.filter((e) => e.from !== agent.id);
+  const x = await walk(g, runners({ agent: answer({ reply: "", exit: "not_sure" }) }).r);
+  assert.equal(x.handedOver, true);
+
+  const loop: Graph = { nodes: [g.nodes[0]!, { id: "n", kind: "note", x: 0, y: 0, config: { text: "hi" } }], edges: [{ from: g.nodes[0]!.id, exit: "next", to: "n" }, { from: "n", exit: "next", to: "n" }] };
+  assert.equal((await walk(loop, runners().r)).handedOver, true);
+});
+
+test("asks for a person or to stop, in English and Tagalog, without false alarms", () => {
+  for (const t of ["Can I talk to a real person?", "human please", "agent", "pwede po makausap yung owner?", "I want to speak with someone", "Connect me to your staff"]) assert.equal(asksFor(t), "person", t);
+  for (const t of ["STOP", "stop po", "Please stop messaging me", "unsubscribe", "don’t message me again", "tama na"]) assert.equal(asksFor(t), "stop", t);
+  for (const t of ["Which bus stop is closest?", "Good for one person?", "How many person per table", "Do you stop serving at 9?", "magkano po?", "Is this for a team of 10?"]) assert.equal(asksFor(t), null, t);
+});
+
+test("business hours follow the Page's time zone and may run past midnight", () => {
+  const h = { days: [1, 2, 3, 4, 5, 6], from: "08:00", to: "21:00" };
+  assert.equal(inHours(new Date("2026-12-23T02:41:00Z"), "Asia/Manila", h), true); // Wed 10:41 AM
+  assert.equal(inHours(new Date("2026-12-23T13:00:00Z"), "Asia/Manila", h), false); // 9:00 PM
+  assert.equal(inHours(new Date("2026-12-27T02:00:00Z"), "Asia/Manila", h), false); // Sunday
+  const night = { days: [5], from: "18:00", to: "02:00" };
+  assert.equal(inHours(new Date("2026-12-25T17:30:00Z"), "Asia/Manila", night), true); // Sat 1:30 AM, opened Friday
+  assert.equal(inHours(new Date("2026-12-26T17:30:00Z"), "Asia/Manila", night), false);
+});
+
+test("keywords match whole words and phrases", () => {
+  assert.equal(hasKeyword("Magkano po ang BULK order?", ["bulk order"]), "bulk order");
+  assert.equal(hasKeyword("pricey", ["price"]), null);
+});
+
+test("a reply with a blank, a made-up price, a card request or a claim to be a person is held back", () => {
+  const o = { persona: "", sources: ["Iced latte ₱120. Delivery 1,500 minimum."] };
+  assert.equal(replyProblem("The oat milk upgrade is [price].", o)?.reason, "a blank it couldn’t fill");
+  assert.equal(replyProblem("It’s ₱6,000 for 50.", o)?.reason, "a price it wasn’t given");
+  assert.equal(replyProblem("Please send your card number to confirm.", o)?.reason, "it asked for card or bank details");
+  assert.ok(replyProblem("I'm a real person po!", o)?.rewrite);
+  assert.ok(replyProblem("a".repeat(601), o)?.rewrite);
+  assert.equal(replyProblem("Iced latte is ₱120.00, minimum P1500 for delivery. We never ask for card numbers.", o), null);
+  assert.deepEqual(unknownPrices("₱120 or 99 pesos", o.sources), ["99 pesos"]);
+});

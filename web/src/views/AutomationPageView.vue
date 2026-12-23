@@ -1,0 +1,401 @@
+<script setup lang="ts">
+import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from "vue";
+import { useRoute } from "vue-router";
+import Avatar from "../components/Avatar.vue";
+import Dropdown from "../components/Dropdown.vue";
+import Icon from "../components/Icon.vue";
+import Modal from "../components/Modal.vue";
+import SkeletonRegion from "../components/SkeletonRegion.vue";
+import ActivityTable from "../components/automation/ActivityTable.vue";
+import ConfirmDialog from "../components/automation/ConfirmDialog.vue";
+import LimitsDrawer from "../components/automation/LimitsDrawer.vue";
+import PlaygroundDialog from "../components/automation/PlaygroundDialog.vue";
+import StateNote from "../components/automation/StateNote.vue";
+import StepDrawer from "../components/automation/StepDrawer.vue";
+import TemplatePicker from "../components/automation/TemplatePicker.vue";
+import { useSkeleton } from "../composables/useSkeleton";
+import { automationApi, canDelete, clockOrDay, describe, modelName, shortDay, type AutomationDetail, type Graph, type Mode } from "../lib/automationApi";
+import { useAppStore } from "../stores/app";
+
+/**
+ * One Page's automation (Figma 52 and 53): its workflow on a canvas and its activity log. Edits go to the draft, which
+ * saves itself; customers keep the deployed version until Deploy. The canvas needs 1024px; below it, Activity and Pause.
+ */
+const WorkflowCanvas = defineAsyncComponent(() => import("../components/automation/WorkflowCanvas.vue"));
+const props = defineProps<{ pageId: string }>();
+const store = useAppStore();
+const route = useRoute();
+const tab = computed(() => (route.name === "automation-activity" ? "activity" : "workflow"));
+
+const wideQuery = window.matchMedia("(min-width: 1024px)");
+const wide = ref(wideQuery.matches);
+const onWide = (e: MediaQueryListEvent) => (wide.value = e.matches);
+wideQuery.addEventListener("change", onWide);
+
+const detail = ref<AutomationDetail | null>(null);
+const failed = ref<string | null>(null);
+const problem = ref<string | null>(null);
+const busy = ref(false);
+const skeleton = useSkeleton(() => store.isOwner && !detail.value && !failed.value);
+
+// ---- The draft -------------------------------------------------------------------------------
+const graph = ref<Graph | null>(null);
+const selected = ref<string | null>(null);
+const canvas = ref<{ connect: (from: string, exit: never, to: string | null) => void; reveal: (id: string) => void } | null>(null);
+const undo = ref<{ graph: string; what: string } | null>(null);
+const saveFailed = ref<string | null>(null);
+let saved = ""; // what the server has
+let timer: ReturnType<typeof setTimeout> | undefined;
+let saving: Promise<void> | null = null;
+const pending = () => !!graph.value && JSON.stringify(graph.value) !== saved;
+
+function take(d: AutomationDetail) {
+  detail.value = d;
+  graph.value = d.draft;
+  saved = JSON.stringify(d.draft);
+  saveFailed.value = undo.value = null;
+  if (!d.draft?.nodes.some((n) => n.id === selected.value)) selected.value = null;
+}
+async function load() {
+  if (!store.isOwner) return;
+  failed.value = null;
+  const id = props.pageId;
+  try {
+    const d = await automationApi.get(id);
+    if (id === props.pageId) take(d);
+  } catch (e) {
+    if (id === props.pageId) failed.value = e instanceof Error ? e.message : String(e);
+  }
+}
+/** Sends unsaved edits, one request at a time, until the server has the latest. Rejects when it can't. */
+function flush(): Promise<void> {
+  clearTimeout(timer);
+  if (saving) return saving.then(flush);
+  if (!pending()) return Promise.resolve();
+  const id = detail.value!.page.id;
+  const sent = JSON.stringify(graph.value);
+  saving = automationApi
+    .saveDraft(id, JSON.parse(sent) as Graph)
+    .then((r) => {
+      if (detail.value?.page.id !== id) return;
+      saved = sent;
+      saveFailed.value = null;
+      Object.assign(detail.value, r);
+    })
+    .catch((e: unknown) => {
+      saveFailed.value = e instanceof Error ? e.message : String(e);
+      throw e;
+    })
+    .finally(() => (saving = null));
+  return saving;
+}
+const saveSoon = () => void flush().catch(() => {}); // shown in the status bar
+watch(
+  graph,
+  () => {
+    if (!pending()) return;
+    clearTimeout(timer);
+    timer = setTimeout(saveSoon, 700);
+  },
+  { deep: true },
+);
+watch(
+  () => props.pageId,
+  () => {
+    saveSoon();
+    detail.value = graph.value = null;
+    selected.value = undo.value = template.value = null;
+    picking.value = false;
+    void load();
+  },
+);
+void load();
+const leaving = (e: BeforeUnloadEvent) => pending() && e.preventDefault();
+window.addEventListener("beforeunload", leaving);
+onBeforeUnmount(() => {
+  saveSoon();
+  window.removeEventListener("beforeunload", leaving);
+  wideQuery.removeEventListener("change", onWide);
+});
+
+// ---- Templates (Figma 56) --------------------------------------------------------------------
+const picking = ref(false); // asked for from the builder; a Page with no workflow starts here
+const template = ref<string | null>(null);
+const choosing = computed(() => tab.value === "workflow" && wide.value && (picking.value || (!graph.value && !!detail.value?.receives)));
+function openTemplates() {
+  saveSoon(); // so the count of changes is right, and Cancel loses nothing
+  selected.value = template.value = null;
+  picking.value = true;
+}
+const useTemplate = async () => {
+  const replace = !!graph.value;
+  const ok = await act(async () => {
+    clearTimeout(timer);
+    await saving?.catch(() => {}); // a save on its way would land on top of the template
+    return automationApi.start(props.pageId, template.value!, replace);
+  });
+  if (ok) picking.value = false;
+};
+
+const step = computed(() => graph.value?.nodes.find((n) => n.id === selected.value) ?? null);
+const modelOf = (id: string) => (id ? modelName(id) : (detail.value?.ai.name ?? ""));
+function remove(id: string) {
+  const g = graph.value!;
+  const s = g.nodes.find((n) => n.id === id)!;
+  undo.value = { graph: JSON.stringify(g), what: describe(s, { pageName: detail.value!.page.name, modelOf }).title };
+  graph.value = { nodes: g.nodes.filter((n) => n.id !== id), edges: g.edges.filter((e) => e.from !== id && e.to !== id) };
+  if (selected.value === id) selected.value = null;
+}
+function restore() {
+  graph.value = JSON.parse(undo.value!.graph) as Graph;
+  undo.value = null;
+}
+watch(selected, (id) => id && (undo.value = null));
+/** The offer gives the status bar back after a while. */
+watch(undo, (u, _, done) => {
+  const t = u && setTimeout(() => (undo.value = null), 10_000);
+  done(() => t && clearTimeout(t));
+});
+
+// ---- Actions ---------------------------------------------------------------------------------
+async function act(work: () => Promise<AutomationDetail | void>) {
+  if (busy.value) return false;
+  busy.value = true;
+  problem.value = null;
+  try {
+    const d = await work();
+    if (d) take(d);
+    return true;
+  } catch (e) {
+    problem.value = e instanceof Error ? e.message : String(e);
+    return false;
+  } finally {
+    busy.value = false;
+  }
+}
+const MODES: { value: Mode; label: string }[] = [
+  { value: "off", label: "Off" },
+  { value: "test", label: "Test" },
+  { value: "on", label: "On" },
+];
+/** Changes only the mode: edits not saved yet stay on the canvas. */
+const setMode = (m: Mode) =>
+  m !== detail.value!.mode &&
+  act(async () => {
+    const d = await automationApi.setMode(props.pageId, m);
+    Object.assign(detail.value!, { mode: d.mode, paused: d.paused });
+  });
+const setPaused = (on: boolean) =>
+  act(async () => {
+    Object.assign(detail.value!, await (on ? automationApi.pause(props.pageId) : automationApi.resume(props.pageId)));
+  });
+
+const dialog = ref<"deploy" | "discard" | "rollback" | "limits" | "playground" | null>(null);
+const close = () => {
+  dialog.value = null;
+  problem.value = null;
+};
+const live = computed(() => detail.value?.versions.find((v) => v.live) ?? null);
+const older = computed(() => (detail.value?.versions ?? []).filter((v) => !v.live));
+const version = ref("");
+const versionOptions = computed(() => older.value.map((v) => ({ value: v.id, label: clockOrDay(v.deployedAt) })));
+const problems = computed(() => detail.value?.problems ?? []);
+const canDeploy = computed(() => !!graph.value && (!live.value || !!detail.value?.changes));
+
+async function askDeploy() {
+  problem.value = null;
+  try {
+    await flush();
+  } catch {
+    return; // the status bar says the draft isn't saved
+  }
+  const p = problems.value[0];
+  if (!p) dialog.value = "deploy";
+  else if (p.nodeId) show(p.nodeId);
+}
+function show(id: string) {
+  selected.value = id;
+  canvas.value?.reveal(id);
+}
+function openRollback() {
+  version.value = older.value[0]!.id;
+  dialog.value = "rollback";
+}
+const discard = () => {
+  clearTimeout(timer); // a save still waiting would bring the draft back
+  return automationApi.discardDraft(props.pageId);
+};
+const confirm = async (work: () => Promise<AutomationDetail>) => (await act(work)) && close();
+const deployText = computed(() => {
+  const d = detail.value!;
+  const first = live.value ? `It replaces the version ${d.page.name}’s customers get now (deployed ${shortDay(live.value.deployedAt)}).` : "";
+  const then = d.paused
+    ? "The assistant is paused, so nothing runs until someone resumes it."
+    : { on: "The Page is On, so it starts replying with the next new message.", test: "The Page is in Test, so nothing is sent: its replies land as drafts in the Inbox.", off: "The Page is Off, so nothing runs until you switch it to Test." }[d.mode];
+  return [first, then].filter(Boolean).join(" ");
+});
+const pausedText = computed(() => {
+  const p = detail.value?.paused;
+  if (!p) return "";
+  return `${p.by ? `Paused by ${p.by.split(/\s+/)[0]} at ${clockOrDay(p.at)}` : `Paused itself at ${clockOrDay(p.at)}: ${p.reason ?? "a limit was reached"}`}. New messages wait for a person.`;
+});
+</script>
+
+<template>
+  <div class="-mx-4 -mt-4 flex min-w-0 flex-col md:-mx-6 md:-my-6 md:h-dvh lg:-mx-8">
+    <StateNote v-if="!store.isOwner" text="Only the owner sets up automation."><RouterLink to="/inbox" class="btn btn-secondary">Back to Inbox</RouterLink></StateNote>
+    <StateNote v-else-if="failed" :text="`Couldn’t load automation. ${failed}`" bad><button type="button" class="btn btn-secondary" @click="load">Try again</button></StateNote>
+    <SkeletonRegion v-else-if="skeleton" label="Loading the workflow…">
+      <div class="flex h-[76px] items-center gap-3 px-4 md:px-6"><span class="bone size-8 rounded-full" /><span class="bone h-6 w-48" /></div>
+      <div class="h-[25px] border-b border-line" />
+      <div class="space-y-4 px-4 py-6 md:px-6"><span class="bone block h-20 w-[190px] rounded-lg" /><span class="bone block h-20 w-[190px] rounded-lg" /><span class="bone block h-20 w-[190px] rounded-lg" /></div>
+    </SkeletonRegion>
+
+    <template v-else-if="detail">
+      <header class="fade-in border-b border-line px-4 pt-4 md:px-6 md:pt-5">
+        <div class="flex flex-wrap items-center gap-3">
+          <Avatar :name="detail.page.name" :src="detail.page.pictureUrl" :size="32" />
+          <h1 class="min-w-0 flex-1 truncate text-page font-semibold">{{ detail.page.name }}</h1>
+          <div v-if="live && detail.receives && !choosing" role="radiogroup" aria-label="Assistant" class="flex rounded-md border border-line-strong max-lg:hidden">
+            <button
+              v-for="m in MODES"
+              :key="m.value"
+              type="button"
+              role="radio"
+              :aria-checked="detail.mode === m.value"
+              :disabled="busy"
+              class="h-8 border-line-strong px-3.5 text-small font-medium outline-offset-[-2px] first:rounded-l-[5px] last:rounded-r-[5px] not-first:border-l"
+              :class="detail.mode === m.value ? 'bg-accent-soft text-accent' : 'text-fg-2 hover:bg-hover hover:text-fg'"
+              @click="setMode(m.value)"
+            >
+              {{ m.label }}
+            </button>
+          </div>
+          <button v-if="detail.mode !== 'off' && !detail.paused" type="button" class="btn btn-secondary lg:hidden" :disabled="busy" @click="setPaused(true)"><Icon name="pause" /> Pause</button>
+          <button v-if="tab === 'workflow' && graph && !choosing" type="button" class="btn btn-secondary max-lg:hidden" @click="dialog = 'limits'">Limits</button>
+          <button v-if="graph && !choosing" type="button" class="btn btn-secondary max-md:hidden" @click="dialog = 'playground'"><Icon name="play" :size="14" /> Playground</button>
+          <button v-if="tab === 'workflow' && canDeploy && !choosing" type="button" class="btn btn-primary max-lg:hidden" :disabled="busy" @click="askDeploy">Deploy</button>
+          <template v-if="choosing">
+            <button v-if="graph" type="button" class="btn btn-secondary" :disabled="busy" @click="picking = false">Cancel</button>
+            <button v-if="template" type="button" class="btn btn-primary" :disabled="busy" @click="useTemplate">{{ graph ? "Replace the draft" : "Use this workflow" }}</button>
+          </template>
+        </div>
+        <nav aria-label="Automation" class="mt-3 flex gap-6">
+          <RouterLink
+            v-for="t in [
+              { name: 'automation-page', key: 'workflow', label: 'Workflow' },
+              { name: 'automation-activity', key: 'activity', label: 'Activity' },
+            ]"
+            :key="t.key"
+            :to="{ name: t.name, params: { pageId } }"
+            class="-mb-px border-b-2 pt-1 pb-2.5 text-small font-medium max-md:py-3"
+            :class="tab === t.key ? 'border-accent text-accent' : 'border-transparent text-fg-2 hover:text-fg'"
+            :aria-current="tab === t.key ? 'page' : undefined"
+            >{{ t.label }}</RouterLink
+          >
+        </nav>
+      </header>
+
+      <div v-if="detail.paused" class="flex items-center gap-3 border-b border-line bg-warn-soft px-4 py-2 text-small text-warn md:px-6">
+        <Icon name="alert" :size="15" /><span class="min-w-0 flex-1">{{ pausedText }}</span>
+        <button type="button" class="btn btn-secondary" :disabled="busy" @click="setPaused(false)">Resume</button>
+      </div>
+      <p v-if="problem && !dialog" role="alert" class="flex items-center gap-3 border-b border-line bg-bad-soft px-4 py-2 text-small text-bad md:px-6">
+        <span class="min-w-0 flex-1">{{ problem }}</span><button type="button" class="btn btn-ghost size-7 p-0" aria-label="Dismiss" @click="problem = null"><Icon name="x" :size="14" /></button>
+      </p>
+
+      <ActivityTable v-if="tab === 'activity'" :page-id="pageId" :can-try="!!graph" @playground="dialog = 'playground'" />
+
+      <StateNote v-else-if="!wide" text="The builder needs a wider screen. Activity and Pause work here.">
+        <RouterLink :to="{ name: 'automation-activity', params: { pageId } }" class="btn btn-secondary">Open Activity</RouterLink>
+      </StateNote>
+      <StateNote v-else-if="!detail.receives && !graph" text="This Page isn’t receiving messages yet.">
+        <RouterLink :to="{ name: 'settings-page', params: { pageId } }" class="btn btn-secondary">Set up the Inbox webhook</RouterLink>
+      </StateNote>
+      <template v-else-if="choosing">
+        <p v-if="graph && canDeploy" class="flex items-center gap-2.5 border-b border-line bg-warn-soft px-6 py-2 text-small text-warn">
+          <Icon name="alert" :size="15" />{{ live ? `Your draft’s ${detail.changes} ${detail.changes === 1 ? "change" : "changes"} will be lost. Customers keep the deployed version until you deploy.` : "Your draft will be lost. It was never deployed." }}
+        </p>
+        <TemplatePicker :key="pageId" v-model="template" :page-id="pageId" :page-name="detail.page.name" :model-of="modelOf" />
+      </template>
+
+      <template v-else-if="graph">
+        <button
+          v-if="canDeploy && problems.length"
+          type="button"
+          class="flex items-center gap-2.5 border-b border-line bg-warn-soft px-6 py-2 text-left text-small text-warn"
+          :class="{ 'cursor-default': !problems[0]!.nodeId }"
+          @click="problems[0]!.nodeId && show(problems[0]!.nodeId)"
+        >
+          <Icon name="alert" :size="15" /><span class="min-w-0 flex-1">Can’t deploy: {{ problems[0]!.message }}</span><span v-if="problems.length > 1" class="tnum text-cap">and {{ problems.length - 1 }} more</span>
+        </button>
+        <div class="flex min-h-0 flex-1">
+          <WorkflowCanvas ref="canvas" v-model="graph" v-model:selected="selected" :page-name="detail.page.name" :model-of="modelOf" :problems="problems" @remove="remove" @templates="openTemplates" />
+          <StepDrawer
+            v-if="step"
+            :key="step.id"
+            :step="step"
+            :graph="graph"
+            :detail="detail"
+            :problems="problems.filter((p) => p.nodeId === step!.id)"
+            :deletable="canDelete(step, graph)"
+            @close="selected = null"
+            @connect="(exit, to) => canvas?.connect(step!.id, exit as never, to)"
+            @remove="remove(step!.id)"
+          />
+        </div>
+        <footer class="flex min-h-[34px] items-center gap-3 border-t border-line px-6 text-cap text-fg-3" role="status">
+          <template v-if="saveFailed"><span class="min-w-0 truncate text-bad">Couldn’t save the draft: {{ saveFailed }}</span><button type="button" class="font-medium text-fg hover:underline" @click="saveSoon">Try again</button></template>
+          <template v-else-if="undo"><span class="truncate">Removed {{ undo.what }}</span><button type="button" class="font-medium text-accent hover:underline" @click="restore">Undo</button></template>
+          <template v-else-if="canDeploy">
+            <span class="flex items-center gap-2 text-warn"><Icon name="alert" :size="14" />{{ live ? `Draft · ${detail.changes} ${detail.changes === 1 ? "change" : "changes"} not deployed yet` : "Draft · not deployed yet" }}</span>
+            <span v-if="live">Customers still get the version deployed {{ shortDay(live.deployedAt) }}</span>
+            <span v-else-if="!detail.receives">This Page isn’t receiving messages yet. <RouterLink :to="{ name: 'settings-page', params: { pageId } }" class="text-accent hover:underline">Set up the Inbox webhook</RouterLink></span>
+          </template>
+          <template v-else>
+            <span class="font-medium text-fg-2">Versions</span><span class="text-fg">{{ shortDay(live!.deployedAt) }} · live</span>
+            <span v-for="v in older.slice(0, 3)" :key="v.id">{{ shortDay(v.deployedAt) }}</span>
+          </template>
+          <button v-if="older.length && !canDeploy" type="button" class="font-medium text-accent hover:underline" @click="openRollback">Roll back</button>
+          <button v-if="live && canDeploy" type="button" class="ml-auto h-full font-medium text-fg-2 hover:text-fg" @click="dialog = 'discard'">Discard draft</button>
+        </footer>
+      </template>
+
+      <LimitsDrawer :open="dialog === 'limits'" :detail="detail" @close="close" @saved="(d) => (detail!.settings = d.settings)" />
+      <PlaygroundDialog :open="dialog === 'playground'" :page-id="pageId" :prepare="flush" @close="close" />
+      <ConfirmDialog
+        :open="dialog === 'deploy'"
+        title="Deploy this workflow?"
+        :text="dialog === 'deploy' ? deployText : ''"
+        :action="`Deploy to ${detail.page.name}`"
+        :busy="busy"
+        :error="problem"
+        @close="close"
+        @confirm="confirm(() => automationApi.deploy(pageId))"
+      />
+      <ConfirmDialog
+        :open="dialog === 'discard'"
+        title="Discard the draft?"
+        :text="live ? `Your ${detail.changes} ${detail.changes === 1 ? 'change' : 'changes'} will be lost. The canvas goes back to the version deployed ${shortDay(live.deployedAt)}.` : ''"
+        action="Discard draft"
+        danger
+        :busy="busy"
+        :error="problem"
+        @close="close"
+        @confirm="confirm(discard)"
+      />
+      <Modal v-slot="{ titleId }" :open="dialog === 'rollback'" title="Roll back" width="440px" :locked="busy" @close="close">
+        <div class="p-5">
+          <h2 :id="titleId" class="text-section font-semibold">Roll back to an older version?</h2>
+          <p class="mt-3 mb-3 text-small text-fg-2">Customers get it with the next new message, and it replaces what is on the canvas.</p>
+          <Dropdown v-model="version" label="Version" :options="versionOptions" class="w-full justify-between" />
+          <p v-if="problem" role="alert" class="result-bad mt-3 text-small">{{ problem }}</p>
+          <div class="mt-4 flex justify-end gap-2">
+            <button type="button" class="btn btn-ghost" :disabled="busy" @click="close">Cancel</button>
+            <button type="button" class="btn btn-primary" :disabled="busy" @click="confirm(() => automationApi.rollBack(pageId, version))">Roll back</button>
+          </div>
+        </div>
+      </Modal>
+    </template>
+  </div>
+</template>
