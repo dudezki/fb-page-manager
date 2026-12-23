@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
-import { requireOwner } from "../auth.js";
+import { requireOwner, requirePage } from "../auth.js";
 import { MONTH } from "../spend/month.js";
 import { budgetState, spendReport, spendRequests } from "../spend/spend.js";
 import { errorReply, parse } from "./api.js";
@@ -17,7 +17,9 @@ export async function spendRoutes(app: FastifyInstance) {
     <T>(fn: (req: FastifyRequest) => Promise<T>) =>
     async (req: FastifyRequest, reply: FastifyReply) => {
       try {
-        requireOwner(req);
+        const user = requireOwner(req);
+        const pageId = (req.query as { pageId?: unknown }).pageId;
+        if (typeof pageId === "string") requirePage(user, pageId); // the report also asks for the credit left on this Page's key
         return await fn(req);
       } catch (error) {
         return errorReply(reply, error);

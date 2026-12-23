@@ -347,6 +347,8 @@ async function fill(x: Ids) {
   await q("INSERT INTO pages (id, name, token_enc, settings, caption_rules, meta_app_secret_enc, workspace_id) VALUES ($1, $2, $3, $4, $5, $6, $7)", [
     x.page, `Page ${s}`, encryptSecret(`token-of-${x.letter}`), JSON.stringify({ persona: `Persona ${s}` }), JSON.stringify([`Rule ${s}`]), encryptSecret(`app-secret-of-${x.letter}`), x.workspace,
   ]);
+  // Only A's Page has an AI key of its own, so using it from B shows up in what was sent out.
+  if (x === A) await q("UPDATE pages SET ai_gateway_key_enc = $2 WHERE id = $1", [x.page, encryptSecret("token-of-a-gateway")]);
   await q("INSERT INTO user_pages (user_id, page_id) VALUES ($1, $2)", [x.helper, x.page]);
   await q("INSERT INTO settings (workspace_id, key, value) VALUES ($1, 'app', $2)", [x.workspace, JSON.stringify({ timezone: x === A ? "Asia/Manila" : "Europe/Paris", systemInstruction: `Instruction ${s} for every caption`, aiBudgetUsd: 9000 })]);
   await q("INSERT INTO settings (workspace_id, key, value) VALUES ($1, 'image_models', $2)", [x.workspace, JSON.stringify({ models: [{ id: "own-model", gateway: "openai/gpt-image-2", label: `Label ${s}`, api: "images" }], defaultId: "own-model" })]);
@@ -510,6 +512,7 @@ test("A's things can't be used from inside B either", { skip }, async () => {
     ["POST", `/api/pages/${B.page}/week-plans`, { start: DAY, tz: "Asia/Manila", posts: 2, characterId: A.character }],
     ["PATCH", `/api/users/${B.helper}`, { pageIds: [A.page, B.page] }],
     ["GET", `/api/spend?pageId=${A.page}`],
+    ["GET", `/api/spend/requests?month=2025-01&key=text&pageId=${A.page}`],
     ["GET", "/api/spend?by=person"],
     ["GET", "/api/spend?by=page"],
     ["GET", "/api/spend?by=model"],
@@ -613,7 +616,8 @@ test("scheduled jobs and webhooks work for each Page inside its own workspace", 
   t.after(() => (facebook = () => null));
   facebook = (url) => (url.includes("graph.facebook.com") ? { data: [], name: null } : null);
   const { setPageGatewayKey } = await import("./ai/gatewayKey.js");
-  await setPageGatewayKey(B.page, "key-that-B-pays-for-itself");
+  const { inPageWorkspace } = await import("./workspace.js");
+  await inPageWorkspace(B.page, () => setPageGatewayKey(B.page, "key-that-B-pays-for-itself"));
   await q("UPDATE settings SET value = value || '{\"aiProvider\":\"gateway\"}' WHERE workspace_id = $1 AND key = 'app'", [B.workspace]);
   await q("UPDATE automation_pages SET paused_at = NULL");
   await q("DELETE FROM automation_runs WHERE trigger_mid <> 'old'");
