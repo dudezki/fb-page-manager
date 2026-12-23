@@ -9,6 +9,7 @@ import { syncPage } from "./facebook/insights.js";
 import { listPages } from "./facebook/pages.js";
 import { recoverStuckUploads, releasePostedVideos } from "./facebook/publish.js";
 import { sweep } from "./automation/sweep.js";
+import { runDuePosts } from "./plan/postAutomation.js";
 import { apiRoutes } from "./routes/api.js";
 import { automationRoutes } from "./routes/automation.js";
 import { assetRoutes } from "./routes/assets.js";
@@ -103,10 +104,18 @@ export async function buildApp(): Promise<FastifyInstance> {
     if (!config.cronSecret || !sameSecret(req.headers.authorization, `Bearer ${config.cronSecret}`)) return reply.code(401).send({ error: "Unauthorized." });
     return await runScheduledWork();
   });
-  /** Messages the Inbox assistant missed, and runs that never finished. Every 5 minutes (vercel.json). */
+  /** Messages the Inbox assistant missed, runs that never finished, and Pages whose week is to be planned. Every 5 minutes (vercel.json). */
   app.get("/api/cron/automation", async (req, reply) => {
     if (!config.cronSecret || !sameSecret(req.headers.authorization, `Bearer ${config.cronSecret}`)) return reply.code(401).send({ error: "Unauthorized." });
-    return await sweep();
+    const planning = runDuePosts().catch((e) => {
+      console.warn("Post automation failed:", e instanceof Error ? e.message : e);
+      return null;
+    });
+    try {
+      return { ...(await sweep()), posts: await planning };
+    } finally {
+      await planning; // a failed sweep must not end the job halfway through a week
+    }
   });
 
   await app.register(apiRoutes);

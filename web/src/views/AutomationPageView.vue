@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
-import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, type RouteLocationNormalized } from "vue-router";
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter, type RouteLocationNormalized } from "vue-router";
 import Avatar from "../components/Avatar.vue";
 import Dropdown from "../components/Dropdown.vue";
 import Icon from "../components/Icon.vue";
@@ -30,6 +30,7 @@ import { useAppStore } from "../stores/app";
 const props = defineProps<{ pageId: string; /** One message's run, opened from Activity. */ runId?: string }>();
 const store = useAppStore();
 const route = useRoute();
+const router = useRouter();
 const tab = computed(() => (route.name === "automation-page" ? "workflow" : "activity"));
 
 const wideQuery = window.matchMedia("(min-width: 1024px)");
@@ -137,6 +138,16 @@ async function settle(to: RouteLocationNormalized) {
 }
 onBeforeRouteLeave(settle);
 onBeforeRouteUpdate(settle);
+// The Page picked in the sidebar and the one shown here are always the same.
+watch(() => props.pageId, (id) => store.selectPage(id), { immediate: true });
+watch(
+  () => store.selectedPage?.id,
+  async (id) => {
+    if (!id || id === props.pageId) return;
+    // Not left after all: its last changes couldn't be saved.
+    if (await router.push({ name: tab.value === "workflow" ? "automation-page" : "automation-activity", params: { pageId: id } })) store.selectPage(props.pageId);
+  },
+);
 const leaving = (e: BeforeUnloadEvent) => pending() && e.preventDefault();
 window.addEventListener("beforeunload", leaving);
 onBeforeUnmount(() => {
