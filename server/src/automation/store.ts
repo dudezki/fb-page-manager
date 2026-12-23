@@ -249,7 +249,7 @@ export async function dailyUse(pageId: string, threadId: string, mode: Mode, fro
 /** A run that hasn't finished by now never will: its server stopped. */
 const LOST = "2 minutes";
 const RUN = `SELECT r.id, r.thread_id, t.person_name, r.mode, r.workflow_id, r.path, r.step_id, r.outcome, r.reason, r.reply_text, r.provider, r.cost_usd::float8 AS cost, r.started_at,
-    GREATEST(0, extract(epoch FROM now() - r.step_at) * 1000)::int AS step_ms, r.finished_at IS NOT NULL AS finished, r.started_at < now() - interval '${LOST}' AS late,
+    GREATEST(0, round(extract(epoch FROM now() - r.step_at) * 1000))::float8 AS step_ms, r.finished_at IS NOT NULL AS finished, r.started_at < now() - interval '${LOST}' AS late,
     (SELECT i.text FROM inbox_items i WHERE i.thread_id = r.thread_id AND i.fb_id = r.trigger_mid) AS message`;
 const FROM_RUNS = "FROM automation_runs r JOIN inbox_threads t ON t.id = r.thread_id WHERE r.page_id = $1";
 
