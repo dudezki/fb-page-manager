@@ -47,6 +47,10 @@ const elsewhere = computed(() =>
         .map((p) => ({ id: p.id, name: p.name, n: store.batches.filter((b) => b.pageId === p.id && b.status === "new").length }))
         .filter((p) => p.n),
 );
+function openNew(pageId: string) {
+  store.selectPage(pageId);
+  tab.value = "todo"; // where new movies are listed
+}
 </script>
 
 <template>
@@ -55,7 +59,7 @@ const elsewhere = computed(() =>
       <h1 class="text-page font-semibold">Uploads</h1>
       <p v-if="!store.isOwner" class="mt-1 text-small text-fg-3">The Page owner reviews and posts your uploads.</p>
       <p v-else-if="elsewhere.length" class="mt-1 flex flex-wrap gap-x-4 text-small">
-        <button v-for="p in elsewhere" :key="p.id" type="button" class="text-left font-medium text-accent hover:underline max-md:min-h-[44px]" @click="store.selectPage(p.id)">
+        <button v-for="p in elsewhere" :key="p.id" type="button" class="text-left font-medium text-accent hover:underline max-md:min-h-[44px]" @click="openNew(p.id)">
           {{ p.n }} new on {{ p.name }}
         </button>
       </p>
