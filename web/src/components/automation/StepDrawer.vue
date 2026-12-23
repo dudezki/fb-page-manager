@@ -3,7 +3,6 @@ import { computed, onMounted, ref } from "vue";
 import { useAiModels } from "../../lib/aiModels";
 import {
   automationApi,
-  CAPABILITY,
   nameOf,
   EXIT_LABEL,
   exitsOf,
@@ -13,7 +12,6 @@ import {
   TESTS,
   type AgentConfig,
   type AutomationDetail,
-  type Capability,
   type ConditionTest,
   type Exit,
   type Graph,
@@ -48,7 +46,6 @@ function onKey(e: KeyboardEvent) {
 const { gateway, gatewayLoading, loadGateway } = useAiModels();
 const pageId = computed(() => props.detail.page.id);
 const TEST_OPTIONS = (Object.keys(TESTS) as ConditionTest[]).map((value) => ({ value, label: TESTS[value] }));
-const CAPS = Object.keys(CAPABILITY) as Capability[];
 const DAYS = [
   [1, "Mon"],
   [2, "Tue"],
@@ -150,11 +147,6 @@ const clampReplies = (c: AgentConfig) => (c.repliesPerChat = Math.min(50, Math.m
           <span class="label" aria-hidden="true">Instructions</span>
           <AiTextBox :key="step.id" v-model="step.config.instructions" label="Instructions" noun="instructions" view-key="agent-instructions" :rows="6" :page-id="pageId" :write="write" placeholder="What should it help customers with?" />
         </div>
-        <div>
-          <span class="label">Capabilities</span>
-          <div class="border-t border-line"><SwitchRow v-for="c in CAPS" :key="c" v-model="step.config.capabilities[c]" :label="CAPABILITY[c]" :lock="c === 'handover'" /></div>
-        </div>
-        <ListField v-if="step.config.capabilities.quote" v-model="step.config.details" label="Quote details to collect" hint="One per line." :max="10" :item-max="40" />
         <div>
           <span class="label" aria-hidden="true">Model</span>
           <TextModelPicker v-if="detail.ai.provider === 'gateway'" v-model="step.config.model" label="Model" :list="gateway" :loading="gatewayLoading" :default-id="detail.ai.model" @retry="loadGateway" />

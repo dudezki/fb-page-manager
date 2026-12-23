@@ -112,6 +112,8 @@ export interface PathStep {
   ms?: number;
   /** "Seen" or "typing…": what the customer saw, or in Test would have seen. */
   shown?: string;
+  /** What an Agent used, in order. Missing on older runs. */
+  used?: Capability[];
 }
 export type Outcome = "sent" | "test" | "handover" | "not_sent" | "skipped" | "failed";
 export interface ActivityRow {
@@ -179,6 +181,8 @@ export interface RunView {
   /** The step it is on, and for how long. */
   stepId: string | null;
   stepMs: number;
+  /** What the Agent it is on has used so far. */
+  using: Capability[];
   finished: boolean;
   /** Null once finished: a newer message answers for this one. */
   outcome: Outcome | null;
@@ -265,16 +269,25 @@ export const KIND: Record<NodeKind, { label: string; icon: IconName }> = {
   handover: { label: "Hand over", icon: "user" },
 };
 export const EXIT_LABEL: Record<Exit, string> = { next: "", yes: "Yes", no: "No", quote_ready: "Quote ready", not_sure: "Not sure", complete: "Complete" };
-export const CAPABILITY: Record<Capability, string> = {
-  savedReplies: "Answer from saved replies",
-  pageData: "Answer from Page data",
-  quote: "Collect quote details",
-  photo: "Send a photo from Assets",
-  note: "Write a note on the customer",
-  tag: "Tag the chat",
-  handover: "Hand over to a person",
+/**
+ * What an Agent can use, in the order it is drawn. `log` is how the server words it in a run's log, the only record of
+ * what was used on older runs.
+ */
+export const CAPABILITY: Record<Capability, { name: string; icon: IconName; about: string; doing: string; log: string }> = {
+  savedReplies: { name: "Saved replies", icon: "list", about: "Answers from your saved replies", doing: "Reading saved replies", log: "Answer from saved replies" },
+  pageData: { name: "Page data", icon: "chart", about: "Answers from what your Page says about itself", doing: "Reading Page data", log: "Answer from Page data" },
+  quote: { name: "Quote details", icon: "coins", about: "Collects details before it hands over", doing: "Saving quote details", log: "Collect quote details" },
+  note: { name: "Notes", icon: "edit", about: "Writes a note on the customer for the team", doing: "Writing a note", log: "Write a note on the customer" },
+  tag: { name: "Tags", icon: "tag", about: "Puts tags on the chat", doing: "Tagging the chat", log: "Tag the chat" },
+  photo: { name: "Photos", icon: "image", about: "Sends a photo from Assets when it helps", doing: "Looking for a photo", log: "Send a photo from Assets" },
+  handover: { name: "Hand over", icon: "user", about: "Passes the chat to a person when it isn’t sure", doing: "Handing over", log: "Hand over to a person" },
 };
-export const CAPABILITY_ICON: Record<Capability, IconName> = { savedReplies: "list", pageData: "chart", quote: "coins", photo: "image", note: "edit", tag: "tag", handover: "user" };
+export const CAPABILITIES = Object.keys(CAPABILITY) as Capability[];
+/** What is open beside the canvas for the selected Agent instead of the Agent itself. */
+export type Part = Capability | "add";
+export type AgentStep = Extract<Step, { kind: "agent" }>;
+export const capabilitiesOf = (s: Step) => (s.kind === "agent" ? CAPABILITIES.filter((c) => s.config.capabilities[c]) : []);
+export const usedIn = (p: PathStep): Capability[] => p.used ?? (p.kind === "agent" ? CAPABILITIES.filter((c) => p.detail.includes(CAPABILITY[c].log)) : []);
 export const TESTS: Record<ConditionTest, string> = {
   asks_person: "Asks for a person, or says stop",
   business_hours: "In business hours",
@@ -289,8 +302,8 @@ export function exitsOf(s: Step): Exit[] {
   if (s.kind === "collect") return ["complete"];
   return s.kind === "handover" ? [] : ["next"];
 }
-/** The way out drawn on the right side of a card; the others leave from the bottom. */
-export const sideExit = (s: Step): Exit | null => (s.kind === "agent" ? "not_sure" : s.kind === "condition" ? (s.config.test === "asks_person" ? "yes" : "no") : null);
+/** The way out drawn on the right side of a card; the others leave from the bottom. An Agent's all leave from its right. */
+export const sideExit = (s: Step): Exit | null => (s.kind === "condition" ? (s.config.test === "asks_person" ? "yes" : "no") : null);
 
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 function hour(t: string) {

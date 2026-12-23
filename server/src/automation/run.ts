@@ -12,7 +12,7 @@ import { assistantTakes, handOver, personInCharge } from "./handover.js";
 import { inReplyOrder, whoAnswered } from "./order.js";
 import { SETTLE_MS } from "./settings.js";
 import { customerSigns } from "./signs.js";
-import { answersIn, claimRun, dailyUse, dayStart, finishRun, getAutomation, liveWorkflow, pause, refusedInARow, saveProgress, stillOpen, type RunEnd } from "./store.js";
+import { answersIn, claimRun, dailyUse, dayStart, finishRun, getAutomation, liveWorkflow, pause, refusedInARow, saveProgress, saveUsed, stillOpen, type RunEnd } from "./store.js";
 import { saveSnapshot } from "./snapshot.js";
 import type { PathStep } from "./walk.js";
 
@@ -113,6 +113,7 @@ export async function handleMessage(m: StoredMessage, o: { settleMs?: number } =
         typed.set(n.id, signs!.typing());
         await note(saveProgress(runId, n.id, path));
       },
+      onUse: async (used) => void (await note(saveUsed(runId, path, { id: on.n.id, kind: on.n.kind, title: titleOf(on.n), detail: "", used }))),
     });
     const log: RunEnd = { outcome: null, path: withSigns(r.path), label: r.label, why: r.why, reply: r.reply, provider: r.provider, costUsd: r.costUsd, requestIds: r.requestIds };
     // They wrote again while the AI was working: the newer message's run answers both. The cost still counts.

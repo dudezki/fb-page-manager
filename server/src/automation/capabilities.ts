@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { AgentConfig } from "./graph.js";
+import type { AgentConfig, Capability } from "./graph.js";
 import { usesOf } from "./prompt.js";
 
 /**
@@ -47,8 +47,12 @@ export interface Used {
   photosOffered: Set<string>;
   /** Text it was given: a price in the reply must be in one of these. */
   given: string[];
+  /** Each capability once, in the order it was first used. */
+  order: Capability[];
+  /** Told about each as it is first used, so the run can be watched. */
+  onUse?(order: Capability[]): Promise<void>;
 }
-export const nothingUsed = (): Used => ({ read: new Set(), sources: new Set(), quoteSaved: false, noted: 0, tagged: [], photoId: null, photosOffered: new Set(), given: [] });
+export const nothingUsed = (onUse?: Used["onUse"]): Used => ({ order: [], onUse, read: new Set(), sources: new Set(), quoteSaved: false, noted: 0, tagged: [], photoId: null, photosOffered: new Set(), given: [] });
 
 export const NOTES_MAX = 2000;
 const MAX_NOTE = 160;
@@ -83,18 +87,26 @@ export const quoteSummary = (quote: Record<string, string>, order: string[]) =>
     .map(([name, value]) => (CONTACT.test(value) ? `${name.toLowerCase()} given` : value))
     .join(", ")}`;
 
+async function using(used: Used, c: Capability) {
+  if (used.order.includes(c)) return;
+  used.order.push(c);
+  await used.onUse?.([...used.order]);
+}
+
 /** Runs one call. Returns what the model gets back, or null when there is nothing to read. */
 export async function runCall(call: Call, config: Pick<AgentConfig, "capabilities" | "details">, ctx: CapabilityContext, used: Used): Promise<string | null> {
   if (!usesOf(config.capabilities).includes(call.use)) return `${call.use}: you don't have this capability.`;
   switch (call.use) {
     case "read_saved_replies": {
       used.read.add("savedReplies");
+      await using(used, "savedReplies");
       const text = ctx.savedReplies.map((r) => `- ${r.name}: ${r.text.replace(/\s+/g, " ").trim()}`).join("\n").slice(0, 12_000);
       used.given.push(text);
       return `read_saved_replies:\n${text || "The Page has no saved replies."}`;
     }
     case "read_page_data": {
       used.read.add("pageData");
+      await using(used, "pageData");
       const text = await ctx.pageData();
       used.given.push(text);
       return `read_page_data:\n${text || "Nothing is known about the Page."}`;
@@ -109,11 +121,13 @@ export async function runCall(call: Call, config: Pick<AgentConfig, "capabilitie
       if (JSON.stringify(next) !== JSON.stringify(ctx.state.quote)) {
         ctx.state.quote = next;
         used.quoteSaved = true;
+        await using(used, "quote");
         await ctx.effects.saveQuote(next);
       }
       return null;
     }
     case "find_photos": {
+      await using(used, "photo");
       const list = await ctx.findPhotos(oneLine(call.text).slice(0, 80));
       for (const p of list) used.photosOffered.add(p.id);
       return `find_photos:\n${list.map((p) => `- ${p.id}: ${p.about}`).join("\n") || "No photo matches."}`;
@@ -123,10 +137,16 @@ export async function runCall(call: Call, config: Pick<AgentConfig, "capabilitie
       used.photoId = call.text.trim();
       return null;
     case "write_note":
-      if (used.noted < 3 && (await addNote(ctx, call.text))) used.noted++;
+      if (used.noted < 3 && (await addNote(ctx, call.text))) {
+        used.noted++;
+        await using(used, "note");
+      }
       return null;
     case "tag_chat":
-      if (await addTag(ctx, call.text)) used.tagged.push(oneLine(call.text).slice(0, 30));
+      if (await addTag(ctx, call.text)) {
+        used.tagged.push(oneLine(call.text).slice(0, 30));
+        await using(used, "tag");
+      }
       return null;
     default:
       return null;

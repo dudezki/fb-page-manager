@@ -1,4 +1,4 @@
-import { titleOf, type Exit, type Graph, type Node, type NodeKind, type NodeOf } from "./graph.js";
+import { titleOf, type Capability, type Exit, type Graph, type Node, type NodeKind, type NodeOf } from "./graph.js";
 
 /**
  * Follows a workflow from its trigger for one message. Pure apart from the runners it is given, so the same walker
@@ -15,6 +15,8 @@ export interface PathStep {
   ms?: number;
   /** What the customer saw meanwhile: "Seen" or "typing…". In Test, what they would have seen. */
   shown?: string;
+  /** What an Agent used, in order. Missing on runs from before this was kept. */
+  used?: Capability[];
 }
 
 export interface AgentResult {
@@ -29,6 +31,7 @@ export interface AgentResult {
   /** For the log: "Agent · quote details". */
   label: string;
   photoId?: string | null;
+  used?: Capability[];
 }
 
 export interface Runners {
@@ -74,7 +77,7 @@ export async function walk(g: Graph, run: Runners): Promise<WalkResult> {
     visited.add(n.id);
     await run.onStep?.(n, r.path);
     const started = Date.now();
-    const step = (detail: string) => r.path.push({ id: n.id, kind: n.kind, title: titleOf(n), detail, ms: Date.now() - started });
+    const step = (detail: string, used?: Capability[]) => r.path.push({ id: n.id, kind: n.kind, title: titleOf(n), detail, ms: Date.now() - started, ...(used && { used }) });
     at = null;
     switch (n.kind) {
       case "trigger":
@@ -113,7 +116,7 @@ export async function walk(g: Graph, run: Runners): Promise<WalkResult> {
       case "agent":
       case "collect": {
         const a = n.kind === "agent" ? await run.agent(n) : await run.collect(n);
-        step(a.detail);
+        step(a.detail, n.kind === "agent" ? a.used : undefined);
         say(a.reply);
         r.photoId ??= a.photoId ?? null;
         r.why = a.why;

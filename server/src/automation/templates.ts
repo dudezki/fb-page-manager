@@ -57,14 +57,23 @@ function opening({ add, join }: Build): string {
   return person;
 }
 
-/** An agent at `y` (in `column`) that hands over what it isn't sure of and, when it collects details, tags the chat and sums them up. */
+/** The room an agent's capabilities take under it (`ROOM` in web/src/lib/addStep.ts), and the space between two rows on its right. */
+export const AGENT_ROOM = 310;
+export const AGENT_ROOM_WIDE = 500;
+const ROW = 88;
+
+/**
+ * An agent at `y` (in `column`) that hands over what it isn't sure of and, when it collects details, tags the chat and
+ * sums them up. All of it opens on the agent's right: its capabilities are drawn under it.
+ */
 function answering({ add, join }: Build, y: number, config: AgentConfig, tag = "", column = 0): string {
   const id = add("agent", column, y, config);
-  join(id, "not_sure", add("handover", column + 1, y, { message: HANDOVER_LINE, summary: false }));
-  if (config.capabilities.quote) {
-    const tagged = add("tag", column, y + 150, { tag });
+  const { quote } = config.capabilities;
+  join(id, "not_sure", add("handover", column + 1, quote ? y + ROW : y, { message: HANDOVER_LINE, summary: false }));
+  if (quote) {
+    const tagged = add("tag", column + 1, y, { tag });
     join(id, "quote_ready", tagged);
-    join(tagged, "next", add("handover", column, y + 260, { message: HANDOVER_LINE, summary: true }));
+    join(tagged, "next", add("handover", column + 2, y, { message: HANDOVER_LINE, summary: true }));
   }
   return id;
 }
@@ -146,7 +155,7 @@ const BUILD: Record<TemplateId, (b: Build, savedReplies: SavedReply[]) => void> 
     const first = b.add("condition", 0, 270, condition("first_message"));
     b.join(person, "no", first);
     b.join(first, "no", answering(b, 270, fanAgent(CASUAL_CHAT), "", 1));
-    b.join(first, "yes", answering(b, 430, fanAgent(WELCOME)));
+    b.join(first, "yes", answering(b, 270 + AGENT_ROOM + 40, fanAgent(WELCOME)));
   },
   creator_games(b) {
     b.join(opening(b), "no", answering(b, 270, fanAgent(GAMES)));
