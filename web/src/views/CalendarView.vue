@@ -7,6 +7,7 @@ import CalendarItemLink from "../components/CalendarItemLink.vue";
 import Drawer from "../components/Drawer.vue";
 import Dropdown from "../components/Dropdown.vue";
 import Icon from "../components/Icon.vue";
+import StatusBar from "../components/StatusBar.vue";
 import IconButton from "../components/IconButton.vue";
 import PlanWeekDrawer from "../components/PlanWeekDrawer.vue";
 import ScheduleDrawer from "../components/ScheduleDrawer.vue";
@@ -426,16 +427,11 @@ const phoneMonth = computed({
   </div>
 
   <!-- Docked bar: the last move, or that nothing is planned. On phones it sits above the New post button. -->
-  <template v-if="page && !error && (notice || (nothing && !isPhone))">
-    <div class="h-14" aria-hidden="true" />
-    <footer class="fixed inset-x-0 z-20 border-t border-line bg-sidebar max-md:bottom-[calc(129px+env(safe-area-inset-bottom))] md:bottom-0 md:left-[240px]" :class="{ 'max-md:!bottom-[calc(61px+env(safe-area-inset-bottom))]': !store.isOwner }">
-      <div class="mx-auto flex max-w-[1240px] items-center gap-4 px-4 py-2.5 text-small md:px-6 lg:px-8" :role="notice?.bad ? 'alert' : 'status'">
-        <span class="min-w-0 flex-1 wrap-anywhere" :class="notice?.bad ? 'text-bad' : 'text-fg-2'">{{ notice?.text ?? `Nothing planned for ${view === "week" ? "this week" : monthName(anchor, false)}.` }}</span>
-        <button v-if="notice?.undo" type="button" class="shrink-0 font-medium text-accent hover:underline max-md:min-h-[44px]" @click="moveTo(notice.undo.item, notice.undo.to, true).catch(() => undefined)">Undo</button>
-        <button v-if="notice?.bad" type="button" class="shrink-0 text-fg-3 hover:text-fg max-md:grid max-md:size-[44px] max-md:place-items-center" aria-label="Dismiss" @click="notice = null"><Icon name="x" /></button>
-      </div>
-    </footer>
-  </template>
+  <StatusBar v-if="page && !error && (notice || (nothing && !isPhone))" :above="store.isOwner ? 'tabs-and-actions' : 'tabs'">
+    <span class="min-w-0 flex-1 text-small wrap-anywhere" :class="notice?.bad ? 'text-bad' : 'text-fg-2'" :role="notice?.bad ? 'alert' : 'status'">{{ notice?.text ?? `Nothing planned for ${view === "week" ? "this week" : monthName(anchor, false)}.` }}</span>
+    <button v-if="notice?.undo" type="button" class="shrink-0 text-small font-medium text-accent hover:underline max-md:min-h-[44px]" @click="moveTo(notice.undo.item, notice.undo.to, true).catch(() => undefined)">Undo</button>
+    <button v-if="notice?.bad" type="button" class="shrink-0 hover:text-fg max-md:grid max-md:size-[44px] max-md:place-items-center" aria-label="Dismiss" @click="notice = null"><Icon name="x" /></button>
+  </StatusBar>
   <div v-if="isPhone && store.isOwner && page" class="fixed inset-x-0 bottom-[calc(61px+env(safe-area-inset-bottom))] z-20 flex gap-2 border-t border-line bg-sidebar px-4 py-3">
     <button type="button" class="btn btn-secondary min-w-0 flex-1" :disabled="creating" @click="newPost(canAdd(anchor) ? anchor : undefined)">{{ canAdd(anchor) && !isToday(anchor) ? `Post on ${listTitle(anchor)}` : "New post" }}</button>
     <button type="button" class="btn btn-primary min-w-0 flex-1" @click="planning = true">Plan a week</button>
