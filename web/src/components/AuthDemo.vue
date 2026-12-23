@@ -2,14 +2,21 @@
 import Icon from "./Icon.vue";
 
 /**
- * The five acted-out features on the account screens (Figma board 68). Names, chats and times are examples.
+ * The six acted-out features on the account screens (Figma board 68). Names, chats and times are examples.
  *
  * Every element is drawn in its finished state and only animates *from* something, once, after its own delay
  * (`--d`). So with reduced motion, or `is-still`, removing the animations leaves the finished picture.
+ * Pages is the exception: it is drawn as it starts, and its animations move on from there and stay (`forwards`).
  */
-defineProps<{ id: "automation" | "inbox" | "thumbnail" | "writer" | "photos" }>();
+defineProps<{ id: "pages" | "automation" | "inbox" | "thumbnail" | "writer" | "photos" }>();
 
 const d = (seconds: number) => ({ "--d": `${seconds}s` });
+const pages = [
+  { short: "BB", name: "Brew & Bean Coffee", waiting: 8, people: ["AC", "LS"] },
+  { short: "SA", name: "Santos Auto Detailing", waiting: 3, people: ["LS"] },
+  { short: "LB", name: "Luna Bakes", waiting: 0, people: ["MR", "AC"] },
+  { short: "TR", name: "Tala Travels", waiting: 1, people: ["MR"] },
+];
 const draft = "Hi Mara! Part 2 lands Friday at 6 PM. Want me to message you when it’s up?".split(" ");
 const covers = ["headline", "poster", "comic", "tall"] as const;
 const week = [
@@ -26,8 +33,27 @@ const picks = [
 
 <template>
   <div class="demo relative h-[330px] w-full select-none">
+    <!-- A message comes in on the second Page, the highlight goes there, and its count clears. -->
+    <div v-if="id === 'pages'" class="sheet px-2.5! pt-3.5! pb-2.5!">
+      <p class="page h-[28px]! text-cap text-fg-3"><span class="flex-1">Your Pages</span><span class="w-[56px] text-center">Waiting</span><span class="w-[76px]">People</span></p>
+      <div class="relative mt-[4px] grid gap-[4px]">
+        <span class="current absolute inset-x-0 top-0 h-[58px] rounded-lg bg-accent-soft" />
+        <div v-for="(page, i) in pages" :key="page.short" class="page relative">
+          <span class="initials grid size-9 shrink-0 place-items-center rounded-lg text-cap font-semibold text-accent" :class="[i ? 'bg-accent-soft' : 'bg-surface', { left: i === 0, reached: i === 1 }]">{{ page.short }}</span>
+          <span class="min-w-0 flex-1 truncate text-body font-medium text-fg">{{ page.name }}</span>
+          <span class="grid w-[56px] place-items-center *:[grid-area:1/1]">
+            <span v-if="page.waiting" class="count" :class="{ before: i === 1 }">{{ page.waiting }}</span>
+            <span v-if="i === 1" class="count after">{{ page.waiting + 1 }}</span>
+          </span>
+          <span class="flex w-[76px]">
+            <span v-for="(person, n) in page.people" :key="person" class="grid size-[28px] place-items-center rounded-full border-2 border-surface bg-raised text-[11px] font-medium text-fg-2" :class="{ '-ml-1.5': n }">{{ person }}</span>
+          </span>
+        </div>
+      </div>
+    </div>
+
     <!-- A message comes in, the Agent answers it, the reply goes out. -->
-    <template v-if="id === 'automation'">
+    <template v-else-if="id === 'automation'">
       <svg class="wires" viewBox="0 0 100 330" preserveAspectRatio="none">
         <path d="M21 58V92M21 224V258M42 144C50 144 50 29 58 29M42 172C50 172 50 117 58 117M42 200C50 200 50 205 58 205" />
       </svg>
@@ -186,6 +212,31 @@ const picks = [
   font-size: 12px;
   line-height: 16px;
   font-weight: 500;
+}
+
+/* Pages */
+.page {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 58px;
+  padding: 0 10px;
+}
+.after {
+  opacity: 0;
+  animation: arrive 3s linear 1.2s forwards;
+}
+.before {
+  animation: gone 1ms linear 1.2s forwards;
+}
+.current {
+  animation: next-page 500ms var(--ease-out-expo) 2.8s forwards;
+}
+.initials.left {
+  animation: tint 300ms ease-out 2.8s forwards;
+}
+.initials.reached {
+  animation: untint 300ms ease-out 2.8s forwards;
 }
 
 /* Automation */
@@ -404,6 +455,45 @@ const picks = [
   animation: fade 300ms ease-out 2.9s backwards;
 }
 
+@keyframes gone {
+  to {
+    opacity: 0;
+  }
+}
+/* The higher count swells in, waits for the highlight, then goes. */
+@keyframes arrive {
+  0% {
+    opacity: 1;
+    transform: none;
+  }
+  5% {
+    transform: scale(1.35);
+  }
+  12%,
+  88% {
+    opacity: 1;
+    transform: none;
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+}
+@keyframes next-page {
+  to {
+    transform: translateY(62px);
+  }
+}
+@keyframes tint {
+  to {
+    background-color: var(--color-accent-soft);
+  }
+}
+@keyframes untint {
+  to {
+    background-color: var(--color-surface);
+  }
+}
 @keyframes rise {
   from {
     opacity: 0;

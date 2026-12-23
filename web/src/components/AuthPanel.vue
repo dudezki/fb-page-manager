@@ -13,6 +13,7 @@ import Icon from "./Icon.vue";
 const props = defineProps<{ hold?: boolean }>();
 
 const slides = [
+  { id: "pages", name: "Pages", title: "All your Pages, one place.", text: "See which Page needs you, switch in a click, and choose who works on each one." },
   { id: "automation", name: "Automation", title: "Answers while you sleep.", text: "Build a workflow that replies in Messenger, tags the chat, and hands over to you when it should." },
   { id: "inbox", name: "Inbox", title: "Every chat, a reply ready.", text: "AI reads the conversation and drafts the answer in your Page’s voice. You press Send." },
   { id: "thumbnail", name: "Thumbnails", title: "Make the cover where you upload.", text: "Take a frame from your video, add two lines of text and pick a style." },
@@ -88,7 +89,7 @@ onMounted(() => {
             :aria-selected="i === at"
             :aria-controls="i === at ? `feature-${s.id}` : undefined"
             :tabindex="i === at ? 0 : -1"
-            class="min-w-0 flex-1 cursor-pointer pt-3 text-left text-small font-medium whitespace-nowrap transition-colors duration-150"
+            class="flex-auto cursor-pointer pt-3 text-left text-small font-medium whitespace-nowrap transition-colors duration-150"
             :class="i === at ? 'text-fg' : 'text-fg-3 hover:text-fg'"
             @click="show(i)"
           >
