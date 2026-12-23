@@ -41,7 +41,7 @@ The **platform admin** is the first workspace's super admin (`users.is_platform_
 | Saved replies: add, edit, order and delete (Settings → a Page) | ✓ | – |
 | Inbox: subscribe a Page to Meta webhooks | ✓ | – |
 | Choose which AI artwork models the picker offers (Settings → Artwork models) | ✓ | – (uses the models the owner chose) |
-| Play videos already on Facebook and change their thumbnails (Videos page; to take a frame, the video passes through the API in 4 MB pieces; playback loads from Facebook's media servers, the only outside source `media-src` allows) | ✓ | – |
+| Play videos already on Facebook and change their thumbnails (Videos page; a posted movie's own page plays it too; to take a frame, the video passes through the API in 4 MB pieces; playback loads from Facebook's media servers, the only outside source `media-src` allows) | ✓ | – |
 | See Home stats and movies | All Pages | Assigned Pages only |
 | See contributor figures on Home (uploads by status and views per person, last 28 days) | ✓ | – |
 | See AI spend and set the monthly AI budget | ✓ | – |

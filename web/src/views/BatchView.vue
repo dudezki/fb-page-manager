@@ -15,6 +15,7 @@ import { useSkeleton } from "../composables/useSkeleton";
 import MovieThumbnailDrawer from "../components/MovieThumbnailDrawer.vue";
 import ThumbnailMaker from "../components/ThumbnailMaker.vue";
 import { blobBase64 } from "../lib/cropImage";
+import VideoPlayer from "../components/VideoPlayer.vue";
 import StatusBadge from "../components/StatusBadge.vue";
 import { bytes, duration, toLocalInput, when } from "../format";
 import { useAppStore } from "../stores/app";
@@ -119,6 +120,15 @@ async function useBrowserZone() {
 }
 
 const captionEl = ref<HTMLTextAreaElement | null>(null);
+// Only the super admin may play a Page's videos from Facebook (DEPLOY.md, roles); others keep the link.
+const playsFromFacebook = computed(() => {
+  const b = batch.value;
+  return !!b?.videoRemovedAt && !!b.fbVideoId && !!b.pageId && b.status !== "removed" && store.isOwner;
+});
+const facebookRatio = computed(() => {
+  const { width, height, format } = batch.value!;
+  return width && height ? width / height : format === "reel" ? 9 / 16 : 16 / 9;
+});
 const locked = computed(() => !!batch.value && ["uploading", "scheduled", "published", "removed"].includes(batch.value.status));
 const hashtags = computed(() =>
   form.value.hashtagText
@@ -632,8 +642,23 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
             preload="metadata"
             class="mx-auto max-h-[360px] w-full rounded-md bg-black object-contain"
           />
+          <!-- Facebook has the only copy: it plays from there, in the video's own shape. -->
+          <template v-else-if="playsFromFacebook">
+            <div class="relative mx-auto overflow-hidden rounded-md bg-black" :style="{ aspectRatio: facebookRatio, width: `min(100%, ${Math.round(480 * facebookRatio)}px)` }">
+              <img v-if="batch.thumbPath" :src="mediaUrl(batch, 'thumbnail')" alt="" class="absolute inset-0 size-full object-cover" />
+              <VideoPlayer
+                :key="batch.fbVideoId!"
+                :page-id="batch.pageId!"
+                :video-id="batch.fbVideoId!"
+                :label="batch.title || 'the video'"
+                :length-sec="batch.durationSec"
+                current
+              />
+            </div>
+            <p class="mt-2 text-cap text-fg-3">Plays from Facebook. The stored copy was deleted on {{ when(batch.videoRemovedAt) }}.</p>
+          </template>
           <div v-else-if="batch.videoRemovedAt" class="rounded-md bg-raised px-3 py-3 text-small">
-            <p class="text-fg">The video is on Facebook.</p>
+            <p v-if="batch.status !== 'removed'" class="text-fg">The video is on Facebook.</p>
             <p class="mt-0.5 text-cap text-fg-3">Its stored copy was deleted on {{ when(batch.videoRemovedAt) }} to save storage.</p>
             <a v-if="batch.fbPermalink" :href="batch.fbPermalink" target="_blank" rel="noopener noreferrer" class="btn btn-secondary mt-2.5 h-8 text-small">
               View on Facebook <Icon name="arrow-up-right" />
