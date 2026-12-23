@@ -1,4 +1,4 @@
-import { exitsOf, titleOf, type Exit, type Graph, type Node, type NodeKind, type NodeOf } from "./graph.js";
+import { titleOf, type Exit, type Graph, type Node, type NodeKind, type NodeOf } from "./graph.js";
 
 /**
  * Follows a workflow from its trigger for one message. Pure apart from the runners it is given, so the same walker
@@ -49,8 +49,8 @@ export interface WalkResult {
   why: string;
   /** The step that answered, for the log. */
   label: string;
-  /** Titles of the steps this message did not reach, in the order they are drawn. */
-  notReached: string[];
+  /** The kinds of step this message did not reach. */
+  notReached: NodeKind[];
 }
 
 export async function walk(g: Graph, run: Runners): Promise<WalkResult> {
@@ -147,6 +147,6 @@ export async function walk(g: Graph, run: Runners): Promise<WalkResult> {
     r.handedOver = true;
     r.reason = "the workflow had no answer";
   }
-  r.notReached = g.nodes.filter((n) => !visited.has(n.id)).map((n) => (exitsOf(n).length ? titleOf(n) : "Hand over"));
+  r.notReached = [...new Set(g.nodes.filter((n) => !visited.has(n.id)).map((n) => n.kind))];
   return r;
 }

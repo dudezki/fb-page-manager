@@ -38,6 +38,7 @@ const nav = computed(() => {
   ];
   if (store.isOwner)
     items.push(
+      { to: "/automation", label: "Automation", icon: "bolt" },
       { to: "/posts", label: "Posts", icon: "square-plus" },
       { to: "/calendar", label: "Calendar", icon: "calendar" },
       { to: "/assets", label: "Assets", icon: "image" },
@@ -66,6 +67,8 @@ const tabs = computed(() => {
 const showTabs = computed(() => route.name !== "batch" && route.name !== "new-batch" && route.name !== "post" && route.name !== "inbox-thread");
 /** Settings, People and Characters are desktop tools; phones get a short note instead. */
 const desktopOnly = computed(() => typeof route.name === "string" && (route.name === "users" || route.name === "characters" || route.name === "assets" || route.name === "page-data" || route.name.startsWith("settings")));
+/** Screens that fill the main area and set their own insets. */
+const edgeToEdge = computed(() => typeof route.name === "string" && (route.name.startsWith("inbox") || route.name.startsWith("automation")));
 const sheetOpen = ref(false);
 watch(
   () => route.fullPath,
@@ -466,6 +469,9 @@ function choose(id: string) {
         <RouterLink v-if="store.isOwner" to="/calendar" class="mt-3 flex min-h-12 items-center gap-2.5 rounded-xl bg-surface px-3 text-body text-fg active:bg-hover">
           <Icon name="calendar" :size="18" class="text-fg-3" /> Calendar
         </RouterLink>
+        <RouterLink v-if="store.isOwner" to="/automation" class="mt-3 flex min-h-12 items-center gap-2.5 rounded-xl bg-surface px-3 text-body text-fg active:bg-hover">
+          <Icon name="bolt" :size="18" class="text-fg-3" /> Automation
+        </RouterLink>
         <RouterLink v-if="store.isOwner" to="/ai-spend" class="mt-3 flex min-h-12 items-center gap-2.5 rounded-xl bg-surface px-3 text-body text-fg active:bg-hover">
           <Icon name="coins" :size="18" class="text-fg-3" /> AI spend
         </RouterLink>
@@ -482,7 +488,7 @@ function choose(id: string) {
       <!-- While the upload ring shows, keep the banner and page headers clear of it. -->
       <main
         class="mx-auto w-full max-w-[1240px] min-w-0 px-4 pt-4 md:px-6 md:py-6 lg:px-8"
-        :class="[showTabs ? 'max-md:pb-[calc(84px+env(safe-area-inset-bottom))]' : 'max-md:pb-6', { 'md:!pr-20': uploads.jobs.length, '!max-w-none': route.name === 'inbox' || route.name === 'inbox-thread' }]"
+        :class="[showTabs ? 'max-md:pb-[calc(84px+env(safe-area-inset-bottom))]' : 'max-md:pb-6', { 'md:!pr-20': uploads.jobs.length, '!max-w-none': edgeToEdge }]"
       >
         <section v-if="desktopOnly" class="panel mx-auto max-w-[420px] p-6 text-center md:hidden">
           <span class="mx-auto grid size-12 place-items-center rounded-xl bg-raised text-fg-2"><Icon name="settings" :size="22" /></span>

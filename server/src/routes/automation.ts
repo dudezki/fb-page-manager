@@ -31,6 +31,8 @@ import { getPage, listPages } from "../facebook/pages.js";
 import { listSavedReplies } from "../inbox/savedReplies.js";
 import { getThread } from "../inbox/store.js";
 import { getPageSettings, timezoneFor } from "../pageSettings.js";
+import { getProvider } from "../ai/providers.js";
+import { modelName } from "../automation/modelName.js";
 import { errorReply, HttpError, parse, stopSignal } from "./api.js";
 
 /**
@@ -70,13 +72,15 @@ export async function automationRoutes(app: FastifyInstance) {
 
   /** Everything the builder shows for one Page. */
   const detail = async (pageId: string) => {
-    const [page, automation, workflow, receives, savedReplies, timezone] = await Promise.all([
+    const settings = await getPageSettings(pageId);
+    const [page, automation, workflow, receives, savedReplies, timezone, ai] = await Promise.all([
       getPage(pageId),
       getAutomation(pageId),
       getWorkflow(pageId),
       receivesMessages(pageId),
       listSavedReplies(pageId),
       timezoneFor(pageId),
+      getProvider("", settings, pageId),
     ]);
     return {
       page: { id: pageId, name: page!.name, pictureUrl: page!.pictureUrl },
@@ -86,6 +90,8 @@ export async function automationRoutes(app: FastifyInstance) {
       receives,
       savedReplies: savedReplies.map((r) => ({ id: r.id, name: r.name })),
       timezone,
+      /** The AI an Agent uses until it is given its own model. */
+      ai: { provider: ai.id, model: /\(([^()]+)\)\s*$/.exec(ai.label)?.[1] ?? "", name: modelName(ai.label) },
       /** On stays off until automatic sending is built and tested. */
       canSend: false,
     };

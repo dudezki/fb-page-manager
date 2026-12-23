@@ -1,0 +1,274 @@
+<script setup lang="ts">
+import "@vue-flow/core/dist/style.css";
+import { ConnectionMode, Handle, MarkerType, Position, useVueFlow, VueFlow, type Connection, type Edge, type Node } from "@vue-flow/core";
+import { computed, nextTick, ref, watch } from "vue";
+import { canDelete, describe, EXIT_LABEL, exitsOf, KIND, newStep, sideExit, type Exit, type Graph, type NodeKind, type Problem, type Step } from "../../lib/automationApi";
+import Icon from "../Icon.vue";
+
+/**
+ * The workflow canvas (Figma 52), and the only file that knows Vue Flow: it draws the draft and turns drags, drops and
+ * keys back into changes to it. Connectors are dashed, curved and moving, as the owner asked; they stand still for
+ * people who prefer reduced motion.
+ */
+const graph = defineModel<Graph>({ required: true });
+const selected = defineModel<string | null>("selected", { required: true });
+const props = defineProps<{ pageName: string; modelOf: (id: string) => string; problems: Problem[] }>();
+const emit = defineEmits<{ remove: [id: string] }>();
+
+const STEPS = (Object.keys(KIND) as NodeKind[]).filter((k): k is Exclude<NodeKind, "trigger"> => k !== "trigger");
+const WIDTH = 190;
+const root = ref<HTMLElement | null>(null);
+const pickedEdge = ref<string | null>(null);
+const { viewport, zoomIn, zoomOut, zoomTo, screenToFlowCoordinate, setViewport, connectionStartHandle } = useVueFlow({ id: "workflow" });
+const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+const troubled = computed(() => new Map(props.problems.filter((p) => p.nodeId).map((p) => [p.nodeId!, p.message])));
+const byId = computed(() => new Map(graph.value.nodes.map((n) => [n.id, n])));
+const edgeId = (e: { from: string; exit: string }) => `${e.from}:${e.exit}`;
+const nodes = computed<Node[]>(() => graph.value.nodes.map((s) => ({ id: s.id, type: "step", position: { x: s.x, y: s.y }, data: s })));
+const edges = computed<Edge[]>(() =>
+  graph.value.edges.flatMap((e) => {
+    const [from, to] = [byId.value.get(e.from), byId.value.get(e.to)];
+    if (!from || !to) return [];
+    const picked = pickedEdge.value === edgeId(e);
+    const color = picked ? "var(--color-accent)" : "var(--color-fg-3)";
+    return [
+      {
+        id: edgeId(e),
+        source: e.from,
+        sourceHandle: e.exit,
+        target: e.to,
+        targetHandle: sideExit(from) === e.exit && to.x > from.x + WIDTH ? "left" : "top",
+        animated: !calm,
+        label: EXIT_LABEL[e.exit] || undefined,
+        labelStyle: { fill: picked ? "var(--color-accent)" : "var(--color-fg-2)", fontSize: "12px" },
+        labelBgStyle: { fill: "var(--color-app)" },
+        labelBgPadding: [5, 2] as [number, number],
+        style: { stroke: color, strokeWidth: 1.5, strokeDasharray: 5 },
+        markerEnd: { type: MarkerType.ArrowClosed, color, width: 16, height: 16 },
+        ariaLabel: `${describe(from, props).title}, ${EXIT_LABEL[e.exit] || "next"}, to ${describe(to, props).title}`,
+      },
+    ];
+  }),
+);
+
+/** Connecting `from` to `to` must not lead back to where it started. */
+function loops(from: string, to: string) {
+  const seen = new Set<string>();
+  const queue = [to];
+  while (queue.length) {
+    const id = queue.pop()!;
+    if (id === from) return true;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    queue.push(...graph.value.edges.filter((e) => e.from === id).map((e) => e.to));
+  }
+  return false;
+}
+const isSource = (h?: string | null) => !!h && h !== "top" && h !== "left";
+const valid = (c: Connection) => isSource(c.sourceHandle) && !isSource(c.targetHandle) && byId.value.get(c.target)?.kind !== "trigger" && !loops(c.source, c.target);
+function connect(from: string, exit: Exit, to: string | null) {
+  const rest = graph.value.edges.filter((e) => !(e.from === from && e.exit === exit));
+  graph.value = { ...graph.value, edges: to && !loops(from, to) ? [...rest, { from, exit, to }] : rest };
+}
+const onConnect = (c: Connection) => valid(c) && connect(c.source, c.sourceHandle as Exit, c.target);
+
+const place = (id: string, x: number, y: number) => (graph.value = { ...graph.value, nodes: graph.value.nodes.map((n) => (n.id === id ? { ...n, x: Math.round(x), y: Math.round(y) } : n)) });
+function add(kind: Exclude<NodeKind, "trigger">, at?: { x: number; y: number }) {
+  if (graph.value.nodes.length >= 60) return;
+  const last = byId.value.get(selected.value ?? "");
+  let p = at;
+  if (!p) {
+    // A click puts it under the open step, or in the middle of what is in view, clear of other steps.
+    const r = root.value!.getBoundingClientRect();
+    p = last ? { x: last.x, y: last.y + 140 } : screenToFlowCoordinate({ x: r.left + r.width / 2 - WIDTH / 2, y: r.top + r.height / 3 });
+    while (graph.value.nodes.some((n) => Math.abs(n.x - p!.x) < WIDTH && Math.abs(n.y - p!.y) < 90)) p = { x: p.x, y: p.y + 100 };
+  }
+  const step = newStep(kind, p.x, p.y);
+  graph.value = { ...graph.value, nodes: [...graph.value.nodes, step] };
+  selected.value = step.id;
+  if (!at) reveal(step.id);
+}
+const DRAG = "application/x-automation-step";
+function onDragStart(e: DragEvent, kind: string) {
+  e.dataTransfer!.setData(DRAG, kind);
+  e.dataTransfer!.effectAllowed = "copy";
+}
+function onDrop(e: DragEvent) {
+  const kind = STEPS.find((k) => k === e.dataTransfer?.getData(DRAG));
+  if (!kind) return;
+  const p = screenToFlowCoordinate({ x: e.clientX, y: e.clientY });
+  add(kind, { x: p.x - WIDTH / 2, y: p.y - 28 });
+}
+
+function open(id: string) {
+  pickedEdge.value = null;
+  selected.value = id;
+}
+function onCardKey(e: KeyboardEvent, s: Step) {
+  const by = { ArrowUp: [0, -10], ArrowDown: [0, 10], ArrowLeft: [-10, 0], ArrowRight: [10, 0] }[e.key];
+  if (e.key === "Enter" || e.key === " ") open(s.id);
+  else if (by) place(s.id, s.x + by[0]!, s.y + by[1]!);
+  else return;
+  e.preventDefault();
+}
+function onKey(e: KeyboardEvent) {
+  if (e.key === "Escape") {
+    pickedEdge.value = null;
+    selected.value = null;
+  }
+  if (e.key !== "Delete" && e.key !== "Backspace") return;
+  const focused = (document.activeElement as HTMLElement | null)?.dataset.step;
+  const edge = graph.value.edges.find((x) => edgeId(x) === pickedEdge.value);
+  const id = focused ?? selected.value;
+  if (edge) connect(edge.from, edge.exit, null);
+  else if (id && byId.value.has(id) && canDelete(byId.value.get(id)!, graph.value)) emit("remove", id);
+  else return;
+  pickedEdge.value = null;
+  e.preventDefault();
+}
+/** Brings a step into view when the drawer or a message opens it. */
+function reveal(id: string) {
+  void nextTick(() => {
+    const r = root.value?.querySelector(`[data-step="${id}"]`)?.getBoundingClientRect();
+    const box = root.value?.getBoundingClientRect();
+    if (!r || !box) return;
+    // Only as far as it takes: the rest of the workflow stays where the person left it.
+    const dx = Math.max(0, box.left + 24 - r.left) || Math.min(0, box.right - 24 - r.right);
+    const dy = Math.max(0, box.top + 20 - r.top) || Math.min(0, box.bottom - 56 - r.bottom);
+    if (dx || dy) void setViewport({ x: viewport.value.x + dx, y: viewport.value.y + dy, zoom: viewport.value.zoom }, { duration: calm ? 0 : 200 });
+  });
+}
+watch(selected, (id) => id && setTimeout(() => reveal(id), 30)); // after the drawer has taken its room
+
+const label = (s: Step) => {
+  const d = describe(s, props);
+  return [KIND[s.kind].label, d.title, d.sub, troubled.value.get(s.id)].filter(Boolean).join(". ");
+};
+const entered = (id: string, side: "top" | "left") => edges.value.some((e) => e.target === id && e.targetHandle === side);
+defineExpose({ connect, reveal });
+</script>
+
+<template>
+  <div class="flex min-w-0 flex-1">
+    <div class="w-[158px] shrink-0 border-r border-line px-2 py-3.5">
+      <p class="px-2 pb-1.5 text-cap text-fg-3">Drag a step in</p>
+      <button
+        v-for="k in STEPS"
+        :key="k"
+        type="button"
+        draggable="true"
+        class="flex h-[34px] w-full cursor-grab items-center gap-2 rounded-md px-2 text-left text-small text-fg hover:bg-raised active:cursor-grabbing"
+        :aria-label="`Add ${KIND[k].label}`"
+        @dragstart="onDragStart($event, k)"
+        @click="add(k)"
+      >
+        <Icon :name="KIND[k].icon" :size="14" :class="k === 'agent' ? 'text-accent' : 'text-fg-2'" />{{ KIND[k].label }}
+      </button>
+    </div>
+
+    <div
+      ref="root"
+      class="workflow relative min-w-0 flex-1 overflow-hidden"
+      :style="{ backgroundSize: `${20 * viewport.zoom}px ${20 * viewport.zoom}px`, backgroundPosition: `${viewport.x}px ${viewport.y}px` }"
+      @dragover.prevent
+      @drop.prevent="onDrop"
+      @keydown="onKey"
+    >
+      <VueFlow
+        id="workflow"
+        :nodes="nodes"
+        :edges="edges"
+        :default-viewport="{ x: 28, y: 24, zoom: 1 }"
+        :min-zoom="0.4"
+        :max-zoom="1.6"
+        :connection-mode="ConnectionMode.Loose"
+        :connection-radius="36"
+        :connection-line-options="{ style: { stroke: 'var(--color-accent)', strokeWidth: 1.5, strokeDasharray: 5 } }"
+        :is-valid-connection="valid"
+        :delete-key-code="null"
+        :nodes-focusable="false"
+        :edges-focusable="false"
+        :elements-selectable="false"
+        :nodes-connectable="true"
+        :node-drag-threshold="3"
+        pan-on-scroll
+        :zoom-on-double-click="false"
+        @connect="onConnect"
+        @node-click="open($event.node.id)"
+        @node-drag-stop="place($event.node.id, $event.node.position.x, $event.node.position.y)"
+        @edge-click="((pickedEdge = $event.edge.id), root?.querySelector<HTMLElement>('.vue-flow')?.focus())"
+        @pane-click="((pickedEdge = null), (selected = null))"
+      >
+        <template #node-step="{ data: s }: { data: Step }">
+          <div
+            role="button"
+            tabindex="0"
+            :data-step="s.id"
+            :aria-label="label(s)"
+            :aria-pressed="selected === s.id"
+            class="w-[190px] rounded-lg border bg-raised px-3 py-2.5 text-left transition-colors duration-150"
+            :class="selected === s.id ? 'border-accent ring-1 ring-accent' : troubled.has(s.id) ? 'border-warn/60' : 'border-line-strong hover:border-fg-3'"
+            :title="troubled.get(s.id)"
+            @keydown="onCardKey($event, s)"
+          >
+            <span class="flex items-center gap-1.5 text-cap" :class="s.kind === 'agent' ? 'text-accent' : 'text-fg-2'">
+              <Icon :name="KIND[s.kind].icon" :size="14" />{{ KIND[s.kind].label }}<Icon v-if="troubled.has(s.id)" name="alert" :size="13" class="ml-auto text-warn" />
+            </span>
+            <span class="mt-1 line-clamp-3 text-small leading-snug font-medium text-fg wrap-anywhere">{{ describe(s, props).title }}</span>
+            <span v-if="describe(s, props).sub" class="mt-0.5 block text-cap leading-snug text-fg-2 wrap-anywhere">{{ describe(s, props).sub }}</span>
+          </div>
+          <template v-if="s.kind !== 'trigger'">
+            <Handle v-for="side in ['top', 'left'] as const" :id="side" :key="side" type="target" :position="side === 'top' ? Position.Top : Position.Left" :class="{ 'is-quiet': !entered(s.id, side) && !connectionStartHandle }" />
+          </template>
+          <Handle v-for="x in exitsOf(s)" :id="x" :key="x" type="source" :position="sideExit(s) === x ? Position.Right : Position.Bottom" :title="EXIT_LABEL[x] ? `${EXIT_LABEL[x]}: drag to a step` : 'Drag to a step'" />
+        </template>
+      </VueFlow>
+
+      <div class="absolute bottom-3 left-4 flex h-8 items-center rounded-md border border-line-strong bg-raised text-cap text-fg-2">
+        <button type="button" class="grid h-full w-8 place-items-center hover:text-fg" aria-label="Zoom out" @click="zoomOut()"><Icon name="minus" :size="13" /></button>
+        <button type="button" class="tnum w-10 text-center hover:text-fg" aria-label="Reset the zoom" @click="zoomTo(1)">{{ Math.round(viewport.zoom * 100) }}%</button>
+        <button type="button" class="grid h-full w-8 place-items-center hover:text-fg" aria-label="Zoom in" @click="zoomIn()"><Icon name="plus" :size="13" /></button>
+      </div>
+      <p class="pointer-events-none absolute right-4 bottom-4 text-cap text-fg-3 max-xl:hidden">Drag from a dot to connect · Delete removes a step</p>
+    </div>
+  </div>
+</template>
+
+<style>
+.workflow {
+  background-image: radial-gradient(circle, var(--color-line-strong) 1px, transparent 1.2px);
+}
+.workflow .vue-flow__handle {
+  width: 9px;
+  height: 9px;
+  border: 1.5px solid var(--color-app);
+  border-radius: 50%;
+  background: var(--color-fg-3);
+  transition: background-color 150ms;
+}
+/* A larger target than the dot itself. */
+.workflow .vue-flow__handle::after {
+  content: "";
+  position: absolute;
+  inset: -8px;
+}
+.workflow .vue-flow__handle:hover,
+.workflow .vue-flow__handle.connecting {
+  background: var(--color-accent);
+}
+.workflow .vue-flow__handle.is-quiet {
+  opacity: 0;
+}
+.workflow .vue-flow__node {
+  cursor: grab;
+}
+.workflow .vue-flow__node.dragging {
+  cursor: grabbing;
+}
+@media (prefers-reduced-motion: reduce) {
+  .workflow .vue-flow__edge.animated path {
+    animation: none;
+  }
+}
+</style>

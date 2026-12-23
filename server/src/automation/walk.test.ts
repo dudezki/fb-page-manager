@@ -32,7 +32,7 @@ test("an ordinary answer ends at the agent", async () => {
   assert.equal(kinds(x), "trigger condition condition agent");
   assert.equal(x.reply, "We open at 8.");
   assert.equal(x.handedOver, false);
-  assert.ok(x.notReached.includes("Hand over"));
+  assert.ok(x.notReached.includes("handover"));
 });
 
 test("asking for a person hands over with one line and no AI; asking to stop is met with silence", async () => {
