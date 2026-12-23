@@ -58,7 +58,7 @@ const spoken = computed(() => ending.value?.text ?? (props.done ? "Done" : [step
     <WorkflowCanvas v-if="graph" :model-value="graph" :selected="null" :model-of="modelOf" :maker-of="makerOf" :problems="[]" :trace="drawn" preview />
     <div v-else class="min-w-0 flex-1"><slot name="no-graph" /></div>
 
-    <aside aria-label="This message" class="flex w-[336px] shrink-0 flex-col overflow-y-auto border-l border-line-strong bg-raised px-[18px] py-4">
+    <aside aria-label="This message" class="relative flex w-[336px] shrink-0 flex-col overflow-y-auto border-l border-line-strong bg-raised px-[18px] py-4">
       <template v-if="run">
         <p class="flex items-baseline gap-3">
           <span class="min-w-0 flex-1 truncate text-body font-semibold text-fg">{{ run.who }}</span>
