@@ -234,7 +234,7 @@ const pausedText = computed(() => {
       <header class="fade-in border-b border-line px-4 pt-4 md:px-6 md:pt-5">
         <div class="flex flex-wrap items-center gap-3">
           <Avatar :name="detail.page.name" :src="detail.page.pictureUrl" :size="32" />
-          <h1 class="min-w-0 flex-1 truncate text-page font-semibold max-md:basis-[60%]">{{ detail.page.name }}</h1>
+          <h1 class="min-w-0 flex-1 truncate text-page font-semibold">{{ detail.page.name }}</h1>
           <div v-if="live && detail.receives" role="radiogroup" aria-label="Assistant" class="flex rounded-md border border-line-strong max-lg:hidden">
             <button
               v-for="m in MODES"

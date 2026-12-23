@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import type { AssistantState } from "../../lib/automationApi";
 import { inboxApi, type InboxItem, type ThreadDetail } from "../../lib/inboxApi";
 import Avatar from "../Avatar.vue";
 import Icon from "../Icon.vue";
@@ -9,7 +10,7 @@ import { ago } from "../../format";
 import { dayLabel, postTitle, shortDate, stamp, windowLeft } from "./time";
 
 /** One conversation: a header, the messages or comment thread, and the reply box. */
-const props = defineProps<{ detail: ThreadDetail; pageName: string; now: number; personButton: boolean }>();
+const props = defineProps<{ detail: ThreadDetail; pageName: string; now: number; personButton: boolean; assistant?: AssistantState | null }>();
 const emit = defineEmits<{ updated: [ThreadDetail]; draft: [boolean]; person: [] }>();
 
 const thread = computed(() => props.detail.thread);
@@ -50,7 +51,25 @@ const showText = (i: InboxItem) => !(i.attachments.length && AUTO.test(i.text.tr
 // The person's picture on their own messages. In a comment thread, other people's replies keep their initials.
 const personPictureFor = (i: InboxItem) =>
   !i.fromPage && (isMessage.value || !i.senderName || i.senderName === thread.value.personName) ? thread.value.personPicture : null;
-const pageMeta = (i: InboxItem) => (i.sentByName ? `Sent by ${i.sentByName}` : props.pageName);
+const pageMeta = (i: InboxItem) => (i.automated ? "Assistant" : i.sentByName ? `Sent by ${i.sentByName}` : props.pageName);
+
+// ---- The assistant's part (Figma 53): who answers here, and passing the chat between it and a person ----
+const byAssistant = computed(() => isMessage.value && thread.value.handler === "assistant");
+const canGiveBack = computed(() => isMessage.value && thread.value.handler === "person" && props.assistant?.mode === "on" && !props.assistant.paused);
+const passing = ref(false);
+const passError = ref<string | null>(null);
+async function pass(to: "person" | "assistant") {
+  passing.value = true;
+  passError.value = null;
+  try {
+    const { thread: t } = await (to === "person" ? inboxApi.takeOver(thread.value.id) : inboxApi.giveBack(thread.value.id));
+    emit("updated", { ...props.detail, thread: t });
+  } catch (e) {
+    passError.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    passing.value = false;
+  }
+}
 
 // Comment actions
 const busy = ref<string | null>(null);
@@ -150,6 +169,9 @@ watch(
       </template>
     </header>
 
+    <p v-if="thread.handedOverAt" class="flex items-start gap-2 bg-warn-soft px-4 py-2 text-small text-warn md:px-6">
+      <Icon name="alert" class="mt-0.5" /><span>Handed over: {{ thread.handoverReason ?? "to the team" }}.{{ detail.notes.trim() ? " The details are in the notes." : "" }}</span>
+    </p>
     <div class="relative flex min-h-0 flex-1 flex-col">
     <div ref="scroller" class="min-h-0 flex-1 overflow-y-auto px-4 pt-4 [scrollbar-width:thin] md:px-6" :style="{ paddingBottom: `${listPad}px` }" @scroll.passive="onScroll" @load.capture="onMediaLoad">
       <!-- Messenger: fan left, Page right. -->
@@ -165,7 +187,7 @@ watch(
             >
               {{ i.text }}
             </p>
-            <span class="mt-1 text-cap text-fg-3">{{ i.fromPage ? pageMeta(i) : first }} · {{ stamp(i.createdAt) }}</span>
+            <span class="mt-1 flex items-center gap-1 text-cap text-fg-3"><Icon v-if="i.automated" name="wand" :size="12" />{{ i.fromPage ? pageMeta(i) : first }} · {{ stamp(i.createdAt) }}</span>
           </div>
         </section>
         <p v-if="!detail.items.length" class="text-small text-fg-3">No messages yet.</p>
@@ -220,7 +242,15 @@ watch(
       <span v-if="thread.lastFanAt">{{ first }} last wrote {{ ago(thread.lastFanAt) }}. Facebook only lets this app reply within 24 hours, so send it from Facebook.</span>
       <span v-else>Facebook doesn't let the Page message first. Draft here and send it from Facebook.</span>
     </p>
-    <ReplyComposer :key="thread.id" :class="{ 'pt-3!': mode === 'agent' || mode === 'closed' }" :detail="detail" :page-name="pageName" :mode="mode" @sent="emit('updated', $event)" @draft="emit('draft', $event)" />
+    <div v-if="byAssistant" data-reply-box class="pointer-events-auto mt-12 flex items-center gap-3 border-t border-line bg-surface px-4 py-3 pb-[calc(12px+env(safe-area-inset-bottom))] md:px-6">
+      <Icon name="wand" class="text-accent" />
+      <p class="min-w-0 flex-1 text-small" :class="passError ? 'text-bad' : 'text-fg-2'" :role="passError ? 'alert' : undefined">{{ passError ?? "The assistant is replying here." }}</p>
+      <button type="button" class="btn btn-secondary max-md:min-h-11" :disabled="passing" @click="pass('person')">Take over</button>
+    </div>
+    <ReplyComposer v-else :key="thread.id" :class="{ 'pt-3!': mode === 'agent' || mode === 'closed' }" :detail="detail" :page-name="pageName" :mode="mode" :testing="assistant?.mode === 'test'" @sent="emit('updated', $event)" @draft="emit('draft', $event)">
+      <button v-if="canGiveBack" type="button" class="self-start text-small font-medium text-accent hover:underline max-md:min-h-11" :disabled="passing" @click="pass('assistant')">Give back to the assistant</button>
+      <p v-if="passError" role="alert" class="text-small text-bad">{{ passError }}</p>
+    </ReplyComposer>
     </div>
     </div>
   </div>

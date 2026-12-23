@@ -154,6 +154,7 @@ export async function rollBack(pageId: string, versionId: string, userId: string
     await c.query("UPDATE automation_workflows SET status = 'old' WHERE page_id = $1 AND status = 'live'", [pageId]);
     await c.query("UPDATE automation_workflows SET status = 'live' WHERE id = $1", [versionId]);
   });
+  await saveDraftGraph(pageId, graph); // the canvas shows what customers get; the newer version stays in the list
   await logEvent({ pageId, kind: "rollback", detail: r.deployed_at.toISOString(), userId });
 }
 

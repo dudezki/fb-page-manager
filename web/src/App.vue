@@ -126,7 +126,7 @@ const split = (id: string) => {
   const { comment, message } = live.of(id);
   return [
     ...(comment ? [{ icon: "comment" as const, text: `${comment} ${comment === 1 ? "comment" : "comments"} to answer` }] : []),
-    ...(message ? [{ icon: "message" as const, text: `${message} unread ${message === 1 ? "chat" : "chats"}` }] : []),
+    ...(message ? [{ icon: "message" as const, text: `${message} ${message === 1 ? "chat" : "chats"} waiting` }] : []),
   ];
 };
 const splitText = (id: string) => split(id).map((x) => x.text).join(", ");

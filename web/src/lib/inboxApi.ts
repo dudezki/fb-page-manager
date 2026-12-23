@@ -22,7 +22,15 @@ export interface InboxThread {
   needsReply: boolean;
   hidden: boolean;
   hasDraft: boolean;
+  /** Who answers this chat while the Page's assistant is on. */
+  handler: "none" | "assistant" | "person";
+  /** Set while a chat the assistant passed on waits for a person, with why. */
+  handedOverAt: string | null;
+  handoverReason: string | null;
+  tags: string[];
 }
+/** Waiting for a person: handed over, or unread and not being answered by the assistant. The server counts the same way. */
+export const isWaiting = (t: InboxThread) => !!t.handedOverAt || (t.unread && t.handler !== "assistant");
 
 /** A photo, video, voice note, sticker or file. Links are Facebook's and expire; a sync refreshes them. */
 export interface InboxAttachment {
@@ -44,6 +52,8 @@ export interface InboxItem {
   liked: boolean;
   attachments: InboxAttachment[];
   sentByName: string | null;
+  /** Sent by the assistant. */
+  automated: boolean;
   createdAt: string;
 }
 
@@ -52,6 +62,8 @@ export interface InboxDraft {
   provider: string | null;
   updatedAt: string;
   updatedByName: string | null;
+  /** The automatic run that wrote it, when it was not sent. */
+  run: { outcome: string; reason: string | null; provider: string | null; costUsd: number | null } | null;
 }
 
 export interface InboxList {
@@ -144,6 +156,8 @@ export const inboxApi = {
   /** `warning` says so when the photo went out but the text did not. */
   send: (id: string, text: string, imageId?: string) =>
     request<ThreadDetail & { warning: string | null }>("POST", `/api/inbox/threads/${enc(id)}/send`, { text, imageId }),
+  takeOver: (id: string) => request<{ thread: InboxThread }>("POST", `/api/inbox/threads/${enc(id)}/take-over`, {}),
+  giveBack: (id: string) => request<{ thread: InboxThread }>("POST", `/api/inbox/threads/${enc(id)}/give-back`, {}),
   hide: (itemId: string, hidden: boolean) => request<ThreadDetail>("POST", `/api/inbox/items/${enc(itemId)}/hide`, { hidden }),
   like: (itemId: string) => request<ThreadDetail>("POST", `/api/inbox/items/${enc(itemId)}/like`, {}),
 };

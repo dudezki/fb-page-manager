@@ -117,8 +117,8 @@ const phoneLine = computed(() => {
       </StateNote>
 
       <div v-else-if="pages" class="fade-in min-h-0 flex-1 overflow-auto max-md:hidden">
-        <table class="w-full min-w-[880px] table-fixed border-collapse text-left text-small">
-          <thead class="text-cap text-fg-3">
+        <table class="w-full min-w-[960px] table-fixed border-collapse text-left text-small">
+          <thead class="text-cap whitespace-nowrap text-fg-3">
             <tr class="border-b border-line">
               <th scope="col" class="w-[24%] py-2.5 pr-3 pl-6 font-normal">Page</th>
               <th scope="col" class="w-[24%] px-3 font-normal">Assistant</th>

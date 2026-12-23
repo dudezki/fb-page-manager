@@ -4,6 +4,7 @@ import { useSkeleton } from "../../composables/useSkeleton";
 import { usd } from "../../format";
 import { automationApi, clock, replyCost, shortDay, type Activity, type ActivityFilter, type ActivityRange, type ActivityRow } from "../../lib/automationApi";
 import { useHoverCard } from "../../lib/hoverCard";
+import { useAppStore } from "../../stores/app";
 import Dropdown from "../Dropdown.vue";
 import Icon from "../Icon.vue";
 import SkeletonRegion from "../SkeletonRegion.vue";
@@ -15,6 +16,7 @@ import StateNote from "./StateNote.vue";
 const props = defineProps<{ pageId: string; canTry: boolean }>();
 const emit = defineEmits<{ playground: [] }>();
 
+const app = useAppStore(); // the Inbox opens on the selected Page, so a row selects this one first
 const FILTERS: { value: ActivityFilter; label: string }[] = [
   { value: "all", label: "All" },
   { value: "handover", label: "Handed over" },
@@ -176,7 +178,7 @@ const narrowed = computed(() => filter.value !== "all" || !!search.value.trim())
           >
             <td class="tnum truncate text-fg-2 max-md:order-2 max-md:text-cap max-md:text-fg-3 md:pr-3 md:pl-6">{{ time(r) }}</td>
             <td class="truncate font-medium text-fg max-md:order-1 md:px-3">
-              <RouterLink v-if="linkOf(r) && r.type === 'run'" :to="linkOf(r)!" class="outline-offset-[-2px] after:absolute after:inset-0" v-bind="hover.bind(r)">{{ r.who }}</RouterLink>
+              <RouterLink v-if="linkOf(r) && r.type === 'run'" :to="linkOf(r)!" class="outline-offset-[-2px] after:absolute after:inset-0" v-bind="hover.bind(r)" @click="app.selectPage(pageId)">{{ r.who }}</RouterLink>
               <template v-else>{{ r.who }}</template>
             </td>
             <td class="truncate text-fg-2 max-md:hidden md:px-3">{{ r.step }}</td>

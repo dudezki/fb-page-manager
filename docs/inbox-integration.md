@@ -1,6 +1,6 @@
 # Inbox: connecting Messenger
 
-How to connect Page Manager to a Page's Messenger inbox so it can read conversations and send the replies people write (with AI drafts). It never replies on its own.
+How to connect Page Manager to a Page's Messenger inbox so it can read conversations and send the replies people write (with AI drafts). It never replies on its own; the Inbox assistant's Test mode only writes drafts (see [inbox-automation-plan.md](inbox-automation-plan.md)).
 
 Status: **built, not yet live.** The code exists (server/src/inbox, routes/inbox.ts, views/InboxView.vue) but it hasn't run against Facebook: it needs the token permissions and the per-Page webhook setup below. The Figma concept is frames 27, 27b and 27c in "Page Manager — Dashboard Concept".
 
@@ -10,6 +10,7 @@ Status: **built, not yet live.** The code exists (server/src/inbox, routes/inbox
 - **What:** Messenger conversations and Page post comments, in one Inbox.
 - **History:** stored in our database (messages, comments, drafts, notes) for search and AI context.
 - **No AI label on replies.** A person writes and sends every reply; AI only drafts.
+- **Changed Dec 23, 2026, for the Inbox assistant:** the owner approved automatic replies per Page, off by default, within 24 hours of the customer's message, always as `RESPONSE` and never with a message tag. The assistant writes as the Page with no opening line, never claims to be a person, and says it is the Page's automated assistant when asked. Only Test mode is built, which sends nothing.
 
 ## How Pages connect today
 
@@ -70,7 +71,7 @@ POST /{page-id}/messages
 
 - **24-hour rule.** A Page may reply only within 24 hours of the person's last message. After that, the Inbox shows state B and points to the Facebook app. The `HUMAN_AGENT` tag (7 days) needs its own Meta approval. Leave it out for now.
 - The server refuses a draft that still contains an unfilled `[ … ]` gap, so an AI guess is never sent.
-- Send happens only when a person clicks Send. There is no auto-reply and no scheduled send.
+- Send happens only when a person clicks Send. There is no scheduled send, and automatic sending is not built yet.
 
 ## 6. AI reply drafts
 
@@ -80,7 +81,7 @@ POST /{page-id}/messages
   - Stay in the persona's voice.
   - Keep it short.
 - **Display:** the model and cost are shown, the draft can be stopped, and instructions like "shorter" redraft it.
-- **AI disclosure:** none, by decision. A person writes and sends every reply; AI only suggests the text. Never auto-send, so this stays true.
+- **AI disclosure:** none, by decision. A person writes and sends every reply; AI only suggests the text. When automatic sending is built, the assistant follows the decision of Dec 23 above.
 
 ## Data and privacy
 
