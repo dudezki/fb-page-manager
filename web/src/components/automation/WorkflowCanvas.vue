@@ -2,33 +2,45 @@
 import "@vue-flow/core/dist/style.css";
 import { BezierEdge, ConnectionMode, getBezierPath, Handle, MarkerType, Position, useVueFlow, VueFlow, type Connection, type Edge, type EdgeProps, type Node } from "@vue-flow/core";
 import { computed, nextTick, ref, watch } from "vue";
-import { canDelete, describe, EXIT_LABEL, exitsOf, KIND, newStep, sideExit, type Exit, type Graph, type NodeKind, type Problem, type Step } from "../../lib/automationApi";
+import { addStep, exitFor, facing, MAX_STEPS, sidesOf, type Adding, type NewKind, type Side } from "../../lib/addStep";
+import { canDelete, describe, EXIT_LABEL, exitsOf, KIND, newStep, sideExit, type Exit, type Graph, type Problem, type Step } from "../../lib/automationApi";
 import type { Trace } from "../../lib/runPlayer";
 import Icon from "../Icon.vue";
 
 /**
- * The workflow canvas (Figma 52), and the only file that knows Vue Flow: it draws the draft and turns drags, drops and
- * keys back into changes to it. Connectors are dashed, curved and moving, as the owner asked; they stand still for
+ * The workflow canvas (Figma 52), and the only file that knows Vue Flow: it draws the draft and turns clicks, drags
+ * and keys back into changes to it. A step's four sides each carry a + (Figma 58): a click asks for a new step there, a
+ * drag connects to another step. Connectors are dashed, curved and moving, as the owner asked; they stand still for
  * people who prefer reduced motion.
  */
 const graph = defineModel<Graph>({ required: true });
 const selected = defineModel<string | null>("selected", { required: true });
+/** The + that was clicked: the new step's place is drawn until one is chosen. */
+const adding = defineModel<Adding | null>("adding", { default: null });
 const props = defineProps<{ pageName: string; modelOf: (id: string) => string; problems: Problem[]; /** Only to look at: no adding, moving or connecting. */ preview?: boolean; /** With `preview`: a message on its way through (Figma 57). */ trace?: Trace | null }>();
-const emit = defineEmits<{ remove: [id: string]; templates: [] }>();
+const emit = defineEmits<{ remove: [id: string] }>();
 
-const STEPS = (Object.keys(KIND) as NodeKind[]).filter((k): k is Exclude<NodeKind, "trigger"> => k !== "trigger");
-const WIDTH = 190;
+const SIDES: Record<Side, { position: Position; label: string }> = {
+  top: { position: Position.Top, label: "Add a step before" },
+  right: { position: Position.Right, label: "Add a step on the right of" },
+  bottom: { position: Position.Bottom, label: "Add a step below" },
+  left: { position: Position.Left, label: "Add a step on the left of" },
+};
 const root = ref<HTMLElement | null>(null);
 const pickedEdge = ref<string | null>(null);
 const flowId = props.preview ? "workflow-preview" : "workflow";
 const START = { x: 28, y: 24, zoom: 1 };
-const { viewport, zoomIn, zoomOut, zoomTo, screenToFlowCoordinate, setViewport, connectionStartHandle } = useVueFlow(flowId);
+const { viewport, zoomIn, zoomOut, zoomTo, setViewport, connectionStartHandle, findNode } = useVueFlow(flowId);
 const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 const troubled = computed(() => new Map(props.problems.filter((p) => p.nodeId).map((p) => [p.nodeId!, p.message])));
-const byId = computed(() => new Map(graph.value.nodes.map((n) => [n.id, n])));
+const heightOf = (id: string) => findNode(id)?.dimensions.height;
+const NEW = "new-step";
+/** The workflow as drawn: the draft, with room made for the step being added. */
+const shown = computed(() => (adding.value && graph.value.nodes.length < MAX_STEPS ? addStep(graph.value, adding.value, { ...newStep("note", 0, 0), id: NEW }, heightOf) : graph.value));
+const byId = computed(() => new Map(shown.value.nodes.map((n) => [n.id, n])));
 const edgeId = (e: { from: string; exit: string }) => `${e.from}:${e.exit}`;
-const nodes = computed<Node[]>(() => graph.value.nodes.map((s) => ({ id: s.id, type: "step", position: { x: s.x, y: s.y }, data: s })));
+const nodes = computed<Node[]>(() => shown.value.nodes.map((s) => ({ id: s.id, type: "step", position: { x: s.x, y: s.y }, data: s })));
 /** The connectors the message went along, and the one it is coming in on. */
 const ways = computed(() => {
   const t = props.trace;
@@ -36,21 +48,33 @@ const ways = computed(() => {
   return { passed: new Set(t?.passed.flatMap((id, i) => between(id, t.passed[i + 1]))), moving: t ? between(t.passed.at(-1), t.current)[0] : undefined };
 });
 const passed = computed(() => new Set(props.trace?.passed));
+/** The sides each connector runs between. Two ways out never share a line. */
+const sides = computed(() => {
+  const out = new Map<string, [Side, Side]>();
+  for (const e of shown.value.edges) {
+    const [from, to] = [byId.value.get(e.from), byId.value.get(e.to)];
+    if (!from || !to) continue;
+    const [a, b] = facing(from, to, heightOf);
+    const shares = exitsOf(from).length > 1 && a === "bottom" && sideExit(from) === e.exit && shown.value.edges.some((o) => o.from === e.from && o.exit !== e.exit && facing(from, byId.value.get(o.to) ?? to, heightOf)[0] === "bottom");
+    out.set(edgeId(e), shares ? ["right", "right"] : [a, b]);
+  }
+  return out;
+});
 const edges = computed<Edge[]>(() =>
-  graph.value.edges.flatMap((e) => {
+  shown.value.edges.flatMap((e) => {
     const [from, to] = [byId.value.get(e.from), byId.value.get(e.to)];
     if (!from || !to) return [];
     const picked = pickedEdge.value === edgeId(e);
     const way = ways.value.moving === edgeId(e) ? "moving" : ways.value.passed.has(edgeId(e)) ? "passed" : null;
-    const lit = picked || way === "moving" ? "var(--color-accent)" : way ? "var(--color-ok)" : null;
+    const lit = picked || way === "moving" || e.from === NEW || e.to === NEW ? "var(--color-accent)" : way ? "var(--color-ok)" : null;
     const color = lit ?? "var(--color-fg-3)";
     return [
       {
         id: edgeId(e),
         source: e.from,
-        sourceHandle: e.exit,
+        sourceHandle: sides.value.get(edgeId(e))![0],
         target: e.to,
-        targetHandle: sideExit(from) === e.exit && to.x > from.x + WIDTH ? "left" : "top",
+        targetHandle: sides.value.get(edgeId(e))![1],
         type: way === "moving" && !calm ? "moving" : "default",
         class: props.trace && !way ? "is-faded" : "",
         animated: !calm && (!props.trace || way === "moving"),
@@ -79,46 +103,45 @@ function loops(from: string, to: string) {
   }
   return false;
 }
-const isSource = (h?: string | null) => !!h && h !== "top" && h !== "left";
-const valid = (c: Connection) => isSource(c.sourceHandle) && !isSource(c.targetHandle) && byId.value.get(c.target)?.kind !== "trigger" && !loops(c.source, c.target);
+/** A drag from the top leads into the step; from any other side, out of it. */
+function ends(c: Connection) {
+  const [from, to, side] = c.sourceHandle === "top" ? [c.target, c.source, "bottom" as const] : [c.source, c.target, c.sourceHandle as Side];
+  const step = byId.value.get(from);
+  return { from, to, exit: step ? exitFor(graph.value, step, side) : null };
+}
+const valid = (c: Connection) => {
+  const { from, to, exit } = ends(c);
+  return !!exit && from !== to && byId.value.get(to)?.kind !== "trigger" && !loops(from, to);
+};
 function connect(from: string, exit: Exit, to: string | null) {
   const rest = graph.value.edges.filter((e) => !(e.from === from && e.exit === exit));
   graph.value = { ...graph.value, edges: to && !loops(from, to) ? [...rest, { from, exit, to }] : rest };
 }
-const onConnect = (c: Connection) => valid(c) && connect(c.source, c.sourceHandle as Exit, c.target);
+function onConnect(c: Connection) {
+  const { from, to, exit } = ends(c);
+  if (valid(c)) connect(from, exit!, to);
+}
 
 const place = (id: string, x: number, y: number) => (graph.value = { ...graph.value, nodes: graph.value.nodes.map((n) => (n.id === id ? { ...n, x: Math.round(x), y: Math.round(y) } : n)) });
-function add(kind: Exclude<NodeKind, "trigger">, at?: { x: number; y: number }) {
-  if (graph.value.nodes.length >= 60) return;
-  const last = byId.value.get(selected.value ?? "");
-  let p = at;
-  if (!p) {
-    // A click puts it under the open step, or in the middle of what is in view, clear of other steps.
-    const r = root.value!.getBoundingClientRect();
-    p = last ? { x: last.x, y: last.y + 140 } : screenToFlowCoordinate({ x: r.left + r.width / 2 - WIDTH / 2, y: r.top + r.height / 3 });
-    while (graph.value.nodes.some((n) => Math.abs(n.x - p!.x) < WIDTH && Math.abs(n.y - p!.y) < 90)) p = { x: p.x, y: p.y + 100 };
-  }
-  const step = newStep(kind, p.x, p.y);
-  graph.value = { ...graph.value, nodes: [...graph.value.nodes, step] };
+function ask(s: Step, side: Side) {
+  pickedEdge.value = null;
+  selected.value = null;
+  adding.value = { id: s.id, side, exit: side === "top" ? null : exitFor(graph.value, s, side) };
+}
+/** Puts the chosen step where its place was drawn. */
+function add(kind: NewKind) {
+  if (!adding.value || graph.value.nodes.length >= MAX_STEPS) return;
+  const step = newStep(kind, 0, 0);
+  graph.value = addStep(graph.value, adding.value, step, heightOf);
+  adding.value = null;
   selected.value = step.id;
-  if (!at) reveal(step.id);
-}
-const DRAG = "application/x-automation-step";
-function onDragStart(e: DragEvent, kind: string) {
-  e.dataTransfer!.setData(DRAG, kind);
-  e.dataTransfer!.effectAllowed = "copy";
-}
-function onDrop(e: DragEvent) {
-  if (props.preview) return;
-  const kind = STEPS.find((k) => k === e.dataTransfer?.getData(DRAG));
-  if (!kind) return;
-  const p = screenToFlowCoordinate({ x: e.clientX, y: e.clientY });
-  add(kind, { x: p.x - WIDTH / 2, y: p.y - 28 });
 }
 
 function open(id: string) {
   if (props.preview) return;
+  if (id === NEW) return;
   pickedEdge.value = null;
+  adding.value = null;
   selected.value = id;
 }
 function onCardKey(e: KeyboardEvent, s: Step) {
@@ -133,8 +156,9 @@ function onKey(e: KeyboardEvent) {
   if (e.key === "Escape") {
     pickedEdge.value = null;
     selected.value = null;
+    adding.value = null;
   }
-  if (e.key !== "Delete" && e.key !== "Backspace") return;
+  if ((e.key !== "Delete" && e.key !== "Backspace") || adding.value) return;
   const focused = (document.activeElement as HTMLElement | null)?.dataset.step;
   const edge = graph.value.edges.find((x) => edgeId(x) === pickedEdge.value);
   const id = focused ?? selected.value;
@@ -157,6 +181,7 @@ function reveal(id: string) {
   });
 }
 watch(selected, (id) => id && setTimeout(() => reveal(id), 30)); // after the drawer has taken its room
+watch(adding, (a) => a && setTimeout(() => reveal(NEW), 60)); // and once the new place is drawn
 
 watch(graph, () => props.preview && void setViewport(START)); // another template starts from its top
 watch(() => props.trace?.current, (id) => id && reveal(id)); // follows the message down a long workflow
@@ -176,7 +201,9 @@ const label = (s: Step) => {
   const where = t && (t.current === s.id ? "The message is here" : passed.value.has(s.id) ? "Passed" : "Not reached");
   return [KIND[s.kind].label, d.title, d.sub, where, troubled.value.get(s.id)].filter(Boolean).join(". ");
 };
-const entered = (id: string, side: "top" | "left") => edges.value.some((e) => e.target === id && e.targetHandle === side);
+/** Sides a connector touches keep their dot when the + is away. */
+const joined = computed(() => new Set(edges.value.flatMap((e) => [`${e.source}:${e.sourceHandle}`, `${e.target}:${e.targetHandle}`])));
+const canAdd = (s: Step, side: Side) => !props.preview && s.id !== NEW && sidesOf(s).includes(side);
 /** Puts the keyboard on a step. Vue Flow hides a card until it has measured it, so this waits, unless the person went elsewhere. */
 function focus(id: string, tries = 40) {
   const card = root.value?.querySelector<HTMLElement>(`[data-step="${id}"]`);
@@ -184,35 +211,15 @@ function focus(id: string, tries = 40) {
   card.focus({ preventScroll: true });
   if (document.activeElement !== card && tries) setTimeout(() => focus(id, tries - 1), 25);
 }
-defineExpose({ connect, reveal, focus: (id: string) => focus(id) });
+defineExpose({ add, connect, reveal, focus: (id: string) => focus(id) });
 </script>
 
 <template>
   <div class="flex min-w-0 flex-1">
-    <div v-if="!preview" class="w-[158px] shrink-0 border-r border-line px-2 py-3.5">
-      <p class="px-2 pb-1.5 text-cap text-fg-3">Drag a step in</p>
-      <button
-        v-for="k in STEPS"
-        :key="k"
-        type="button"
-        draggable="true"
-        class="flex h-[34px] w-full cursor-grab items-center gap-2 rounded-md px-2 text-left text-small text-fg hover:bg-raised active:cursor-grabbing"
-        :aria-label="`Add ${KIND[k].label}`"
-        @dragstart="onDragStart($event, k)"
-        @click="add(k)"
-      >
-        <Icon :name="KIND[k].icon" :size="14" :class="k === 'agent' ? 'text-accent' : 'text-fg-2'" />{{ KIND[k].label }}
-      </button>
-      <div class="my-1.5 border-t border-line" />
-      <button type="button" class="flex h-[34px] w-full items-center gap-2 rounded-md px-2 text-left text-small text-fg hover:bg-raised" @click="emit('templates')"><Icon name="list" :size="14" class="text-fg-2" />Templates</button>
-    </div>
-
     <div
       ref="root"
       class="workflow relative min-w-0 flex-1 overflow-hidden"
       :style="{ backgroundSize: `${20 * viewport.zoom}px ${20 * viewport.zoom}px`, backgroundPosition: `${viewport.x}px ${viewport.y}px` }"
-      @dragover.prevent
-      @drop.prevent="onDrop"
       @keydown="onKey"
     >
       <VueFlow
@@ -231,7 +238,8 @@ defineExpose({ connect, reveal, focus: (id: string) => focus(id) });
         :edges-focusable="false"
         :elements-selectable="false"
         :nodes-connectable="!preview"
-        :nodes-draggable="!preview"
+        :nodes-draggable="!preview && !adding"
+        :connect-on-click="false"
         :node-drag-threshold="3"
         pan-on-scroll
         :zoom-on-double-click="false"
@@ -239,10 +247,12 @@ defineExpose({ connect, reveal, focus: (id: string) => focus(id) });
         @node-click="open($event.node.id)"
         @node-drag-stop="place($event.node.id, $event.node.position.x, $event.node.position.y)"
         @edge-click="!preview && ((pickedEdge = $event.edge.id), root?.querySelector<HTMLElement>('.vue-flow')?.focus())"
-        @pane-click="((pickedEdge = null), (selected = null))"
+        @pane-click="((pickedEdge = null), (selected = null), (adding = null))"
       >
         <template #node-step="{ data: s }: { data: Step }">
+          <div v-if="s.id === NEW" :data-step="s.id" class="grid h-20 w-[190px] place-items-center rounded-lg border border-dashed border-accent bg-accent-soft text-small font-medium text-accent">New step</div>
           <div
+            v-else
             :role="preview ? 'group' : 'button'"
             :tabindex="preview ? undefined : 0"
             :data-step="s.id"
@@ -261,10 +271,19 @@ defineExpose({ connect, reveal, focus: (id: string) => focus(id) });
             <span v-if="trace?.current === s.id && trace.line" class="tnum mt-0.5 block text-cap leading-snug text-accent">{{ trace.line }}</span>
             <span v-else-if="describe(s, props).sub" class="mt-0.5 block text-cap leading-snug text-fg-2 wrap-anywhere">{{ describe(s, props).sub }}</span>
           </div>
-          <template v-if="s.kind !== 'trigger'">
-            <Handle v-for="side in ['top', 'left'] as const" :id="side" :key="side" type="target" :position="side === 'top' ? Position.Top : Position.Left" :class="{ 'is-quiet': !entered(s.id, side) && !connectionStartHandle }" />
-          </template>
-          <Handle v-for="x in exitsOf(s)" :id="x" :key="x" type="source" :position="sideExit(s) === x ? Position.Right : Position.Bottom" :title="EXIT_LABEL[x] ? `${EXIT_LABEL[x]}: drag to a step` : 'Drag to a step'" />
+          <Handle
+            v-for="(d, side) in SIDES"
+            :id="side"
+            :key="side"
+            type="source"
+            :position="d.position"
+            :connectable-start="canAdd(s, side)"
+            :class="{ 'is-quiet': !joined.has(`${s.id}:${side}`) && !connectionStartHandle, 'has-plus': canAdd(s, side), 'is-open': adding ? adding.id === s.id : selected === s.id, 'is-pressed': adding?.id === s.id && adding.side === side }"
+          >
+            <button v-if="canAdd(s, side)" type="button" class="plus" :aria-label="`${d.label} “${describe(s, props).title}”`" :title="side === 'top' ? 'Add a step before, or drag to connect' : 'Add a step after, or drag to connect'" :aria-pressed="adding?.id === s.id && adding.side === side" @click.stop="ask(s, side)" @keydown.enter.stop @keydown.space.stop>
+              <Icon name="plus" :size="12" />
+            </button>
+          </Handle>
         </template>
         <template #edge-moving="p">
           <BezierEdge v-bind="p" />
@@ -277,7 +296,7 @@ defineExpose({ connect, reveal, focus: (id: string) => focus(id) });
         <button type="button" class="tnum w-10 text-center hover:text-fg" aria-label="Reset the zoom" @click="zoomTo(1)">{{ Math.round(viewport.zoom * 100) }}%</button>
         <button type="button" class="grid h-full w-8 place-items-center hover:text-fg" aria-label="Zoom in" @click="zoomIn()"><Icon name="plus" :size="13" /></button>
       </div>
-      <p v-if="!preview" class="pointer-events-none absolute right-4 bottom-4 text-cap text-fg-3 max-xl:hidden">Drag from a dot to connect · Delete removes a step</p>
+      <p v-if="!preview" class="pointer-events-none absolute right-4 bottom-4 text-cap text-fg-3 max-xl:hidden">Click + to add · Drag it to connect</p>
     </div>
   </div>
 </template>
@@ -300,12 +319,52 @@ defineExpose({ connect, reveal, focus: (id: string) => focus(id) });
   position: absolute;
   inset: -8px;
 }
-.workflow .vue-flow__handle:hover,
 .workflow .vue-flow__handle.connecting {
   background: var(--color-accent);
 }
 .workflow .vue-flow__handle.is-quiet {
+  background: transparent;
+  border-color: transparent;
+}
+/* The + covers the dot while its step is pointed at, in focus or open. */
+.workflow .plus {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  z-index: 1;
+  display: grid;
+  width: 20px;
+  height: 20px;
+  place-items: center;
+  border: 1px solid var(--color-accent);
+  border-radius: 50%;
+  background: var(--color-raised);
+  color: var(--color-accent);
   opacity: 0;
+  transform: translate(-50%, -50%);
+  transition:
+    opacity 150ms,
+    background-color 150ms;
+}
+/* Clear of the card's text. */
+.workflow .vue-flow__handle-left .plus {
+  left: calc(50% - 4px);
+}
+.workflow .vue-flow__handle-right .plus {
+  left: calc(50% + 4px);
+}
+.workflow .plus svg {
+  stroke-width: 2.2;
+}
+.workflow .vue-flow__node:hover .plus,
+.workflow .vue-flow__node:focus-within .plus,
+.workflow .is-open .plus {
+  opacity: 1;
+}
+.workflow .plus:hover,
+.workflow .is-pressed .plus {
+  background: var(--color-accent);
+  color: var(--color-accent-on);
 }
 .workflow .vue-flow__node.draggable {
   cursor: grab;
