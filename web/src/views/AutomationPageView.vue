@@ -10,10 +10,12 @@ import WorkflowCanvas from "../components/automation/asyncCanvas";
 import ActivityTable from "../components/automation/ActivityTable.vue";
 import ConfirmDialog from "../components/automation/ConfirmDialog.vue";
 import LimitsDrawer from "../components/automation/LimitsDrawer.vue";
+import PastRun from "../components/automation/PastRun.vue";
 import PlaygroundDialog from "../components/automation/PlaygroundDialog.vue";
 import StateNote from "../components/automation/StateNote.vue";
 import StepDrawer from "../components/automation/StepDrawer.vue";
 import TemplatePicker from "../components/automation/TemplatePicker.vue";
+import WatchLive from "../components/automation/WatchLive.vue";
 import { useSkeleton } from "../composables/useSkeleton";
 import { automationApi, canDelete, clockOrDay, describe, modelName, shortDay, type AutomationDetail, type Graph, type Mode } from "../lib/automationApi";
 import { useAppStore } from "../stores/app";
@@ -22,10 +24,10 @@ import { useAppStore } from "../stores/app";
  * One Page's automation (Figma 52 and 53): its workflow on a canvas and its activity log. Edits go to the draft, which
  * saves itself; customers keep the deployed version until Deploy. The canvas needs 1024px; below it, Activity and Pause.
  */
-const props = defineProps<{ pageId: string }>();
+const props = defineProps<{ pageId: string; /** One message's run, opened from Activity. */ runId?: string }>();
 const store = useAppStore();
 const route = useRoute();
-const tab = computed(() => (route.name === "automation-activity" ? "activity" : "workflow"));
+const tab = computed(() => (route.name === "automation-page" ? "workflow" : "activity"));
 
 const wideQuery = window.matchMedia("(min-width: 1024px)");
 const wide = ref(wideQuery.matches);
@@ -105,14 +107,14 @@ watch(
     clearTimeout(timer); // the route guard saved what there was
     detail.value = graph.value = null;
     selected.value = undo.value = template.value = null;
-    picking.value = false;
+    picking.value = watching.value = false;
     void load();
   },
 );
 void load();
 /** Saves before the person goes elsewhere, and asks when that fails. The two tabs share this screen, so nothing is lost between them. */
 async function settle(to: RouteLocationNormalized) {
-  if (to.params.pageId === props.pageId && (to.name === "automation-page" || to.name === "automation-activity")) return true;
+  if (to.params.pageId === props.pageId && ["automation-page", "automation-activity", "automation-run"].includes(String(to.name))) return true;
   try {
     await flush();
     return true;
@@ -129,6 +131,17 @@ onBeforeUnmount(() => {
   window.removeEventListener("beforeunload", leaving);
   wideQuery.removeEventListener("change", onWide);
 });
+
+// ---- Watching (Figma 57) ---------------------------------------------------------------------
+const watching = ref(false);
+const onLive = computed(() => watching.value && tab.value === "workflow" && wide.value && !!live.value);
+function toggleWatch() {
+  saveSoon();
+  selected.value = null;
+  watching.value = !watching.value;
+}
+const past = ref<InstanceType<typeof PastRun> | null>(null);
+const onRun = computed(() => !!props.runId);
 
 // ---- Templates (Figma 56) --------------------------------------------------------------------
 const picking = ref(false); // asked for from the builder; a Page with no workflow starts here
@@ -281,7 +294,7 @@ const pausedText = computed(() => {
         <div class="flex flex-wrap items-center gap-3">
           <Avatar :name="detail.page.name" :src="detail.page.pictureUrl" :size="32" />
           <h1 class="min-w-0 flex-1 truncate text-page font-semibold">{{ detail.page.name }}</h1>
-          <div v-if="live && detail.receives && !choosing" role="radiogroup" aria-label="Assistant" class="flex rounded-md border border-line-strong max-lg:hidden">
+          <div v-if="live && detail.receives && !choosing && !onRun" role="radiogroup" aria-label="Assistant" class="flex rounded-md border border-line-strong max-lg:hidden">
             <button
               v-for="m in MODES"
               :key="m.value"
@@ -298,10 +311,17 @@ const pausedText = computed(() => {
               {{ m.label }}
             </button>
           </div>
-          <button v-if="detail.mode !== 'off' && !detail.paused" type="button" class="btn btn-secondary lg:hidden" :disabled="busy" @click="setPaused(true)"><Icon name="pause" /> Pause</button>
-          <button v-if="tab === 'workflow' && graph && !choosing" type="button" class="btn btn-secondary max-lg:hidden" @click="dialog = 'limits'">Limits</button>
-          <button v-if="graph && !choosing" type="button" class="btn btn-secondary max-md:hidden" @click="dialog = 'playground'"><Icon name="play" :size="14" /> Playground</button>
-          <button v-if="tab === 'workflow' && canDeploy && !choosing" type="button" class="btn btn-primary max-lg:hidden" :disabled="busy" @click="askDeploy">Deploy</button>
+          <button v-if="detail.mode !== 'off' && !detail.paused && !onRun" type="button" class="btn btn-secondary lg:hidden" :disabled="busy" @click="setPaused(true)"><Icon name="pause" /> Pause</button>
+          <button v-if="tab === 'workflow' && graph && !choosing && !onLive" type="button" class="btn btn-secondary max-lg:hidden" @click="dialog = 'limits'">Limits</button>
+          <button v-if="graph && !choosing && !onLive && !onRun" type="button" class="btn btn-secondary max-md:hidden" @click="dialog = 'playground'"><Icon name="play" :size="14" /> Playground</button>
+          <button v-if="tab === 'workflow' && live && detail.receives && !choosing" type="button" class="btn btn-secondary max-lg:hidden" :class="{ '!border-accent !bg-accent-soft !text-accent': watching }" :aria-pressed="watching" @click="toggleWatch">
+            <span class="size-2 rounded-full" :class="watching ? 'bg-accent' : 'bg-fg-3'" /> Watch live
+          </button>
+          <template v-if="onRun && past?.ready">
+            <button type="button" class="btn btn-secondary max-lg:hidden" @click="past.replay()"><Icon name="play" :size="14" /> Replay</button>
+            <button type="button" class="btn btn-secondary max-lg:hidden" @click="past.copy()">{{ past.copied }}</button>
+          </template>
+          <button v-if="tab === 'workflow' && canDeploy && !choosing && !onLive" type="button" class="btn btn-primary max-lg:hidden" :disabled="busy" @click="askDeploy">Deploy</button>
           <template v-if="choosing">
             <button v-if="graph" type="button" class="btn btn-secondary" :disabled="busy" @click="picking = false">Cancel</button>
             <button v-if="template" type="button" class="btn btn-primary" :disabled="busy" @click="useTemplate">{{ graph ? "Replace the draft" : "Use this workflow" }}</button>
@@ -323,7 +343,7 @@ const pausedText = computed(() => {
         </nav>
       </header>
 
-      <div v-if="detail.paused" class="flex items-center gap-3 border-b border-line bg-warn-soft px-4 py-2 text-small text-warn md:px-6">
+      <div v-if="detail.paused && !onLive && !onRun" class="flex items-center gap-3 border-b border-line bg-warn-soft px-4 py-2 text-small text-warn md:px-6">
         <Icon name="alert" :size="15" /><span class="min-w-0 flex-1">{{ pausedText }}</span>
         <button type="button" class="btn btn-secondary" :disabled="busy" @click="setPaused(false)">Resume</button>
       </div>
@@ -332,11 +352,17 @@ const pausedText = computed(() => {
       </p>
 
       <!-- The builder's status bar says this too, but it is not on every tab. -->
-      <p v-if="saveFailed && (tab === 'activity' || !wide || choosing)" role="alert" class="flex items-center gap-3 border-b border-line bg-bad-soft px-4 py-2 text-small text-bad md:px-6">
+      <p v-if="saveFailed && (tab === 'activity' || !wide || choosing || onLive)" role="alert" class="flex items-center gap-3 border-b border-line bg-bad-soft px-4 py-2 text-small text-bad md:px-6">
         <span class="min-w-0 flex-1">Couldn’t save the draft: {{ saveFailed }}</span><button type="button" class="btn btn-secondary" @click="saveSoon">Try again</button>
       </p>
 
-      <ActivityTable v-if="tab === 'activity'" :page-id="pageId" :can-try="!!graph" @playground="dialog = 'playground'" />
+      <template v-if="onRun">
+        <PastRun v-if="wide" ref="past" :page-id="pageId" :run-id="runId!" :page-name="detail.page.name" />
+        <StateNote v-else text="The canvas needs a wider screen. Activity still lists every run.">
+          <RouterLink :to="{ name: 'automation-activity', params: { pageId } }" class="btn btn-secondary">Open Activity</RouterLink>
+        </StateNote>
+      </template>
+      <ActivityTable v-else-if="tab === 'activity'" :page-id="pageId" :can-try="!!graph" @playground="dialog = 'playground'" />
 
       <StateNote v-else-if="!wide" text="The builder needs a wider screen. Activity and Pause work here.">
         <RouterLink :to="{ name: 'automation-activity', params: { pageId } }" class="btn btn-secondary">Open Activity</RouterLink>
@@ -344,6 +370,7 @@ const pausedText = computed(() => {
       <StateNote v-else-if="!detail.receives && !graph" text="This Page isn’t receiving messages yet.">
         <RouterLink :to="{ name: 'settings-page', params: { pageId } }" class="btn btn-secondary">Set up the Inbox webhook</RouterLink>
       </StateNote>
+      <WatchLive v-else-if="onLive" :key="pageId" :detail="detail" :model-of="modelOf" :busy="busy" @state="(s) => Object.assign(detail!, s)" @test="setMode('test')" @resume="setPaused(false)" />
       <template v-else-if="choosing">
         <p v-if="graph && canDeploy" class="flex items-center gap-2.5 border-b border-line bg-warn-soft px-6 py-2 text-small text-warn">
           <Icon name="alert" :size="15" />{{ live ? `Your draft’s ${detail.changes} ${detail.changes === 1 ? "change" : "changes"} will be lost. Customers keep the deployed version until you deploy.` : "Your draft will be lost. It was never deployed." }}

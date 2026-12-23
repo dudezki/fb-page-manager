@@ -26,6 +26,8 @@ import {
   saveAutomationSettings,
   saveDraftGraph,
   setMode,
+  getRun,
+  watch,
 } from "../automation/store.js";
 import { TEMPLATE_IDS, templateGraph, TEMPLATES } from "../automation/templates.js";
 import { getPage, listPages } from "../facebook/pages.js";
@@ -272,6 +274,23 @@ export async function automationRoutes(app: FastifyInstance) {
       const today = dayStart(now, await timezoneFor(page.id));
       const from = o.range === "today" ? today : new Date(today.getTime() - (o.range === "7d" ? 6 : 29) * 86_400_000);
       return activity(page.id, { filter: o.filter, from, search: o.q, page: o.page });
+    }),
+  );
+
+  /** Watch live asks this every second while it is open. */
+  app.get(
+    "/api/pages/:id/automation/watch",
+    route(async (req) => {
+      const { page } = await ownerPage(req);
+      return watch(page.id, parse(z.object({ run: z.uuid().optional(), workflow: z.uuid().optional() }), req.query));
+    }),
+  );
+  /** One message's run, with the workflow as it was. */
+  app.get(
+    "/api/pages/:id/automation/runs/:runId",
+    route(async (req) => {
+      const { page } = await ownerPage(req);
+      return getRun(page.id, parse(z.object({ runId: z.uuid() }), req.params).runId);
     }),
   );
 

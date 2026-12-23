@@ -173,7 +173,7 @@ const narrowed = computed(() => filter.value !== "all" || !!search.value.trim())
           <tr
             v-for="{ r, mark: m } in rows"
             :key="r.id"
-            class="relative h-11 border-b border-line transition-colors max-md:grid max-md:h-auto max-md:grid-cols-[minmax(0,1fr)_auto] max-md:gap-x-3 max-md:gap-y-1 max-md:px-4 max-md:py-3"
+            class="group relative h-11 border-b border-line transition-colors max-md:grid max-md:h-auto max-md:grid-cols-[minmax(0,1fr)_auto] max-md:gap-x-3 max-md:gap-y-1 max-md:px-4 max-md:py-3"
             :class="r.type === 'run' ? 'hover:bg-raised' : ''"
           >
             <td class="tnum truncate text-fg-2 max-md:order-2 max-md:text-cap max-md:text-fg-3 md:pr-3 md:pl-6">{{ time(r) }}</td>
@@ -186,7 +186,17 @@ const narrowed = computed(() => filter.value !== "all" || !!search.value.trim())
             <td class="max-md:order-4 max-md:col-span-2 md:px-3" :class="{ 'max-md:hidden': !m }">
               <span v-if="m" class="flex items-center gap-1.5" :class="TONE[m.tone]"><Icon v-if="m.tone !== 'quiet'" name="alert" :size="14" /><span class="truncate max-md:whitespace-normal" :title="m.text">{{ m.text }}</span></span>
             </td>
-            <td class="tnum text-fg-2 max-md:hidden md:pr-6 md:pl-3">{{ r.type === "run" ? replyCost(r.costUsd) : "" }}</td>
+            <td class="tnum text-fg-2 max-md:hidden md:pr-6 md:pl-3">
+              {{ r.type === "run" ? replyCost(r.costUsd) : "" }}
+              <!-- Over the row's own link, and only while the row is in use. -->
+              <RouterLink
+                v-if="r.type === 'run'"
+                :to="{ name: 'automation-run', params: { pageId, runId: r.id } }"
+                class="absolute inset-y-0 right-0 z-10 flex items-center bg-raised px-6 font-medium text-accent opacity-0 outline-offset-[-2px] group-hover:opacity-100 hover:underline focus-visible:opacity-100 max-lg:hidden"
+                :aria-label="`See the workflow for ${r.who}, ${time(r)}`"
+                >See the workflow</RouterLink
+              >
+            </td>
           </tr>
         </tbody>
       </table>

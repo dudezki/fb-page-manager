@@ -29,6 +29,7 @@ const router = createRouter({
     { path: "/automation", name: "automation", component: () => import("./views/AutomationView.vue"), meta: { title: "Automation" } },
     { path: "/automation/:pageId", name: "automation-page", component: () => import("./views/AutomationPageView.vue"), props: true, meta: { title: "Automation" } },
     { path: "/automation/:pageId/activity", name: "automation-activity", component: () => import("./views/AutomationPageView.vue"), props: true, meta: { title: "Automation activity" } },
+    { path: "/automation/:pageId/activity/:runId", name: "automation-run", component: () => import("./views/AutomationPageView.vue"), props: true, meta: { title: "Automation activity" } },
     { path: "/page-data", name: "page-data", component: () => import("./views/PageDataView.vue"), meta: { title: "Page data", owner: true } },
     { path: "/videos", name: "videos", component: () => import("./views/VideosView.vue"), meta: { title: "Videos", owner: true } },
     { path: "/ai-spend", name: "ai-spend", component: () => import("./views/SpendView.vue"), meta: { title: "AI spend", owner: true } },

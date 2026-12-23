@@ -3,11 +3,14 @@ import { one } from "../db.js";
 import { clearAssistantDraft, getThread, listItems, saveAssistantDraft, type Item, type StoredMessage } from "../inbox/store.js";
 import { windowLeftMs } from "../inbox/text.js";
 import { BudgetError } from "../spend/spend.js";
+import { titleOf, type Node } from "./graph.js";
 import { chatState, NO_EFFECTS, pageContext } from "./context.js";
 import { execute, newUsage } from "./execute.js";
 import { personInCharge } from "./handover.js";
 import { SETTLE_MS } from "./settings.js";
-import { claimRun, dailyUse, dayStart, finishRun, getAutomation, liveWorkflow, pause, type RunEnd } from "./store.js";
+import { claimRun, dailyUse, dayStart, finishRun, getAutomation, liveWorkflow, pause, saveProgress, type RunEnd } from "./store.js";
+import { saveSnapshot } from "./snapshot.js";
+import type { PathStep } from "./walk.js";
 
 /**
  * One automatic answer to one customer message, started from the webhook after Meta has its reply.
@@ -25,19 +28,32 @@ export async function handleMessage(m: StoredMessage, o: { settleMs?: number } =
   if (state.mode !== "test" || state.paused) return;
   const workflow = await liveWorkflow(m.pageId);
   if (!workflow) return;
-  const runId = await claimRun({ ...m, mode: state.mode });
+  const trigger = workflow.graph.nodes.find((n) => n.kind === "trigger")!;
+  const runId = await claimRun({ ...m, mode: state.mode, on: { workflowId: workflow.id, stepId: trigger.id } });
   if (!runId) return; // Meta delivered it again
+  const claimed = Date.now();
   const usage = newUsage();
-  const end = (e: RunEnd) => finishRun(runId, { workflowId: workflow.id, ...e });
+  // Where the run is, so it can be watched, and so one that fails still says where it stopped.
+  let path: PathStep[] = [];
+  let on: { n: Node; since: number } = { n: trigger, since: claimed };
+  const end = (e: RunEnd) => finishRun(runId, { workflowId: workflow.id, path, ...e });
+  /** The log is worth less than the answer: a problem here never stops a run. */
+  const note = (what: Promise<unknown>) => what.catch((e: unknown) => console.error("[automation] run not fully logged:", e instanceof Error ? e.message : e));
 
   try {
-    if (!windowLeftMs(m.at)) return void (await end({ outcome: "skipped", reason: "over 24 hours since their message" }));
+    if (!windowLeftMs(m.at)) {
+      await note(saveSnapshot(runId, m.pageId, { workflow, mode: state.mode, settings: state.settings }));
+      return void (await end({ outcome: "skipped", reason: "over 24 hours since their message" }));
+    }
     await sleep(o.settleMs ?? SETTLE_MS);
     if (!(await isNewest(m))) return void (await end({ outcome: null }));
+    const waited: PathStep = { id: trigger.id, kind: "trigger", title: titleOf(trigger), detail: "Waited for more messages", ms: Date.now() - claimed };
+    path = [waited];
     // A draft for an earlier message is out of date now, whatever comes of this one.
     await clearAssistantDraft(m.threadId);
 
     const now = await getAutomation(m.pageId);
+    await note(saveSnapshot(runId, m.pageId, { workflow, mode: state.mode, settings: now.settings }));
     if (now.mode !== state.mode || now.paused) return void (await end({ outcome: "skipped", reason: now.paused ? "paused" : "switched off" }));
     const thread = await getThread(m.threadId);
     if (!thread) return;
@@ -70,8 +86,14 @@ export async function handleMessage(m: StoredMessage, o: { settleMs?: number } =
       usage,
       what: "Inbox auto-reply",
       signal: AbortSignal.timeout(RUN_MS),
+      async onStep(n, before) {
+        path = [waited, ...before.slice(1)];
+        on = { n, since: Date.now() };
+        // Checks take milliseconds; only the steps that wait for the AI are worth a write.
+        if (n.kind === "agent" || n.kind === "collect") await note(saveProgress(runId, n.id, path));
+      },
     });
-    const log: RunEnd = { outcome: null, path: r.path, label: r.label, why: r.why, reply: r.reply, provider: r.provider, costUsd: r.costUsd, requestIds: r.requestIds };
+    const log: RunEnd = { outcome: null, path: [waited, ...r.path.slice(1)], label: r.label, why: r.why, reply: r.reply, provider: r.provider, costUsd: r.costUsd, requestIds: r.requestIds };
     // They wrote again while the AI was working: the newer message's run answers both. The cost still counts.
     if (!(await isNewest(m))) return void (await end({ ...log, reply: null }));
     // So did a person, perhaps: their answer stands, and a draft would only be in the way.
@@ -85,7 +107,8 @@ export async function handleMessage(m: StoredMessage, o: { settleMs?: number } =
     else console.error("[automation] run failed:", e instanceof Error ? e.message : e);
     // No request left when the budget stopped it. Otherwise it counts, and its cost is unknown unless one was reported.
     const spent = budget && !usage.requestIds.length ? {} : { ...usage, costUsd: usage.costUsd || null };
-    await end({ outcome: "failed", reason: budget ? "the AI budget is used up" : failure(e), ...spent });
+    const stopped: PathStep = { id: on.n.id, kind: on.n.kind, title: titleOf(on.n), detail: "Stopped here", ms: Date.now() - on.since };
+    await end({ outcome: "failed", path: [...path.filter((p) => p.id !== on.n.id), stopped], reason: budget ? "the AI budget is used up" : failure(e), ...spent });
   }
 }
 

@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import "@vue-flow/core/dist/style.css";
-import { ConnectionMode, Handle, MarkerType, Position, useVueFlow, VueFlow, type Connection, type Edge, type Node } from "@vue-flow/core";
+import { BezierEdge, ConnectionMode, getBezierPath, Handle, MarkerType, Position, useVueFlow, VueFlow, type Connection, type Edge, type EdgeProps, type Node } from "@vue-flow/core";
 import { computed, nextTick, ref, watch } from "vue";
 import { canDelete, describe, EXIT_LABEL, exitsOf, KIND, newStep, sideExit, type Exit, type Graph, type NodeKind, type Problem, type Step } from "../../lib/automationApi";
+import type { Trace } from "../../lib/runPlayer";
 import Icon from "../Icon.vue";
 
 /**
@@ -12,7 +13,7 @@ import Icon from "../Icon.vue";
  */
 const graph = defineModel<Graph>({ required: true });
 const selected = defineModel<string | null>("selected", { required: true });
-const props = defineProps<{ pageName: string; modelOf: (id: string) => string; problems: Problem[]; /** Only to look at: no adding, moving or connecting. */ preview?: boolean }>();
+const props = defineProps<{ pageName: string; modelOf: (id: string) => string; problems: Problem[]; /** Only to look at: no adding, moving or connecting. */ preview?: boolean; /** With `preview`: a message on its way through (Figma 57). */ trace?: Trace | null }>();
 const emit = defineEmits<{ remove: [id: string]; templates: [] }>();
 
 const STEPS = (Object.keys(KIND) as NodeKind[]).filter((k): k is Exclude<NodeKind, "trigger"> => k !== "trigger");
@@ -28,12 +29,21 @@ const troubled = computed(() => new Map(props.problems.filter((p) => p.nodeId).m
 const byId = computed(() => new Map(graph.value.nodes.map((n) => [n.id, n])));
 const edgeId = (e: { from: string; exit: string }) => `${e.from}:${e.exit}`;
 const nodes = computed<Node[]>(() => graph.value.nodes.map((s) => ({ id: s.id, type: "step", position: { x: s.x, y: s.y }, data: s })));
+/** The connectors the message went along, and the one it is coming in on. */
+const ways = computed(() => {
+  const t = props.trace;
+  const between = (from?: string, to?: string | null) => graph.value.edges.filter((e) => e.from === from && e.to === to).slice(0, 1).map(edgeId);
+  return { passed: new Set(t?.passed.flatMap((id, i) => between(id, t.passed[i + 1]))), moving: t ? between(t.passed.at(-1), t.current)[0] : undefined };
+});
+const passed = computed(() => new Set(props.trace?.passed));
 const edges = computed<Edge[]>(() =>
   graph.value.edges.flatMap((e) => {
     const [from, to] = [byId.value.get(e.from), byId.value.get(e.to)];
     if (!from || !to) return [];
     const picked = pickedEdge.value === edgeId(e);
-    const color = picked ? "var(--color-accent)" : "var(--color-fg-3)";
+    const way = ways.value.moving === edgeId(e) ? "moving" : ways.value.passed.has(edgeId(e)) ? "passed" : null;
+    const lit = picked || way === "moving" ? "var(--color-accent)" : way ? "var(--color-ok)" : null;
+    const color = lit ?? "var(--color-fg-3)";
     return [
       {
         id: edgeId(e),
@@ -41,9 +51,11 @@ const edges = computed<Edge[]>(() =>
         sourceHandle: e.exit,
         target: e.to,
         targetHandle: sideExit(from) === e.exit && to.x > from.x + WIDTH ? "left" : "top",
-        animated: !calm,
+        type: way === "moving" && !calm ? "moving" : "default",
+        class: props.trace && !way ? "is-faded" : "",
+        animated: !calm && (!props.trace || way === "moving"),
         label: EXIT_LABEL[e.exit] || undefined,
-        labelStyle: { fill: picked ? "var(--color-accent)" : "var(--color-fg-2)", fontSize: "12px" },
+        labelStyle: { fill: lit ?? "var(--color-fg-2)", fontSize: "12px" },
         labelBgStyle: { fill: "var(--color-app)" },
         labelBgPadding: [5, 2] as [number, number],
         style: { stroke: color, strokeWidth: 1.5, strokeDasharray: 5 },
@@ -147,10 +159,22 @@ function reveal(id: string) {
 watch(selected, (id) => id && setTimeout(() => reveal(id), 30)); // after the drawer has taken its room
 
 watch(graph, () => props.preview && void setViewport(START)); // another template starts from its top
+watch(() => props.trace?.current, (id) => id && reveal(id)); // follows the message down a long workflow
+
+/** A card's look while a message goes through. */
+function look(s: Step) {
+  const t = props.trace!;
+  if (t.stopped?.id === s.id) return t.stopped.tone === "bad" ? "border-bad" : "border-warn";
+  if (t.current === s.id) return "is-current border-accent ring-1 ring-accent";
+  return passed.value.has(s.id) ? "border-ok" : "border-line-strong opacity-45";
+}
+const pathOf = (p: EdgeProps) => getBezierPath(p)[0];
 
 const label = (s: Step) => {
   const d = describe(s, props);
-  return [KIND[s.kind].label, d.title, d.sub, troubled.value.get(s.id)].filter(Boolean).join(". ");
+  const t = props.trace;
+  const where = t && (t.current === s.id ? "The message is here" : passed.value.has(s.id) ? "Passed" : "Not reached");
+  return [KIND[s.kind].label, d.title, d.sub, where, troubled.value.get(s.id)].filter(Boolean).join(". ");
 };
 const entered = (id: string, side: "top" | "left") => edges.value.some((e) => e.target === id && e.targetHandle === side);
 /** Puts the keyboard on a step. Vue Flow hides a card until it has measured it, so this waits, unless the person went elsewhere. */
@@ -225,20 +249,26 @@ defineExpose({ connect, reveal, focus: (id: string) => focus(id) });
             :aria-label="label(s)"
             :aria-pressed="preview ? undefined : selected === s.id"
             class="w-[190px] rounded-lg border bg-raised px-3 py-2.5 text-left transition-colors duration-150"
-            :class="selected === s.id ? 'border-accent ring-1 ring-accent' : troubled.has(s.id) ? 'border-warn/60' : preview ? 'border-line-strong' : 'border-line-strong hover:border-fg-3'"
+            :class="trace ? look(s) : selected === s.id ? 'border-accent ring-1 ring-accent' : troubled.has(s.id) ? 'border-warn/60' : preview ? 'border-line-strong' : 'border-line-strong hover:border-fg-3'"
             :title="troubled.get(s.id)"
             @keydown="onCardKey($event, s)"
           >
             <span class="flex items-center gap-1.5 text-cap" :class="s.kind === 'agent' ? 'text-accent' : 'text-fg-2'">
               <Icon :name="KIND[s.kind].icon" :size="14" />{{ KIND[s.kind].label }}<Icon v-if="troubled.has(s.id)" name="alert" :size="13" class="ml-auto text-warn" />
+              <Icon v-if="trace && passed.has(s.id)" :name="trace.stopped?.id === s.id ? 'alert' : 'check'" :size="14" class="ml-auto" :class="trace.stopped?.id !== s.id ? 'text-ok' : trace.stopped.tone === 'bad' ? 'text-bad' : 'text-warn'" />
             </span>
             <span class="mt-1 line-clamp-3 text-small leading-snug font-medium text-fg wrap-anywhere">{{ describe(s, props).title }}</span>
-            <span v-if="describe(s, props).sub" class="mt-0.5 block text-cap leading-snug text-fg-2 wrap-anywhere">{{ describe(s, props).sub }}</span>
+            <span v-if="trace?.current === s.id && trace.line" class="tnum mt-0.5 block text-cap leading-snug text-accent">{{ trace.line }}</span>
+            <span v-else-if="describe(s, props).sub" class="mt-0.5 block text-cap leading-snug text-fg-2 wrap-anywhere">{{ describe(s, props).sub }}</span>
           </div>
           <template v-if="s.kind !== 'trigger'">
             <Handle v-for="side in ['top', 'left'] as const" :id="side" :key="side" type="target" :position="side === 'top' ? Position.Top : Position.Left" :class="{ 'is-quiet': !entered(s.id, side) && !connectionStartHandle }" />
           </template>
           <Handle v-for="x in exitsOf(s)" :id="x" :key="x" type="source" :position="sideExit(s) === x ? Position.Right : Position.Bottom" :title="EXIT_LABEL[x] ? `${EXIT_LABEL[x]}: drag to a step` : 'Drag to a step'" />
+        </template>
+        <template #edge-moving="p">
+          <BezierEdge v-bind="p" />
+          <circle r="4.5" class="fill-accent"><animateMotion :path="pathOf(p)" dur="0.9s" repeatCount="indefinite" calcMode="spline" keyTimes="0;1" keySplines="0.3 0 0.3 1" /></circle>
         </template>
       </VueFlow>
 
@@ -283,7 +313,23 @@ defineExpose({ connect, reveal, focus: (id: string) => focus(id) });
 .workflow .vue-flow__node.dragging {
   cursor: grabbing;
 }
+.workflow .vue-flow__edge.is-faded {
+  opacity: 0.45;
+}
+/* The step the message is on breathes for as long as it is there. */
+.workflow .is-current {
+  box-shadow: 0 0 14px 1px color-mix(in srgb, var(--color-accent) 45%, transparent);
+  animation: step-pulse 1.4s ease-in-out infinite alternate;
+}
+@keyframes step-pulse {
+  from {
+    box-shadow: 0 0 6px 0 color-mix(in srgb, var(--color-accent) 25%, transparent);
+  }
+}
 @media (prefers-reduced-motion: reduce) {
+  .workflow .is-current {
+    animation: none;
+  }
   .workflow .vue-flow__edge.animated path {
     animation: none;
   }

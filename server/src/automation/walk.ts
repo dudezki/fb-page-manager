@@ -11,6 +11,8 @@ export interface PathStep {
   title: string;
   /** What happened there, in a few words. */
   detail: string;
+  /** How long it took. Missing on runs from before this was kept. */
+  ms?: number;
 }
 
 export interface AgentResult {
@@ -35,8 +37,8 @@ export interface Runners {
   tag(n: NodeOf<"tag">): Promise<void>;
   note(n: NodeOf<"note">): Promise<void>;
   summary(n: NodeOf<"handover">): Promise<void>;
-  /** Told about each step as it starts, for the Playground's activity line. */
-  onStep?(n: Node): void;
+  /** Told about each step as it starts, with the steps before it, so a run can be watched. */
+  onStep?(n: Node, before: PathStep[]): Promise<void> | void;
 }
 
 export interface WalkResult {
@@ -68,8 +70,9 @@ export async function walk(g: Graph, run: Runners): Promise<WalkResult> {
   while (at && !visited.has(at.id)) {
     const n: Node = at;
     visited.add(n.id);
-    run.onStep?.(n);
-    const step = (detail: string) => r.path.push({ id: n.id, kind: n.kind, title: titleOf(n), detail });
+    await run.onStep?.(n, r.path);
+    const started = Date.now();
+    const step = (detail: string) => r.path.push({ id: n.id, kind: n.kind, title: titleOf(n), detail, ms: Date.now() - started });
     at = null;
     switch (n.kind) {
       case "trigger":
