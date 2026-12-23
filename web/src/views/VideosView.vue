@@ -2,7 +2,6 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { api, artworkUrl, type Artwork, type Frame, type PageVideo, type VideoKind, type VideoStats } from "../api";
 import ArtDirectionFields from "../components/ArtDirectionFields.vue";
-import AspectPicker from "../components/AspectPicker.vue";
 import Drawer from "../components/Drawer.vue";
 import GeneratingTiles from "../components/GeneratingTiles.vue";
 import DraftHoverCard from "../components/DraftHoverCard.vue";
@@ -13,18 +12,19 @@ import StarRating from "../components/StarRating.vue";
 import { formatCost, modelById, useImageModelChoice } from "../lib/imageModels";
 import Icon, { type IconName } from "../components/Icon.vue";
 import SkeletonRegion from "../components/SkeletonRegion.vue";
+import ThumbnailMaker from "../components/ThumbnailMaker.vue";
 import VideoDialog from "../components/VideoDialog.vue";
 import VideoPlayer from "../components/VideoPlayer.vue";
 import VideosSkeleton from "../components/skeletons/VideosSkeleton.vue";
 import { useSkeleton } from "../composables/useSkeleton";
 import { duration } from "../format";
-import { canvasJpegBase64, drawCropped, loadImage, type Aspect } from "../lib/cropImage";
+import { blobBase64, canvasJpegBase64, drawCropped, loadImage, type Aspect } from "../lib/cropImage";
 import { useAppStore } from "../stores/app";
 
 /**
  * Every video on the selected Page, one per row, read live from Facebook (old ones included).
- * Each row shows its thumbnail and can take a new one: a frame Facebook generated (free) or
- * AI artwork, or an image the owner uploads. Nothing changes on Facebook until "Use" is pressed.
+ * Each row shows its thumbnail and can take a new one: a frame of the video or an uploaded image, with words
+ * (the thumbnail maker, Figma 66), or AI artwork. Nothing changes on Facebook until "Use" is pressed.
  */
 const store = useAppStore();
 const page = computed(() => store.selectedPage);
@@ -104,7 +104,7 @@ const compactFmt = new Intl.NumberFormat(undefined, {
 const compact = (n: number) => compactFmt.format(n);
 
 // ---- One open panel at a time ---------------------------------------------------------
-type Mode = "upload" | "frames" | "artwork";
+type Mode = "frames" | "artwork"; // "frames": Facebook's own stills, for a video that can't be opened here
 const open = ref<{ id: string; mode: Mode } | null>(null);
 const frames = ref<Frame[]>([]);
 const artworks = ref<Artwork[]>([]);
@@ -130,15 +130,12 @@ async function toggle(v: PageVideo, mode: Mode) {
   frames.value = [];
   artworks.value = [];
   chosen.value = null;
-  clearUpload();
   panelError.value = null;
   open.value = { id: v.id, mode };
   shown.value = { video: v, mode };
   busy.value = "loading";
   try {
-    if (mode === "upload") {
-      aspect.value = kindAspect(v.kind);
-    } else if (mode === "frames") {
+    if (mode === "frames") {
       frames.value = (await api.videoFrames(page.value!.id, v.id)).frames;
       chosen.value = null;
     } else {
@@ -184,23 +181,24 @@ async function generate(v: PageVideo) {
   }
 }
 
+function updated(v: PageVideo, thumbnail: string | null) {
+  v.thumbnail = thumbnail ?? v.thumbnail;
+  done.value = v.id;
+  setTimeout(() => done.value === v.id && (done.value = null), 6000);
+}
+
 async function apply(v: PageVideo) {
-  if (!open.value || (open.value.mode === "upload" ? !uploaded.value : !chosen.value)) return;
+  if (!open.value || !chosen.value) return;
   busy.value = "applying";
   panelError.value = null;
   try {
     let r: { thumbnail: string | null };
-    if (open.value.mode === "upload") {
-      if (!canvasEl.value) throw new Error("The image isn't ready yet.");
-      r = await api.useImage(page.value!.id, v.id, await canvasJpegBase64(canvasEl.value));
-    } else if (open.value.mode === "frames") r = await api.useFrame(page.value!.id, v.id, chosen.value!);
+    if (open.value.mode === "frames") r = await api.useFrame(page.value!.id, v.id, chosen.value!);
     else {
       const titled = canvasEl.value ? await canvasJpegBase64(canvasEl.value) : undefined;
       r = await api.useArtwork(chosen.value!, titled);
     }
-    v.thumbnail = r.thumbnail ?? v.thumbnail;
-    done.value = v.id;
-    setTimeout(() => done.value === v.id && (done.value = null), 6000);
+    updated(v, r.thumbnail);
     busy.value = null;
     close();
   } catch (e) {
@@ -209,10 +207,72 @@ async function apply(v: PageVideo) {
   }
 }
 
+// ---- Thumbnail maker: a frame or an image, with words -------------------------------------------
+const making = ref<PageVideo | null>(null);
+const makerOpen = ref(false);
+const maker = ref<InstanceType<typeof ThumbnailMaker> | null>(null);
+const makerSize = ref<{ width: number | null; height: number | null }>({ width: null, height: null });
+const makerSaving = ref(false);
+const makerError = ref<string | null>(null);
+watch(makerOpen, () => (makerError.value = null));
+const imageInput = ref<HTMLInputElement | null>(null);
+let imageFor: PageVideo | null = null;
+
+async function make(v: PageVideo, image?: File) {
+  if (making.value?.id !== v.id) {
+    making.value = v;
+    makerSize.value = { width: null, height: null };
+    // Facebook doesn't list a video's size. The current thumbnail's shape stands in until the video opens.
+    if (v.thumbnail)
+      void loadImage(v.thumbnail)
+        .then((i) => making.value?.id === v.id && (makerSize.value = { width: i.naturalWidth, height: i.naturalHeight }))
+        .catch(() => undefined);
+    await nextTick();
+  }
+  if (image) await maker.value?.openImage(image);
+  else maker.value?.openFrame();
+}
+function chooseImage(v: PageVideo) {
+  imageFor = v;
+  imageInput.value?.click();
+}
+function imageChosen(e: Event) {
+  const input = e.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = "";
+  if (file && imageFor) void make(imageFor, file);
+}
+/** A short title starts the words; a long caption would only fill the picture. */
+const makerTitle = computed(() => {
+  const t = making.value ? making.value.title || making.value.description?.split("\n")[0] || "" : "";
+  return t.length <= 48 ? t : "";
+});
+async function saveMade(jpeg: Blob) {
+  const v = making.value;
+  if (!v || !page.value) return;
+  makerSaving.value = true;
+  makerError.value = null;
+  try {
+    const r = await api.useImage(page.value.id, v.id, await blobBase64(jpeg));
+    updated(v, r.thumbnail);
+    makerOpen.value = false;
+  } catch (e) {
+    makerError.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    makerSaving.value = false;
+  }
+}
+function facebookFrames() {
+  makerOpen.value = false;
+  if (making.value) void toggle(making.value, "frames");
+}
+
 watch(
   [() => page.value?.id, kind],
   () => {
     close();
+    making.value = null;
+    makerOpen.value = false;
     videos.value = [];
     stats.value = {};
     next.value = null;
@@ -305,59 +365,6 @@ watch(
   },
   { flush: "post" },
 );
-// ---- Uploaded image: cropped to the shape and titled in the browser, then sent as one JPEG --------
-const UPLOAD_TYPES = ["image/jpeg", "image/png", "image/webp"];
-const UPLOAD_MAX_BYTES = 20 * 1024 ** 2;
-const UPLOAD_MAX_SIDE = 2560; // plenty for a thumbnail, and keeps the JPEG under the 3 MB send limit
-const uploaded = ref<{ img: HTMLImageElement; name: string } | null>(null);
-const dragging = ref(false);
-const fileInput = ref<HTMLInputElement | null>(null);
-function clearUpload() {
-  uploaded.value = null;
-  dragging.value = false;
-}
-
-async function pickFile(file: File | undefined) {
-  if (!file) return;
-  panelError.value = null;
-  if (!UPLOAD_TYPES.includes(file.type)) return void (panelError.value = "Choose a JPEG, PNG or WebP image.");
-  if (file.size > UPLOAD_MAX_BYTES) return void (panelError.value = "That image is over 20 MB. Choose a smaller one.");
-  const url = URL.createObjectURL(file);
-  try {
-    let img = await loadImage(url);
-    const scale = UPLOAD_MAX_SIDE / Math.max(img.naturalWidth, img.naturalHeight);
-    if (scale < 1) {
-      const c = document.createElement("canvas");
-      c.width = Math.round(img.naturalWidth * scale);
-      c.height = Math.round(img.naturalHeight * scale);
-      c.getContext("2d")!.drawImage(img, 0, 0, c.width, c.height);
-      img = await loadImage(c.toDataURL("image/jpeg", 0.92));
-    }
-    uploaded.value = { img, name: file.name };
-  } catch {
-    panelError.value = "That file couldn't be opened as an image.";
-  } finally {
-    URL.revokeObjectURL(url);
-    if (fileInput.value) fileInput.value.value = "";
-  }
-}
-const onDrop = (e: DragEvent) => {
-  dragging.value = false;
-  void pickFile(e.dataTransfer?.files[0]);
-};
-
-watch(
-  [uploaded, aspect, canvasEl],
-  async () => {
-    const u = uploaded.value;
-    const canvas = canvasEl.value;
-    const v = shown.value?.video;
-    if (open.value?.mode !== "upload" || !u || !canvas || !v) return;
-    drawCropped(canvas, u.img, aspect.value);
-  },
-  { flush: "post" },
-);
-
 // ---- Layout: one-column list or masonry cards, remembered on this device ---------------------
 type Layout = "list" | "cards";
 const LAYOUTS: { v: Layout; l: string; icon: IconName }[] = [
@@ -370,7 +377,14 @@ watch(layout, (v) => {
   closeMenu();
 });
 
-const ACTIONS: { mode: Mode; icon: IconName; short: string; label: string }[] = [
+type Action = "upload" | "frame" | "artwork";
+function act(v: PageVideo, action: Action) {
+  if (action === "artwork") void toggle(v, "artwork");
+  else if (action === "upload") chooseImage(v);
+  else if (v.playable === false) void toggle(v, "frames"); // no file to take a frame from
+  else void make(v);
+}
+const ACTIONS: { mode: Action; icon: IconName; short: string; label: string }[] = [
   {
     mode: "upload",
     icon: "upload",
@@ -378,10 +392,10 @@ const ACTIONS: { mode: Mode; icon: IconName; short: string; label: string }[] = 
     label: "Upload an image",
   },
   {
-    mode: "frames",
+    mode: "frame",
     icon: "film",
-    short: "Pick a frame",
-    label: "Pick a frame",
+    short: "Take a frame",
+    label: "Take a frame",
   },
   {
     mode: "artwork",
@@ -455,9 +469,9 @@ function onMenuKey(e: KeyboardEvent) {
     closeMenu(true);
   } else if (e.key === "Tab") closeMenu();
 }
-function pick(v: PageVideo, mode: Mode) {
+function pick(v: PageVideo, action: Action) {
   closeMenu();
-  void toggle(v, mode);
+  act(v, action);
 }
 const onOutside = (e: MouseEvent) => {
   if (menuFor.value && !(e.target as Element | null)?.closest?.("[data-video-menu]")) closeMenu();
@@ -470,9 +484,9 @@ onBeforeUnmount(() => {
   gridObserver?.disconnect();
 });
 
+const REEL_NOTE = "Facebook doesn't document whether this changes a Reel's cover. After using one, open the Reel to check.";
 const DRAWER_TITLE: Record<Mode, string> = {
-  upload: "Upload an image",
-  frames: "Pick a frame",
+  frames: "Facebook's frames",
   artwork: "Generate artwork",
 };
 
@@ -502,8 +516,7 @@ const draftLabel = (a: Artwork) =>
   <header class="mb-5">
     <h1 class="text-page font-semibold">Videos</h1>
     <p class="mt-1 text-small text-fg-3">
-      Everything on {{ page?.name ?? "this Page" }}, newest first. Give any video a thumbnail: upload your own image, pick one of Facebook's frames, or generate
-      artwork.
+      Everything on {{ page?.name ?? "this Page" }}, newest first. Give any video a new thumbnail: take a frame, upload an image or generate artwork.
     </p>
   </header>
 
@@ -592,7 +605,7 @@ const draftLabel = (a: Artwork) =>
               class="btn h-8 text-small"
               :class="a.mode === 'artwork' && !v.thumbnail ? 'btn-primary' : 'btn-secondary'"
               aria-haspopup="dialog"
-              @click="toggle(v, a.mode)"
+              @click="act(v, a.mode)"
             >
               <Icon :name="a.icon" /> {{ a.short }}
             </button>
@@ -702,6 +715,28 @@ const draftLabel = (a: Artwork) =>
     @close="dialogFor = null"
   />
 
+  <input ref="imageInput" type="file" accept="image/jpeg,image/png,image/webp" class="hidden" @change="imageChosen" />
+  <ThumbnailMaker
+    v-if="making && page"
+    ref="maker"
+    :key="making.id"
+    v-model:open="makerOpen"
+    :video-src="making.playable === false ? null : api.videoFile(page.id, making.id)"
+    :video-size="makerSize"
+    measure
+    :format="making.kind"
+    :title="makerTitle"
+    :subtitle="label(making)"
+    :note="making.kind === 'reel' ? REEL_NOTE : undefined"
+    :saving="makerSaving"
+    :error="makerError"
+    use-label="Use on Facebook"
+    saving-label="Sending to Facebook…"
+    other="Facebook's frames"
+    @use="saveMade"
+    @other="facebookFrames"
+  />
+
   <Drawer
     :open="!!open"
     :locked="busy === 'applying'"
@@ -714,59 +749,11 @@ const draftLabel = (a: Artwork) =>
         {{ panelError }}
       </p>
       <p v-if="shown.video.kind === 'reel'" class="mb-3 text-cap text-fg-3">
-        Facebook doesn't document whether this changes a Reel's cover. After using one, open the Reel to check.
+        {{ REEL_NOTE }}
       </p>
 
-      <!-- Upload -->
-      <template v-if="shown.mode === 'upload'">
-        <input
-          ref="fileInput"
-          type="file"
-          accept="image/jpeg,image/png,image/webp"
-          class="sr-only"
-          tabindex="-1"
-          aria-hidden="true"
-          @change="pickFile(($event.target as HTMLInputElement).files?.[0])"
-        />
-        <div class="flex flex-col gap-5">
-          <button
-            v-if="!uploaded"
-            type="button"
-            class="flex w-full flex-col items-center justify-center gap-2 rounded-md border-2 border-dashed px-6 py-12 text-center transition-colors"
-            :class="dragging ? 'border-accent bg-accent/10' : 'border-line hover:border-line-strong'"
-            @click="fileInput?.click()"
-            @dragover.prevent="dragging = true"
-            @dragleave="dragging = false"
-            @drop.prevent="onDrop"
-          >
-            <Icon name="image" :size="24" class="text-fg-3" />
-            <span class="text-body font-medium text-fg">Choose an image</span>
-            <span class="text-cap text-fg-3">or drop it here · JPEG, PNG or WebP, up to 20 MB</span>
-          </button>
-          <template v-else>
-            <AspectPicker v-model="aspect" :kind="shown.video.kind" :disabled="busy === 'applying'" />
-            <div class="w-full">
-              <div class="relative grid place-items-center overflow-hidden rounded-md bg-black" :class="FRAME[aspect]">
-                <canvas :ref="setCanvas" role="img" aria-label="Your image" class="h-auto max-h-full w-auto max-w-full" />
-              </div>
-              <div class="mt-2 flex items-center gap-2 text-cap text-fg-3">
-                <span class="min-w-0 truncate">{{ uploaded.name }} · cropped from the centre</span>
-                <button
-                  type="button"
-                  class="ml-auto shrink-0 font-medium text-accent hover:underline"
-                  :disabled="busy === 'applying'"
-                  @click="fileInput?.click()"
-                >
-                  Choose another
-                </button>
-              </div>
-            </div>
-          </template>
-        </div>
-      </template>
-
       <!-- Frames -->
-      <template v-else-if="shown.mode === 'frames'">
+      <template v-if="shown.mode === 'frames'">
         <SkeletonRegion v-if="busy === 'loading'" label="Loading Facebook's frames…">
           <div class="grid grid-cols-2 gap-2"><span v-for="i in 6" :key="i" class="bone aspect-video rounded-md" /></div>
         </SkeletonRegion>
@@ -913,9 +900,9 @@ const draftLabel = (a: Artwork) =>
     </template>
     <template v-if="shown" #footer>
       <button
-        v-if="shown.mode === 'frames' || (shown.mode === 'upload' && uploaded) || (shown.mode === 'artwork' && artworks.length)"
+        v-if="shown.mode === 'frames' || artworks.length"
         class="btn btn-primary h-8 text-small"
-        :disabled="(shown.mode === 'upload' ? !uploaded : !chosen) || !!busy"
+        :disabled="!chosen || !!busy"
         @click="apply(shown.video)"
       >
         <Icon name="check" />

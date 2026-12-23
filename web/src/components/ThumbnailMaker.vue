@@ -41,14 +41,24 @@ const props = defineProps<{
   title: string;
   saving?: boolean;
   error?: string | null;
+  subtitle?: string;
+  /** `videoSize` is only a guess: open the video to learn its shape, even for an uploaded image. */
+  measure?: boolean;
+  /** Something to know before using it. */
+  note?: string;
+  useLabel?: string;
+  savingLabel?: string;
+  /** Offers another way to a frame when the video can't be shown; emits "other". */
+  other?: string;
 }>();
 const open = defineModel<boolean>("open", { required: true });
-const emit = defineEmits<{ use: [jpeg: Blob, source: "frame" | "upload"] }>();
+const emit = defineEmits<{ use: [jpeg: Blob, source: "frame" | "upload"]; other: [] }>();
 
+const seen = shallowRef<{ width: number; height: number } | null>(null); // the opened video's own size
 const reel = computed(() => props.format === "reel");
 // The video's own shape. Until there is one, the shape Facebook shows for this kind of post.
 const ratio = computed(() => {
-  const { width, height } = props.videoSize;
+  const { width, height } = seen.value ?? props.videoSize;
   return width && height ? width / height : reel.value ? 9 / 16 : 16 / 9;
 });
 
@@ -105,6 +115,7 @@ async function startVideo() {
     const v = await openVideo(src);
     if (mine !== session) return v.close();
     video.value = v;
+    seen.value = { width: v.width, height: v.height };
     time.value = resumeAt ?? Math.round(v.duration * 0.3 * 10) / 10; // the very start is often black
     resumeAt = null;
     void showFrame(time.value);
@@ -300,6 +311,8 @@ function arrows(e: KeyboardEvent) {
 const panelId = useId();
 
 // ---- Opening and saving ------------------------------------------------------------------
+const needsVideo = () => source.value === "frame" || (!!props.measure && !seen.value);
+const measuring = computed(() => !!props.measure && !!props.videoSrc && !seen.value && !problem.value);
 const wideQuery = window.matchMedia("(min-width: 1024px)");
 const wide = ref(wideQuery.matches);
 const onWide = () => (wide.value = wideQuery.matches);
@@ -312,7 +325,7 @@ watch(
     if (!o) return;
     for (const f of FONT_IDS) loadFont(f).catch(() => undefined); // each tile keeps its placeholder; picking it tries again
     void withFont(design.value.font, () => undefined);
-    if (source.value === "frame") void startVideo();
+    if (needsVideo()) void startVideo();
   },
   { immediate: true },
 );
@@ -321,13 +334,14 @@ watch(
   () => {
     closeVideo();
     opening = resumeAt = null;
-    if (open.value && source.value === "frame") void startVideo();
+    seen.value = null;
+    if (open.value && needsVideo()) void startVideo();
   },
 );
 onBeforeUnmount(closeVideo);
 
 const drawing = ref(false);
-const canUse = computed(() => !!picture.value && (source.value === "upload" || !frameLoading.value) && !drawing.value && !props.saving && (!hasWords.value || readyFonts.has(design.value.font)));
+const canUse = computed(() => !!picture.value && (source.value === "upload" ? !measuring.value : !frameLoading.value) && !drawing.value && !props.saving && (!hasWords.value || readyFonts.has(design.value.font)));
 async function use() {
   if (!canUse.value || !picture.value) return;
   drawing.value = true;
@@ -359,6 +373,8 @@ const panel = computed(() => ({
   stills: stills.value,
   stillCount: STILLS,
   timeLabel: clock(time.value),
+  measuring: measuring.value,
+  other: props.other,
   disabled: props.saving,
 }));
 const chooseImage = () => fileInput.value?.click();
@@ -389,10 +405,11 @@ defineExpose({
 </script>
 
 <template>
-  <Drawer :open="open" wide title="Thumbnail" :locked="saving" @close="open = false">
+  <Drawer :open="open" wide title="Thumbnail" :subtitle="subtitle" :locked="saving" @close="open = false">
     <input ref="fileInput" type="file" accept="image/jpeg,image/png,image/webp" class="hidden" @change="setImage(($event.target as HTMLInputElement).files?.[0])" />
 
-    <PicturePanel v-if="!wide" v-bind="panel" v-model:design="design" v-model:time="time" @small="small = $event" @image="chooseImage" @frame="useFrame" @retry="startVideo" />
+    <PicturePanel v-if="!wide" v-bind="panel" v-model:design="design" v-model:time="time" @small="small = $event" @image="chooseImage" @frame="useFrame" @retry="startVideo" @other="emit('other')" />
+    <p v-if="note" class="mb-4 text-small text-fg-2">{{ note }}</p>
     <p v-if="shownError" role="alert" class="notice notice-bad mb-4">{{ shownError }}</p>
 
     <div class="relative mb-6 grid grid-cols-2 gap-3 max-md:gap-2">
@@ -428,7 +445,7 @@ defineExpose({
           {{ t }}
         </button>
       </div>
-      <button type="button" class="text-small font-medium text-accent hover:underline max-md:min-h-[44px]" @click="hasWords ? noText() : fromTitle()">{{ hasWords ? "No text" : "Use the title" }}</button>
+      <button v-if="hasWords || title.trim()" type="button" class="text-small font-medium text-accent hover:underline max-md:min-h-[44px]" @click="hasWords ? noText() : fromTitle()">{{ hasWords ? "No text" : "Use the title" }}</button>
     </div>
 
     <div v-if="fontError" role="alert" class="mb-4 flex items-center justify-between gap-3 text-small">
@@ -538,14 +555,14 @@ defineExpose({
 
     <template v-if="wide" #side>
       <div class="px-5 py-4">
-        <PicturePanel v-bind="panel" v-model:design="design" v-model:time="time" @small="small = $event" @image="chooseImage" @frame="useFrame" @retry="startVideo" />
+        <PicturePanel v-bind="panel" v-model:design="design" v-model:time="time" @small="small = $event" @image="chooseImage" @frame="useFrame" @retry="startVideo" @other="emit('other')" />
       </div>
     </template>
 
     <template #footer>
       <div class="flex w-full items-center gap-3">
         <span class="min-w-0 flex-1 truncate text-small text-fg-2 max-md:hidden">{{ summary }}</span>
-        <button type="button" class="btn btn-primary max-md:h-[48px] max-md:flex-1" :disabled="!canUse" @click="use">{{ saving ? "Saving…" : "Use as thumbnail" }}</button>
+        <button type="button" class="btn btn-primary max-md:h-[48px] max-md:flex-1" :disabled="!canUse" @click="use">{{ saving ? (savingLabel ?? "Saving…") : (useLabel ?? "Use as thumbnail") }}</button>
       </div>
     </template>
   </Drawer>

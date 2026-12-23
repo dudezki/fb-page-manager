@@ -21,7 +21,7 @@ onBeforeUnmount(() => ro?.disconnect());
 // Videos are mostly 16:9 with the odd tall one; Reels are all tall.
 const shapes = (c: number) => (props.reels ? ["aspect-[9/16]", "aspect-[9/16]"] : [["aspect-video", "aspect-[4/5]", "aspect-video"], ["aspect-[4/5]", "aspect-video", "aspect-video"], ["aspect-video", "aspect-video", "aspect-[4/5]"]][c % 3]!);
 // The row's three actions. On phones they wrap under the row, so their words size the placeholders.
-const actions = ["Upload", "Pick a frame", "Generate artwork"];
+const actions = ["Upload", "Take a frame", "Generate artwork"];
 </script>
 
 <template>
