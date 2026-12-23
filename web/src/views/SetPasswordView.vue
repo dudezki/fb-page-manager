@@ -57,10 +57,10 @@ async function submit() {
     <RouterLink to="/login" class="btn btn-secondary">Go to sign in</RouterLink>
   </AuthShell>
   <AuthShell v-else-if="info" :title="info.purpose === 'invite' ? 'Set up your account' : 'Choose a new password'" :lead="`For ${info.email}`">
-    <form class="space-y-4" @submit.prevent="submit">
+    <form class="space-y-5" @submit.prevent="submit">
       <label v-if="info.purpose === 'invite'" class="block">
         <span class="label">Your name</span>
-        <input v-model="name" type="text" maxlength="80" autocomplete="name" class="field mt-1.5 w-full" />
+        <input v-model="name" type="text" maxlength="80" autocomplete="name" class="field" />
       </label>
       <label class="block">
         <span class="label">Password</span>
@@ -70,19 +70,19 @@ async function submit() {
           required
           minlength="12"
           autocomplete="new-password"
-          class="field mt-1.5 w-full"
+          class="field"
           :aria-invalid="tooShort"
           aria-describedby="pw-hint"
         />
-        <span id="pw-hint" class="mt-1 block text-cap" :class="tooShort ? 'text-warn' : 'text-fg-3'">At least 12 characters. A short sentence works well.</span>
+        <span id="pw-hint" class="mt-1.5 block text-small" :class="tooShort ? 'text-warn' : 'text-fg-3'">At least 12 characters. A short sentence works well.</span>
       </label>
       <label class="block">
         <span class="label">Confirm password</span>
-        <input v-model="confirm" type="password" required autocomplete="new-password" class="field mt-1.5 w-full" :aria-invalid="mismatch" />
-        <span v-if="mismatch" class="mt-1 block text-cap text-warn">The passwords don't match.</span>
+        <input v-model="confirm" type="password" required autocomplete="new-password" class="field" :aria-invalid="mismatch" />
+        <span v-if="mismatch" class="mt-1.5 block text-small text-warn">The passwords don't match.</span>
       </label>
       <p v-if="error" role="alert" class="notice notice-bad">{{ error }}</p>
-      <button class="btn btn-primary w-full justify-center" :disabled="busy || password.length < 12 || password !== confirm">
+      <button class="btn btn-primary w-full" :disabled="busy || password.length < 12 || password !== confirm">
         {{ busy ? "Saving…" : "Save and sign in" }}
       </button>
     </form>

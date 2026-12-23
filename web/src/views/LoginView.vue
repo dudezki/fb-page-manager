@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { nextTick, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { api } from "../api";
+import { ApiError, api } from "../api";
 import AuthShell from "../components/AuthShell.vue";
 import { useAppStore } from "../stores/app";
 
@@ -13,6 +13,10 @@ const email = ref("");
 const password = ref("");
 const busy = ref(false);
 const error = ref<string | null>(null);
+/** A wrong email or password is said under the password; anything else (too many attempts, a disabled account) above the form. */
+const wrong = ref(false);
+const show = ref(false);
+const passwordInput = ref<HTMLInputElement | null>(null);
 
 /** Only same-app paths are allowed after sign-in. */
 const nextPath = () => {
@@ -23,6 +27,7 @@ const nextPath = () => {
 async function submit() {
   busy.value = true;
   error.value = null;
+  wrong.value = false;
   try {
     if (mode.value === "login") {
       await api.login(email.value, password.value);
@@ -35,6 +40,8 @@ async function submit() {
     }
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e);
+    wrong.value = mode.value === "login" && e instanceof ApiError && e.status === 401;
+    if (wrong.value) void nextTick(() => passwordInput.value?.focus());
   } finally {
     busy.value = false;
   }
@@ -43,35 +50,53 @@ async function submit() {
 
 <template>
   <AuthShell
-    :title="mode === 'login' ? 'Sign in' : mode === 'forgot' ? 'Reset your password' : 'Check your email'"
+    :title="mode === 'login' ? 'Sign in to Page Manager' : mode === 'forgot' ? 'Reset your password' : 'Check your email'"
     :lead="
       mode === 'forgot'
         ? 'Enter your account email. If it has an account, we will send a reset link that works for 2 hours.'
         : mode === 'sent'
           ? `If ${email} has an account, a reset link is on its way.`
-          : undefined
+          : 'to continue to your workspace'
     "
   >
-    <form v-if="mode !== 'sent'" class="space-y-4" @submit.prevent="submit">
+    <form v-if="mode !== 'sent'" class="space-y-5" @submit.prevent="submit">
+      <p v-if="error && !wrong" role="alert" class="notice notice-bad">{{ error }}</p>
       <label class="block">
         <span class="label">Email</span>
-        <input v-model="email" type="email" required autocomplete="email" class="field mt-1.5 w-full" />
+        <input v-model="email" type="email" required autocomplete="email" inputmode="email" class="field" />
       </label>
-      <label v-if="mode === 'login'" class="block">
-        <span class="label">Password</span>
-        <input v-model="password" type="password" required autocomplete="current-password" class="field mt-1.5 w-full" />
-      </label>
-      <p v-if="error" role="alert" class="notice notice-bad">{{ error }}</p>
-      <button class="btn btn-primary w-full justify-center" :disabled="busy">
+      <div v-if="mode === 'login'">
+        <label class="label" for="login-password">Password</label>
+        <div class="relative">
+          <input
+            id="login-password"
+            ref="passwordInput"
+            v-model="password"
+            :type="show ? 'text' : 'password'"
+            required
+            autocomplete="current-password"
+            class="field pr-16!"
+            :class="wrong && 'border-bad!'"
+            :aria-invalid="wrong"
+            :aria-describedby="wrong ? 'login-error' : undefined"
+          />
+          <button
+            type="button"
+            class="absolute inset-y-0 right-0 px-3.5 text-body font-medium text-accent hover:text-fg"
+            :aria-pressed="show"
+            @click="show = !show"
+          >
+            {{ show ? "Hide" : "Show" }}<span class="sr-only"> password</span>
+          </button>
+        </div>
+        <p v-if="wrong" id="login-error" role="alert" class="mt-1.5 text-small text-bad">{{ error }}</p>
+      </div>
+      <button v-if="mode === 'login'" type="button" class="auth-link block" @click="((mode = 'forgot'), (error = null), (wrong = false))">Forgot your password?</button>
+      <button class="btn btn-primary w-full" :disabled="busy">
         {{ busy ? "Please wait…" : mode === "login" ? "Sign in" : "Send reset link" }}
       </button>
     </form>
-    <button
-      class="mt-5 text-small text-fg-2 underline underline-offset-4 hover:text-fg"
-      @click="((mode = mode === 'login' ? 'forgot' : 'login'), (error = null))"
-    >
-      {{ mode === "login" ? "Forgot your password?" : "Back to sign in" }}
-    </button>
-    <p class="mt-8 text-cap text-fg-3">Access is by invitation from the Page owner.</p>
+    <button v-if="mode !== 'login'" class="auth-link mt-5" @click="((mode = 'login'), (error = null))">Back to sign in</button>
+    <p v-if="mode === 'login'" class="mt-6 text-body text-fg-2">Access is by invitation from the Page owner.</p>
   </AuthShell>
 </template>
