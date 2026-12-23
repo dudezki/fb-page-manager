@@ -169,8 +169,10 @@ async function submit() {
   // The upload runs in the shared store, so it keeps going if you leave this page (the ring tracks it).
   try {
     await uploads.uploadMovie(batch, video.value, meta.value, thumb.value);
-    if (router.currentRoute.value.name === "new-batch")
+    if (router.currentRoute.value.name === "new-batch") {
+      if (batch.pageId) store.selectPage(batch.pageId); // Uploads lists the current Page only: go where the movie is
       await router.replace({ name: "batch", params: { id: batch.id } });
+    }
   } catch (e) {
     if (router.currentRoute.value.name !== "new-batch") return;
     error.value = e instanceof Error ? e.message : String(e);

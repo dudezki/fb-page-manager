@@ -427,6 +427,7 @@ async function save() {
   try {
     const { batchId } = await api.motionSave(job.value.id);
     void store.refresh();
+    if (pageId.value) store.selectPage(pageId.value); // Uploads lists the current Page only: go where the movie is
     await router.push({ name: "batch", params: { id: batchId } });
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e);

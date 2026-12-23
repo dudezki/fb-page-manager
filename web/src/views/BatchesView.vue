@@ -23,11 +23,11 @@ const tab = ref<(typeof tabs)[number]["key"]>("todo");
 
 const rows = computed(() => {
   const t = tabs.find((x) => x.key === tab.value)!;
-  const list = store.batches.filter(t.match);
+  const list = store.pageBatches.filter(t.match);
   if (tab.value === "scheduled") return [...list].sort((a, b) => (a.scheduledFor ?? "").localeCompare(b.scheduledFor ?? ""));
   return list;
 });
-const count = (key: (typeof tabs)[number]["key"]) => store.batches.filter(tabs.find((x) => x.key === key)!.match).length;
+const count = (key: (typeof tabs)[number]["key"]) => store.pageBatches.filter(tabs.find((x) => x.key === key)!.match).length;
 const thumbShape = (b: Batch) => (b.format === "reel" ? "w-[27px]" : "w-[85px]");
 const phoneThumb = (b: Batch) => (b.format === "reel" ? "h-24 w-[54px]" : "h-[54px] w-24");
 /** The one line a phone card has room for: what blocks the movie, or else when it goes or went live. */
@@ -36,18 +36,32 @@ function phoneNote(b: Batch): { text: string; cls: string; alert?: boolean } {
   if (b.issues.some((i) => i.level === "error")) return { text: "Needs a fix", cls: "text-bad", alert: true };
   if (!b.thumbPath && !b.videoRemovedAt) return { text: "No thumbnail", cls: "text-warn", alert: true };
   if (tab.value === "scheduled" || b.status === "scheduled") return { text: when(b.scheduledFor), cls: "text-fg-2" };
-  const page = pageName(b.pageId);
-  return { text: `${page ? `${page} · ` : ""}${ago(b.createdAt)}`, cls: "text-fg-3" };
+  return { text: `${b.pageId ? "" : "No Page yet · "}${ago(b.createdAt)}`, cls: "text-fg-3" };
 }
-const pageName = (id: string | null) => store.pages.find((p) => p.id === id)?.name ?? null;
+/** New movies the owner would miss here: they wait on other Pages. */
+const elsewhere = computed(() =>
+  !store.isOwner
+    ? []
+    : store.pages
+        .filter((p) => p.id !== store.selectedPage?.id)
+        .map((p) => ({ id: p.id, name: p.name, n: store.batches.filter((b) => b.pageId === p.id && b.status === "new").length }))
+        .filter((p) => p.n),
+);
+function openNew(pageId: string) {
+  store.selectPage(pageId);
+  tab.value = "todo"; // where new movies are listed
+}
 </script>
 
 <template>
   <header class="mb-4 flex flex-wrap items-end gap-3 md:mb-5">
     <div class="flex-1">
       <h1 class="text-page font-semibold">Uploads</h1>
-      <p class="mt-1 text-small text-fg-3">
-        {{ store.isOwner ? "Everything uploaded by you and your contributors." : "Uploads for your Pages. The Page owner reviews and posts them." }}
+      <p v-if="!store.isOwner" class="mt-1 text-small text-fg-3">The Page owner reviews and posts your uploads.</p>
+      <p v-else-if="elsewhere.length" class="mt-1 flex flex-wrap gap-x-4 text-small">
+        <button v-for="p in elsewhere" :key="p.id" type="button" class="text-left font-medium text-accent hover:underline max-md:min-h-[44px]" @click="openNew(p.id)">
+          {{ p.n }} new on {{ p.name }}
+        </button>
       </p>
     </div>
     <RouterLink to="/batches/new" class="btn btn-primary max-md:hidden"><Icon name="upload" /> Upload a movie</RouterLink>
@@ -81,11 +95,10 @@ const pageName = (id: string | null) => store.pages.find((p) => p.id === id)?.na
   <template v-else-if="rows.length">
     <div class="panel fade-in relative overflow-x-auto max-md:hidden">
       <!-- Fixed layout: the Movie column takes what's left and long titles truncate, instead of pushing the table off screen. -->
-      <table class="w-full min-w-[680px] table-fixed text-left">
+      <table class="w-full min-w-[560px] table-fixed text-left">
         <colgroup>
           <col />
           <col class="w-48" />
-          <col class="w-36" />
           <col class="w-24" />
           <col class="w-28" />
           <col class="w-10" />
@@ -94,7 +107,6 @@ const pageName = (id: string | null) => store.pages.find((p) => p.id === id)?.na
           <tr>
             <th scope="col" class="px-4 py-2.5 font-medium">Movie</th>
             <th scope="col" class="px-3 py-2.5 font-medium">Files</th>
-            <th scope="col" class="px-3 py-2.5 font-medium">Page</th>
             <th scope="col" class="px-3 py-2.5 font-medium">{{ tab === "scheduled" ? "Goes live" : "Uploaded" }}</th>
             <th scope="col" class="px-3 py-2.5 font-medium">Status</th>
             <th scope="col" class="px-4 py-2.5"><span class="sr-only">Open</span></th>
@@ -123,7 +135,7 @@ const pageName = (id: string | null) => store.pages.find((p) => p.id === id)?.na
                   >
                     {{ b.title }}
                   </RouterLink>
-                  <p class="truncate text-cap text-fg-3">by {{ b.uploadedByName ?? "unknown" }}</p>
+                  <p class="truncate text-cap text-fg-3">by {{ b.uploadedByName ?? "unknown" }}<template v-if="!b.pageId"> · No Page yet</template></p>
                 </div>
               </div>
             </td>
@@ -148,7 +160,6 @@ const pageName = (id: string | null) => store.pages.find((p) => p.id === id)?.na
                 <template v-if="b.issues.some((i) => i.level === 'error')"> · <span class="text-bad">needs a fix</span></template>
               </p>
             </td>
-            <td class="truncate px-3 py-3 text-small text-fg-2" :title="pageName(b.pageId) ?? undefined">{{ pageName(b.pageId) ?? "—" }}</td>
             <td class="tnum px-3 py-3 text-small whitespace-nowrap text-fg-2">{{ tab === "scheduled" ? when(b.scheduledFor) : ago(b.createdAt) }}</td>
             <td class="px-3 py-3"><StatusBadge :status="b.status" /></td>
             <td class="px-4 py-3 text-right text-fg-3"><Icon name="chevron-right" /></td>
@@ -188,10 +199,10 @@ const pageName = (id: string | null) => store.pages.find((p) => p.id === id)?.na
 
   <section v-else-if="store.batchesLoaded" class="panel fade-in px-6 py-12 text-center">
     <span class="mx-auto mb-3 grid size-10 place-items-center rounded-lg bg-raised text-fg-3"><Icon name="film" :size="20" /></span>
-    <h2 class="text-section font-semibold">{{ store.batches.length ? "Nothing here" : "No uploads yet" }}</h2>
-    <p v-if="!store.batches.length" class="mx-auto mt-1 max-w-[52ch] text-small text-fg-2">
+    <h2 class="text-section font-semibold">{{ store.pageBatches.length ? "Nothing here" : "No uploads yet" }}</h2>
+    <p v-if="!store.pageBatches.length" class="mx-auto mt-1 max-w-[52ch] text-small text-fg-2">
       Upload one movie at a time: the .mp4 and a thumbnail. Then write a short description and let the AI draft the caption.
     </p>
-    <RouterLink v-if="!store.batches.length" to="/batches/new" class="btn btn-primary mt-4"><Icon name="upload" /> Upload a movie</RouterLink>
+    <RouterLink v-if="!store.pageBatches.length" to="/batches/new" class="btn btn-primary mt-4"><Icon name="upload" /> Upload a movie</RouterLink>
   </section>
 </template>

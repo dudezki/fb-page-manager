@@ -19,8 +19,10 @@ export const useAppStore = defineStore("app", () => {
 
   const isOwner = computed(() => me.value?.user.role === "owner");
   const selectedPage = computed(() => pages.value.find((p) => p.id === selectedPageId.value) ?? pages.value[0] ?? null);
-  /** Movies waiting for the owner: uploaded or edited, not yet posted. */
-  const newBatches = computed(() => batches.value.filter((b) => b.status === "new"));
+  /** The current Page's uploads. Ones without a Page yet belong to no list, so they show in all of them. */
+  const pageBatches = computed(() => batches.value.filter((b) => !b.pageId || !selectedPage.value || b.pageId === selectedPage.value.id));
+  /** Movies on this Page waiting for the owner: uploaded or edited, not yet posted. */
+  const newBatches = computed(() => pageBatches.value.filter((b) => b.status === "new"));
 
   function selectPage(id: string) {
     selectedPageId.value = id;
@@ -79,5 +81,5 @@ export const useAppStore = defineStore("app", () => {
     loadError.value = null;
   }
 
-  return { me, pages, batches, batchesLoaded, selectedPage, newBatches, aiBudget, refreshBudget, loadError, isOwner, selectPage, loadMe, refresh, upsertBatch, removeBatch, reset };
+  return { me, pages, batches, batchesLoaded, selectedPage, pageBatches, newBatches, aiBudget, refreshBudget, loadError, isOwner, selectPage, loadMe, refresh, upsertBatch, removeBatch, reset };
 });
