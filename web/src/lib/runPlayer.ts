@@ -1,5 +1,6 @@
 import { computed, onBeforeUnmount, ref, watch, type Ref } from "vue";
 import { CAPABILITY, usedIn, type Capability, type NodeKind, type PathStep, type RunView } from "./automationApi";
+import type { ReplyStatus } from "./replyCards";
 
 /** What the canvas draws of a run: where the message has been, and where it is now. */
 export interface Trace {
@@ -16,6 +17,8 @@ export interface Trace {
   /** The capability in use at the step it is on, and all used there so far. */
   using: Capability | null;
   used: Capability[];
+  /** What became of the reply; added by RunStage.vue, which knows the workflow. */
+  reply?: ReplyStatus | null;
 }
 export interface PanelStep extends PathStep {
   tone: "ok" | "now" | "warn" | "bad";

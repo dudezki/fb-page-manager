@@ -184,6 +184,7 @@ export interface RunView {
   /** What the Agent it is on has used so far. */
   using: Capability[];
   finished: boolean;
+  finishedAt: string | null;
   /** Null once finished: a newer message answers for this one. */
   outcome: Outcome | null;
   reason: string | null;

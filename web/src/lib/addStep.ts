@@ -51,7 +51,7 @@ export function reach(g: Graph, id: string, back = false): Set<string> {
 
 type Rect = [x: number, y: number, w: number, h: number, pad: number];
 /** What a step covers: its card and, for an Agent, what is drawn under it. The first two rows on its right stay free. */
-const covers = (kind: NodeKind, x: number, y: number, h: number): Rect[] => [
+export const covers = (kind: NodeKind, x: number, y: number, h: number): Rect[] => [
   [x, y, CARD, h, ROW - HEIGHT],
   ...(kind === "agent" ? ([[x, y + h, CARD, ROOM - h, 0], [x, y + 2 * ROW, ROOM_WIDE, ROOM - 2 * ROW, 0]] as Rect[]) : []),
 ];

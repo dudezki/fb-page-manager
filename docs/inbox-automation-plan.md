@@ -73,6 +73,8 @@ Tablets and phones show a one-line note instead of the builder; Activity and Pau
 
 **An agent's capabilities** are round nodes under its card, each with its own drawer, and a + adds one (board 61, approved and built 23 Dec 2026). They are still the switches in `config.capabilities`, so nothing saved changed; Hand over can't be removed. The space under an agent is theirs, so its ways out leave from its right. `makeRoom` in `addStep.ts` moves the steps of older workflows there when they are opened, which doesn't count as a change to deploy. During a run each capability lights up as it is used: `runCall` reports it, `saveUsed` keeps it as an open last step of the run's path until the agent is done, and the finished step lists them in `used`.
 
+**Reply in Messenger** is a card drawn where a path answers the customer (board 60, approved 23 Dec 2026; `web/src/lib/replyCards.ts`). It isn't a step: nothing is saved, and it can't be moved or deleted. In Watch live and past runs it says what became of the reply, and only one Facebook accepted turns green. A path that ends in a hand over has none, even when it says something first.
+
 **Collect quote details.** The Page lists the details it needs (item, quantity, delivery city, date, mobile number). The assistant asks for what is missing, a question or two at a time, then confirms, writes the summary into the notes on that person, and hands over. It never gives a price for a quote; a person does.
 
 **What it may say.** Only what the Page gave it: saved replies and Page data. The existing draft rule stays: a fact it was not given becomes a `[blank]`. A reply with a blank is **not sent**; the chat is handed over and the text is kept as a draft. This is the main protection against invented prices.

@@ -2,8 +2,9 @@
 import "@vue-flow/core/dist/style.css";
 import { BezierEdge, ConnectionMode, EdgeLabelRenderer, getBezierPath, Handle, MarkerType, Position, useVueFlow, VueFlow, type Connection, type Edge, type EdgeProps, type Node } from "@vue-flow/core";
 import { computed, nextTick, ref, watch } from "vue";
-import { addStep, CARD, exitFor, facing, makeRoom, MAX_STEPS, sidesOf, type Adding, type NewKind, type Side } from "../../lib/addStep";
+import { addStep, CARD, covers, exitFor, facing, makeRoom, MAX_STEPS, sidesOf, type Adding, type NewKind, type Side } from "../../lib/addStep";
 import { canDelete, capabilitiesOf, CAPABILITY, describe, EXIT_LABEL, exitsOf, KIND, newStep, sideExit, type Capability, type Exit, type Graph, type Part, type Problem, type Step } from "../../lib/automationApi";
+import { placeReplies, REPLY_ID, REPLY_SIZE, REPLY_TITLE, type Box, type ReplyCard, type ReplyStatus } from "../../lib/replyCards";
 import type { Trace } from "../../lib/runPlayer";
 import Icon from "../Icon.vue";
 import AgentCapabilities, { PITCH, REACH, type Use } from "./AgentCapabilities.vue";
@@ -12,7 +13,7 @@ import AgentCapabilities, { PITCH, REACH, type Use } from "./AgentCapabilities.v
  * The workflow canvas (Figma 52), and the only file that knows Vue Flow: it draws the draft and turns clicks, drags
  * and keys back into changes to it. A step's four sides each carry a + (Figma 58): a click asks for a new step there, a
  * drag connects to another step. Cards are an icon and what the step does (Figma 59), and an
- * Agent has what it may use under it (Figma 61). Connectors are dashed, curved and moving, as the owner asked; they stand still for
+ * Agent has what it may use under it (Figma 61). Where a path answers, the reply is drawn as its last card (Figma 60). Connectors are dashed, curved and moving, as the owner asked; they stand still for
  * people who prefer reduced motion.
  */
 const graph = defineModel<Graph>({ required: true });
@@ -47,7 +48,10 @@ const NEW = "new-step";
 const shown = computed(() => (props.preview ? makeRoom(graph.value) : adding.value && graph.value.nodes.length < MAX_STEPS ? addStep(graph.value, adding.value, { ...newStep("note", 0, 0), id: NEW }, heightOf) : graph.value));
 const byId = computed(() => new Map(shown.value.nodes.map((n) => [n.id, n])));
 const edgeId = (e: { from: string; exit: string }) => `${e.from}:${e.exit}`;
-const nodes = computed<Node[]>(() => shown.value.nodes.map((s) => ({ id: s.id, type: "step", position: { x: s.x * WIDER, y: s.y }, data: s })));
+const nodes = computed<Node[]>(() => [
+  ...shown.value.nodes.map((s) => ({ id: s.id, type: "step", position: { x: s.x * WIDER, y: s.y }, data: s })),
+  ...replies.value.map((r) => ({ id: r.id, type: "reply", position: { x: r.x, y: r.y }, data: r, draggable: false, connectable: false })),
+]);
 /** The connectors the message went along, and the one it is coming in on. */
 const ways = computed(() => {
   const t = props.trace;
@@ -70,8 +74,46 @@ const sides = computed(() => {
   }
   return out;
 });
-const edges = computed<Edge[]>(() =>
-  shown.value.edges.flatMap((e) => {
+/** Drawn where a path answers, wherever there is room. Not part of the workflow, so never saved. */
+const replies = computed(() => {
+  const boxes = new Map<string, Box>(shown.value.nodes.map((s) => [s.id, { x: s.x * WIDER, y: s.y, w: WIDTH, h: heightOf(s.id) || (s.kind === "agent" ? 80 : 60) }]));
+  const taken = shown.value.nodes.flatMap((s) => covers(s.kind, s.x, s.y, heightOf(s.id) || 80).slice(1)).map(([x, y, w, h]): Box => ({ x: x * WIDER, y, w: w * WIDER, h }));
+  const used = new Set(shown.value.edges.flatMap((e) => ((s) => (s ? [`${e.from}:${s[0]}`, `${e.to}:${s[1]}`] : []))(sides.value.get(edgeId(e)))));
+  return placeReplies(shown.value, boxes, taken, used).filter((r) => r.after !== NEW);
+});
+/** Where the canvas opens: at the first step, with a reply on its left in view too. */
+const start = computed(() => ({ ...START, x: START.x - Math.min(0, ...replies.value.map((r) => r.x)) }));
+const OPPOSITE = { bottom: "top", right: "left", left: "right" } as const;
+/** An Agent's reply leaves its right side in order with its ways out, so their lines don't cross. */
+const exitsRight = (r: ReplyCard) => (byId.value.get(r.after)?.kind === "agent" && r.side === "right" ? shown.value.edges.filter((e) => e.from === r.after).map((e) => byId.value.get(e.to)?.y ?? 0) : []);
+const replyEdges = computed<Edge[]>(() =>
+  replies.value.map((r) => {
+    const status = replyOf(r);
+    const color = status?.state === "sending" ? "var(--color-accent)" : status?.state === "sent" ? "var(--color-ok)" : "var(--color-fg-3)";
+    return {
+      id: `${r.id}:line`,
+      source: r.after,
+      sourceHandle: exitsRight(r).some((y) => y < r.y) ? "lower" : r.side,
+      target: r.id,
+      targetHandle: OPPOSITE[r.side],
+      type: "line",
+      selectable: false,
+      class: props.trace && !status ? "is-faded" : "",
+      animated: !calm && (!props.trace || status?.state === "sending"),
+      label: r.label || undefined,
+      labelStyle: { fill: status?.state === "sending" || status?.state === "sent" ? color : "var(--color-fg-2)", fontSize: "12px" },
+      labelBgStyle: { fill: "var(--color-app)" },
+      labelBgPadding: [5, 2] as [number, number],
+      style: { stroke: color, strokeWidth: status ? 2 : 1.5, strokeDasharray: status?.state === "sent" ? "none" : 5 },
+      data: { moving: status?.state === "sending" && !calm, fixed: true },
+      markerEnd: { type: MarkerType.ArrowClosed, color, width: 16, height: 16 },
+      ariaLabel: `${describe(byId.value.get(r.after)!, props).title}, ${r.label || "next"}, to ${REPLY_TITLE}`,
+    };
+  }),
+);
+const edges = computed<Edge[]>(() => [
+  ...replyEdges.value,
+  ...shown.value.edges.flatMap((e) => {
     const [from, to] = [byId.value.get(e.from), byId.value.get(e.to)];
     if (!from || !to) return [];
     const picked = pickedEdge.value === edgeId(e);
@@ -82,7 +124,7 @@ const edges = computed<Edge[]>(() =>
       {
         id: edgeId(e),
         source: e.from,
-        sourceHandle: sides.value.get(edgeId(e))![0],
+        sourceHandle: replies.value.some((r) => r.after === e.from && exitsRight(r).length === 1 && r.y < to.y) ? "lower" : sides.value.get(edgeId(e))![0],
         target: e.to,
         targetHandle: sides.value.get(edgeId(e))![1],
         type: "line",
@@ -99,7 +141,7 @@ const edges = computed<Edge[]>(() =>
       },
     ];
   }),
-);
+]);
 
 /** Connecting `from` to `to` must not lead back to where it started. */
 function loops(from: string, to: string) {
@@ -122,8 +164,10 @@ function ends(c: Connection) {
 }
 const valid = (c: Connection) => {
   const { from, to, exit } = ends(c);
-  return !!exit && from !== to && byId.value.get(to)?.kind !== "trigger" && !loops(from, to);
+  return !!exit && from !== to && byId.value.has(to) && byId.value.get(to)?.kind !== "trigger" && !loops(from, to);
 };
+/** Vue Flow asks this of every line, not only of one being dragged. A reply's own line is ours; nobody can drag one there. */
+const allowed = (c: Connection) => ("id" in c && c.target.startsWith(REPLY_ID)) || valid(c);
 function connect(from: string, exit: Exit, to: string | null) {
   const rest = graph.value.edges.filter((e) => !(e.from === from && e.exit === exit));
   graph.value = { ...graph.value, edges: to && !loops(from, to) ? [...rest, { from, exit, to }] : rest };
@@ -171,8 +215,7 @@ function add(kind: NewKind) {
 }
 
 function open(id: string) {
-  if (props.preview) return;
-  if (id === NEW) return;
+  if (props.preview || id === NEW || id.startsWith(REPLY_ID)) return;
   pickedEdge.value = null;
   adding.value = null;
   selected.value = id;
@@ -216,6 +259,7 @@ function fit() {
     const [x, y, h] = [s.x * WIDER, s.y, heightOf(s.id) || 60];
     return s.kind === "agent" ? [x, y, x + Math.max(WIDTH, (capabilitiesOf(s).length + (props.preview ? 0 : 1)) * PITCH), y + h + REACH] : [x, y, x + WIDTH, y + h];
   });
+  all.push(...replies.value.map((r) => [r.x, r.y, r.x + r.w, r.y + r.h]));
   const [left, top, right, bottom] = [0, 1, 2, 3].map((i) => (i < 2 ? Math.min : Math.max)(...all.map((r) => r[i]!))) as [number, number, number, number];
   const zoom = Math.max(MIN_ZOOM, Math.min(1, box.width / ((right - left) * 1.24), box.height / ((bottom - top) * 1.24)));
   void setViewport({ x: box.width / 2 - ((left + right) / 2) * zoom, y: box.height / 2 - ((top + bottom) / 2) * zoom, zoom }, { duration: calm ? 0 : 200 });
@@ -241,8 +285,8 @@ function reveal(id: string, p?: Part | null) {
 watch([selected, part], ([id, p]) => id && setTimeout(() => reveal(id, p), 30)); // after the drawer has taken its room
 watch(adding, (a) => a && setTimeout(() => reveal(NEW), 60)); // and once the new place is drawn
 
-watch(graph, () => props.preview && void setViewport(START)); // another template starts from its top
-watch(() => props.trace?.current, (id) => id && reveal(id)); // follows the message down a long workflow
+watch(graph, () => props.preview && void setViewport(start.value)); // another template starts from its top
+watch(() => props.trace?.current ?? (props.trace?.reply && REPLY_ID + props.trace.reply.after), (id) => id && reveal(id)); // follows the message down a long workflow
 
 /** Where a step stands while a message goes through. */
 type State = "working" | "waiting" | "done" | "held" | "failed" | "off";
@@ -262,6 +306,14 @@ function look(s: Step) {
   if (!state && selected.value === s.id && !part.value) return "border-accent ring-1 ring-inset ring-accent";
   return !state && troubled.value.has(s.id) ? "border-warn/60" : "at-rest";
 }
+const replyOf = (r: ReplyCard) => (props.trace?.reply?.after === r.after ? props.trace.reply : null);
+const REPLY_LOOK: Record<ReplyStatus["state"], { card: string; text: string }> = {
+  sending: { card: "", text: "text-accent" },
+  sent: { card: "ring-1 ring-inset border-ok ring-ok", text: "text-fg-2" },
+  draft: { card: "at-rest", text: "text-fg-2" },
+  held: { card: "ring-1 ring-inset border-warn ring-warn", text: "text-warn" },
+  failed: { card: "ring-1 ring-inset border-bad ring-bad", text: "text-bad" },
+};
 /** The way out the message took. */
 function leftBy(s: Step): Exit | null {
   const t = props.trace!;
@@ -329,13 +381,13 @@ defineExpose({ add, connect, reveal, focus: (id: string, p?: Part | null) => foc
         :id="flowId"
         :nodes="nodes"
         :edges="edges"
-        :default-viewport="START"
+        :default-viewport="start"
         :min-zoom="MIN_ZOOM"
         :max-zoom="1.6"
         :connection-mode="ConnectionMode.Loose"
         :connection-radius="36"
         :connection-line-options="{ style: { stroke: 'var(--color-accent)', strokeWidth: 1.5, strokeDasharray: 5 } }"
-        :is-valid-connection="valid"
+        :is-valid-connection="allowed"
         :delete-key-code="null"
         :nodes-focusable="false"
         :edges-focusable="false"
@@ -349,8 +401,8 @@ defineExpose({ add, connect, reveal, focus: (id: string, p?: Part | null) => foc
         @connect="onConnect"
         @node-click="open($event.node.id)"
         @node-drag-stop="place($event.node.id, $event.node.position.x / WIDER, $event.node.position.y)"
-        @edge-click="!preview && ((pickedEdge = $event.edge.id), root?.querySelector<HTMLElement>('.vue-flow')?.focus())"
-        @edge-mouse-enter="!preview && pointAt($event.edge.id)"
+        @edge-click="!preview && !$event.edge.data.fixed && ((pickedEdge = $event.edge.id), root?.querySelector<HTMLElement>('.vue-flow')?.focus())"
+        @edge-mouse-enter="!preview && !$event.edge.data.fixed && pointAt($event.edge.id)"
         @edge-mouse-leave="pointAt(null)"
         @pane-click="((pickedEdge = null), (selected = null), (adding = null))"
       >
@@ -396,6 +448,20 @@ defineExpose({ add, connect, reveal, focus: (id: string, p?: Part | null) => foc
             </button>
           </Handle>
           <Handle v-if="s.kind === 'agent'" id="lower" type="source" :position="Position.Right" :connectable="false" :class="{ 'is-quiet': !joined.has(`${s.id}:lower`) }" />
+        </template>
+        <template #node-reply="{ data: r }: { data: ReplyCard }">
+          <div class="step relative" :class="{ 'is-off': trace && !replyOf(r) }">
+            <span v-if="replyOf(r)?.state === 'sending'" class="run-ring" aria-hidden="true" />
+            <div role="group" :data-step="r.id" :aria-label="`${REPLY_TITLE}. ${replyOf(r)?.text ?? (trace ? 'Not reached' : 'Within 24 hours')}`" class="card relative flex items-center gap-2.5 rounded-lg border bg-raised pr-3 pl-[11px] text-left" :class="replyOf(r) ? REPLY_LOOK[replyOf(r)!.state].card : 'at-rest'" :style="{ width: `${REPLY_SIZE.w}px`, height: `${REPLY_SIZE.h}px` }">
+              <span class="grid size-8 shrink-0 place-items-center rounded-[8px] bg-hover text-fg"><Icon name="send" :size="18" /></span>
+              <span class="min-w-0 flex-1">
+                <span class="block truncate text-small font-medium text-fg">{{ REPLY_TITLE }}</span>
+                <span class="tnum mt-0.5 block truncate text-cap" :class="replyOf(r) ? REPLY_LOOK[replyOf(r)!.state].text : 'text-fg-2'">{{ replyOf(r)?.text ?? "Within 24 hours" }}</span>
+              </span>
+            </div>
+            <span v-if="replyOf(r) && ['sent', 'held', 'failed'].includes(replyOf(r)!.state)" class="mark" :class="{ sent: 'bg-ok', held: 'bg-warn', failed: 'bg-bad' }[replyOf(r)!.state as string]" aria-hidden="true"><Icon :name="replyOf(r)!.state === 'sent' ? 'check' : 'alert'" :size="12" /></span>
+          </div>
+          <Handle :id="OPPOSITE[r.side]" type="source" :position="SIDES[OPPOSITE[r.side]].position" :connectable="false" />
         </template>
         <template #edge-line="p">
           <BezierEdge v-bind="p" />
