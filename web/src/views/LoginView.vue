@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { nextTick, ref } from "vue";
-import { useRoute, useRouter } from "vue-router";
+import { computed, nextTick, ref, watch } from "vue";
+import { RouterLink, useRoute, useRouter } from "vue-router";
 import { ApiError, api } from "../api";
 import AuthShell from "../components/AuthShell.vue";
+import RequestAccessForm from "../components/RequestAccessForm.vue";
 import { useAppStore } from "../stores/app";
 
 const store = useAppStore();
@@ -17,6 +18,27 @@ const error = ref<string | null>(null);
 const wrong = ref(false);
 const show = ref(false);
 const passwordInput = ref<HTMLInputElement | null>(null);
+
+// /request-access is this view too. `requested` is the address a request was just sent for.
+const requesting = computed(() => route.name === "request-access");
+const requested = ref<string | null>(null);
+watch(requesting, () => {
+  requested.value = null;
+  mode.value = "login";
+  error.value = null;
+  wrong.value = false;
+});
+
+const heading = computed(() => {
+  if (requesting.value) {
+    return requested.value
+      ? { title: "Request sent", lead: `We’ll email ${requested.value} when it’s approved.` }
+      : { title: "Request access", lead: "We’ll email you when you’re approved." };
+  }
+  if (mode.value === "forgot") return { title: "Reset your password", lead: "Enter your account email. If it has an account, we will send a reset link that works for 2 hours." };
+  if (mode.value === "sent") return { title: "Check your email", lead: `If ${email.value} has an account, a reset link is on its way.` };
+  return { title: "Sign in to Page Manager", lead: "to continue to your workspace" };
+});
 
 /** Only same-app paths are allowed after sign-in. */
 const nextPath = () => {
@@ -49,17 +71,16 @@ async function submit() {
 </script>
 
 <template>
-  <AuthShell
-    :title="mode === 'login' ? 'Sign in to Page Manager' : mode === 'forgot' ? 'Reset your password' : 'Check your email'"
-    :lead="
-      mode === 'forgot'
-        ? 'Enter your account email. If it has an account, we will send a reset link that works for 2 hours.'
-        : mode === 'sent'
-          ? `If ${email} has an account, a reset link is on its way.`
-          : 'to continue to your workspace'
-    "
-  >
-    <form v-if="mode !== 'sent'" class="space-y-5" @submit.prevent="submit">
+  <!-- One shell for every step, so the panel beside the form carries on. -->
+  <AuthShell :title="heading.title" :lead="heading.lead">
+    <template v-if="requesting">
+      <RequestAccessForm v-if="!requested" @sent="requested = $event" />
+      <p class="text-body text-fg-2" :class="{ 'mt-6': !requested }">
+        <template v-if="!requested">Already have an account? </template>
+        <RouterLink to="/login" class="auth-link">{{ requested ? "Back to sign in" : "Sign in" }}</RouterLink>
+      </p>
+    </template>
+    <form v-else-if="mode !== 'sent'" class="space-y-5" @submit.prevent="submit">
       <p v-if="error && !wrong" role="alert" class="notice notice-bad">{{ error }}</p>
       <label class="block">
         <span class="label">Email</span>
@@ -96,7 +117,7 @@ async function submit() {
         {{ busy ? "Please wait…" : mode === "login" ? "Sign in" : "Send reset link" }}
       </button>
     </form>
-    <button v-if="mode !== 'login'" class="auth-link mt-5" @click="((mode = 'login'), (error = null))">Back to sign in</button>
-    <p v-if="mode === 'login'" class="mt-6 text-body text-fg-2">Access is by invitation from the Page owner.</p>
+    <button v-if="!requesting && mode !== 'login'" class="auth-link mt-5" @click="((mode = 'login'), (error = null))">Back to sign in</button>
+    <p v-if="!requesting && mode === 'login'" class="mt-6 text-body text-fg-2">New here? <RouterLink to="/request-access" class="auth-link">Request access</RouterLink></p>
   </AuthShell>
 </template>

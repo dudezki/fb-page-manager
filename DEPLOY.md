@@ -15,6 +15,7 @@
 | Pages, tokens, workspace defaults, each Page's persona, instruction, rules, model, time zone and AI Gateway key | ✓ | – |
 | Draft a caption instruction with AI (Settings → a Page → Generate with AI) | ✓ | – |
 | Invite people, assign Pages, set daily limits | ✓ | – |
+| Answer access requests (People): approve with an invite, or decline. Anyone can ask from the sign-in page (`/request-access`); the super admin gets an email, up to 20 a day | ✓ | – |
 | Publish and schedule | ✓ | – |
 | Generate the Home AI strategy | ✓ | – |
 | See everyone's uploads, views and AI artwork spend on Home (all Pages, super admin included) | ✓ | – |

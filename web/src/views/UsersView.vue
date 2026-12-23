@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from "vue";
+import { nextTick, onMounted, reactive, ref } from "vue";
 import PeopleSkeleton from "../components/skeletons/PeopleSkeleton.vue";
 import { useSkeleton } from "../composables/useSkeleton";
-import { api, type User } from "../api";
+import { api, type AccessRequest, type User } from "../api";
 import Icon from "../components/Icon.vue";
 import PagePicker from "../components/PagePicker.vue";
 import { ago } from "../format";
@@ -10,6 +10,7 @@ import { useAppStore } from "../stores/app";
 
 const store = useAppStore();
 const users = ref<User[]>([]);
+const requests = ref<AccessRequest[]>([]);
 const usersLoaded = ref(false);
 const skeleton = useSkeleton(() => !usersLoaded.value);
 const loadError = ref<string | null>(null);
@@ -28,7 +29,7 @@ const pageNames = (ids: string[]) => ids.map((id) => store.pages.find((p) => p.i
 
 async function load() {
   try {
-    users.value = await api.users();
+    [users.value, requests.value] = await Promise.all([api.users(), api.accessRequests()]);
     loadError.value = null;
   } catch (e) {
     loadError.value = e instanceof Error ? e.message : String(e);
@@ -37,6 +38,33 @@ async function load() {
   }
 }
 onMounted(load);
+
+// Requests from the sign-in page. Approving fills in the invite below; sending it answers the request.
+const inviteForm = ref<HTMLElement | null>(null);
+const requestBusy = ref<string | null>(null);
+const requestError = ref<string | null>(null);
+
+async function approve(r: AccessRequest) {
+  Object.assign(invite, { email: r.email, name: r.name, pageIds: [] });
+  inviteMsg.value = null;
+  await nextTick();
+  inviteForm.value?.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  // Name and email are filled in, so the next thing to do is choose the Pages.
+  inviteForm.value?.querySelector<HTMLElement>("[aria-haspopup=listbox]")?.focus({ preventScroll: true });
+}
+
+async function decline(r: AccessRequest) {
+  requestBusy.value = r.id;
+  requestError.value = null;
+  try {
+    await api.declineRequest(r.id);
+    requests.value = requests.value.filter((x) => x.id !== r.id);
+  } catch (e) {
+    requestError.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    requestBusy.value = null;
+  }
+}
 
 async function sendInvite() {
   inviteBusy.value = true;
@@ -99,7 +127,7 @@ const resend = (u: User) => run(u, () => api.resendInvite(u.id), u.status === "i
   </p>
 
   <!-- Invite -->
-  <section class="panel mb-6 p-5" aria-labelledby="invite-h">
+  <section ref="inviteForm" class="panel mb-6 p-5" aria-labelledby="invite-h">
     <h2 id="invite-h" class="text-section font-semibold">Invite a contributor</h2>
     <form class="mt-4 space-y-4" @submit.prevent="sendInvite">
       <div class="grid gap-3 sm:grid-cols-2">
@@ -134,6 +162,26 @@ const resend = (u: User) => run(u, () => api.resendInvite(u.id), u.status === "i
   </section>
 
   <p v-if="loadError" role="alert" class="notice notice-bad mb-4">{{ loadError }}</p>
+
+  <!-- Requests for access (Figma 68, D): only there while someone waits for an answer. -->
+  <section v-if="requests.length" class="panel fade-in mb-6" aria-labelledby="requests-h">
+    <h2 id="requests-h" class="px-5 py-3.5 text-section font-semibold">{{ requests.length }} {{ requests.length === 1 ? "request" : "requests" }}</h2>
+    <p v-if="requestError" role="alert" class="notice notice-bad mx-5 mb-3.5">{{ requestError }}</p>
+    <ul class="divide-y divide-line border-t border-line">
+      <li v-for="r in requests" :key="r.id" class="flex flex-wrap items-center gap-x-4 gap-y-2 px-5 py-3.5">
+        <div class="min-w-0 flex-1 basis-[200px]">
+          <p class="text-body font-medium break-words">{{ r.name }}</p>
+          <p class="text-small break-all text-fg-3">{{ r.email }}</p>
+        </div>
+        <p v-if="r.pages" class="min-w-0 flex-1 basis-[200px] text-body break-words text-fg-2">{{ r.pages }}</p>
+        <p class="text-small text-fg-3">{{ ago(r.createdAt) }}</p>
+        <div class="flex gap-1.5">
+          <button class="btn btn-ghost h-8 text-small" :disabled="requestBusy === r.id" :aria-label="`Decline ${r.name}`" @click="decline(r)">Decline</button>
+          <button class="btn btn-secondary h-8 text-small" :disabled="requestBusy === r.id" :aria-label="`Approve ${r.name}…`" @click="approve(r)">Approve…</button>
+        </div>
+      </li>
+    </ul>
+  </section>
 
   <!-- People -->
   <PeopleSkeleton v-if="skeleton" />

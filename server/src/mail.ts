@@ -35,6 +35,16 @@ export function linkEmail(kind: "invite" | "reset", opts: { to: string; name: st
   return { to: opts.to, subject, text, html };
 }
 
+/** To the super admin. The name, address and Pages are a stranger's words, so they are escaped and never form the subject. */
+export function accessRequestEmail(opts: { to: string; name: string; email: string; pages: string; link: string }) {
+  const rows = [`Name: ${opts.name}`, `Email: ${opts.email}`, ...(opts.pages ? [`Pages: ${opts.pages}`] : [])];
+  const text = `Someone asked for access to Page Manager.\n\n${rows.join("\n")}\n\nApprove or decline: ${opts.link}\n`;
+  const html = `<div style="font-family:system-ui,sans-serif;font-size:15px;line-height:1.5;color:#1a1d21;max-width:520px">
+<p>Someone asked for access to Page Manager.</p><p style="white-space:pre-line">${rows.map(esc).join("<br>")}</p>
+<p><a href="${esc(opts.link)}" style="display:inline-block;background:#2f6fd6;color:#fff;padding:10px 16px;border-radius:6px;text-decoration:none">See the request</a></p></div>`;
+  return { to: opts.to, subject: "New access request for Page Manager", text, html };
+}
+
 export async function sendMail(msg: { to: string; subject: string; text: string; html: string }) {
   await getTransport().sendMail({ from: `Page Manager <${config.mail.user}>`, ...msg });
 }

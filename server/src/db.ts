@@ -1,6 +1,7 @@
 import pg from "pg";
 import { attachDatabasePool } from "@vercel/functions";
 import { config } from "./config.js";
+import { accessRequestsMigration } from "./migrations/accessRequests.js";
 import { automationMigration, automationWatchMigration } from "./migrations/automation.js";
 import { hairMigration } from "./migrations/hair.js";
 import { chatStyleMigration, inboxAttachmentsMigration, inboxLiveMigration, inboxMigration, savedRepliesMigration } from "./migrations/inbox.js";
@@ -425,6 +426,8 @@ const migrations: string[] = [
   chatStyleMigration,
   // Post automation: Plan a week on a schedule. See migrations/postAutomation.ts.
   postAutomationMigration,
+  // Requests for access from the sign-in page. See migrations/accessRequests.ts.
+  accessRequestsMigration,
 ];
 
 let readyPromise: Promise<void> | null = null;

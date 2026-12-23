@@ -74,6 +74,15 @@ export interface User {
   usage?: Usage;
 }
 
+/** Someone who asked for access from the sign-in page and waits for an answer. `pages` is in their own words. */
+export interface AccessRequest {
+  id: string;
+  email: string;
+  name: string;
+  pages: string;
+  createdAt: string;
+}
+
 export interface Usage {
   uploads: number;
   ai: number;
@@ -590,6 +599,7 @@ export const api = {
   login: (email: string, password: string) => request<{ ok: true }>("POST", "/api/auth/login", { email, password }),
   logout: () => request<{ ok: true }>("POST", "/api/auth/logout"),
   forgot: (email: string) => request<{ ok: true }>("POST", "/api/auth/forgot", { email }),
+  requestAccess: (input: { name: string; email: string; pages: string }) => request<{ ok: true }>("POST", "/api/auth/request-access", input),
   linkInfo: (token: string) => request<{ email: string; name: string; purpose: "invite" | "reset" }>("POST", "/api/auth/link", { token }),
   setPassword: (token: string, password: string, name?: string) => request<{ ok: true }>("POST", "/api/auth/set-password", { token, password, name }),
   me: () => request<Me>("GET", "/api/me"),
@@ -757,6 +767,8 @@ export const api = {
   updateUser: (id: string, patch: Partial<Pick<User, "name" | "uploadsPerDay" | "aiPerDay" | "pageIds">> & { status?: "active" | "disabled" }) =>
     request<User>("PATCH", `/api/users/${enc(id)}`, patch),
   resendInvite: (id: string) => request<{ ok: true }>("POST", `/api/users/${enc(id)}/resend`),
+  accessRequests: () => request<AccessRequest[]>("GET", "/api/access-requests"),
+  declineRequest: (id: string) => request<{ ok: true }>("DELETE", `/api/access-requests/${enc(id)}`),
 };
 
 export const mediaUrl = (b: Batch, kind: "video" | "thumbnail") => `/api/batches/${enc(b.id)}/${kind}?v=${enc(b.updatedAt)}`;

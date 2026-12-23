@@ -11,6 +11,8 @@ const router = createRouter({
   history: createWebHistory(),
   routes: [
     { path: "/login", name: "login", component: () => import("./views/LoginView.vue"), meta: { title: "Sign in", public: true } },
+    // The sign-in view again, so the panel beside the form carries on between the two.
+    { path: "/request-access", name: "request-access", component: () => import("./views/LoginView.vue"), meta: { title: "Request access", public: true } },
     { path: "/set-password", name: "set-password", component: () => import("./views/SetPasswordView.vue"), meta: { title: "Set your password", public: true } },
     { path: "/", name: "home", component: () => import("./views/HomeView.vue"), meta: { title: "Home" } },
     { path: "/batches", name: "batches", component: () => import("./views/BatchesView.vue"), meta: { title: "Uploads" } },

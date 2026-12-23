@@ -1,6 +1,8 @@
 import { Readable } from "node:stream";
+import { waitUntil } from "@vercel/functions";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
+import { announceRequest, declineRequest, listAccessRequests, requestAccess } from "../accessRequests.js";
 import { generateCaption } from "../ai/captions.js";
 import { modelSpeeds } from "../ai/modelSpeeds.js";
 import { textModels } from "../ai/textModels.js";
@@ -268,6 +270,22 @@ export async function apiRoutes(app: FastifyInstance) {
         if (e instanceof AuthError) throw e; // throttled
         req.log.error(e); // mail problems are not revealed to the requester
       });
+      return { ok: true };
+    }),
+  );
+
+  app.post(
+    "/api/auth/request-access",
+    route(async (req) => {
+      const body = parse(
+        z.object({ email: z.email().max(254), name: z.string().trim().min(1).max(80), pages: z.string().trim().max(300).default("") }).strict(),
+        req.body,
+      );
+      if (await requestAccess(body, ip(req))) {
+        // Sent after the reply, so a new address doesn't answer slower than a known one.
+        const work = announceRequest(body).catch((e) => req.log.error(e));
+        if (config.isVercel) waitUntil(work);
+      }
       return { ok: true };
     }),
   );
@@ -1194,6 +1212,23 @@ export async function apiRoutes(app: FastifyInstance) {
       requireOwner(req);
       const users = await listUsers();
       return Promise.all(users.map(async (u) => ({ ...u, usage: await usageToday(u.id) })));
+    }),
+  );
+
+  app.get(
+    "/api/access-requests",
+    route(async (req) => {
+      requireOwner(req);
+      return listAccessRequests();
+    }),
+  );
+
+  app.delete(
+    "/api/access-requests/:id",
+    route(async (req) => {
+      requireOwner(req);
+      await declineRequest(parse(UserIdParam, req.params).id);
+      return { ok: true };
     }),
   );
 

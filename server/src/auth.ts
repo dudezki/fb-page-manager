@@ -146,6 +146,7 @@ export async function inviteUser(
     if (created) await q("DELETE FROM users WHERE id = $1", [id]); // no half-invited accounts when email fails
     throw e;
   }
+  await q("DELETE FROM access_requests WHERE email = $1", [email]); // an invite answers their request, if they made one
   return (await getUser(id))!;
 }
 
@@ -201,7 +202,7 @@ export async function setPassword(token: string, password: string, name?: string
 // ---- Sessions ----------------------------------------------------------------
 
 /** Counts one attempt under `key`. False when `max` attempts were already made in the last `minutes`. */
-async function allow(key: string, max: number, minutes: number): Promise<boolean> {
+export async function allow(key: string, max: number, minutes: number): Promise<boolean> {
   const r = await one<{ n: string }>("SELECT count(*) AS n FROM login_attempts WHERE key = $1 AND at > now() - make_interval(mins => $2)", [key, minutes]);
   if (Number(r?.n ?? 0) >= max) return false;
   await q("INSERT INTO login_attempts (key) VALUES ($1)", [key]);

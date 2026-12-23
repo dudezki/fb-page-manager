@@ -17,7 +17,7 @@ onBeforeUnmount(() => query.removeEventListener("change", onChange));
 
 /** While a field has focus the slides stay put, so nothing changes beside someone who is typing. */
 const typing = ref(false);
-const onFocus = (e: FocusEvent) => (typing.value = e.target instanceof HTMLInputElement);
+const onFocus = (e: FocusEvent) => (typing.value = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement);
 </script>
 
 <template>

@@ -25,7 +25,7 @@ import { wardrobeRoutes } from "./routes/wardrobe.js";
 import { weekPlanRoutes } from "./routes/weekPlan.js";
 import { requestContext } from "./spend/context.js";
 
-const PUBLIC = new Set(["/api/auth/login", "/api/auth/logout", "/api/auth/forgot", "/api/auth/link", "/api/auth/set-password", "/api/cron/sync", "/api/cron/automation"]);
+const PUBLIC = new Set(["/api/auth/login", "/api/auth/logout", "/api/auth/forgot", "/api/auth/request-access", "/api/auth/link", "/api/auth/set-password", "/api/cron/sync", "/api/cron/automation"]);
 /** Meta calls each Page's webhook without a session; the route checks that Page's own verify token and app secret. */
 const PUBLIC_PREFIXES = ["/api/webhooks/meta/", "/api/webhooks/motion/"];
 
