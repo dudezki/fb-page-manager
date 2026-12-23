@@ -2,6 +2,7 @@
 import { useAppStore } from "../../stores/app";
 import Icon from "../Icon.vue";
 import SkeletonRegion from "../SkeletonRegion.vue";
+import StatusBar from "../StatusBar.vue";
 import BoneLine from "./BoneLine.vue";
 
 /**
@@ -100,13 +101,10 @@ const store = useAppStore();
       </aside>
     </div>
 
-    <!-- The action bar, pinned to the bottom like the loaded one. -->
-    <div
-      class="sticky bottom-0 z-20 -mx-4 mt-6 flex flex-wrap items-center gap-3 border-t border-line bg-app/95 px-4 py-3 max-md:-mb-6 max-md:gap-x-2.5 max-md:gap-y-2 max-md:bg-sidebar/95 max-md:pb-[max(0.75rem,env(safe-area-inset-bottom))] md:-mx-6 md:px-6 lg:-mx-8 lg:px-8"
-    >
+    <StatusBar above="nothing">
       <span class="flex-1 max-md:basis-full" />
       <span class="bone h-[32px] w-[89px] rounded-md max-md:h-[44px] max-md:flex-1" />
       <span v-if="store.isOwner" class="bone h-[32px] w-[174px] rounded-md max-md:h-[44px] max-md:flex-[1.4]" />
-    </div>
+    </StatusBar>
   </SkeletonRegion>
 </template>

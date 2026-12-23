@@ -5,6 +5,7 @@ import { aiImageUrl, api, MAX_PHOTOS, type Character } from "../api";
 import AssetGenerator from "../components/AssetGenerator.vue";
 import Drawer from "../components/Drawer.vue";
 import Icon from "../components/Icon.vue";
+import StatusBar from "../components/StatusBar.vue";
 import IconButton from "../components/IconButton.vue";
 import { bytes, usd, when } from "../format";
 import { assetsApi, type Asset, type AssetFilter, type AssetList } from "../lib/assetsApi";
@@ -401,11 +402,8 @@ function onKey(e: KeyboardEvent, a: Asset) {
       </aside>
     </div>
 
-    <footer
-      v-if="data && selecting"
-      class="sticky bottom-0 -mx-4 mt-8 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line bg-sidebar px-4 py-2.5 pb-[calc(10px+env(safe-area-inset-bottom))] text-small md:-mx-6 md:px-6 lg:-mx-8 lg:px-8"
-    >
-      <span class="flex-1 text-fg-2" role="status">
+    <StatusBar v-if="data && selecting">
+      <span class="flex-1 text-small text-fg-2" role="status">
         <template v-if="note"><span class="text-warn">{{ note }}</span></template>
         <template v-else-if="picks.length"><span class="tnum">{{ picks.length }}</span> selected · up to {{ MAX_PHOTOS }} in one post</template>
         <template v-else>Pick the photos in the order you want them.</template>
@@ -414,11 +412,11 @@ function onKey(e: KeyboardEvent, a: Asset) {
       <button class="btn btn-primary max-md:flex-1" :disabled="!picks.length || !!busy" @click="useSelected">
         {{ busy === "post" ? "Starting…" : picks.length > 1 ? `Use ${picks.length} in new post` : "Use in new post" }}
       </button>
-    </footer>
-    <footer v-else-if="data" class="sticky bottom-0 -mx-4 mt-8 flex flex-wrap gap-x-4 border-t border-line bg-sidebar px-4 py-2.5 text-cap md:-mx-6 md:px-6 lg:-mx-8 lg:px-8">
+    </StatusBar>
+    <StatusBar v-else-if="data">
       <span class="flex-1 text-fg-2">{{ data.counts.all }} image{{ data.counts.all === 1 ? "" : "s" }} on {{ page.name }} · {{ bytes(data.bytes) }}</span>
-      <span class="text-fg-3">AI images this month: {{ data.thisMonth.images }} · {{ usd(data.thisMonth.costUsd) }}</span>
-    </footer>
+      <span>AI images this month: {{ data.thisMonth.images }} · {{ usd(data.thisMonth.costUsd) }}</span>
+    </StatusBar>
   </template>
 
   <Drawer :open="generatorOpen" title="Generate asset" wide :locked="generatorBusy" @close="generatorOpen = false">

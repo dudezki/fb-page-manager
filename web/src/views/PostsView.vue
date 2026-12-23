@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { aiImageUrl, api, type PhotoPost, type PhotoPostListItem } from "../api";
 import Icon, { type IconName } from "../components/Icon.vue";
+import StatusBar from "../components/StatusBar.vue";
 import ModelLogo from "../components/ModelLogo.vue";
 import PostHoverCard from "../components/PostHoverCard.vue";
 import { ago, usd, when } from "../format";
@@ -349,18 +350,11 @@ const columns = computed(() => {
 
     <PostHoverCard v-if="view !== 'list'" :post="hover?.post ?? null" :anchor="hover?.el ?? null" />
 
-    <!-- Docked status bar: pinned to the bottom of the content column (above the phone tab bar), full width,
-         whatever the list's length. The spacer keeps the last row clear of it. -->
-    <template v-if="loaded && rows.length && (totals.images || totals.priced)">
-      <div class="h-14" aria-hidden="true" />
-      <footer
-        class="fixed inset-x-0 bottom-[calc(61px+env(safe-area-inset-bottom))] z-20 border-t border-line bg-sidebar md:bottom-0 md:left-[240px]"
-      >
-        <p class="tnum mx-auto max-w-[1240px] truncate px-4 py-2.5 text-cap text-fg-3 md:px-6 lg:px-8">
-          {{ totals.images }} image{{ totals.images === 1 ? "" : "s" }} made<template v-if="totals.priced"> · {{ usd(totals.cost) }} AI image spend</template> on these
-          {{ rows.length }} {{ { posted: "posts", scheduled: "scheduled posts", draft: "drafts" }[tab] }}
-        </p>
-      </footer>
-    </template>
+    <StatusBar v-if="loaded && rows.length && (totals.images || totals.priced)">
+      <p class="tnum min-w-0 truncate">
+        {{ totals.images }} image{{ totals.images === 1 ? "" : "s" }} made<template v-if="totals.priced"> · {{ usd(totals.cost) }} AI image spend</template> on these
+        {{ rows.length }} {{ { posted: "posts", scheduled: "scheduled posts", draft: "drafts" }[tab] }}
+      </p>
+    </StatusBar>
   </template>
 </template>

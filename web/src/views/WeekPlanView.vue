@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { onBeforeRouteLeave, useRouter } from "vue-router";
 import { aiImageUrl, api, ApiError } from "../api";
 import AiStatus from "../components/AiStatus.vue";
+import StatusBar from "../components/StatusBar.vue";
 import CalendarHoverCard from "../components/CalendarHoverCard.vue";
 import { useSkeleton } from "../composables/useSkeleton";
 import { usd } from "../format";
@@ -273,15 +274,10 @@ const bar = computed(() =>
     <CalendarHoverCard :item="peek.item.value" :anchor="peek.anchor.value" :open="peek.open.value" :meta="peek.item.value?.setup ?? ''" />
 
     <!-- Docked bar: what's ready and what it cost, or what just happened. On phones the main action sits in it. -->
-    <template v-if="posts.length">
-      <div class="h-14 max-md:h-[120px]" aria-hidden="true" />
-      <footer class="fixed inset-x-0 bottom-0 z-20 border-t border-line bg-sidebar max-md:bottom-[calc(61px+env(safe-area-inset-bottom))] md:left-[240px]">
-        <div class="mx-auto flex max-w-[1240px] items-center gap-4 px-4 py-2.5 text-small max-md:flex-col max-md:items-stretch max-md:gap-2.5 md:px-6 lg:px-8">
-          <span class="tnum min-w-0 flex-1 wrap-anywhere" :class="notice?.bad ? 'text-bad' : 'text-fg-2'" :role="notice?.bad ? 'alert' : 'status'">{{ notice?.text ?? bar }}</span>
-          <RouterLink v-if="allSent" :to="{ name: 'calendar', query: { date: plan.start } }" class="shrink-0 font-medium text-accent hover:underline max-md:py-2">Open calendar</RouterLink>
-          <button v-else type="button" class="btn btn-primary tnum w-full md:hidden" :disabled="!!job" @click="act">{{ primary }}</button>
-        </div>
-      </footer>
-    </template>
+    <StatusBar v-if="posts.length">
+      <span class="tnum min-w-0 flex-1 text-small wrap-anywhere max-md:basis-full" :class="notice?.bad ? 'text-bad' : 'text-fg-2'" :role="notice?.bad ? 'alert' : 'status'">{{ notice?.text ?? bar }}</span>
+      <RouterLink v-if="allSent" :to="{ name: 'calendar', query: { date: plan.start } }" class="shrink-0 text-small font-medium text-accent hover:underline max-md:py-2">Open calendar</RouterLink>
+      <button v-else type="button" class="btn btn-primary tnum w-full md:hidden" :disabled="!!job" @click="act">{{ primary }}</button>
+    </StatusBar>
   </template>
 </template>

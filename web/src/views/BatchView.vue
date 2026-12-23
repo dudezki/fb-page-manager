@@ -7,6 +7,7 @@ import { computed, nextTick, onUnmounted, reactive, ref, watch } from "vue";
 import { RouterLink, useRouter } from "vue-router";
 import { type AiRequestRef, api, mediaUrl, type Batch, type FacebookStatus, type Preflight, type Slots } from "../api";
 import Icon from "../components/Icon.vue";
+import StatusBar from "../components/StatusBar.vue";
 import AiStatus from "../components/AiStatus.vue";
 import { useAiJob } from "../composables/useAiJob";
 import MovieSkeleton from "../components/skeletons/MovieSkeleton.vue";
@@ -712,12 +713,8 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
       </aside>
     </div>
 
-    <!-- Sticky action bar -->
-    <div
-      v-if="!locked"
-      class="sticky bottom-0 z-20 -mx-4 mt-6 flex flex-wrap items-center gap-3 border-t border-line bg-app/95 px-4 py-3 backdrop-blur max-md:-mb-6 max-md:gap-x-2.5 max-md:gap-y-2 max-md:bg-sidebar/95 max-md:pb-[max(0.75rem,env(safe-area-inset-bottom))] md:-mx-6 md:px-6 lg:-mx-8 lg:px-8"
-    >
-      <span class="flex-1 text-cap text-fg-3 max-md:basis-full" aria-live="polite">
+    <StatusBar v-if="!locked" above="nothing">
+      <span class="flex-1 max-md:basis-full" aria-live="polite">
         <template v-if="saving">Saving…</template>
         <template v-else-if="dirty">Unsaved changes</template>
         <template v-else-if="savedAt">Draft saved</template>
@@ -732,7 +729,7 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
       >
         <Icon :name="mode === 'now' ? 'upload' : 'calendar'" /> {{ mode === "now" ? "Review and post" : "Review and schedule" }}
       </button>
-    </div>
+    </StatusBar>
 
     <!-- Confirmation: publishing is never automatic -->
     <!-- Phones: a bottom sheet with a grab handle; larger screens keep the centred dialog. -->

@@ -4,6 +4,7 @@ import { RouterLink, useRouter } from "vue-router";
 import { api, ApiError, STOPPED } from "../api";
 import AiStatus from "../components/AiStatus.vue";
 import Icon from "../components/Icon.vue";
+import StatusBar from "../components/StatusBar.vue";
 import SignalsColumn from "../components/pageData/SignalsColumn.vue";
 import SuggestionBlock from "../components/pageData/SuggestionBlock.vue";
 import { useAiJob } from "../composables/useAiJob";
@@ -534,10 +535,7 @@ const num = (n: number | null) => (n === null ? "" : new Intl.NumberFormat(undef
       <SignalsColumn :signals="data.signals" />
     </div>
 
-    <!-- Docked status bar, as on Assets: sticks to the bottom of the content column. -->
-    <footer
-      class="sticky bottom-0 z-10 -mx-4 mt-8 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-line bg-sidebar px-4 py-2.5 text-cap text-fg-3 md:-mx-6 md:px-6 lg:-mx-8 lg:px-8"
-    >
+    <StatusBar>
       <span v-if="data.readAt">
         Last read from Facebook {{ ago(data.readAt) }} ·
         <button type="button" class="underline underline-offset-2 hover:text-fg" @click="load">Refresh</button>
@@ -550,6 +548,6 @@ const num = (n: number | null) => (n === null ? "" : new Intl.NumberFormat(undef
       <span v-else-if="saveState === 'saved'" role="status" class="result-ok">Saved</span>
       <span v-else-if="saveState === 'failed'" role="status" class="result-bad">Not saved</span>
       <span v-if="modelLabel" class="ml-auto truncate">Suggestions by {{ modelLabel }}</span>
-    </footer>
+    </StatusBar>
   </template>
 </template>

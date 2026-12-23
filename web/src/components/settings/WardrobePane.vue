@@ -5,6 +5,7 @@ import { itemIcon, keepEntry, listNames, loadWardrobe, useWardrobe } from "../..
 import { wardrobeApi } from "../../lib/wardrobeApi";
 import Dropdown from "../Dropdown.vue";
 import Icon, { type IconName } from "../Icon.vue";
+import StatusBar from "../StatusBar.vue";
 import WardrobeEditor, { type EntryType } from "../wardrobe/WardrobeEditor.vue";
 
 /** Settings → Wardrobe: every piece, outfit, hairstyle and attribute offered for someone in a photo (Figma 43 K, 44 H). */
@@ -198,11 +199,11 @@ const exists = computed(() => editing.value?.id == null || { items, outfits, hai
           </tbody>
         </table>
       </div>
-      <footer class="sticky bottom-0 flex gap-4 border-t border-line bg-sidebar px-4 py-2.5 text-cap" role="status">
-        <span class="tnum flex-1 text-fg-2">{{ shown.length }} {{ shown.length === 1 ? words.one : words.many }}</span>
-        <span v-if="note" class="text-bad">{{ note }}</span>
+      <StatusBar>
+        <span class="tnum flex-1 text-fg-2" role="status">{{ shown.length }} {{ shown.length === 1 ? words.one : words.many }}</span>
+        <span v-if="note" role="alert" class="text-bad">{{ note }}</span>
         <span v-else-if="noPhoto" class="tnum text-warn">{{ noPhoto }} without a thumbnail</span>
-      </footer>
+      </StatusBar>
     </template>
 
     <WardrobeEditor v-if="editing && exists" :key="`${editing.type}-${editing.id}`" :type="editing.type" :id="editing.id" @close="editing = null" @created="editing = { type: editing.type, id: $event }" />
