@@ -34,7 +34,7 @@ test("connectors run right or down, the way the canvas draws them, and an agent'
         continue;
       }
       // Same rule as sideExit in web/src/lib/automationApi.ts. An agent's own steps carry on to the right.
-      const side = from.kind === "condition" ? (from.config.test === "asks_person" ? "yes" : "no") : from.kind === "tag" ? "next" : null;
+      const side = from.kind === "condition" ? "no" : from.kind === "tag" ? "next" : null;
       if (e.exit === side) assert.ok(to.x > from.x && to.y === from.y, `${id}: ${e.exit}`);
       else assert.ok(to.x === from.x && to.y > from.y, `${id}: ${e.exit}`);
     }

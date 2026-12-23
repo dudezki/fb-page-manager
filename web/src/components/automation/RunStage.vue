@@ -33,13 +33,15 @@ const steps = computed(() => {
 });
 const COLOR: Record<Tone, string> = { ok: "text-ok", now: "text-accent", warn: "text-warn", bad: "text-bad", draft: "text-fg-2" };
 const MARK = { ok: "check", warn: "alert", bad: "alert", draft: "minus" } as const;
+/** A chat like this stays quiet until it is given back. */
+const LEFT_ALONE = ["a person is in this chat", "they asked to stop"];
 /** How it ended, unless it simply replied. */
 const ending = computed(() => {
   const r = props.run;
   if (!r || !props.done) return null;
   if (r.outcome === "not_sent") return { text: `Not sent: ${r.reason}`, tone: "text-warn" };
   if (r.outcome === "failed") return { text: `Failed: ${r.reason}`, tone: "text-bad" };
-  if (r.outcome === "skipped") return { text: `Skipped: ${r.reason}`, tone: "text-fg-2" };
+  if (r.outcome === "skipped") return { text: `Not answered: ${r.reason}.${LEFT_ALONE.includes(r.reason ?? "") ? " To let the assistant answer again, open the chat and give it back." : ""}`, tone: "text-warn" };
   return r.outcome === "handover" ? { text: `${r.mode === "test" ? "Would hand over" : "Handed over"}: ${r.reason ?? "to the team"}`, tone: "text-warn" } : null;
 });
 const facts = computed(() => {

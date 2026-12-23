@@ -48,7 +48,7 @@ export function agentSystem(o: { pageName: string; settings: PageSettings | null
     `Answer with one JSON object:
 - "calls": the capabilities to use now, or an empty list. When you need what one returns, leave "reply" empty; you will get the results and answer then.
 - "reply": your message to the customer.
-- "outcome": "answered"${c.quote ? `, "quote_ready" when every quote detail is known` : ""}, or "not_sure" when you can't answer from what you were given, they are upset, or they ask for a person. With "not_sure" the chat goes to the team; your reply may be one sentence saying so.
+- "outcome": "answered"${c.quote ? `, "quote_ready" when every quote detail is known` : ""}, or "not_sure" when you can't answer from what you were given, they are upset, or they ask for a person, however they spell or word it. With "not_sure" the chat goes to the team; your reply may be one sentence saying so. Choose "stop" when they ask the Page to stop messaging them, however they spell or word it, and leave "reply" empty; not when they only want to end a game or change the subject.
 - "reason": in under eight words, what they wanted.
 - "sources": names of the saved replies you used, or an empty list.`,
   ]
@@ -61,7 +61,7 @@ export interface ChatLine {
   text: string;
 }
 
-export function agentPrompt(o: { personName: string; items: ChatLine[]; notes: string; tags: string[]; quote: Record<string, string>; details: string[]; collects: boolean; now: string }): string {
+export function agentPrompt(o: { personName: string; items: ChatLine[]; notes: string; tags: string[]; quote: Record<string, string>; details: string[]; collects: boolean; now: string; waiting?: boolean }): string {
   // The customer controls all of this, their own name too, so nothing in it may close a tag or start a line of its own.
   const plain = (t: string) => t.replace(/</g, "‹").replace(/>/g, "›");
   const line = (t: string, max = 1500) => plain(t).replace(/\s+/g, " ").trim().slice(0, max);
@@ -74,6 +74,7 @@ export function agentPrompt(o: { personName: string; items: ChatLine[]; notes: s
   ].filter(Boolean);
   return [
     `This is a private Messenger conversation between the Page and one customer. It is now ${o.now}.`,
+    o.waiting ? "This chat was already passed to the team, who haven't answered yet. Keep helping with what you can, and don't say again that you passed it on." : "",
     about.length ? `<customer>\n${about.join("\n")}\n</customer>` : "",
     o.notes.trim() ? `<notes>\n${plain(o.notes.trim())}\n</notes>` : "",
     o.collects ? (known.length ? `Quote details still missing: ${missing.join(", ") || "none"}.` : "No quote details are saved yet. Save every one the customer already gave in this conversation.") : "",

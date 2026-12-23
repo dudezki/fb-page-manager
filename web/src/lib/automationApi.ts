@@ -294,6 +294,8 @@ export type Part = Capability | "add";
 export type AgentStep = Extract<Step, { kind: "agent" }>;
 export const capabilitiesOf = (s: Step) => (s.kind === "agent" ? CAPABILITIES.filter((c) => s.config.capabilities[c]) : []);
 export const usedIn = (p: PathStep): Capability[] => p.used ?? (p.kind === "agent" ? CAPABILITIES.filter((c) => p.detail.includes(CAPABILITY[c].log)) : []);
+/** These match set words, so they miss typos and other wordings. Older workflows may have them; new steps can't: an Agent decides. */
+export const WORD_TESTS: ConditionTest[] = ["asks_person", "keywords"];
 export const TESTS: Record<ConditionTest, string> = {
   asks_person: "Asks for a person",
   business_hours: "In business hours",
@@ -360,7 +362,7 @@ export function newStep(kind: Exclude<NodeKind, "trigger">, x: number, y: number
   const place = { id: crypto.randomUUID().slice(0, 8), x: Math.round(x), y: Math.round(y) };
   switch (kind) {
     case "condition":
-      return { ...place, kind, config: { test: "keywords", hours: { days: [1, 2, 3, 4, 5, 6], from: "08:00", to: "21:00" }, keywords: [], tag: "" } };
+      return { ...place, kind, config: { test: "business_hours", hours: { days: [1, 2, 3, 4, 5, 6], from: "08:00", to: "21:00" }, keywords: [], tag: "" } };
     case "agent":
       return {
         ...place,

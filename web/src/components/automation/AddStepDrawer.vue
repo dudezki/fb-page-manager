@@ -10,7 +10,7 @@ const props = defineProps<{ graph: Graph; modelOf: (id: string) => string }>();
 const emit = defineEmits<{ close: []; pick: [kind: NewKind] }>();
 
 const ABOUT: Record<NewKind, string> = {
-  condition: "Split the path on a question",
+  condition: "Checks the hours, a first message or a tag",
   agent: "Answers with AI, as the Page",
   saved_reply: "Sends one of your saved replies",
   collect: "Asks for the details you list",

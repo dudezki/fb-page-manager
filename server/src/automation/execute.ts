@@ -26,6 +26,8 @@ export interface ExecuteInput extends CapabilityContext {
   pretendOpen?: boolean;
   /** Said before the first automatic reply in a chat; empty when it has been said, or there is none. */
   openingLine: string;
+  /** The chat was passed to the team, who haven't answered yet. */
+  waiting?: boolean;
   /** Automatic replies this chat had today. */
   repliesToday: number;
   /** What counts today against the Agent's own limit: answers that never went out too. */
@@ -60,7 +62,7 @@ const ATTEMPT_MS = 45_000;
 const Turn = z.object({
   calls: z.array(Call),
   reply: z.string(),
-  outcome: z.enum(["answered", "quote_ready", "not_sure"]),
+  outcome: z.enum(["answered", "quote_ready", "not_sure", "stop"]),
   reason: z.string(),
   sources: z.array(z.string()),
 });
@@ -109,7 +111,7 @@ export async function execute(o: ExecuteInput): Promise<ExecuteResult> {
     const system = agentSystem({ pageName: o.pageName, settings: o.settings, config });
     const when = new Intl.DateTimeFormat("en-US", { timeZone: o.tz, weekday: "long", month: "long", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
     const base = () =>
-      agentPrompt({ personName: o.personName, items: o.items, notes: o.state.notes, tags: o.state.tags, quote: o.state.quote, details: config.details, collects: config.capabilities.quote, now: when.format(o.now) });
+      agentPrompt({ personName: o.personName, items: o.items, notes: o.state.notes, tags: o.state.tags, quote: o.state.quote, details: config.details, collects: config.capabilities.quote, now: when.format(o.now), waiting: o.waiting });
     const results: string[] = [];
     let turn: z.infer<typeof Turn> | null = null;
     let rewritten = false;
@@ -117,7 +119,7 @@ export async function execute(o: ExecuteInput): Promise<ExecuteResult> {
       const last = step === MAX_TOOL_STEPS;
       const prompt = [base(), results.length ? `Results of the capabilities you used:\n${results.join("\n\n")}` : "", last ? "Don't use more capabilities. Answer now." : ""].filter(Boolean).join("\n\n");
       turn = await ask(provider, system, prompt);
-      if (last) break;
+      if (last || turn.outcome === "stop") break;
       let read = false;
       for (const call of turn.calls.slice(0, 8)) {
         const back = await runCall(call, config, o, used);
@@ -126,6 +128,8 @@ export async function execute(o: ExecuteInput): Promise<ExecuteResult> {
           read = true;
         }
       }
+      // The team gets the chat, and the Hand over step has its own words.
+      if (!read && !turn.reply.trim() && turn.outcome === "not_sure") break;
       if (read || !turn.reply.trim()) {
         if (!read) results.push("Done. Now write the reply.");
         continue;
@@ -136,6 +140,7 @@ export async function execute(o: ExecuteInput): Promise<ExecuteResult> {
       results.push(`Your last reply was:\n${turn.reply}\n${problem.rewrite}`);
     }
     const t = turn!;
+    if (t.outcome === "stop") return { reply: "", exit: null, stopped: true, why: "", detail: "", label: name, used: used.order };
     for (const s of t.sources) {
       const known = o.savedReplies.find((r) => r.name.toLowerCase() === s.trim().toLowerCase());
       if (known && used.read.has("savedReplies")) used.sources.add(known.name);
@@ -159,6 +164,8 @@ export async function execute(o: ExecuteInput): Promise<ExecuteResult> {
   const r = await walk(o.graph, {
     onStep: o.onStep,
     stop: () => latest.some((t) => asksFor(t) === "stop"),
+    // While they wait for the team, the same "closed" or "passed on" line once is enough.
+    said: (text) => !!o.waiting && !!text.trim() && o.items.some((i) => i.fromPage && i.text.includes(text.trim())),
     condition(n) {
       const c = n.config;
       if (c.test === "asks_person") {
