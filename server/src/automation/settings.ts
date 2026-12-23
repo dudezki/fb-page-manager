@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { CustomerSigns } from "./graph.js";
 
 /** A Page's own limits (Figma 52, A4). They apply whatever the workflow says and take effect when saved. */
 export const AutomationSettings = z.object({
@@ -8,19 +9,21 @@ export const AutomationSettings = z.object({
   quietHours: z.union([z.literal(0), z.literal(12), z.literal(24), z.literal(72)]),
   /** Said before the first automatic reply in a chat. Empty: it answers straight away. */
   openingLine: z.string().trim().max(300),
-  /** On only: the customer sees "Seen" once the assistant takes their message. */
-  markSeen: z.boolean(),
-  /** On only: the customer sees "typing…" while the AI writes. */
-  showTyping: z.boolean(),
 });
 export type AutomationSettings = z.infer<typeof AutomationSettings>;
 
-export const defaultSettings = (): AutomationSettings => ({ repliesPerPage: 300, quietHours: 24, openingLine: "", markSeen: true, showTyping: true });
+export const defaultSettings = (): AutomationSettings => ({ repliesPerPage: 300, quietHours: 24, openingLine: "" });
 
 /** Stored settings over the defaults; anything unreadable falls back to the defaults. */
 export function readSettings(stored: unknown): AutomationSettings {
   const r = AutomationSettings.partial().safeParse(stored ?? {});
   return { ...defaultSettings(), ...(r.success ? r.data : {}) };
+}
+
+/** What a Page's switches for "Seen" and "typing…" said before these became an Agent's capabilities. Both were on by default. */
+export function readSigns(stored: unknown): Required<CustomerSigns> {
+  const s = (stored ?? {}) as { markSeen?: unknown; showTyping?: unknown };
+  return { seen: s.markSeen !== false, typing: s.showTyping !== false };
 }
 
 /** The longest automatic reply. */

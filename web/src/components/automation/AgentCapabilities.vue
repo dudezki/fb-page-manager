@@ -14,7 +14,7 @@ import Icon from "../Icon.vue";
  * What an Agent may use, drawn under its card (Figma 61): one round node each, and a + for the next. They are part of
  * the Agent's own node, so they move with it and can't be dragged off or shared.
  */
-export type Use = "using" | "used" | "off";
+export type Use = "using" | "used" | "off" | /** Facebook did not accept it. */ "refused";
 const props = defineProps<{ step: AgentStep; title: string; /** What is open beside the canvas. */ open: Part | null; /** Only to look at. */ preview?: boolean; calm: boolean; /** While a message goes through; null when none does. */ stateOf: (c: Capability) => Use | null }>();
 const emit = defineEmits<{ open: [part: Part]; detach: [c: Capability] }>();
 
@@ -28,9 +28,12 @@ const items = computed(() => {
     return { id, x, line: `M${PORT} 0 C${PORT} ${DROP / 2} ${x} ${DROP / 2} ${x} ${DROP}`, use: id === "add" ? null : props.stateOf(id), empty: id === "quote" && !props.step.config.details.length };
   });
 });
-const STROKE: Record<Use, string> = { using: "stroke-accent", used: "stroke-ok", off: "stroke-fg-3 opacity-45" };
-const RING: Record<Use, string> = { using: "border-accent text-accent", used: "border-ok text-fg ring-1 ring-inset ring-ok", off: "border-line-strong text-fg-2" };
-const SAID: Record<Use, string> = { using: "In use", used: "Used", off: "Not used" };
+const STROKE: Record<Use, string> = { using: "stroke-accent", used: "stroke-ok", refused: "stroke-warn", off: "stroke-fg-3 opacity-45" };
+const RING: Record<Use, string> = { using: "border-accent text-accent", used: "border-ok text-fg ring-1 ring-inset ring-ok", refused: "border-warn text-warn", off: "border-line-strong text-fg-2" };
+const SAID: Record<Use, string> = { using: "In use", used: "Used", refused: "Facebook refused it", off: "Not used" };
+/** A sign is shown to the customer rather than used. */
+const SHOWN: Record<Use, string> = { using: "The customer sees it now", used: "Shown to the customer", refused: SAID.refused, off: "Not shown to the customer" };
+const said = (id: Part, use: Use) => (id === "seen" || id === "typing" ? SHOWN : SAID)[use];
 const ring = (c: (typeof items.value)[number]) => (c.use ? RING[c.use] : props.open === c.id ? "border-accent text-fg ring-1 ring-inset ring-accent" : c.empty ? "border-warn text-warn" : "at-rest text-fg");
 </script>
 
@@ -58,10 +61,10 @@ const ring = (c: (typeof items.value)[number]) => (c.use ? RING[c.use] : props.o
         >
           <span v-if="c.id === 'add'" class="disc grid size-[44px] place-items-center rounded-full border border-dashed border-accent bg-app text-accent" :class="{ 'bg-accent-soft': open === 'add' }"><Icon name="plus" :size="16" /></span>
           <span v-else class="disc relative grid size-[44px] place-items-center rounded-full border bg-raised transition-colors duration-150" :class="ring(c)"><Icon :name="CAPABILITY[c.id].icon" :size="17" /></span>
-          <span class="text-cap whitespace-nowrap" :class="c.id === 'add' ? 'text-accent' : c.use === 'using' || c.use === 'used' ? 'text-fg' : c.empty ? 'text-warn' : 'text-fg-2 group-hover:text-fg'">{{ c.id === "add" ? "Add" : CAPABILITY[c.id].name }}</span>
-          <span v-if="c.use" class="sr-only">{{ SAID[c.use] }}</span>
+          <span class="text-cap whitespace-nowrap" :class="c.id === 'add' ? 'text-accent' : c.use && c.use !== 'off' ? 'text-fg' : c.empty ? 'text-warn' : 'text-fg-2 group-hover:text-fg'">{{ c.id === "add" ? "Add" : CAPABILITY[c.id].name }}</span>
+          <span v-if="c.use" class="sr-only">{{ said(c.id, c.use) }}</span>
         </component>
-        <span v-if="c.use === 'used'" class="mark bg-ok" aria-hidden="true"><Icon name="check" :size="12" /></span>
+        <span v-if="c.use === 'used' || c.use === 'refused'" class="mark" :class="c.use === 'used' ? 'bg-ok' : 'bg-warn'" aria-hidden="true"><Icon :name="c.use === 'used' ? 'check' : 'alert'" :size="12" /></span>
         <button v-if="!preview && c.id !== 'add'" type="button" class="tool nodrag" :aria-label="`Remove “${CAPABILITY[c.id].name}” from “${title}”`" title="Remove this capability" @click.stop="emit('detach', c.id)" @keydown.stop><Icon name="trash" :size="14" /></button>
       </li>
     </ul>

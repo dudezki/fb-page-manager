@@ -1,4 +1,5 @@
 import { titleOf, type Capability, type Exit, type Graph, type Node, type NodeKind, type NodeOf } from "./graph.js";
+import type { Signs } from "./signs.js";
 
 /**
  * Follows a workflow from its trigger for one message. Pure apart from the runners it is given, so the same walker
@@ -16,8 +17,8 @@ export interface PathStep {
   detail: string;
   /** How long it took. Missing on runs from before this was kept. */
   ms?: number;
-  /** What the customer saw meanwhile: "Seen" or "typing…". In Test, what they would have seen. */
-  shown?: string;
+  /** What the customer saw while an Agent answered, and whether Facebook accepted it. Older runs have `shown` instead, in words. */
+  signs?: Signs;
   /** What an Agent used, in order. Missing on runs from before this was kept. */
   used?: Capability[];
 }

@@ -478,7 +478,7 @@ const pausedText = computed(() => {
       </template>
 
       <LimitsDrawer :open="dialog === 'limits'" :detail="detail" @close="close" @saved="(d) => (detail!.settings = d.settings)" />
-      <PlaygroundDialog :open="dialog === 'playground'" :page-id="pageId" :signs="detail.settings" :prepare="flush" @close="close" />
+      <PlaygroundDialog :open="dialog === 'playground'" :page-id="pageId" :graph="graph" :prepare="flush" @close="close" />
       <ConfirmDialog
         :open="dialog === 'deploy'"
         title="Deploy this workflow?"

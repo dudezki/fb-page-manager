@@ -12,6 +12,8 @@ const title = computed(() => (props.part === "add" ? "Add a capability" : CAPABI
 const missing = computed(() => CAPABILITIES.filter((c) => !props.step.config.capabilities[c]));
 const about = computed(() => {
   if (props.part === "quote") return "Collects these before it hands over. Adds the way out “Quote ready”.";
+  if (props.part === "seen") return "The customer sees “Seen” under their message as soon as the Agent takes it.";
+  if (props.part === "typing") return "The customer sees “typing…” while the Agent writes. It stops if no reply is coming.";
   return props.part === "add" ? "" : `${CAPABILITY[props.part].about}.`;
 });
 const removable = computed(() => props.part !== "add");

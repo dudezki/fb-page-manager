@@ -345,6 +345,11 @@ function under(s: Step) {
 function useOf(s: Step, c: Capability): Use | null {
   const [t, state] = [props.trace, stateOf(s)];
   if (!t || state === "off") return t ? "off" : null;
+  if (c === "seen" || c === "typing") {
+    const sign = (state === "working" ? t.signs : t.notes[s.id]?.signs)?.[c];
+    if (sign === "refused") return "refused";
+    return sign !== "shown" ? "off" : state === "working" && c === "typing" ? "using" : "used";
+  }
   if (state === "working") return t.using === c ? "using" : t.used.includes(c) ? "used" : "off";
   return t.notes[s.id]?.used.includes(c) ? "used" : "off";
 }

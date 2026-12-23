@@ -21,7 +21,7 @@ const GAP = 56;
 const HEIGHT = 80;
 /** Under an Agent, its capabilities: how far down from its card, and how wide. Kept free for a full row of them. */
 const ROOM = 230;
-const ROOM_WIDE = 500;
+const ROOM_WIDE = 600;
 /** Between the steps an Agent's ways out lead to. The reply is the first of them, a little above the Agent's top. */
 const ROW = 88;
 export const REPLY_TOP = -24;

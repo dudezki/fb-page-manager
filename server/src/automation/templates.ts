@@ -40,7 +40,7 @@ function condition(test: ConditionConfig["test"]): ConditionConfig {
 function agent(instructions: string, details: string[]): AgentConfig {
   return {
     instructions,
-    capabilities: { savedReplies: true, pageData: true, quote: details.length > 0, photo: false, note: true, tag: true, handover: true },
+    capabilities: { seen: true, typing: true, savedReplies: true, pageData: true, quote: details.length > 0, photo: false, note: true, tag: true, handover: true },
     model: "",
     repliesPerChat: 6,
     details: details.length ? details : [...DEFAULT_DETAILS],
@@ -54,7 +54,7 @@ const start = ({ add }: Build) => add("trigger", 0, 0, {});
  * first row, a little above its top, is where the canvas draws the reply.
  */
 export const AGENT_ROOM = 380;
-export const AGENT_ROOM_WIDE = 500;
+export const AGENT_ROOM_WIDE = 600;
 export const agentRow = (i: number) => 88 * i - 24;
 
 /**

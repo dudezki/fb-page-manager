@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
 import { seconds } from "../../lib/aiModels";
-import { clock, modelName, replyCost, type ActivityRow } from "../../lib/automationApi";
+import { clock, modelName, replyCost, signsLine, type ActivityRow } from "../../lib/automationApi";
 
 /**
  * What happened to one message (Figma 53): shown on hover or keyboard focus of its row. The row is the link to the
@@ -31,7 +31,8 @@ const facts = computed(() => {
     ["Step", r.step],
     ["Why", r.why],
     ["Used", r.path.find((p) => p.kind === "agent" || p.kind === "collect")?.detail.replace(/^Used: /, "") ?? null],
-    [r.mode === "test" ? "Would show" : "Showed them", [...new Set(r.path.map((p) => p.shown).filter(Boolean))].join(", then ")],
+    [r.mode === "test" ? "Would show" : "Showed them", signsLine(r.path, r.mode === "test" ? "test" : "shown") || [...new Set(r.path.map((p) => p.shown).filter(Boolean))].join(", then ")],
+    ["Facebook refused", signsLine(r.path, "refused").replace(", then ", " and ")],
     ["Model", r.provider ? modelName(r.provider) : null],
     ["Cost", cost],
     ["Answered in", r.reply && r.answeredInMs !== null ? `${seconds(r.answeredInMs)} after their message` : null],

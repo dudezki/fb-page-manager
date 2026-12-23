@@ -5,7 +5,7 @@ import { AutoSendError, sendAutomatic } from "../inbox/send.js";
 import { clearAssistantDraft, getThread, listItems, saveAssistantDraft, type StoredMessage } from "../inbox/store.js";
 import { windowLeftMs } from "../inbox/text.js";
 import { BudgetError } from "../spend/spend.js";
-import { titleOf, type Node } from "./graph.js";
+import { titleOf, type Capability, type CustomerSigns, type Node } from "./graph.js";
 import { chatState, heldEffects, NO_EFFECTS, pageContext } from "./context.js";
 import { execute, newUsage } from "./execute.js";
 import { assistantTakes, handOver, personInCharge, stillWaiting } from "./handover.js";
@@ -46,11 +46,23 @@ export async function handleMessage(m: StoredMessage, o: { settleMs?: number } =
   // Where the run is, so it can be watched, and so one that fails still says where it stopped.
   let path: PathStep[] = [];
   let on: { n: Node; since: number } = { n: trigger, since: claimed };
-  const end = (e: RunEnd) => finishRun(runId, { workflowId: workflow.id, path, ...e });
-  /** The log is worth less than the answer: a problem here never stops a run. */
-  const typed = new Map<string, string | undefined>();
+  /** The signs of each step that has waited for the AI. */
+  const showing = new Map<string, CustomerSigns>();
   let signs: ReturnType<typeof customerSigns> | null = null;
+  const withSigns = (steps: PathStep[]) =>
+    steps.map((s) => {
+      const now = showing.has(s.id) ? signs!.of(showing.get(s.id)!) : {};
+      return Object.keys(now).length ? { ...s, signs: now } : s;
+    });
+  const end = (e: RunEnd) => finishRun(runId, { workflowId: workflow.id, ...e, path: withSigns(e.path ?? path) });
+  /** The log is worth less than the answer: a problem here never stops a run. */
   const note = (what: Promise<unknown>) => what.catch((e: unknown) => console.error("[automation] run not fully logged:", e instanceof Error ? e.message : e));
+  /** One at a time: "Seen" and "typing…" are answered whenever Facebook is ready, and an older path must not land last. */
+  let writes: Promise<unknown> = Promise.resolve();
+  const record = (write: () => Promise<unknown>) => (writes = writes.then(() => note(write())));
+  /** What the step that waits for the AI has used so far; null when none does. */
+  let using: Capability[] | null = null;
+  const recordOpen = () => record(async () => using && saveUsed(runId, withSigns(path), withSigns([{ id: on.n.id, kind: on.n.kind, title: titleOf(on.n), detail: "", used: using }])[0]!));
 
   try {
     if (!windowLeftMs(m.at)) {
@@ -87,10 +99,9 @@ export async function handleMessage(m: StoredMessage, o: { settleMs?: number } =
     }
 
     if (live && !(await assistantTakes(thread.id, thread.handler, waiting))) return void (await end({ outcome: "skipped", reason: "a person is in this chat" }));
-    signs = customerSigns({ live, pageId: m.pageId, personId: thread.personId, settings: now.settings });
-    waited.shown = signs.seen();
+    signs = customerSigns({ live, pageId: m.pageId, personId: thread.personId, onChange: () => void recordOpen() });
     const learned = live ? heldEffects(m.pageId, thread.id, thread.personId) : null;
-    const withSigns = (steps: PathStep[]) => [waited, ...steps.slice(1).map((s) => (typed.get(s.id) ? { ...s, shown: typed.get(s.id) } : s))];
+    const sinceWaiting = (steps: PathStep[]) => [waited, ...steps.slice(1)];
     const ordered = live ? inReplyOrder(items, await answersIn(thread.id)) : items;
 
     const r = await execute({
@@ -108,16 +119,25 @@ export async function handleMessage(m: StoredMessage, o: { settleMs?: number } =
       what: "Inbox auto-reply",
       signal: AbortSignal.timeout(RUN_MS),
       async onStep(n, before) {
-        path = withSigns(before);
+        path = sinceWaiting(before);
         on = { n, since: Date.now() };
         // Checks take milliseconds; only the steps that wait for the AI are worth a write.
-        if (n.kind !== "agent" && n.kind !== "collect") return;
-        typed.set(n.id, signs!.typing());
-        await note(saveProgress(runId, n.id, path));
+        using = n.kind === "agent" || n.kind === "collect" ? [] : null;
+        if (!using) return;
+        const mine = n.kind === "agent" ? n.config.capabilities : now.signs;
+        showing.set(n.id, mine);
+        const saved = record(() => saveProgress(runId, n.id, withSigns(path)));
+        signs!.start(mine);
+        await saved;
       },
-      onUse: async (used) => void (await note(saveUsed(runId, path, { id: on.n.id, kind: on.n.kind, title: titleOf(on.n), detail: "", used }))),
+      onUse: async (used) => {
+        using = used;
+        await recordOpen();
+      },
     });
-    const log: RunEnd = { outcome: null, path: withSigns(r.path), label: r.label, why: r.why, reply: r.reply, provider: r.provider, costUsd: r.costUsd, requestIds: r.requestIds };
+    using = null;
+    await signs.settled(); // so the log has them, and no late "typing…" stays up after the reply
+    const log: RunEnd = { outcome: null, path: sinceWaiting(r.path), label: r.label, why: r.why, reply: r.reply, provider: r.provider, costUsd: r.costUsd, requestIds: r.requestIds };
     // They wrote again while the AI was working: the newer message's run answers both. The cost still counts.
     if (!(await isNewest(m))) return void (await end({ ...log, reply: null }));
     // So did a person, perhaps: their answer stands, and a draft would only be in the way.
@@ -138,8 +158,7 @@ export async function handleMessage(m: StoredMessage, o: { settleMs?: number } =
       }
       if (!r.reply || r.held) await signs!.stop();
       else {
-        await signs!.settled(); // a late "typing…" would stay up after the reply
-        await note(saveProgress(runId!, SENDING, log.path!));
+        await record(() => saveProgress(runId!, SENDING, withSigns(log.path!)));
         if (!(await stillOpen(runId!))) return;
         try {
           log.sentMid = await sendAutomatic(chat, runId!, r.reply, r.photoId);
@@ -163,7 +182,8 @@ export async function handleMessage(m: StoredMessage, o: { settleMs?: number } =
     else console.error("[automation] run failed:", e instanceof Error ? e.message : e);
     // No request left when the budget stopped it. Otherwise it counts, and its cost is unknown unless one was reported.
     const spent = budget && !usage.requestIds.length ? {} : { ...usage, costUsd: usage.costUsd || null };
-    const stopped: PathStep = { id: on.n.id, kind: on.n.kind, title: titleOf(on.n), detail: "Stopped here", ms: Date.now() - on.since, shown: typed.get(on.n.id) };
+    const stopped: PathStep = { id: on.n.id, kind: on.n.kind, title: titleOf(on.n), detail: "Stopped here", ms: Date.now() - on.since };
+    using = null;
     await end({ outcome: "failed", path: [...path.filter((p) => p.id !== on.n.id), stopped], reason: budget ? "the AI budget is used up" : failure(e), ...spent });
     if (!live) return;
     await signs?.stop();
