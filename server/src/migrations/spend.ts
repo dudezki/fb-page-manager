@@ -42,3 +42,9 @@ CREATE OR REPLACE VIEW ai_spend_all AS
   SELECT id, 'motion', CASE WHEN title = '' THEN 'Motion video' ELSE title END, model, page_id, created_by, coalesce(cost_usd, est_cost_usd)::float8, started_at, NULL::integer, NULL::integer
   FROM motion_videos WHERE started_at IS NOT NULL AND status IN ('running','done','stopped','saved','deleted');
 `;
+
+/** A person's 1-5 stars for a caption the AI wrote, kept on its request so they average per model. */
+export const textRatingMigration = `
+ALTER TABLE ai_spend ADD COLUMN rating smallint CHECK (rating BETWEEN 1 AND 5);
+CREATE INDEX ai_spend_model_rating ON ai_spend (model) WHERE rating IS NOT NULL;
+`;

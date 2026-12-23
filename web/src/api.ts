@@ -180,6 +180,33 @@ export interface Slots {
 
 export type AiProviderId = "anthropic" | "ollama" | "gateway";
 
+/** The AI request behind a caption, so its stars count for the right model. Null when the provider's requests aren't recorded. */
+export interface AiRequestRef {
+  id: string;
+  model: string;
+}
+
+/** A text model as the picker shows it. See server/src/ai/textModels.ts. */
+export interface TextModel {
+  id: string;
+  name: string;
+  owner: string;
+  summary: string;
+  description: string;
+  /** Per 1M tokens; null when AI Gateway lists no price. */
+  price: string | null;
+  free: boolean;
+  privacy: "trains" | "unclear" | null;
+  recommended: string | null;
+}
+export type ModelRatings = Record<string, { average: number; count: number }>;
+export interface TextModelsReply {
+  models: TextModel[] | null;
+  /** Still on AI Gateway, but left out of the picker. */
+  others: string[];
+  ratings: ModelRatings;
+}
+
 export interface Settings {
   aiProvider: AiProviderId;
   gatewayModel: string;
@@ -652,7 +679,7 @@ export const api = {
     pageId: string,
     body: { characterId: string | null; scene: string; notes?: string; refinement?: "shorter" | "stronger_hook"; current?: string },
     signal?: AbortSignal,
-  ) => request<{ caption: string; hashtags: string[]; provider: string }>("POST", `/api/pages/${enc(pageId)}/post-caption`, body, signal),
+  ) => request<{ caption: string; hashtags: string[]; provider: string; request: AiRequestRef | null }>("POST", `/api/pages/${enc(pageId)}/post-caption`, body, signal),
   publishPost: (id: string, hashtags: string[]) => request<{ post: PhotoPost }>("POST", `/api/photo-posts/${enc(id)}/publish`, { hashtags }),
   photoPostSlots: (id: string) => request<Slots>("GET", `/api/photo-posts/${enc(id)}/slots`),
   schedulePost: (id: string, hashtags: string[], scheduledFor: string) =>
@@ -681,7 +708,9 @@ export const api = {
     file: { kind: "video" | "thumbnail"; pathname: string; name: string; durationSec?: number | null; width?: number | null; height?: number | null },
   ) => request<BatchResult>("POST", `/api/batches/${enc(id)}/files`, file),
   caption: (id: string, refinement?: "shorter" | "stronger_hook") =>
-    request<BatchResult>("POST", `/api/batches/${enc(id)}/caption`, refinement ? { refinement } : {}),
+    request<BatchResult & { request: AiRequestRef | null }>("POST", `/api/batches/${enc(id)}/caption`, refinement ? { refinement } : {}),
+  /** `id` is the AI request that wrote the caption. */
+  rateCaption: (id: string, rating: number | null) => request<{ rating: number | null }>("PUT", `/api/captions/${enc(id)}/rating`, { rating }),
   slots: (id: string) => request<Slots>("GET", `/api/batches/${enc(id)}/slots`),
   publish: (id: string, mode: "now" | "schedule", scheduledFor?: string) =>
     request<{ batch: Batch }>("POST", `/api/batches/${enc(id)}/publish`, { mode, scheduledFor }),
@@ -700,7 +729,7 @@ export const api = {
   motionDelete: (id: string) => request<{ ok: true }>("DELETE", `/api/motion/${enc(id)}`),
   settings: () => request<{ settings: Settings; defaultInstruction: string }>("GET", "/api/settings"),
   saveSettings: (patch: Partial<Settings>) => request<{ settings: Settings }>("PUT", "/api/settings", patch),
-  gatewayModels: () => request<{ models: string[] | null }>("GET", "/api/settings/gateway-models"),
+  textModels: () => request<TextModelsReply>("GET", "/api/settings/gateway-models"),
   ollamaModels: () => request<{ url: string; cloud: boolean; models: string[] | null }>("GET", "/api/settings/ollama-models"),
 
   // Users

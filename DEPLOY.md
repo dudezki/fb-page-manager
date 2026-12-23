@@ -20,6 +20,7 @@
 | Upload movies, write descriptions, generate captions | ✓ (no limits) | Assigned Pages only, within daily limits |
 | Movie thumbnails: upload, pick a frame, generate AI artwork | ✓ (no limits) | Own movies on assigned Pages; AI artwork shares the Page's 20-a-day cap |
 | Characters (AI personas per Page): create, draft with AI, build each one's reference set | ✓ | – |
+| Rate an AI caption (1 to 5 stars, averaged per text model) | ✓ | Captions they asked for |
 | Photo posts (Post): generate or upload the photo, write the caption with AI, post now | ✓ | – |
 | Motion videos (Upload → Motion): move a character with Kling motion control, save the result as an upload; set the monthly limit in Settings | ✓ | – |
 | Assets: the Page's image library (generate or upload an image, delete, start a post from an image, add one to a character's set) | ✓ | – |

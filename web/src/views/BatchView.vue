@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import AiLabelSwitch from "../components/AiLabelSwitch.vue";
+import CaptionRating from "../components/CaptionRating.vue";
 import CaptionTools from "../components/CaptionTools.vue";
 import { styledInHook } from "../lib/fancyText";
 import { computed, nextTick, onUnmounted, reactive, ref, watch } from "vue";
 import { RouterLink, useRouter } from "vue-router";
-import { api, mediaUrl, type Batch, type FacebookStatus, type Preflight, type Slots } from "../api";
+import { type AiRequestRef, api, mediaUrl, type Batch, type FacebookStatus, type Preflight, type Slots } from "../api";
 import Icon from "../components/Icon.vue";
 import AiStatus from "../components/AiStatus.vue";
 import { useAiJob } from "../composables/useAiJob";
@@ -181,6 +182,8 @@ async function save(): Promise<boolean> {
 // The AI-at-work chip for the caption, and a key that replays the reveal when a new caption lands.
 const captionJob = reactive(useAiJob());
 const captionReveal = ref(0);
+/** The request behind the caption just written on this movie, to rate it. */
+const captionRequest = ref<(AiRequestRef & { batchId: string }) | null>(null);
 let lastRefinement: "shorter" | "stronger_hook" | undefined;
 // Steps in the order the request does the work; the last one holds until the answer arrives.
 const jobSteps = {
@@ -197,7 +200,9 @@ async function generate(refinement?: "shorter" | "stronger_hook") {
   captionJob.start([...jobSteps[generating.value]]);
   error.value = null;
   try {
+    captionRequest.value = null;
     const r = await api.caption(batch.value.id, refinement);
+    captionRequest.value = r.request && { ...r.request, batchId: r.batch.id };
     batch.value = r.batch;
     preflight.value = r.preflight;
     store.upsertBatch(r.batch);
@@ -547,6 +552,7 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
             {{ charCount }} characters
             <template v-if="batch.captionProvider"> · draft {{ batch.captionDraft }} by {{ batch.captionProvider }}</template>
           </p>
+          <CaptionRating v-if="captionRequest?.batchId === batch.id && !generating" :request="captionRequest" class="-mt-2" />
 
           <div>
             <label for="tags" class="label">Hashtags</label>

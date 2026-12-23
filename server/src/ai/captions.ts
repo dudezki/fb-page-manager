@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { Batch } from "../batches/repository.js";
 import { identityBlock, type PageSettings } from "../pageSettingsSchema.js";
 import { getSettings } from "../settings.js";
-import { getProvider } from "./providers.js";
+import { getProvider, type RequestRef } from "./providers.js";
 
 export const CaptionResult = z.object({
   caption: z.string().describe("The caption text without hashtags. Paragraphs separated by a blank line."),
@@ -68,11 +68,13 @@ export async function generateCaption(
     lines.push("", "Write the caption, hashtags and self-review checks.");
   }
 
+  let request: RequestRef | null = null;
   const result = await provider.generateJson({
     system: identity ? `${instruction}\n\n${identity}` : instruction,
     prompt: lines.join("\n"),
     schema: CaptionResult,
     effort: "medium",
+    onRequest: (r) => (request = r),
   });
   return {
     caption: result.caption.trim(),
@@ -80,6 +82,8 @@ export async function generateCaption(
     hashtags: keepAiLabel(normalizeHashtags(result.hashtags), batch.hashtags),
     checks: result.checks.slice(0, 8),
     provider: provider.label,
+    /** What to rate; null when the provider's requests aren't recorded (Ollama). */
+    request: request as RequestRef | null,
   };
 }
 

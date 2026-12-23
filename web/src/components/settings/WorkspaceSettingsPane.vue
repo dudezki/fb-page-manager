@@ -9,10 +9,14 @@ import Dropdown from "../Dropdown.vue";
 import SectionsSkeleton from "../skeletons/SectionsSkeleton.vue";
 import { useSkeleton } from "../../composables/useSkeleton";
 import ChoiceCards from "./ChoiceCards.vue";
+import TextModelPicker from "./TextModelPicker.vue";
 
 const store = useAppStore();
 const route = useRoute();
-const { ollama, gateway, modelsFor } = useAiModels();
+const { ollama, gateway, gatewayLoading, loadGateway } = useAiModels();
+/** The saved default, which the picker marks; the form may hold another one until it is saved. */
+const savedGatewayModel = ref<string | null>(null);
+const rememberDefault = (s: Settings) => (savedGatewayModel.value = s.gatewayModel || null);
 
 // ---- Defaults ----
 const settings = ref<Settings | null>(null);
@@ -45,11 +49,6 @@ const modelHint = computed(() => {
   const s = settings.value;
   if (!s) return "";
   if (s.aiProvider === "anthropic") return "claude-haiku-5-5 is the low-cost default.";
-  if (s.aiProvider === "gateway") {
-    return gateway.value
-      ? `${gateway.value.length} text models available. Written as creator/model, for example anthropic/claude-haiku-5-5.`
-      : "Couldn't list Gateway models. Type one as creator/model.";
-  }
   return `${ollama.value?.models ? `${ollama.value.models.length} models available at ${ollama.value.url}.` : `Couldn't list models from ${ollama.value?.url ?? "Ollama"}.`} Check your Ollama plan for which ones are free.`;
 });
 
@@ -57,6 +56,7 @@ onMounted(async () => {
   try {
     const r = await api.settings();
     settings.value = r.settings;
+    rememberDefault(r.settings);
     builtInInstruction.value = r.defaultInstruction;
     // The section exists only once the settings are in, after the router already tried to scroll to it.
     if (route.hash === "#ai-budget") {
@@ -69,12 +69,27 @@ onMounted(async () => {
   }
 });
 
+/** The star in the list saves the default at once and leaves the rest of the form as it is. */
+async function makeDefault(id: string) {
+  if (!settings.value) return;
+  saveMsg.value = null;
+  try {
+    const saved = (await api.saveSettings({ aiProvider: "gateway", gatewayModel: id })).settings;
+    rememberDefault(saved);
+    settings.value.gatewayModel = saved.gatewayModel;
+    void store.refresh();
+  } catch (e) {
+    saveMsg.value = { ok: false, text: e instanceof Error ? e.message : String(e) };
+  }
+}
+
 async function save() {
   if (!settings.value) return;
   saveBusy.value = true;
   saveMsg.value = null;
   try {
     settings.value = (await api.saveSettings(settings.value)).settings;
+    rememberDefault(settings.value);
     saveMsg.value = { ok: true, text: "Defaults saved." };
     void store.refresh();
     void store.refreshBudget();
@@ -106,7 +121,21 @@ async function save() {
           and time zone, and that choice then covers all of these for that Page. Thumbnail images are always drawn through Vercel AI Gateway.
         </p>
         <ChoiceCards v-model="settings.aiProvider" class="mt-4" name="provider" legend="Default AI provider" :options="providers" />
-        <label class="mt-4 block max-w-[420px]">
+        <div v-if="settings.aiProvider === 'gateway'" class="mt-4 max-w-[420px]">
+          <span class="label" aria-hidden="true">Vercel AI Gateway model</span>
+          <TextModelPicker
+            v-model="settings.gatewayModel"
+            label="Vercel AI Gateway model"
+            :list="gateway"
+            :loading="gatewayLoading"
+            :default-id="savedGatewayModel"
+            can-make-default
+            @make-default="makeDefault"
+            @retry="loadGateway"
+          />
+          <span class="mt-1.5 block text-cap text-fg-3">Used by every Page that has not picked its own.</span>
+        </div>
+        <label v-else class="mt-4 block max-w-[420px]">
           <span class="label">{{ providers.find((p) => p.value === settings!.aiProvider)!.title }} model</span>
           <input
             v-model="settings[modelKey[settings.aiProvider]]"
@@ -117,7 +146,7 @@ async function save() {
             class="field font-mono"
             placeholder="model name"
           />
-          <datalist id="default-models"><option v-for="m in modelsFor(settings.aiProvider)" :key="m" :value="m" /></datalist>
+          <datalist id="default-models"><option v-for="m in settings.aiProvider === 'ollama' ? (ollama?.models ?? []) : []" :key="m" :value="m" /></datalist>
           <span class="mt-1.5 block text-cap text-fg-3">{{ modelHint }}</span>
         </label>
       </section>

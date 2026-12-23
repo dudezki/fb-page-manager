@@ -2,11 +2,12 @@ import { Readable } from "node:stream";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { generateCaption } from "../ai/captions.js";
+import { textModels } from "../ai/textModels.js";
 import { checkGatewayKey, hasPageGatewayKey, setPageGatewayKey } from "../ai/gatewayKey.js";
 import { draftInstruction } from "../ai/instructionDraft.js";
 import { MAX_INSTRUCTION_CHARS, MAX_RULE_CHARS, MAX_RULES, polishText } from "../ai/polish.js";
-import { AiError, listGatewayModels, listOllamaModels } from "../ai/providers.js";
-import { BudgetError } from "../spend/spend.js";
+import { AiError, listOllamaModels } from "../ai/providers.js";
+import { BudgetError, rateCaption, textModelRatings } from "../spend/spend.js";
 import { contributorStats } from "../analytics/contributors.js";
 import { dashboard, MIN_POSTS_FOR_STRATEGY, suggestSlots } from "../analytics/stats.js";
 import { generateStrategy, getStrategy, NotEnoughHistory } from "../analytics/strategy.js";
@@ -689,7 +690,7 @@ export async function apiRoutes(app: FastifyInstance) {
         pageRules: page?.captionRules,
         pageSettings: page ? await getPageSettings(page.id) : null,
       });
-      return withPreflight(
+      const saved = await withPreflight(
         await updateBatch(p.id, {
           caption: result.caption,
           hashtags: result.hashtags,
@@ -699,6 +700,19 @@ export async function apiRoutes(app: FastifyInstance) {
           captionDraft: b.captionDraft + 1,
         }),
       );
+      return { ...saved, request: result.request };
+    }),
+  );
+
+  // Stars for a caption the AI wrote: the person who asked for it, or the owner.
+  app.put(
+    "/api/captions/:id/rating",
+    route(async (req) => {
+      const user = requireUser(req);
+      const p = parse(z.object({ id: z.uuid() }), req.params);
+      const { rating } = parse(z.object({ rating: z.number().int().min(1).max(5).nullable() }).strict(), req.body);
+      if (!(await rateCaption(p.id, rating, user))) throw new HttpError(404, "Caption not found.");
+      return { rating };
     }),
   );
 
@@ -1117,7 +1131,8 @@ export async function apiRoutes(app: FastifyInstance) {
     "/api/settings/gateway-models",
     route(async (req) => {
       requireOwner(req);
-      return { models: await listGatewayModels() };
+      const [list, ratings] = await Promise.all([textModels(), textModelRatings()]);
+      return { models: list?.models ?? null, others: list?.others ?? [], ratings };
     }),
   );
 

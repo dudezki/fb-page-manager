@@ -25,6 +25,14 @@ export interface JsonRequest<T extends z.ZodType> {
   signal?: AbortSignal;
   /** Told what each model call cost in USD, or null when the provider doesn't say. */
   onCost?: (usd: number | null) => void;
+  /** Told which ledger entry each model call became, so its answer can be rated. The last one is the answer returned. */
+  onRequest?: (r: RequestRef | null) => void;
+}
+
+/** One request on the AI spend ledger. */
+export interface RequestRef {
+  id: string;
+  model: string;
 }
 
 /** A timeout that also ends early when `signal` aborts. */
@@ -62,8 +70,9 @@ const anthropicProvider = (model: string, job: Job): AiProvider => ({
         messages: [{ role: "user", content: req.prompt }],
       }, { signal: req.signal });
       // Anthropic reports tokens, not a price, so these are listed as requests without a cost.
-      await recordSpend({ feature: "text", ...job, model, tokensIn: response.usage.input_tokens, tokensOut: response.usage.output_tokens, costUsd: null });
+      const id = await recordSpend({ feature: "text", ...job, model, tokensIn: response.usage.input_tokens, tokensOut: response.usage.output_tokens, costUsd: null });
       req.onCost?.(null);
+      req.onRequest?.(id ? { id, model } : null);
       if (response.stop_reason === "refusal") {
         throw new AiError("Claude declined this request. Try rewording the description.", 422);
       }
@@ -145,12 +154,12 @@ const gatewayProvider = (model: string, job: Job): AiProvider => ({
     for (let attempt = 1; attempt <= 2; attempt++) {
       let content: string;
       try {
-        content = await gatewayChat(model, messages, structured ? jsonSchema : null, req.signal, job, req.onCost);
+        content = await gatewayChat(model, messages, structured ? jsonSchema : null, req.signal, job, req);
       } catch (error) {
         // A model that rejects structured output still gets one plain try; the reply is checked either way.
         if (!(structured && error instanceof AiError && error.status === 400)) throw error;
         structured = false;
-        content = await gatewayChat(model, messages, null, req.signal, job, req.onCost);
+        content = await gatewayChat(model, messages, null, req.signal, job, req);
       }
       const result = parseModelJson(content, req.schema);
       if (result.ok) return result.value as z.infer<typeof req.schema>;
@@ -165,7 +174,7 @@ const gatewayProvider = (model: string, job: Job): AiProvider => ({
   },
 });
 
-async function gatewayChat(model: string, messages: { role: string; content: string }[], jsonSchema: unknown | null, stop: AbortSignal | undefined, job: Job, onCost?: (usd: number | null) => void): Promise<string> {
+async function gatewayChat(model: string, messages: { role: string; content: string }[], jsonSchema: unknown | null, stop: AbortSignal | undefined, job: Job, told: Pick<JsonRequest<z.ZodType>, "onCost" | "onRequest">): Promise<string> {
   const token = await gatewayToken(job.pageId);
   let res: Response;
   try {
@@ -193,21 +202,10 @@ async function gatewayChat(model: string, messages: { role: string; content: str
     throw new AiError(`AI Gateway error ${res.status}: ${body}`);
   }
   const data = (await res.json()) as { id?: string; usage?: { prompt_tokens?: number; completion_tokens?: number }; choices?: { message?: { content?: string | null } }[] };
-  await recordSpend({ feature: "text", ...job, model, tokensIn: data.usage?.prompt_tokens, tokensOut: data.usage?.completion_tokens, costUsd: replyCost(data), generationId: data.id });
-  onCost?.(replyCost(data));
+  const id = await recordSpend({ feature: "text", ...job, model, tokensIn: data.usage?.prompt_tokens, tokensOut: data.usage?.completion_tokens, costUsd: replyCost(data), generationId: data.id });
+  told.onCost?.(replyCost(data));
+  told.onRequest?.(id ? { id, model } : null);
   return data.choices?.[0]?.message?.content ?? "";
-}
-
-/** Text models the Gateway offers, or null when the list can't be read. The list itself needs no credentials. */
-export async function listGatewayModels(): Promise<string[] | null> {
-  try {
-    const res = await fetch(`${GATEWAY_URL}/models`, { signal: AbortSignal.timeout(5000) });
-    if (!res.ok) return null;
-    const data = (await res.json()) as { data?: { id: string; type?: string }[] };
-    return (data.data ?? []).filter((m) => !m.type || m.type === "language").map((m) => m.id).sort();
-  } catch {
-    return null;
-  }
 }
 
 async function ollamaChat(model: string, format: unknown, messages: { role: string; content: string }[], stop?: AbortSignal): Promise<string> {

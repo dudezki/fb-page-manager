@@ -67,3 +67,27 @@ test("token totals on a real database", { skip: !TEST_DB }, async () => {
   assert.equal((await get("/api/spend/requests?month=2020-03&key=photo")).body.requests[0].tokens, null);
   assert.equal((await get("/api/spend?month=2020-02")).body.tokens, null, "an empty month has no tokens");
 });
+
+test("caption stars: who may give them, and the averages", { skip: !TEST_DB }, async () => {
+  const { q } = await import("../db.js");
+  const { rateCaption, recordSpend, textModelRatings } = await import("../spend/spend.js");
+  const asUser = (id: string, role = "contributor") => ({ id, role });
+  const WRITER = "00000000-0000-4000-8000-0000000000aa";
+  await q("INSERT INTO users (id, email, role, status) VALUES ($1, 'writer@example.test', 'contributor', 'active') ON CONFLICT DO NOTHING", [WRITER]);
+  const model = `test/model-${Date.now()}`;
+  const make = async (what: string) => {
+    const id = (await recordSpend({ feature: "text", what, model, costUsd: 0.01 }))!;
+    await q("UPDATE ai_spend SET user_id = $2 WHERE id = $1", [id, WRITER]);
+    return id;
+  };
+  const a = await make("Movie caption");
+  const b = await make("Photo caption");
+  const reply = await make("Inbox reply");
+  assert.equal(await rateCaption(a, 5, asUser(WRITER)), true);
+  assert.equal(await rateCaption(a, 1, asUser(OWNER)), false, "someone else's caption");
+  assert.equal(await rateCaption(b, 2, asUser(OWNER, "owner")), true);
+  assert.equal(await rateCaption(reply, 5, asUser(WRITER)), false, "only captions are rated");
+  assert.deepEqual((await textModelRatings())[model], { average: 3.5, count: 2 });
+  await rateCaption(b, null, asUser(WRITER));
+  assert.deepEqual((await textModelRatings())[model], { average: 5, count: 1 });
+});

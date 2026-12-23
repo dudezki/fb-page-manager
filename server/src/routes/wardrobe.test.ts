@@ -104,11 +104,14 @@ test("the catalog on a real database", { skip: !TEST_DB }, async (t) => {
   });
 
   await t.test("a contradiction is refused before anything is generated", async () => {
+    const since = new Date(Date.now() - 1000).toISOString();
     const id = await draft();
     const r = await call("POST", `/api/photo-posts/${id}/images`, { prompt: "at a café", style: "phone", aspect: "4:5", model: "x", outfitCustom: { pieces: [{ id: "slip-dress" }, { id: "baby-tee" }], layered: false } });
     assert.equal(r.status, 400);
     assert.match(r.body.error, /Layer on purpose/);
-    assert.equal((await one<{ n: number }>("SELECT count(*)::int AS n FROM ai_spend"))!.n, 0);
+    // Only this request's window and feature: other test files write to the same ledger.
+    const paid = await one<{ n: number }>("SELECT count(*)::int AS n FROM ai_spend WHERE feature = 'photo' AND created_at >= $1", [since]);
+    assert.equal(paid!.n, 0);
   });
 
   await t.test("saves an outfit, refuses the same name, replaces when asked, and uses it by id", async () => {

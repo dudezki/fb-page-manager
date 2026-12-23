@@ -1,8 +1,8 @@
 <script setup lang="ts">
 /**
- * Maker's mark for an artwork model, in the maker's own colours. The drawings are the static SVGs in
+ * Maker's mark for an AI model, in the maker's own colours. The drawings are the static SVGs in
  * assets/model-logos (from the MIT-licensed LobeHub icon set; the marks belong to their owners and are used
- * only to name the model). OpenAI's and FLUX's marks are single-colour by design, so they show in white.
+ * only to name the model). Marks that are single-colour by design, such as OpenAI's and FLUX's, show in white.
  * Any other maker (models added later in Settings) gets a lettered badge instead.
  * `provider` is the AI Gateway owner, e.g. "google" or "bfl".
  */

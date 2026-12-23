@@ -5,7 +5,7 @@ import { hairMigration } from "./migrations/hair.js";
 import { inboxAttachmentsMigration, inboxMigration, savedRepliesMigration } from "./migrations/inbox.js";
 import { motionMigration } from "./migrations/motion.js";
 import { pageDataMigration } from "./migrations/pageData.js";
-import { spendMigration, spendTokensMigration } from "./migrations/spend.js";
+import { spendMigration, spendTokensMigration, textRatingMigration } from "./migrations/spend.js";
 import { wardrobeMigration } from "./migrations/wardrobe.js";
 import { weekPlanMigration } from "./migrations/weekPlan.js";
 
@@ -409,6 +409,8 @@ const migrations: string[] = [
   savedRepliesMigration,
   // AI spend: token counts in the view the page reads. See migrations/spend.ts.
   spendTokensMigration,
+  // Star ratings of AI captions. See migrations/spend.ts.
+  textRatingMigration,
 ];
 
 let readyPromise: Promise<void> | null = null;

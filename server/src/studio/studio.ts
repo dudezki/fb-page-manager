@@ -3,7 +3,7 @@ import { moodLine, placeLine, shotLine } from "./presets.js";
 import type { HairPick } from "./hairPrompt.js";
 import { lookText, type OutfitPick } from "./wardrobe.js";
 import { z } from "zod";
-import { AiError, getProvider } from "../ai/providers.js";
+import { AiError, getProvider, type RequestRef } from "../ai/providers.js";
 import { leaksPersonaNotes } from "./captionCheck.js";
 import { one, q } from "../db.js";
 import { GraphError, graphGet, graphPost } from "../facebook/graph.js";
@@ -465,8 +465,10 @@ export async function writePhotoCaption(
   const system = identity ? `${CAPTION_SYSTEM}\n\n${identity}` : CAPTION_SYSTEM;
   const prompt = lines.filter((l) => l !== "").join("\n");
   const notes = c ? [c.voice, c.look] : [];
+  let request: RequestRef | null = null;
+  const onRequest = (ref: RequestRef | null) => (request = ref);
   try {
-    let r = await provider.generateJson({ system, prompt, schema: PhotoCaption, effort: "low", signal: stop });
+    let r = await provider.generateJson({ system, prompt, schema: PhotoCaption, effort: "low", signal: stop, onRequest });
     // Smaller models sometimes paste the persona notes into the caption; ask once more, plainly.
     if (leaksPersonaNotes(r.caption, notes)) {
       r = await provider.generateJson({
@@ -475,9 +477,10 @@ export async function writePhotoCaption(
         schema: PhotoCaption,
         effort: "low",
         signal: stop,
+        onRequest,
       });
     }
-    return { caption: r.caption.trim().slice(0, LIMITS.caption), hashtags: normalizeHashtags(r.hashtags), provider: provider.label };
+    return { caption: r.caption.trim().slice(0, LIMITS.caption), hashtags: normalizeHashtags(r.hashtags), provider: provider.label, request: request as RequestRef | null };
   } catch (e) {
     if (stop?.aborted) throw stopped(false);
     throw e instanceof AiError ? e : new StudioError(`Couldn't write the caption: ${friendly(e)}`, 502);

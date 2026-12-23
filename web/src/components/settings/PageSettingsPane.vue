@@ -13,6 +13,7 @@ import { useSkeleton } from "../../composables/useSkeleton";
 import ChoiceCards from "./ChoiceCards.vue";
 import InstructionField from "./InstructionField.vue";
 import AiGatewayKey from "./AiGatewayKey.vue";
+import TextModelPicker from "./TextModelPicker.vue";
 import MessengerWebhook from "./MessengerWebhook.vue";
 import SavedReplies from "./SavedReplies.vue";
 
@@ -33,7 +34,9 @@ async function copyRow(row: { label: string; value: string }) {
   copiedTimer = setTimeout(() => (copiedRow.value = null), 1500);
 }
 const store = useAppStore();
-const { modelsFor } = useAiModels();
+const { ollama, gateway, gatewayLoading, loadGateway } = useAiModels();
+/** The workspace's Gateway model, used here while this Page has picked Gateway but no model. */
+const defaultGatewayModel = computed(() => workspace.value?.gatewayModel || null);
 
 const MAX_RULES = 10;
 /** Longest single rule; the server checks the same limit (MAX_RULE_CHARS in server/src/ai/polish.ts). */
@@ -358,18 +361,28 @@ onBeforeUnmount(() => window.removeEventListener("beforeunload", beforeUnload));
       <section class="border-t border-line pt-8" aria-labelledby="model-h">
         <h2 id="model-h" class="text-section font-semibold">Model and time zone</h2>
         <p class="mt-1 max-w-[68ch] text-small text-fg-3">Both follow the workspace default unless this Page needs something different.</p>
-        <div class="mt-4 grid gap-4 sm:grid-cols-2">
+        <div class="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
           <div>
             <label class="block">
               <span class="label">AI for this Page</span>
-              <select v-model="s.aiProvider" class="field">
+              <select v-model="s.aiProvider" class="field" @change="s.aiModel = ''">
                 <option :value="null">Workspace default · {{ workspaceAi }}</option>
                 <option value="anthropic">Claude</option>
                 <option value="ollama">Ollama</option>
                 <option value="gateway">Vercel AI Gateway</option>
               </select>
             </label>
-            <label v-if="s.aiProvider" class="mt-2 block">
+            <TextModelPicker
+              v-if="s.aiProvider === 'gateway'"
+              v-model="s.aiModel"
+              class="mt-2"
+              label="Model for this Page"
+              :list="gateway"
+              :loading="gatewayLoading"
+              :default-id="defaultGatewayModel"
+              @retry="loadGateway"
+            />
+            <label v-else-if="s.aiProvider" class="mt-2 block">
               <span class="sr-only">{{ providerName[s.aiProvider] }} model for this Page</span>
               <input
                 v-model="s.aiModel"
@@ -381,7 +394,7 @@ onBeforeUnmount(() => window.removeEventListener("beforeunload", beforeUnload));
                 class="field font-mono"
                 placeholder="Model, or empty for the workspace's"
               />
-              <datalist :id="`models-${page.id}`"><option v-for="m in modelsFor(s.aiProvider)" :key="m" :value="m" /></datalist>
+              <datalist :id="`models-${page.id}`"><option v-for="m in s.aiProvider === 'ollama' ? (ollama?.models ?? []) : []" :key="m" :value="m" /></datalist>
             </label>
             <span class="mt-1.5 block text-cap text-fg-3">Writes this Page's captions, instruction drafts, Home strategy and thumbnail prompts.</span>
           </div>

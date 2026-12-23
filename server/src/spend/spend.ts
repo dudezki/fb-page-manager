@@ -27,17 +27,36 @@ export interface SpendEntry {
   generationId?: string | null;
 }
 
-/** Writes one request to the ledger. The AI result is already paid for, so a failed write is logged, never thrown. */
-export async function recordSpend(e: SpendEntry): Promise<void> {
+/** Writes one request to the ledger and returns its id. The AI result is already paid for, so a failed write is logged (null), never thrown. */
+export async function recordSpend(e: SpendEntry): Promise<string | null> {
+  const id = randomUUID();
   try {
     await q(
       `INSERT INTO ai_spend (id, feature, what, model, page_id, user_id, tokens_in, tokens_out, cost_usd, generation_id, plan_id)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
-      [randomUUID(), e.feature, e.what, e.model, e.pageId ?? null, currentUserId(), e.tokensIn ?? null, e.tokensOut ?? null, e.costUsd, e.generationId ?? null, currentPlanId()],
+      [id, e.feature, e.what, e.model, e.pageId ?? null, currentUserId(), e.tokensIn ?? null, e.tokensOut ?? null, e.costUsd, e.generationId ?? null, currentPlanId()],
     );
+    return id;
   } catch (error) {
     console.error("AI spend could not be recorded:", error instanceof Error ? error.message : error);
+    return null;
   }
+}
+
+const RATED = "('Movie caption', 'Photo caption')";
+
+/** Sets (1-5) or clears (null) the stars of a caption request. Only the person who asked for it, or the owner. False when there is none. */
+export async function rateCaption(id: string, rating: number | null, by: { id: string; role: string }): Promise<boolean> {
+  const r = await one(`UPDATE ai_spend SET rating = $2 WHERE id = $1 AND what IN ${RATED} AND ($3 OR user_id = $4) RETURNING id`, [id, rating, by.role === "owner", by.id]);
+  return !!r;
+}
+
+/** Average stars and count per text model, across all Pages. */
+export async function textModelRatings(): Promise<Record<string, { average: number; count: number }>> {
+  const rows = await q<{ model: string; average: number; count: number }>(
+    "SELECT model, avg(rating)::float8 AS average, count(*)::int AS count FROM ai_spend WHERE feature = 'text' AND rating IS NOT NULL GROUP BY model",
+  );
+  return Object.fromEntries(rows.map((r) => [r.model, { average: r.average, count: r.count }]));
 }
 
 const monthTotal = async (month: string, tz: string) =>

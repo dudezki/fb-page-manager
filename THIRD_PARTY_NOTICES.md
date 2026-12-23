@@ -11,7 +11,7 @@ Page Manager's own code is under the [MIT License](LICENSE). It also ships the f
 
 ## Model maker marks
 
-The SVG marks in [`web/src/assets/model-logos/`](web/src/assets/model-logos/) come from the [LobeHub icons](https://github.com/lobehub/lobe-icons) set, published under the MIT License (copyright LobeHub). The marks themselves are trademarks of their owners (OpenAI, Google, Meta, Microsoft, Black Forest Labs, ByteDance, Kuaishou, MiniMax). The app uses them only to name the AI model a picture was made with; that use implies no endorsement.
+The SVG marks in [`web/src/assets/model-logos/`](web/src/assets/model-logos/) come from the [LobeHub icons](https://github.com/lobehub/lobe-icons) set, published under the MIT License (copyright LobeHub). The marks themselves are trademarks of their owners (OpenAI, Google, Meta, Microsoft, Black Forest Labs, ByteDance, Kuaishou, MiniMax, Anthropic, Alibaba, Z.ai, DeepSeek, Mistral AI, xAI, Moonshot AI, Amazon, NVIDIA, Tencent, Sakana AI, StepFun, Xiaomi, Morph, Reflection AI, Cohere, Liquid AI, Meituan, Perplexity, Upstage, Inference.net). The app uses them only to name the AI model a picture or text is made with; that use implies no endorsement.
 
 ## npm packages
 

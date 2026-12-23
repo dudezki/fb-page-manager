@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from "vue-router";
-import { aiImageUrl, api, MAX_PHOTOS, STUDIO_LIMITS, type AiImage, type Character, type DraftPatch, type PhotoPost, type PhotoStyle, type PostedMeta } from "../api";
+import { type AiRequestRef, aiImageUrl, api, MAX_PHOTOS, STUDIO_LIMITS, type AiImage, type Character, type DraftPatch, type PhotoPost, type PhotoStyle, type PostedMeta } from "../api";
+import CaptionRating from "../components/CaptionRating.vue";
 import AiStatus from "../components/AiStatus.vue";
 import Icon from "../components/Icon.vue";
 import PostSkeleton from "../components/skeletons/PostSkeleton.vue";
@@ -446,6 +447,8 @@ const ASPECT_CLASS: Record<Aspect, string> = { "16:9": "aspect-video", "9:16": "
 
 // ---- Caption -----------------------------------------------------------------------------
 const captionJob = useAiJob();
+/** The request behind the caption just written on this post, to rate it. */
+const captionRequest = ref<(AiRequestRef & { postId: string }) | null>(null);
 let captionCtl: AbortController | null = null;
 
 async function writeCaption(refinement?: "shorter" | "stronger_hook") {
@@ -466,6 +469,7 @@ async function writeCaption(refinement?: "shorter" | "stronger_hook") {
       },
       captionCtl.signal,
     );
+    captionRequest.value = r.request && { ...r.request, postId: p.id };
     caption.value = r.caption;
     tagsText.value = r.hashtags.join(" ");
     captionJob.done(`Written by ${r.provider}`);
@@ -932,6 +936,7 @@ const preview = computed(() => {
           <span class="sr-only">Caption</span>
           <textarea ref="captionEl" v-model="caption" class="field min-h-[112px] resize-y" :maxlength="STUDIO_LIMITS.caption" placeholder="Write the caption, or have AI write it." />
         </label>
+        <CaptionRating v-if="captionRequest && captionRequest.postId === post?.id && captionJob.state.value !== 'working'" :request="captionRequest" class="-mt-1" />
         <div class="flex flex-wrap items-center gap-2">
           <span class="tnum flex-1 text-cap text-fg-3">{{ caption.length }} characters</span>
           <CaptionTools :target="captionEl" :disabled="captionJob.state.value === 'working'" />
