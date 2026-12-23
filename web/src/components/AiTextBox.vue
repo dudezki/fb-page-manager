@@ -58,7 +58,7 @@ const job = ref<Job | null>(null);
 const result = ref<{ text: string; meta?: unknown } | null>(null);
 const original = ref("");
 const startedAt = ref(0);
-const aiReady = useAiReady("text", () => props.pageId);
+const aiReady = useAiReady("text", () => props.pageId ?? null);
 const box = ref<HTMLTextAreaElement | null>(null);
 const preview = ref<HTMLElement | null>(null);
 const boxHeight = ref<number | null>(null);

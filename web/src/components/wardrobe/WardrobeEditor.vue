@@ -11,7 +11,7 @@ import Drawer from "../Drawer.vue";
 import Dropdown from "../Dropdown.vue";
 import Icon from "../Icon.vue";
 import AiKeyNotice from "../AiKeyNotice.vue";
-import { useAppStore } from "../../stores/app";
+import { useAiReady } from "../../lib/aiReady";
 import ChipField from "./ChipField.vue";
 
 /** Adds or edits one entry of the wardrobe catalog (Figma 43 L, 44 I). Mounted per entry; `id` null adds a new one. */
@@ -27,9 +27,8 @@ function finish() {
   setTimeout(() => emit("close"), 200);
 }
 
-const app = useAppStore();
 /** These pictures belong to the workspace, so a Page's own key doesn't make them. */
-const aiReady = computed(() => !app.me || app.me.app.aiReady.includes("gateway"));
+const aiReady = useAiReady("pictures", null);
 const NOUN = { items: "piece", outfits: "outfit", hair: "hairstyle", attributes: "attribute" }[props.type];
 const item = computed(() => (props.type === "items" && props.id ? items.value.get(props.id) : undefined));
 const outfit = computed(() => (props.type === "outfits" && props.id ? outfits.value.get(props.id) : undefined));

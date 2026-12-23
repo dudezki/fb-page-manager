@@ -30,8 +30,8 @@ export async function workspaceKey(provider: AiProviderId): Promise<string | nul
 const APP_HAS: Record<AiProviderId, () => boolean> = {
   gateway: () => !!process.env.AI_GATEWAY_API_KEY || config.isVercel,
   anthropic: () => !!(config.ai.anthropicApiKey || process.env.ANTHROPIC_API_KEY),
-  // Without a key OLLAMA_URL is a server of one's own, which a Vercel deployment can't reach at its local default.
-  ollama: () => !!config.ai.ollamaApiKey || !config.isVercel,
+  // Without a key it is a server of one's own: the one OLLAMA_URL names, or the local default, which Vercel can't reach.
+  ollama: () => !!config.ai.ollamaApiKey || config.ai.ollamaUrlSet || !config.isVercel,
 };
 
 export interface AiKeyInfo {
