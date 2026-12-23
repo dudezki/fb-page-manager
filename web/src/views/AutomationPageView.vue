@@ -7,6 +7,7 @@ import Icon from "../components/Icon.vue";
 import Modal from "../components/Modal.vue";
 import SkeletonRegion from "../components/SkeletonRegion.vue";
 import WorkflowCanvas from "../components/automation/asyncCanvas";
+import AddStepDrawer from "../components/automation/AddStepDrawer.vue";
 import ActivityTable from "../components/automation/ActivityTable.vue";
 import ConfirmDialog from "../components/automation/ConfirmDialog.vue";
 import LimitsDrawer from "../components/automation/LimitsDrawer.vue";
@@ -18,6 +19,7 @@ import TemplatePicker from "../components/automation/TemplatePicker.vue";
 import WatchLive from "../components/automation/WatchLive.vue";
 import { useSkeleton } from "../composables/useSkeleton";
 import { automationApi, canDelete, clockOrDay, describe, modelName, shortDay, type AutomationDetail, type Graph, type Mode } from "../lib/automationApi";
+import type { Adding, NewKind } from "../lib/addStep";
 import { useAppStore } from "../stores/app";
 
 /**
@@ -43,7 +45,9 @@ const skeleton = useSkeleton(() => store.isOwner && !detail.value && !failed.val
 // ---- The draft -------------------------------------------------------------------------------
 const graph = ref<Graph | null>(null);
 const selected = ref<string | null>(null);
-const canvas = ref<{ connect: (from: string, exit: never, to: string | null) => void; reveal: (id: string) => void; focus: (id: string) => void } | null>(null);
+/** The + that was clicked, while its step is being chosen. */
+const adding = ref<Adding | null>(null);
+const canvas = ref<{ add: (kind: NewKind) => void; connect: (from: string, exit: never, to: string | null) => void; reveal: (id: string) => void; focus: (id: string) => void } | null>(null);
 const undo = ref<{ graph: string; what: string } | null>(null);
 const saveFailed = ref<string | null>(null);
 let saved = ""; // what the server has
@@ -57,6 +61,7 @@ function take(d: AutomationDetail) {
   saved = JSON.stringify(d.draft);
   saveFailed.value = undo.value = null;
   if (!d.draft?.nodes.some((n) => n.id === selected.value)) selected.value = null;
+  if (!d.draft?.nodes.some((n) => n.id === adding.value?.id)) adding.value = null;
 }
 async function load() {
   if (!store.isOwner) return;
@@ -111,7 +116,7 @@ watch(
   () => {
     clearTimeout(timer); // the route guard saved what there was
     detail.value = graph.value = null;
-    selected.value = undo.value = template.value = null;
+    selected.value = adding.value = undo.value = template.value = null;
     picking.value = watching.value = false;
     void load();
   },
@@ -143,7 +148,7 @@ const watching = ref(false);
 const onLive = computed(() => watching.value && tab.value === "workflow" && wide.value && !!live.value);
 function toggleWatch() {
   saveSoon();
-  selected.value = null;
+  selected.value = adding.value = null;
   watching.value = !watching.value;
 }
 const past = ref<InstanceType<typeof PastRun> | null>(null);
@@ -155,7 +160,7 @@ const template = ref<string | null>(null);
 const choosing = computed(() => tab.value === "workflow" && wide.value && (picking.value || (!graph.value && !!detail.value?.receives)));
 function openTemplates() {
   saveSoon(); // so the count of changes is right, and Cancel loses nothing
-  selected.value = template.value = null;
+  selected.value = adding.value = template.value = null;
   picking.value = true;
 }
 const useTemplate = async () => {
@@ -177,6 +182,7 @@ function remove(id: string) {
   undo.value = { graph: JSON.stringify(g), what: describe(s, { pageName: detail.value!.page.name, modelOf }).title };
   graph.value = { nodes: g.nodes.filter((n) => n.id !== id), edges: g.edges.filter((e) => e.from !== id && e.to !== id) };
   if (selected.value === id) selected.value = null;
+  adding.value = null;
   void nextTick(() => canvas.value?.focus(before));
 }
 /** Closes the drawer and puts the keyboard back on its step. */
@@ -185,11 +191,18 @@ function closeStep() {
   selected.value = null;
   void nextTick(() => canvas.value?.focus(id));
 }
+/** Nothing was added: the keyboard goes back to the step whose + was clicked. */
+function closeAdding() {
+  const id = adding.value!.id;
+  adding.value = null;
+  void nextTick(() => canvas.value?.focus(id));
+}
 function restore() {
+  adding.value = null;
   graph.value = JSON.parse(undo.value!.graph) as Graph;
   undo.value = null;
 }
-watch(selected, (id) => id && (undo.value = null));
+watch(selected, (id) => id && (undo.value = adding.value = null));
 /** The offer gives the status bar back after a while. */
 watch(undo, (u, _, done) => {
   const t = u && setTimeout(() => (undo.value = null), 10_000);
@@ -318,6 +331,7 @@ const pausedText = computed(() => {
             </button>
           </div>
           <button v-if="detail.mode !== 'off' && !detail.paused && !onRun" type="button" class="btn btn-secondary lg:hidden" :disabled="busy" @click="setPaused(true)"><Icon name="pause" /> Pause</button>
+          <button v-if="tab === 'workflow' && graph && !choosing && !onLive" type="button" class="btn btn-secondary max-lg:hidden" @click="openTemplates">Templates</button>
           <button v-if="tab === 'workflow' && graph && !choosing && !onLive" type="button" class="btn btn-secondary max-lg:hidden" @click="dialog = 'limits'">Limits</button>
           <button v-if="graph && !choosing && !onLive && !onRun" type="button" class="btn btn-secondary max-md:hidden" @click="dialog = 'playground'"><Icon name="play" :size="14" /> Playground</button>
           <button v-if="tab === 'workflow' && live && detail.receives && !choosing" type="button" class="btn btn-secondary max-lg:hidden" :class="{ '!border-accent !bg-accent-soft !text-accent': watching }" :aria-pressed="watching" @click="toggleWatch">
@@ -395,9 +409,10 @@ const pausedText = computed(() => {
           <Icon name="alert" :size="15" /><span class="min-w-0 flex-1">Can’t deploy: {{ problems[0]!.message }}</span><span v-if="problems.length > 1" class="tnum text-cap">and {{ problems.length - 1 }} more</span>
         </button>
         <div class="flex min-h-0 flex-1">
-          <WorkflowCanvas ref="canvas" v-model="graph" v-model:selected="selected" :page-name="detail.page.name" :model-of="modelOf" :problems="problems" @remove="remove" @templates="openTemplates" />
+          <WorkflowCanvas ref="canvas" v-model="graph" v-model:selected="selected" v-model:adding="adding" :page-name="detail.page.name" :model-of="modelOf" :problems="problems" @remove="remove" />
+          <AddStepDrawer v-if="adding" :key="`${adding.id}:${adding.side}`" v-model="adding" :graph="graph" :page-name="detail.page.name" :model-of="modelOf" @close="closeAdding" @pick="(kind) => canvas?.add(kind)" />
           <StepDrawer
-            v-if="step"
+            v-else-if="step"
             :key="step.id"
             :step="step"
             :graph="graph"
