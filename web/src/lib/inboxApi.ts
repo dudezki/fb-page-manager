@@ -86,8 +86,28 @@ export interface SavedReply {
   text: string;
 }
 
-/** Notes the AI proposes after reading the chat, line by line. Nothing is saved until Keep. */
+/** How a person chats: a level from 1 to 5 in words, with why and a real message behind it. Interest is counted, not read by the AI. */
+export interface StyleBar {
+  key: string;
+  label: string;
+  level: number;
+  word: string;
+  why: string;
+  basedOn: number | null;
+  quote: string | null;
+}
+
+/** "Chat psychology" for the person panel. `have` of `needed` messages; `reading` is null until the AI has read the chat. */
+export interface ChatStyle {
+  have: number;
+  needed: number;
+  newItems: number;
+  reading: { withheld: boolean; bars: StyleBar[]; tips: string[]; care: "none" | "low" | "attached" } | null;
+}
+
+/** Notes the AI proposes after reading the chat, line by line. Nothing is saved until Keep; how they chat is saved already. */
 export interface Insight {
+  chatStyle: ChatStyle;
   lines: { text: string; kind: "same" | "added" | "removed" }[];
   notes: string;
   read: number;
@@ -103,6 +123,7 @@ export interface ThreadDetail {
   notes: string;
   /** Until when the AI has read this person's messages for the notes (null: never), and how many they sent since. */
   insight: InsightState;
+  chatStyle: ChatStyle;
   /** The Page's saved replies with the person's name filled in. Empty when the Page has none. */
   savedReplies: SavedReply[];
   person: { messages: number; firstMessageAt: string | null; lastMessageAt: string | null; comments: number; hiddenComments: number };

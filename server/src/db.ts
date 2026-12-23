@@ -3,7 +3,7 @@ import { attachDatabasePool } from "@vercel/functions";
 import { config } from "./config.js";
 import { automationMigration, automationWatchMigration } from "./migrations/automation.js";
 import { hairMigration } from "./migrations/hair.js";
-import { inboxAttachmentsMigration, inboxLiveMigration, inboxMigration, savedRepliesMigration } from "./migrations/inbox.js";
+import { chatStyleMigration, inboxAttachmentsMigration, inboxLiveMigration, inboxMigration, savedRepliesMigration } from "./migrations/inbox.js";
 import { motionMigration } from "./migrations/motion.js";
 import { pageDataMigration } from "./migrations/pageData.js";
 import { spendDurationMigration, spendMigration, spendTokensMigration, textRatingMigration } from "./migrations/spend.js";
@@ -420,6 +420,8 @@ const migrations: string[] = [
   automationMigration,
   // Watch live: the step a run is on, and a copy of the workflow it used
   automationWatchMigration,
+  // Chat psychology: how a person chats, beside the notes about them. See migrations/inbox.ts.
+  chatStyleMigration,
 ];
 
 let readyPromise: Promise<void> | null = null;

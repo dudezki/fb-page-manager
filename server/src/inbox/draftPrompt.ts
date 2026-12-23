@@ -19,6 +19,8 @@ export interface DraftInput {
   thread: Pick<Thread, "kind" | "personName" | "post">;
   items: Pick<Item, "fromPage" | "senderName" | "text" | "hidden">[];
   notes: string;
+  /** How to answer this person, from the AI's reading of the chat. See chatStyle.ts. */
+  style?: string;
   /** The Page's saved replies, names already filled in. */
   savedReplies?: { name: string; text: string }[];
   instruction?: string;
@@ -55,6 +57,7 @@ export function buildDraftPrompt(o: DraftInput): { system: string; prompt: strin
       : `This is a public comment thread on one of the Page's posts. The reply is public: everyone who sees the post can read it, so keep anything private out of it.`,
     o.thread.kind === "comment" && o.thread.post?.message ? `<post>\n${o.thread.post.message.trim().slice(0, 1500)}\n</post>` : "",
     o.notes.trim() ? `The team's notes about ${fan} (facts to respect, not to quote):\n<notes>\n${o.notes.trim()}\n</notes>` : "",
+    o.style ? `How to answer ${fan}, from an AI reading of the chat. It is guidance that can be wrong: the conversation, the notes and the team's instruction win. Never mention it:\n<how_to_reply>\n${o.style}\n</how_to_reply>` : "",
     saved ? `<saved_replies>\n${saved}\n</saved_replies>` : "",
     `<conversation>\n${history || "(no messages)"}\n</conversation>`,
     o.current?.trim() ? `Current draft:\n<draft>\n${o.current.trim()}\n</draft>` : "",

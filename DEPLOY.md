@@ -27,7 +27,7 @@
 | Assets: the Page's image library (generate or upload an image, delete, start a post from an image, add one to a character's set) | ✓ | – |
 | Wardrobe: dress a photo from the catalog, pick its hairstyle and save outfits as presets; add, edit, archive and photograph its pieces and hairstyles (Settings → Wardrobe) | ✓ | – |
 | Page data: Bio (saved to Facebook), persona facts and audience notes, AI suggestions and content ideas | ✓ | – |
-| Inbox: read Messenger chats and Page comments, AI reply drafts, send replies, hide or like comments, notes on people, "Read the chat" (AI suggests notes), use saved replies | ✓ | Assigned Pages only; each sent reply records who sent it; AI drafts and readings count toward the daily AI limit |
+| Inbox: read Messenger chats and Page comments, AI reply drafts, send replies, hide or like comments, notes on people, "Read the chat" (AI fills the Chat psychology bars and suggests notes), use saved replies | ✓ | Assigned Pages only; each sent reply records who sent it; AI drafts and readings count toward the daily AI limit |
 | Live comment and message counts (icons under the Page, totals in the Page switcher) | All Pages | Assigned Pages only; other Pages are never sent |
 | Automation: build, try, deploy and roll back a Page's workflow; Off, Test or On (On is refused while automatic sending is locked); limits; activity log; watch it live, and see or copy a run's workflow; pause every Page | ✓ | – |
 | Automation: pause or resume the assistant on a Page, take over a chat or give it back (from the Inbox; each is logged with the person's name) | ✓ | Assigned Pages only |

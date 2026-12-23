@@ -6,6 +6,8 @@ import { ApiError, INBOX_LIMITS, inboxApi, type Insight, type ThreadDetail } fro
 import AiStatus from "../AiStatus.vue";
 import Avatar from "../Avatar.vue";
 import Icon from "../Icon.vue";
+import ChatStyleBars from "./ChatStyleBars.vue";
+import ReadHeading from "./ReadHeading.vue";
 import { shortDate } from "./time";
 
 /** Who the conversation is with: figures we actually have, and the team's notes the AI reads when drafting. */
@@ -26,6 +28,7 @@ watch(
     notes.value = saved = props.detail.notes;
     state.value = "saved";
     insight.value = props.detail.insight;
+    style.value = props.detail.chatStyle;
   },
 );
 watch(
@@ -58,21 +61,31 @@ onBeforeUnmount(() => {
   void flush();
 });
 
-// ---- Read the chat: the AI proposes notes, shown as changes; Keep saves them (Figma 45) --------
+// ---- Read the chat: one AI request. How they chat is saved at once (Figma 65); notes are shown as changes and Keep
+// saves them (Figma 45). With too few messages for the bars, the button stays with the notes and only they are read. ----
 const job = useAiJob();
 const reading = computed(() => job.state.value === "working");
 const insight = ref(props.detail.insight);
+const style = ref(props.detail.chatStyle);
+const enough = computed(() => !!style.value.reading || style.value.have >= style.value.needed);
 const found = ref<Insight | null>(null);
 const note = ref<string | null>(null);
+/** Said in the heading row once a reading changed only the bars. */
+const done = ref<string | null>(null);
 let ctl: AbortController | null = null;
 watch(
   () => props.detail.insight,
   (i) => (insight.value = i),
 );
-/** After a first reading only new messages are read; cleared notes start over. */
-const updating = computed(() => !!insight.value.readAt && !!notes.value.trim());
-const canRead = computed(() => !reading.value && !found.value && (!updating.value || insight.value.newItems > 0));
-const plural = (n: number) => `${n} ${updating.value ? "new " : ""}message${n === 1 ? "" : "s"}`;
+watch(
+  () => props.detail.chatStyle,
+  (s) => (style.value = s),
+);
+/** After a first reading it can be read again once they write more; with notes alone, cleared notes start over. */
+const updating = computed(() => (enough.value ? !!style.value.reading : !!insight.value.readAt && !!notes.value.trim()));
+const newItems = computed(() => (enough.value ? style.value.newItems : insight.value.newItems));
+const canRead = computed(() => !reading.value && !found.value && (!updating.value || newItems.value > 0));
+const action = computed(() => (!canRead.value ? null : !updating.value ? "Read the chat" : enough.value ? `Update · ${newItems.value} new` : "Update"));
 /** "Vercel AI Gateway (anthropic/claude-sonnet-5)" → "claude-sonnet-5". */
 const model = computed(() => found.value?.provider.match(/\(([^)]+)\)/)?.[1]?.split("/").pop() ?? found.value?.provider ?? "");
 
@@ -82,23 +95,27 @@ function stopReading() {
   job.clear();
   found.value = null;
   note.value = null;
+  done.value = null;
 }
 async function read() {
   if (reading.value) return;
   const mine = (ctl = new AbortController());
   note.value = null;
+  done.value = null;
   found.value = null;
-  const n = updating.value ? insight.value.newItems : Math.min(200, props.detail.person.messages + props.detail.person.comments);
-  job.start([n ? `Reading ${plural(n)}…` : "Reading the chat…", "Writing notes…"]);
+  job.start(["Reading…", "Writing…"]); // short, because the timer and Stop share the row
   await flush(); // the AI starts from what is in the box
   try {
     if (state.value === "failed") throw new Error("Your notes couldn't be saved, so the chat wasn't read.");
     const r = await inboxApi.readChat(threadId, mine.signal);
     if (ctl !== mine) return;
     job.clear();
+    style.value = r.chatStyle;
     if (r.lines.some((l) => l.kind !== "same")) found.value = r;
     else {
-      note.value = `Nothing new worth noting${r.costUsd === null ? "" : ` · ${usd(r.costUsd)}`}`;
+      const cost = r.costUsd === null ? "" : ` · ${usd(r.costUsd)}`;
+      if (enough.value) done.value = `Updated${cost}`;
+      else note.value = `Nothing new worth noting${cost}`;
       const kept = await inboxApi.saveNotes(threadId, r.notes, r.readThrough); // so the next Update reads on from here
       if (ctl === mine) insight.value = kept.insight;
     }
@@ -167,31 +184,26 @@ const canNote = computed(() => !!props.detail.thread.personId);
 
     <hr v-if="p.messages || p.comments" class="border-line" :class="inDrawer ? '-mx-5' : '-mx-4'" />
 
+    <template v-if="canNote">
+      <section class="flex flex-col gap-2" aria-labelledby="style-h">
+        <ReadHeading v-if="enough" id="style-h" title="Chat psychology" :action="action" :again="updating" :done="done" :job="job" @read="read" @stop="ctl?.abort()" />
+        <h3 v-else id="style-h" class="flex min-h-6 items-center text-small font-medium text-fg-2">Chat psychology</h3>
+        <p v-if="!enough" class="tnum text-small text-fg-2">{{ style.have }} of {{ style.needed }} messages needed. Too early to tell.</p>
+        <ChatStyleBars v-else-if="style.reading || reading" :reading="style.reading" :loading="reading" />
+        <p v-else class="text-small text-fg-2">See how this person chats and how to answer them.</p>
+        <template v-if="enough">
+          <AiStatus v-if="job.state.value === 'failed'" state="failed" :label="job.label.value" class="h-auto! whitespace-normal!" @retry="read" />
+          <p v-if="note" role="status" class="text-cap text-fg-2">{{ note }}</p>
+        </template>
+      </section>
+      <hr class="border-line" :class="inDrawer ? '-mx-5' : '-mx-4'" />
+    </template>
+
     <section v-if="canNote" class="flex flex-col gap-2" aria-labelledby="notes-h">
-      <div class="flex min-h-6 items-center justify-between gap-2">
-        <h3 id="notes-h" class="text-small font-medium text-fg-2">Notes for replies</h3>
-        <button
-          v-if="canRead"
-          type="button"
-          class="flex shrink-0 items-center gap-1.5 text-small font-medium text-accent hover:underline max-md:min-h-[44px]"
-          title="The AI reads this chat and suggests notes"
-          @click="read"
-        >
-          <Icon :name="updating ? 'refresh' : 'wand'" :size="14" /> {{ updating ? "Update" : "Read the chat" }}
-        </button>
-      </div>
+      <h3 v-if="enough" id="notes-h" class="flex min-h-6 items-center text-small font-medium text-fg-2">Notes for replies</h3>
+      <ReadHeading v-else id="notes-h" title="Notes for replies" :action="action" :again="updating" :job="job" @read="read" @stop="ctl?.abort()" />
 
-      <div v-if="reading" class="flex flex-col gap-2">
-        <div class="field flex min-h-[120px] flex-col gap-2.5 pt-3" aria-hidden="true">
-          <span class="bone h-2.5 w-11/12" /><span class="bone h-2.5 w-3/4" /><span class="bone h-2.5 w-5/6" /><span class="bone h-2.5 w-1/2" />
-        </div>
-        <div class="flex flex-wrap items-center gap-2">
-          <AiStatus state="working" :steps="job.steps.value" :started-at="job.startedAt.value" class="min-w-0 basis-full" />
-          <button type="button" class="btn ml-auto shrink-0 bg-bad text-app max-md:min-h-[44px]" @click="ctl?.abort()">Stop</button>
-        </div>
-      </div>
-
-      <template v-else-if="found">
+      <template v-if="found">
         <ul class="field flex flex-col gap-1 text-small wrap-anywhere" aria-label="Suggested notes">
           <li v-for="(l, i) in found.lines" :key="i">
             <del v-if="l.kind === 'removed'" class="text-fg-3">{{ l.text }}</del>
@@ -209,7 +221,8 @@ const canNote = computed(() => !!props.detail.thread.personId);
       <textarea
         v-else
         v-model="notes"
-        class="field min-h-[120px] resize-y max-md:text-[16px]"
+        class="field min-h-[120px] resize-y read-only:opacity-60 max-md:text-[16px]"
+        :readonly="reading"
         aria-labelledby="notes-h"
         :maxlength="INBOX_LIMITS.notes"
         placeholder="Prefers Taglish. Asked about the camera before."
@@ -217,11 +230,13 @@ const canNote = computed(() => !!props.detail.thread.personId);
         @blur="flush"
       />
 
-      <AiStatus v-if="job.state.value === 'failed'" state="failed" :label="job.label.value" class="h-auto! whitespace-normal!" @retry="read" />
-      <p v-if="note" role="status" class="text-cap text-fg-2">{{ note }}</p>
-      <p v-else-if="canRead && updating" class="tnum text-cap text-fg-2">{{ plural(insight.newItems) }} since the AI last read this chat.</p>
+      <template v-if="!enough">
+        <AiStatus v-if="job.state.value === 'failed'" state="failed" :label="job.label.value" class="h-auto! whitespace-normal!" @retry="read" />
+        <p v-if="note" role="status" class="text-cap text-fg-2">{{ note }}</p>
+        <p v-else-if="canRead && updating" class="tnum text-cap text-fg-2">{{ newItems }} new message{{ newItems === 1 ? "" : "s" }} since the AI last read this chat.</p>
+      </template>
       <p v-if="state !== 'saved'" class="text-cap" :class="state === 'failed' ? 'text-bad' : 'text-fg-3'" aria-live="polite">{{ state === "failed" ? "Couldn't save" : "Saving…" }}</p>
-      <p v-if="!reading && !found" class="text-cap text-fg-3">Everyone who manages {{ pageName }} sees these notes. The AI reads them when it drafts.</p>
+      <p v-if="!found" class="text-cap text-fg-3">Everyone who manages {{ pageName }} sees these notes. The AI reads them when it drafts.</p>
     </section>
   </div>
 </template>

@@ -131,3 +131,8 @@ CREATE OR REPLACE TRIGGER inbox_threads_rev_change AFTER UPDATE ON inbox_threads
 CREATE INDEX IF NOT EXISTS inbox_threads_waiting ON inbox_threads (page_id, kind)
   WHERE (kind = 'message' AND unread) OR (kind = 'comment' AND needs_reply AND NOT hidden);
 `;
+
+/** Chat psychology: how the AI read a person's way of chatting (see inbox/chatStyle.ts), and the newest message it saw. Same row as the notes, so both go together. */
+export const chatStyleMigration = `
+ALTER TABLE inbox_person_notes ADD COLUMN IF NOT EXISTS chat_style jsonb, ADD COLUMN IF NOT EXISTS chat_style_at timestamptz;
+`;

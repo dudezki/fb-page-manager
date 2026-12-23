@@ -51,6 +51,8 @@ export function useHoverCard<T>(delay = 300) {
     anchor,
     open,
     close,
+    /** For a tap or Enter: opens the card at once, or closes the one already open for this item. */
+    toggle: (i: T, el: HTMLElement) => (open.value && item.value === i ? close() : show(i, el, true)),
     bind: (i: T) => ({
       onPointerenter: (e: PointerEvent) => e.pointerType === "mouse" && show(i, e.currentTarget as HTMLElement, false),
       onPointerleave: (e: PointerEvent) => e.pointerType === "mouse" && hide(),

@@ -1,3 +1,4 @@
+import { INTEREST_DAYS, interestBar, MIN_STYLE_MESSAGES, toBars, type StoredStyle } from "./chatStyle.js";
 import type { Attachment } from "./attachments.js";
 import { personReplied } from "../automation/handover.js";
 import { one, q } from "../db.js";
@@ -234,7 +235,51 @@ export async function insightState(pageId: string, personId: string): Promise<{ 
   return { readAt: iso(r?.insight_at), newItems: r?.insight_at ? r.n : 0 };
 }
 
+/** How the AI read this person's way of chatting, with the newest message it saw. */
+export async function getChatStyle(pageId: string, personId: string): Promise<{ style: StoredStyle; readAt: string } | null> {
+  if (!personId) return null;
+  const r = await one<{ chat_style: StoredStyle | null; chat_style_at: Date | null }>("SELECT chat_style, chat_style_at FROM inbox_person_notes WHERE page_id = $1 AND person_id = $2", [pageId, personId]);
+  return r?.chat_style && r.chat_style_at ? { style: r.chat_style, readAt: r.chat_style_at.toISOString() } : null;
+}
+
+export async function saveChatStyle(pageId: string, personId: string, style: StoredStyle, readThrough: string) {
+  await q(
+    `INSERT INTO inbox_person_notes (page_id, person_id, notes, chat_style, chat_style_at) VALUES ($1, $2, '', $3, $4)
+     ON CONFLICT (page_id, person_id) DO UPDATE SET chat_style = EXCLUDED.chat_style, chat_style_at = EXCLUDED.chat_style_at`,
+    [pageId, personId, JSON.stringify(style), readThrough],
+  );
+}
+
+/** The person panel's "Chat psychology": the bars, or how many messages are still needed. Free: nothing here asks the AI. */
+export async function chatStyleState(pageId: string, personId: string, timezone: string) {
+  const needed = MIN_STYLE_MESSAGES;
+  if (!personId) return { have: 0, needed, newItems: 0, reading: null };
+  const saved = await getChatStyle(pageId, personId);
+  const n = await one<{ have: number; newer: number; first: Date | null }>(
+    `SELECT count(*)::int AS have, count(*) FILTER (WHERE i.created_at > $3)::int AS newer, min(i.created_at) AS first
+     FROM inbox_items i JOIN inbox_threads t ON t.id = i.thread_id
+     WHERE t.page_id = $1 AND t.person_id = $2 AND i.sender_id = $2 AND NOT i.from_page AND i.text <> ''`,
+    [pageId, personId, saved?.readAt ?? null],
+  );
+  const base = { have: n?.have ?? 0, needed, newItems: n?.newer ?? 0 };
+  if (!saved) return { ...base, newItems: 0, reading: null };
+  const [texts, recent] = await Promise.all([
+    q<{ id: string; text: string }>("SELECT i.id::text AS id, i.text FROM inbox_items i JOIN inbox_threads t ON t.id = i.thread_id WHERE t.page_id = $1 AND i.id::text = ANY($2) AND i.text <> ''", [pageId, saved.style.traits.flatMap((t) => t.items)]),
+    q<{ from_page: boolean; kind: ThreadKind; created_at: Date }>(
+      `SELECT i.from_page, t.kind, i.created_at FROM inbox_items i JOIN inbox_threads t ON t.id = i.thread_id
+       WHERE t.page_id = $1 AND t.person_id = $2 AND (i.from_page OR i.sender_id = $2) AND i.created_at > now() - make_interval(days => $3)
+       ORDER BY i.created_at`,
+      [pageId, personId, INTEREST_DAYS + 1],
+    ),
+  ]);
+  const interest = interestBar(recent.map((r) => ({ fromPage: r.from_page, comment: r.kind === "comment", at: r.created_at })), n?.first ?? null, new Date(), timezone);
+  const { withheld, tips, care } = saved.style;
+  return { ...base, reading: { withheld, tips, care, bars: toBars(saved.style, new Map(texts.map((t) => [t.id, t.text])), interest) } };
+}
+export type ChatStyleState = Awaited<ReturnType<typeof chatStyleState>>;
+
 export interface HistoryItem {
+  id: string;
   fromPage: boolean;
   text: string;
   comment: boolean;
@@ -243,13 +288,13 @@ export interface HistoryItem {
 
 /** What this person and the Page wrote to each other, chats and comments together, oldest first. Other people's comments are left out. */
 export async function personHistory(pageId: string, personId: string, limit: number): Promise<HistoryItem[]> {
-  const rows = await q<{ from_page: boolean; text: string; kind: ThreadKind; created_at: Date }>(
-    `SELECT i.from_page, i.text, t.kind, i.created_at FROM inbox_items i JOIN inbox_threads t ON t.id = i.thread_id
+  const rows = await q<{ id: string; from_page: boolean; text: string; kind: ThreadKind; created_at: Date }>(
+    `SELECT i.id::text AS id, i.from_page, i.text, t.kind, i.created_at FROM inbox_items i JOIN inbox_threads t ON t.id = i.thread_id
      WHERE t.page_id = $1 AND t.person_id = $2 AND (i.from_page OR i.sender_id = $2) AND i.text <> ''
      ORDER BY i.created_at DESC LIMIT $3`,
     [pageId, personId, limit],
   );
-  return rows.reverse().map((r) => ({ fromPage: r.from_page, text: r.text, comment: r.kind === "comment", createdAt: r.created_at.toISOString() }));
+  return rows.reverse().map((r) => ({ id: r.id, fromPage: r.from_page, text: r.text, comment: r.kind === "comment", createdAt: r.created_at.toISOString() }));
 }
 
 export async function getDraft(threadId: string): Promise<Draft | null> {

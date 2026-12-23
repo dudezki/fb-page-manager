@@ -17,6 +17,7 @@ import {
   getDraft,
   getItem,
   getNotes,
+  chatStyleState,
   getThread,
   inboxCounts,
   insightState,
@@ -30,6 +31,7 @@ import {
   type Thread,
   type ThreadKind,
 } from "../inbox/store.js";
+import { timezoneFor } from "../pageSettings.js";
 import { friendlyError, InboxError, isPermissionError, NEEDED_PERMISSIONS, safetySync, syncInbox } from "../inbox/sync.js";
 import { agentWindowLeftMs, fillReply, LIMITS, windowLeftMs } from "../inbox/text.js";
 import { parseWebhook, verifyChallenge, verifySignature } from "../inbox/webhook.js";
@@ -99,17 +101,18 @@ export async function inboxRoutes(app: FastifyInstance) {
   };
 
   const threadDetail = async (thread: Thread) => {
-    const [items, draft, notes, person, insight, replies, page] = await Promise.all([
+    const [items, draft, notes, person, insight, chatStyle, replies, page] = await Promise.all([
       listItems(thread.id),
       getDraft(thread.id),
       getNotes(thread.pageId, thread.personId),
       personStats(thread.pageId, thread.personId),
       insightState(thread.pageId, thread.personId),
+      timezoneFor(thread.pageId).then((tz) => chatStyleState(thread.pageId, thread.personId, tz)),
       listSavedReplies(thread.pageId),
       getPage(thread.pageId),
     ]);
     const savedReplies = replies.map((r) => ({ id: r.id, name: r.name, text: fillReply(r.text, { person: thread.personName, page: page?.name ?? "" }) }));
-    return { thread, items, draft, notes, person, insight, savedReplies, replyWindowMs: thread.kind === "message" ? windowLeftMs(thread.lastFanAt) : null,
+    return { thread, items, draft, notes, person, insight, chatStyle, savedReplies, replyWindowMs: thread.kind === "message" ? windowLeftMs(thread.lastFanAt) : null,
       agentWindowMs: thread.kind === "message" ? agentWindowLeftMs(thread.lastFanAt) : null };
   };
 
@@ -220,7 +223,7 @@ export async function inboxRoutes(app: FastifyInstance) {
     }),
   );
 
-  // "Read the chat": the AI proposes notes; they are saved by the route above when the person presses Keep.
+  // "Read the chat": the AI describes how the person chats (saved at once) and proposes notes; those are saved by the route above when the person presses Keep.
   app.post(
     "/api/inbox/threads/:id/insight",
     route(async (req, reply) => {

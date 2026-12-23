@@ -83,6 +83,17 @@ POST /{page-id}/messages
 - **Display:** the model and cost are shown, the draft can be stopped, and instructions like "shorter" redraft it.
 - **AI disclosure:** none, by decision. A person writes and sends every reply; AI only suggests the text. When automatic sending is unlocked, the assistant follows the decision of Dec 23 above.
 
+## 7. Chat psychology
+
+Five bars and up to three reply tips in the person panel (Figma 65, `server/src/inbox/chatStyle.ts`). "Read the chat" and "Update" make one AI request that fills them and proposes notes.
+
+- **What it reads:** the last 200 messages between the person and the Page. It needs 10 from the person; with 3 to 9, only notes are read. Notes still come only from messages that are new since the last kept reading.
+- **What is stored:** `inbox_person_notes.chat_style` holds levels, short reasons, tips, and the ids of the messages behind each bar, not their text. A bar with no real message behind it is left out.
+- **Interest** is counted, not read by the AI: days they wrote in the last 14.
+- **Never shown:** diagnoses, personality types, weak spots, money, health, religion, politics, sexuality. The prompt forbids them and a word filter drops lines that slip through. When the AI thinks someone may be under 18, nothing about them is kept.
+- **"Go gently"** appears when recent messages sound low or very attached. The wording is ours, not the AI's.
+- **Drafts:** a draft someone asks for in Messenger gets the tips as guidance. Public comment replies and the automatic assistant don't.
+
 ## Data and privacy
 
 - Fans' messages are personal data, and we store them. Keep them only for connected Pages, delete a Page's history when it is removed, and set a retention period (for example, 12 months) before launch.
