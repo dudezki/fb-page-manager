@@ -67,10 +67,10 @@ async function load() {
     if (id === props.pageId) failed.value = e instanceof Error ? e.message : String(e);
   }
 }
-/** Sends unsaved edits, one request at a time, until the server has the latest. Rejects when it can't. */
-function flush(): Promise<void> {
+/** Sends the draft as it is now, one request at a time. Rejects when it can't. */
+function save(): Promise<void> {
   clearTimeout(timer);
-  if (saving) return saving.then(flush);
+  if (saving) return saving.then(save);
   if (!pending()) return Promise.resolve();
   const id = detail.value!.page.id;
   const sent = JSON.stringify(graph.value);
@@ -89,7 +89,12 @@ function flush(): Promise<void> {
     .finally(() => (saving = null));
   return saving;
 }
-const saveSoon = () => void flush().catch(() => {}); // shown in the status bar
+/** Saves until the server has the latest, edits made during a save included. Rejects when it can't. */
+async function flush() {
+  do await save();
+  while (pending());
+}
+const saveSoon = () => void save().catch(() => {}); // shown in the status bar
 watch(
   graph,
   () => {
@@ -126,6 +131,7 @@ const leaving = (e: BeforeUnloadEvent) => pending() && e.preventDefault();
 window.addEventListener("beforeunload", leaving);
 onBeforeUnmount(() => {
   clearTimeout(timer);
+  if (pending() && !saveFailed.value) saveSoon(); // edited while the next screen was loading
   window.removeEventListener("beforeunload", leaving);
   wideQuery.removeEventListener("change", onWide);
 });
