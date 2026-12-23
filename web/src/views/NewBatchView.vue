@@ -4,6 +4,7 @@ import { useRoute, useRouter } from "vue-router";
 import { api, type PostFormat } from "../api";
 import Icon from "../components/Icon.vue";
 import MotionPanel from "../components/MotionPanel.vue";
+import ThumbnailMaker from "../components/ThumbnailMaker.vue";
 import { bytes, duration } from "../format";
 import { useAppStore } from "../stores/app";
 import { useUploadsStore } from "../stores/uploads";
@@ -24,6 +25,11 @@ const setTab = (t: "file" | "motion") =>
 const video = ref<File | null>(null);
 const thumb = ref<File | null>(null);
 const thumbPreview = ref<string | null>(null);
+const thumbFrom = ref<"frame" | "upload" | null>(null);
+const videoSrc = ref<string | null>(null); // the chosen file, for taking frames; nothing is uploaded
+const reading = ref(false);
+const maker = ref<InstanceType<typeof ThumbnailMaker> | null>(null);
+const makerOpen = ref(false);
 const meta = ref<VideoMeta>({ durationSec: null, width: null, height: null });
 const title = ref("");
 const format = ref<PostFormat>("reel");
@@ -115,8 +121,15 @@ async function pickVideo(file: File | undefined) {
     return;
   }
   video.value = file;
+  if (videoSrc.value) URL.revokeObjectURL(videoSrc.value);
+  videoSrc.value = URL.createObjectURL(file);
+  if (thumbFrom.value === "frame") removeThumb(); // it shows the other video
   if (!title.value) title.value = titleFromFile(file.name);
-  meta.value = await readVideoMeta(file);
+  reading.value = true;
+  const read = await readVideoMeta(file);
+  if (video.value !== file) return; // another video was chosen meanwhile
+  reading.value = false;
+  meta.value = read;
   const d = meta.value.durationSec;
   // Reels are capped at 512 MB (sent to Facebook in one piece); bigger files go as a regular Video.
   format.value =
@@ -125,9 +138,30 @@ async function pickVideo(file: File | undefined) {
       : "video";
 }
 
-function pickThumb(file: File | undefined) {
+// The browser gave no picture size: it can't show this video, so no frame can be taken.
+const canTakeFrame = computed(() => !!video.value && (reading.value || !!meta.value.width));
+
+function setThumb(file: File, from: "frame" | "upload") {
+  if (thumbPreview.value) URL.revokeObjectURL(thumbPreview.value);
+  thumb.value = file;
+  thumbFrom.value = from;
+  thumbPreview.value = URL.createObjectURL(file);
+}
+function removeThumb() {
+  if (thumbPreview.value) URL.revokeObjectURL(thumbPreview.value);
+  thumb.value = thumbPreview.value = thumbFrom.value = null;
+  maker.value?.clear();
+}
+onBeforeUnmount(() => {
+  if (thumbPreview.value) URL.revokeObjectURL(thumbPreview.value);
+  if (videoSrc.value) URL.revokeObjectURL(videoSrc.value);
+});
+
+async function pickThumb(file: File | undefined) {
   error.value = null;
   if (!file) return;
+  if (video.value) return maker.value?.openImage(file);
+  // No video yet: the image is used as it is, and Edit can add words later.
   if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
     error.value = "Thumbnails can be JPG, PNG or WebP.";
     return;
@@ -136,16 +170,28 @@ function pickThumb(file: File | undefined) {
     error.value = "Thumbnails must be 10 MB or smaller.";
     return;
   }
-  if (thumbPreview.value) URL.revokeObjectURL(thumbPreview.value);
-  thumb.value = file;
-  thumbPreview.value = URL.createObjectURL(file);
+  if (!(await maker.value?.setImage(file))) {
+    maker.value?.clear();
+    error.value = "That file couldn't be opened as an image.";
+    return;
+  }
+  setThumb(file, "upload");
+}
+function chooseThumb(e: Event) {
+  const input = e.target as HTMLInputElement;
+  void pickThumb(input.files?.[0]);
+  input.value = ""; // so the same file can be picked again
+}
+function useMade(jpeg: Blob, from: "frame" | "upload") {
+  setThumb(new File([jpeg], "thumbnail.jpg", { type: "image/jpeg" }), from);
+  makerOpen.value = false;
 }
 
 function onDrop(e: DragEvent, kind: "video" | "thumb") {
   dragging.value = null;
   const f = e.dataTransfer?.files?.[0];
   if (kind === "video") void pickVideo(f);
-  else pickThumb(f);
+  else void pickThumb(f);
 }
 
 async function submit() {
@@ -488,38 +534,96 @@ async function submit() {
       <!-- Thumbnail -->
       <div>
         <span class="label">Thumbnail</span>
-        <label
-          class="mt-1.5 grid aspect-[9/16] w-full cursor-pointer place-items-center overflow-hidden rounded-lg border border-dashed transition-colors"
-          :class="
-            dragging === 'thumb'
-              ? 'border-accent bg-accent-soft/40'
-              : 'border-line-strong hover:bg-raised/60'
-          "
-          @dragover.prevent="dragging = 'thumb'"
-          @dragleave="dragging = null"
-          @drop.prevent="onDrop($event, 'thumb')"
-        >
+        <template v-if="thumbPreview">
           <img
-            v-if="thumbPreview"
             :src="thumbPreview"
-            alt="Thumbnail preview"
-            class="size-full object-cover"
+            alt="Thumbnail"
+            class="mt-1.5 block max-h-[533px] max-w-full rounded-lg"
           />
-          <span v-else class="px-4 text-center text-small text-fg-3">
-            <Icon name="image" :size="22" class="mx-auto mb-2" />
-            Drop an image or click.<br />JPG, PNG or WebP.
-          </span>
-          <input
-            type="file"
-            accept="image/jpeg,image/png,image/webp"
-            class="sr-only"
-            :disabled="step === 'uploading'"
-            @change="pickThumb(($event.target as HTMLInputElement).files?.[0])"
-          />
-        </label>
-        <p class="mt-2 text-cap text-fg-3">
-          Optional. Without one, Facebook picks a frame.
-        </p>
+          <div class="mt-3 flex gap-2">
+            <button
+              type="button"
+              class="btn btn-secondary max-md:flex-1"
+              aria-haspopup="dialog"
+              @click="makerOpen = true"
+            >
+              Edit
+            </button>
+            <button
+              type="button"
+              class="btn btn-ghost max-md:flex-1"
+              @click="removeThumb"
+            >
+              Remove
+            </button>
+          </div>
+        </template>
+        <template v-else>
+          <div
+            class="relative mt-1.5 grid w-full place-items-center overflow-hidden rounded-lg border border-dashed transition-colors"
+            :class="[
+              dragging === 'thumb'
+                ? 'border-accent bg-accent-soft/40'
+                : 'border-line-strong',
+              portrait || !meta.width ? 'aspect-[9/16]' : 'aspect-video',
+              !video && 'hover:bg-raised/60',
+            ]"
+            @dragover.prevent="dragging = 'thumb'"
+            @dragleave="dragging = null"
+            @drop.prevent="onDrop($event, 'thumb')"
+          >
+            <div v-if="video" class="flex flex-col items-center gap-2">
+              <button
+                v-if="canTakeFrame"
+                type="button"
+                class="btn btn-secondary"
+                aria-haspopup="dialog"
+                :disabled="reading"
+                @click="maker?.openFrame()"
+              >
+                Take a frame
+              </button>
+              <label
+                class="btn cursor-pointer focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-accent"
+                :class="canTakeFrame ? 'btn-ghost' : 'btn-secondary'"
+              >
+                Upload an image
+                <input
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  class="sr-only"
+                  @change="chooseThumb"
+                />
+              </label>
+            </div>
+            <label
+              v-else
+              class="absolute inset-0 grid cursor-pointer place-items-center rounded-lg focus-within:outline-2 focus-within:-outline-offset-2 focus-within:outline-accent"
+            >
+              <span class="px-4 text-center text-small text-fg-3">
+                <Icon name="image" :size="22" class="mx-auto mb-2" />
+                Drop an image or click.<br />JPG, PNG or WebP.
+              </span>
+              <input
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                class="sr-only"
+                @change="chooseThumb"
+              />
+            </label>
+          </div>
+          <p v-if="video && !canTakeFrame" class="mt-2 text-cap text-warn">
+            This browser can't show frames from this video. Use an image, or try
+            Chrome or Safari.
+          </p>
+          <p v-else class="mt-2 text-cap text-fg-3">
+            {{
+              video
+                ? "Optional. Without one, Facebook picks a frame."
+                : "Choose the video to take a frame from it."
+            }}
+          </p>
+        </template>
       </div>
 
       <p v-if="step === 'uploading'" class="text-cap text-fg-3 md:col-span-2">
@@ -586,4 +690,15 @@ async function submit() {
       </template>
     </div>
   </template>
+
+  <!-- Outside the tabs, so it keeps its picture and settings while someone looks at Motion. -->
+  <ThumbnailMaker
+    ref="maker"
+    v-model:open="makerOpen"
+    :video-src="videoSrc"
+    :video-size="meta"
+    :format="format"
+    :title="title"
+    @use="useMade"
+  />
 </template>

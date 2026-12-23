@@ -1,5 +1,5 @@
 import { defineStore } from "pinia";
-import { computed, ref } from "vue";
+import { computed, ref, shallowRef } from "vue";
 import { api, type Batch } from "../api";
 import { uploadFile, type VideoMeta } from "../upload";
 import { useAppStore } from "./app";
@@ -62,17 +62,36 @@ export const useUploadsStore = defineStore("uploads", () => {
   }
   const jobFor = (batchId: string) => jobs.value.find((j) => j.batchId === batchId && j.status !== "done") ?? null;
 
-  /** Sends a new movie's video (and thumbnail) to storage. Resolves with the movie, or throws (the empty movie is removed). */
+  /** Thumbnails that didn't upload with their movie, kept so they can be sent again until the tab closes. */
+  const failedThumbs = shallowRef<Record<string, File>>({});
+  function forgetThumb(batchId: string) {
+    if (!failedThumbs.value[batchId]) return;
+    const { [batchId]: _, ...rest } = failedThumbs.value;
+    failedThumbs.value = rest;
+    dismiss(`storage:${batchId}`);
+  }
+
+  /**
+   * Sends a new movie's video (and thumbnail) to storage. Resolves with the movie, or throws (the empty movie is removed).
+   * When only the thumbnail fails, the movie is kept and the thumbnail waits in `failedThumbs`.
+   */
   async function uploadMovie(batch: Batch, video: File, meta: VideoMeta, thumb: File | null): Promise<Batch> {
     const app = useAppStore();
     const total = video.size + (thumb?.size ?? 0);
     const job = add({ id: `storage:${batch.id}`, batchId: batch.id, title: batch.title, stage: "storage", pct: 0, bytes: total });
     try {
       let result = await uploadFile(batch, "video", video, meta, (p) => (job.pct = (p / 100) * (video.size / total) * 100));
-      if (thumb) result = await uploadFile(batch, "thumbnail", thumb, {}, (p) => (job.pct = ((video.size + (p / 100) * thumb.size) / total) * 100));
+      if (thumb) {
+        try {
+          result = await uploadFile(batch, "thumbnail", thumb, {}, (p) => (job.pct = ((video.size + (p / 100) * thumb.size) / total) * 100));
+        } catch {
+          failedThumbs.value = { ...failedThumbs.value, [batch.id]: thumb };
+        }
+      }
       app.upsertBatch(result.batch);
       void app.refresh();
-      finish(job.id, true);
+      if (failedThumbs.value[batch.id]) finish(job.id, false, "The movie uploaded, but its thumbnail didn't. Open it to try again.");
+      else finish(job.id, true);
       return result.batch;
     } catch (e) {
       finish(job.id, false, message(e));
@@ -154,8 +173,9 @@ export const useUploadsStore = defineStore("uploads", () => {
   function reset() {
     signedOut = true;
     jobs.value = [];
+    failedThumbs.value = {};
     setTimeout(() => (signedOut = false), 0);
   }
 
-  return { jobs, running, overallPct, hasStorageUploads, jobFor, uploadMovie, publish, drive, resume, dismiss, reset };
+  return { jobs, running, overallPct, hasStorageUploads, jobFor, failedThumbs, forgetThumb, uploadMovie, publish, drive, resume, dismiss, reset };
 });
