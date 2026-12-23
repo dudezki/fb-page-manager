@@ -1,5 +1,6 @@
 import { getVercelOidcToken } from "@vercel/functions/oidc";
 import { one, q } from "../db.js";
+import { mayUsePlatformKeys } from "../workspace.js";
 import { decryptSecret, encryptSecret } from "../security.js";
 
 /**
@@ -7,7 +8,7 @@ import { decryptSecret, encryptSecret } from "../security.js";
  * 1. the Page's own key (Settings → a Page → AI Gateway key), stored encrypted like Page tokens;
  * 2. AI_GATEWAY_API_KEY, when set for the whole app;
  * 3. the short-lived token every Vercel deployment gets for itself (OIDC).
- * A Page without a key keeps signing in the way it always has.
+ * Only the first workspace may use 2 and 3; a Page in any other needs its own key.
  */
 
 const GATEWAY = "https://ai-gateway.vercel.sh/v1";
@@ -26,6 +27,7 @@ export async function pageGatewayKey(pageId: string | null | undefined): Promise
 
 /** The key the app would use without one of its own: AI_GATEWAY_API_KEY, else the deployment's token. Null when neither exists. */
 async function appGatewayToken(): Promise<string | null> {
+  if (!mayUsePlatformKeys()) return null;
   if (process.env.AI_GATEWAY_API_KEY) return process.env.AI_GATEWAY_API_KEY;
   try {
     return await getVercelOidcToken();

@@ -48,12 +48,19 @@ test("asking, listing, declining and inviting", { skip: !TEST_DB && "needs TEST_
   await q("DELETE FROM access_requests");
   await q("DELETE FROM login_attempts");
   await q("DELETE FROM users WHERE email LIKE '%@access.test'");
-  const person = async (role: string, email: string) =>
-    (await q<{ id: string }>("INSERT INTO users (email, name, role, status) VALUES ($1, 'T', $2, 'active') RETURNING id", [email, role]))[0]!.id;
+  const { FIRST_WORKSPACE } = await import("../migrations/workspaces.js");
+  const join = (id: string, role: string) =>
+    q("INSERT INTO workspace_members (workspace_id, user_id, role, status, uploads_per_day, ai_per_day) VALUES ($1, $2, $3, 'active', 10, 40) ON CONFLICT DO NOTHING", [FIRST_WORKSPACE, id, role]);
+  const person = async (role: string, email: string) => {
+    const { id } = (await q<{ id: string }>("INSERT INTO users (email, name, role, status) VALUES ($1, 'T', $2, 'active') RETURNING id", [email, role]))[0]!;
+    await join(id, role);
+    return id;
+  };
   const owner = (await q<{ id: string }>("SELECT id FROM users WHERE role = 'owner'"))[0]?.id ?? (await person("owner", "owner@access.test"));
-  await q("UPDATE users SET status = 'active' WHERE id = $1", [owner]);
+  await join(owner, "owner");
+  await q("UPDATE users SET is_platform_admin = true WHERE id = $1", [owner]);
   const contributor = await person("contributor", "helper@access.test");
-  const as = async (id: string | null) => (cookie = id ? `${COOKIE}=${await createSession(id)}` : "");
+  const as = async (id: string | null) => (cookie = id ? `${COOKIE}=${await createSession(id, FIRST_WORKSPACE)}` : "");
 
   // New, repeated and already a member: all get the same answer, and only the first is kept.
   await as(null);

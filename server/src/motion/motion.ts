@@ -7,6 +7,7 @@ import { blobInfo, deleteBlobs, putObject, readRange, signedGet, signedPut } fro
 import { createBatch, updateBatch } from "../batches/repository.js";
 import { config } from "../config.js";
 import { one, q } from "../db.js";
+import { currentWorkspace, inPageWorkspace, mayUsePlatformKeys, pageInWorkspace } from "../workspace.js";
 import { imageMime } from "../facebook/imageModels.js";
 import { getSettings } from "../settings.js";
 import {
@@ -108,7 +109,7 @@ function row(r: Record<string, unknown>): MotionVideo {
 }
 
 async function load(id: string) {
-  return one<Record<string, unknown>>(`SELECT ${COLS} ${FROM} WHERE m.id = $1`, [id]);
+  return one<Record<string, unknown>>(`SELECT ${COLS} ${FROM} WHERE m.id = $1 AND ${pageInWorkspace("$2", "m.page_id")}`, [id, currentWorkspace()]);
 }
 
 export async function getMotion(id: string): Promise<MotionVideo | null> {
@@ -146,7 +147,8 @@ export async function prices(): Promise<Record<Mode, number>> {
 export async function monthSpend(): Promise<number> {
   const r = await one<{ total: string | null }>(
     `SELECT sum(coalesce(cost_usd, est_cost_usd)) AS total FROM motion_videos
-     WHERE started_at >= date_trunc('month', now() AT TIME ZONE 'UTC') AND status IN ('running','done','stopped','saved','deleted')`,
+     WHERE started_at >= date_trunc('month', now() AT TIME ZONE 'UTC') AND status IN ('running','done','stopped','saved','deleted') AND ${pageInWorkspace("$1")}`,
+    [currentWorkspace()],
   );
   return Number(r?.total ?? 0);
 }
@@ -241,6 +243,7 @@ export interface StartInput {
 /** The Page's own AI Gateway key when it has one, else the app's sign-in. Start and status checks use the same Page. */
 const model = async (pageId: string) => {
   const apiKey = await pageGatewayKey(pageId);
+  if (!apiKey && !mayUsePlatformKeys()) throw new MotionError("Motion videos need an AI Gateway key. Add one in the Page's settings.", 503);
   return (apiKey ? createGateway({ apiKey }) : gateway).videoModel(MOTION_MODEL);
 };
 
@@ -374,7 +377,7 @@ export async function refresh(id: string, minGapSec = 8): Promise<MotionVideo | 
 
 /** Webhook: the job reached a terminal state. Returns false when the job or secret doesn't match. */
 export async function jobForWebhook(id: string) {
-  return one<{ job_id: string | null; webhook_secret: string | null; status: string }>("SELECT job_id, webhook_secret, status FROM motion_videos WHERE id = $1", [id]);
+  return one<{ page_id: string; job_id: string | null; webhook_secret: string | null; status: string }>("SELECT page_id, job_id, webhook_secret, status FROM motion_videos WHERE id = $1", [id]);
 }
 
 // ---- Stop, delete, save -------------------------------------------------------------------
@@ -437,7 +440,7 @@ export async function resultPath(id: string) {
  * drops drafts never started, and clears unsaved results after 30 days.
  */
 export async function motionCleanup() {
-  for (const r of await q<{ id: string }>(`SELECT id FROM motion_videos WHERE status = 'running' LIMIT 20`)) await refresh(r.id, 0);
+  for (const r of await q<{ id: string; page_id: string }>(`SELECT id, page_id FROM motion_videos WHERE status = 'running' LIMIT 20`)) await inPageWorkspace(r.page_id, () => refresh(r.id, 0));
   await q(`UPDATE motion_videos SET status = 'failed', error = 'Kling didn''t finish within a day.', finished_at = now()
            WHERE status = 'running' AND started_at < now() - interval '1 day'`);
   // The clip and the copy of the picture sent with it go together.

@@ -5,6 +5,8 @@ import { z } from "zod";
 import { requireOwner } from "../auth.js";
 import { blobInfo, openBlob } from "../batches/media.js";
 import { getPage } from "../facebook/pages.js";
+import { getCharacter } from "../studio/studio.js";
+import { inPageWorkspace } from "../workspace.js";
 import { budget, createDraft, getMotion, jobForWebhook, MotionError, openMotion, pictures, pictureUpload, refresh, remove, resultPath, save, start, stop } from "../motion/motion.js";
 import { CLIP_MAX_BYTES, PROMPT_MAX, verifyGatewaySignature } from "../motion/rules.js";
 import { errorReply, HttpError, parse } from "./api.js";
@@ -53,7 +55,9 @@ export async function motionRoutes(app: FastifyInstance) {
     "/api/characters/:id/motion-pictures",
     route(async (req) => {
       requireOwner(req);
-      return { pictures: await pictures(parse(Uuid, req.params).id) };
+      const c = await getCharacter(parse(Uuid, req.params).id);
+      if (!c) throw new HttpError(404, "Character not found.");
+      return { pictures: await pictures(c.id) };
     }),
   );
 
@@ -191,7 +195,7 @@ export async function motionRoutes(app: FastifyInstance) {
       if (!job.job_id || event.data?.jobId !== job.job_id) return reply.code(403).send({ error: "Forbidden." });
       // Answer within AI Gateway's 10 seconds; fetching and storing the video carries on after the reply.
       if (job.status === "running") {
-        const work = refresh(p.data.id, 0).catch((e) => console.warn("Motion webhook refresh failed:", e instanceof Error ? e.message : e));
+        const work = inPageWorkspace(job.page_id, () => refresh(p.data.id, 0)).catch((e) => console.warn("Motion webhook refresh failed:", e instanceof Error ? e.message : e));
         try {
           waitUntil(work);
         } catch {

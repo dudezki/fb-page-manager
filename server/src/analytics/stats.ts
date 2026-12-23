@@ -1,4 +1,5 @@
 import { one, q } from "../db.js";
+import { currentWorkspace } from "../workspace.js";
 import { zonedParts, zonedToUtc } from "./time.js";
 import { MAX_AHEAD_MS } from "../facebook/scheduleWindow.js";
 
@@ -200,9 +201,9 @@ interface Candidate {
 /** Every open posting time on the `days` days from `start` (a day in `tz`), scored from the Page's history or, without enough of it, general defaults. */
 async function openTimes(pageId: string | null, tz: string, start: Date, days: number) {
   const takenRows = await q<{ t: Date }>(
-    `SELECT scheduled_for AS t FROM batches WHERE status IN ('scheduled','uploading') AND scheduled_for IS NOT NULL
+    `SELECT scheduled_for AS t FROM batches WHERE status IN ('scheduled','uploading') AND scheduled_for IS NOT NULL AND workspace_id = $2
      UNION ALL SELECT scheduled_for FROM photo_posts WHERE status = 'scheduled' AND page_id = $1`,
-    [pageId],
+    [pageId, currentWorkspace()],
   );
   const taken = takenRows.map((r) => r.t.getTime());
   const posts = pageId ? (await postsFor(pageId)).filter((p) => p.views !== null) : [];

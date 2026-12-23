@@ -29,6 +29,7 @@ import {
   requestReset,
   requireOwner,
   requirePage,
+  requirePlatformAdmin,
   requireUser,
   resendInvite,
   setPassword,
@@ -164,6 +165,7 @@ const ip = (req: FastifyRequest) => (req.ip || "unknown").slice(0, 64);
 
 /** Contributors see movies they uploaded and movies for Pages assigned to them. */
 const canSeeBatch = (user: User, b: Batch) => user.role === "owner" || b.uploadedBy === user.id || canUsePage(user, b.pageId);
+// Only ever asked about movies of the open workspace: getBatch and listBatches return no others.
 
 async function batchFor(user: User, id: string, opts: { edit?: boolean } = {}): Promise<Batch> {
   const b = await getBatch(id);
@@ -306,8 +308,8 @@ export async function apiRoutes(app: FastifyInstance) {
       const body = parse(z.object({ token: Token, password: z.string().max(200), name: z.string().trim().max(80).optional() }).strict(), req.body);
       const problem = passwordProblem(body.password);
       if (problem) throw new HttpError(400, problem);
-      const userId = await setPassword(body.token, body.password, body.name);
-      setSessionCookie(reply, await createSession(userId));
+      const { userId, workspaceId } = await setPassword(body.token, body.password, body.name);
+      setSessionCookie(reply, await createSession(userId, workspaceId));
       return { ok: true };
     }),
   );
@@ -370,6 +372,7 @@ export async function apiRoutes(app: FastifyInstance) {
     route(async (req) => {
       requireOwner(req);
       const p = parse(IdParam, req.params);
+      if (!(await getPage(p.id))) throw new HttpError(404, "Page not found.");
       try {
         return await syncPage(p.id);
       } catch (e) {
@@ -505,7 +508,7 @@ export async function apiRoutes(app: FastifyInstance) {
       requirePage(user, p.id);
       const page = await getPage(p.id);
       if (!page) throw new HttpError(404, "Page not found.");
-      // Per-person figures compare people by name, so only the super admin gets them. They cover every Page.
+      // Per-person figures compare people by name, so only the super admin gets them. They cover every Page of the workspace.
       const contributors = user.role === "owner" ? await contributorStats() : undefined;
       return { page, ...(await dashboard(p.id, await timezoneFor(p.id))), strategy: await getStrategy(p.id), contributors };
     }),
@@ -742,8 +745,7 @@ export async function apiRoutes(app: FastifyInstance) {
     route(async (req) => {
       requireOwner(req);
       const p = parse(IdParam, req.params);
-      const b = await getBatch(p.id);
-      if (!b) throw new HttpError(404, "Batch not found.");
+      const b = await batchFor(requireUser(req), p.id);
       return suggestSlots(b.pageId, await timezoneFor(b.pageId));
     }),
   );
@@ -1066,6 +1068,7 @@ export async function apiRoutes(app: FastifyInstance) {
     route(async (req) => {
       requireOwner(req);
       const p = parse(z.object({ id: z.string().uuid() }), req.params);
+      if (!(await getArtwork(p.id))) throw new HttpError(404, "Artwork not found.");
       await deleteArtwork(p.id);
       return { ok: true };
     }),
@@ -1218,7 +1221,7 @@ export async function apiRoutes(app: FastifyInstance) {
   app.get(
     "/api/access-requests",
     route(async (req) => {
-      requireOwner(req);
+      requirePlatformAdmin(req);
       return listAccessRequests();
     }),
   );
@@ -1226,7 +1229,7 @@ export async function apiRoutes(app: FastifyInstance) {
   app.delete(
     "/api/access-requests/:id",
     route(async (req) => {
-      requireOwner(req);
+      requirePlatformAdmin(req);
       await declineRequest(parse(UserIdParam, req.params).id);
       return { ok: true };
     }),

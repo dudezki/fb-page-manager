@@ -17,6 +17,9 @@ const USER = "00000000-0000-4000-8000-000000000001";
 
 test("who gets an answer after a chat was handed over", { skip: !TEST_DB && "needs TEST_DATABASE_URL" }, async (t) => {
   const { q, one, pool } = await import("../db.js");
+  const { requestContext } = await import("../spend/context.js");
+  const { FIRST_WORKSPACE } = await import("../migrations/workspaces.js");
+  requestContext.enterWith({ userId: null, workspaceId: FIRST_WORKSPACE });
   const { encryptSecret } = await import("../security.js");
   const { upsertThread, upsertItems, refreshThread, addSentItem } = await import("../inbox/store.js");
   const { deploy } = await import("./store.js");

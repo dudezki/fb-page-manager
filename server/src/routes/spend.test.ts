@@ -19,12 +19,15 @@ const get = async (url: string) => {
 
 before(async () => {
   const { default: Fastify } = await import("fastify");
+  const { openContext } = await import("../workspace.js");
+  const { FIRST_WORKSPACE } = await import("../migrations/workspaces.js");
   const { spendRoutes } = await import("./spend.js");
   app = Fastify();
   app.decorateRequest("user", null);
   app.addHook("onRequest", async (req) => {
-    req.user = role ? ({ id: OWNER, role, pageIds: [] } as unknown as typeof req.user) : null;
+    req.user = role ? ({ id: OWNER, role, pageIds: [], workspaceId: FIRST_WORKSPACE, isPlatformAdmin: role === "owner" } as unknown as typeof req.user) : null;
   });
+  app.addHook("preValidation", openContext);
   await app.register(spendRoutes);
 });
 after(async () => {
@@ -69,6 +72,9 @@ test("token totals on a real database", { skip: !TEST_DB }, async () => {
 });
 
 test("caption stars: who may give them, and the averages", { skip: !TEST_DB }, async () => {
+  const { requestContext } = await import("../spend/context.js");
+  const { FIRST_WORKSPACE } = await import("../migrations/workspaces.js");
+  requestContext.enterWith({ userId: null, workspaceId: FIRST_WORKSPACE });
   const { q } = await import("../db.js");
   const { rateCaption, recordSpend, textModelRatings } = await import("../spend/spend.js");
   const asUser = (id: string, role = "contributor") => ({ id, role });
@@ -93,6 +99,9 @@ test("caption stars: who may give them, and the averages", { skip: !TEST_DB }, a
 });
 
 test("response times: the median per model, and old requests filled in from AI Gateway", { skip: !TEST_DB }, async (t) => {
+  const { requestContext } = await import("../spend/context.js");
+  const { FIRST_WORKSPACE } = await import("../migrations/workspaces.js");
+  requestContext.enterWith({ userId: null, workspaceId: FIRST_WORKSPACE });
   const { q } = await import("../db.js");
   const { recordSpend, textModelTimes, timeUntimed } = await import("../spend/spend.js");
   const model = `test/timed-${Date.now()}`;

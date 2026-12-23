@@ -10,12 +10,16 @@
 - **Vercel Cron**: `/api/cron/sync` once a day (21:00 UTC) syncs Page stats, marks stuck uploads failed, and cleans expired sessions. Each Page sync (cron or **Sync now**) also looks up published movies that Facebook did not list, up to 25 per sync; one whose video no longer exists becomes **Removed**, and goes back to Published if Facebook lists it again.
 
 ## Roles
+Everything below is inside one workspace. A workspace has one super admin (its owner), its own Pages, people, settings, saved outfits and AI spend, and nobody can see or change another's. The workspace comes from the sign-in session, never from the request, and work with no workspace open stops with an error instead of guessing (`server/src/workspace.ts`). `server/src/isolation.test.ts` tries every address of the server from a second workspace; a new route needs a case there.
+
+The **platform admin** is the first workspace's super admin (`users.is_platform_admin`). Only they answer access requests and edit the built-in wardrobe that every workspace shares; the role gives no way into other workspaces. The app's own AI keys serve only the first workspace; a Page in another one needs its own AI Gateway key.
+
 | | Super admin | Contributor |
 |---|---|---|
 | Pages, tokens, workspace defaults, each Page's persona, instruction, rules, model, time zone and AI Gateway key | ✓ | – |
 | Draft a caption instruction with AI (Settings → a Page → Generate with AI) | ✓ | – |
 | Invite people, assign Pages, set daily limits | ✓ | – |
-| Answer access requests (People): approve with an invite, or decline. Anyone can ask from the sign-in page (`/request-access`); the super admin gets an email, up to 20 a day | ✓ | – |
+| Answer access requests (People; platform admin only): approve with an invite, or decline. Anyone can ask from the sign-in page (`/request-access`); the super admin gets an email, up to 20 a day | ✓ | – |
 | Publish and schedule | ✓ | – |
 | Generate the Home AI strategy | ✓ | – |
 | See everyone's uploads, views and AI artwork spend on Home (all Pages, super admin included) | ✓ | – |
@@ -26,7 +30,7 @@
 | Photo posts (Post): generate or upload the photo, write the caption with AI, post now | ✓ | – |
 | Motion videos (Upload → Motion): move a character with Kling motion control, save the result as an upload; set the monthly limit in Settings | ✓ | – |
 | Assets: the Page's image library (generate or upload an image, delete, start a post from an image, add one to a character's set) | ✓ | – |
-| Wardrobe: dress a photo from the catalog, pick its hairstyle and save outfits as presets; add, edit, archive and photograph its pieces and hairstyles (Settings → Wardrobe) | ✓ | – |
+| Wardrobe: dress a photo from the catalog, pick its hairstyle and save outfits as presets; add, edit, archive and photograph its pieces and hairstyles (Settings → Wardrobe; the built-in ones: platform admin only) | ✓ | – |
 | Page data: Bio (saved to Facebook), persona facts and audience notes, AI suggestions and content ideas | ✓ | – |
 | Inbox: read Messenger chats and Page comments, AI reply drafts, send replies, hide or like comments, notes on people, "Read the chat" (AI fills the Chat psychology bars and suggests notes), use saved replies | ✓ | Assigned Pages only; each sent reply records who sent it; AI drafts and readings count toward the daily AI limit |
 | Live comment and message counts (icons under the Page, totals in the Page switcher) | All Pages | Assigned Pages only; other Pages are never sent |

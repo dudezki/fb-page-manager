@@ -3,6 +3,7 @@ import { moodLine, placeLine, shotLine } from "./presets.js";
 import type { HairPick } from "./hairPrompt.js";
 import { lookText, type OutfitPick } from "./wardrobe.js";
 import { z } from "zod";
+import { currentWorkspace, pageInWorkspace } from "../workspace.js";
 import { AiError, getProvider, type RequestRef } from "../ai/providers.js";
 import { leaksPersonaNotes } from "./captionCheck.js";
 import { one, q } from "../db.js";
@@ -81,7 +82,7 @@ export async function listCharacters(pageId: string) {
 }
 
 export async function getCharacter(id: string) {
-  const r = await one<Record<string, unknown>>(`SELECT ${CHAR_COLS} FROM characters c WHERE c.id = $1`, [id]);
+  const r = await one<Record<string, unknown>>(`SELECT ${CHAR_COLS} FROM characters c WHERE c.id = $1 AND ${pageInWorkspace("$2", "c.page_id")}`, [id, currentWorkspace()]);
   return r ? charRow(r) : null;
 }
 
@@ -187,12 +188,12 @@ const imgRow = (r: Record<string, unknown>): AiImage => ({
 });
 
 export async function getImage(id: string) {
-  const r = await one<Record<string, unknown>>(`SELECT ${IMG_COLS} FROM ai_images WHERE id = $1 AND image IS NOT NULL`, [id]);
+  const r = await one<Record<string, unknown>>(`SELECT ${IMG_COLS} FROM ai_images WHERE id = $1 AND image IS NOT NULL AND ${pageInWorkspace("$2")}`, [id, currentWorkspace()]);
   return r ? { ...imgRow(r), pageId: r.page_id as string } : null;
 }
 
 export async function imageBytes(id: string): Promise<Buffer | null> {
-  return (await one<{ image: Buffer | null }>("SELECT image FROM ai_images WHERE id = $1", [id]))?.image ?? null;
+  return (await one<{ image: Buffer | null }>(`SELECT image FROM ai_images WHERE id = $1 AND ${pageInWorkspace("$2")}`, [id, currentWorkspace()]))?.image ?? null;
 }
 
 export async function listCharacterImages(characterId: string) {

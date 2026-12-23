@@ -126,7 +126,7 @@ export async function automationRoutes(app: FastifyInstance) {
     "/api/automation/pause-all",
     route(async (req) => {
       const user = requireOwner(req);
-      await Promise.all([pause(null, user.id), pausePosts(null, user.id)]);
+      await Promise.all([pause(user.pageIds, user.id), pausePosts(user.pageIds, user.id)]);
       return listAll();
     }),
   );
@@ -153,7 +153,7 @@ export async function automationRoutes(app: FastifyInstance) {
     "/api/pages/:id/post-automation/pause",
     route(async (req) => {
       const { user, page } = await ownerPage(req);
-      await pausePosts(page.id, user.id);
+      await pausePosts([page.id], user.id);
       return getPostAutomation(page.id);
     }),
   );

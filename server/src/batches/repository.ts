@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { one, q } from "../db.js";
+import { currentWorkspace } from "../workspace.js";
 
 export type BatchStatus = "new" | "in_progress" | "uploading" | "scheduled" | "published" | "failed" | "removed";
 export type PostFormat = "reel" | "video";
@@ -107,11 +108,11 @@ function fromRow(r: Record<string, unknown>): Batch {
 const SELECT = `SELECT b.*, COALESCE(NULLIF(u.name, ''), u.email) AS uploaded_by_name FROM batches b LEFT JOIN users u ON u.id = b.uploaded_by`;
 
 export async function listBatches(): Promise<Batch[]> {
-  return (await q(`${SELECT} ORDER BY b.created_at DESC LIMIT 500`)).map(fromRow);
+  return (await q(`${SELECT} WHERE b.workspace_id = $1 ORDER BY b.created_at DESC LIMIT 500`, [currentWorkspace()])).map(fromRow);
 }
 
 export async function getBatch(id: string): Promise<Batch | null> {
-  const r = await one(`${SELECT} WHERE b.id = $1`, [id]);
+  const r = await one(`${SELECT} WHERE b.id = $1 AND b.workspace_id = $2`, [id, currentWorkspace()]);
   return r ? fromRow(r) : null;
 }
 
@@ -156,7 +157,7 @@ export async function updateBatch(id: string, patch: BatchPatch): Promise<Batch>
     sets.push(`${col} = $${values.length}`);
   }
   sets.push("updated_at = now()");
-  await q(`UPDATE batches SET ${sets.join(", ")} WHERE id = $1`, values);
+  await q(`UPDATE batches SET ${sets.join(", ")} WHERE id = $1 AND workspace_id = $${values.push(currentWorkspace())}`, values);
   const b = await getBatch(id);
   if (!b) throw new Error(`Batch ${id} not found`);
   return b;
@@ -175,12 +176,12 @@ export function slugify(input: string): string {
 export async function createBatch(input: { title: string; format: PostFormat; durationSec: number | null; width: number | null; height: number | null; uploadedBy: string }) {
   const id = `${slugify(input.title) || "movie"}-${crypto.randomBytes(3).toString("hex")}`;
   await q(
-    `INSERT INTO batches (id, title, format, duration_sec, width, height, uploaded_by) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-    [id, input.title.trim(), input.format, input.durationSec, input.width, input.height, input.uploadedBy],
+    `INSERT INTO batches (id, title, format, duration_sec, width, height, uploaded_by, workspace_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+    [id, input.title.trim(), input.format, input.durationSec, input.width, input.height, input.uploadedBy, currentWorkspace()],
   );
   return (await getBatch(id))!;
 }
 
 export async function deleteBatchRow(id: string) {
-  await q("DELETE FROM batches WHERE id = $1", [id]);
+  await q("DELETE FROM batches WHERE id = $1 AND workspace_id = $2", [id, currentWorkspace()]);
 }

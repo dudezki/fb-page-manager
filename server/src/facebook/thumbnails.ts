@@ -3,6 +3,7 @@ import { z } from "zod";
 import { AiError, getProvider } from "../ai/providers.js";
 import { getPageSettings } from "../pageSettings.js";
 import { one, q } from "../db.js";
+import { currentWorkspace, pageInWorkspace } from "../workspace.js";
 import { GraphError, graphGet, graphPost } from "./graph.js";
 import { aspectWords, drawWith, ImageModelError, imageMime, type Aspect } from "./imageModels.js";
 import { recordSpend } from "../spend/spend.js";
@@ -419,7 +420,7 @@ async function paint(o: {
 }
 
 export async function getArtwork(id: string) {
-  const r = await one<Record<string, unknown>>(`SELECT ${ART_COLS}, page_id, batch_id FROM video_artwork WHERE id = $1`, [id]);
+  const r = await one<Record<string, unknown>>(`SELECT ${ART_COLS}, page_id, batch_id FROM video_artwork WHERE id = $1 AND ${pageInWorkspace("$2")}`, [id, currentWorkspace()]);
   return r ? { ...artRow(r), pageId: r.page_id as string, batchId: (r.batch_id as string | null) ?? null } : null;
 }
 
@@ -434,7 +435,7 @@ export async function artworkImage(id: string): Promise<Buffer | null> {
  * so its rating still counts in the per-model averages and its history stays.
  */
 export async function deleteArtwork(id: string) {
-  const r = await q("UPDATE video_artwork SET image = NULL WHERE id = $1 AND image IS NOT NULL RETURNING id", [id]);
+  const r = await q(`UPDATE video_artwork SET image = NULL WHERE id = $1 AND image IS NOT NULL AND ${pageInWorkspace("$2")} RETURNING id`, [id, currentWorkspace()]);
   if (!r.length) throw new ThumbError("Artwork not found.", 404);
 }
 
@@ -487,18 +488,19 @@ export async function applyUploaded(pageId: string, videoId: string, jpeg: Buffe
 
 /** Sets (1-5) or clears (null) the owner's star rating on a draft. */
 export async function rateArtwork(id: string, rating: number | null): Promise<Artwork> {
-  const r = await one<Record<string, unknown>>(`UPDATE video_artwork SET rating = $2 WHERE id = $1 RETURNING ${ART_COLS}`, [id, rating]);
+  const r = await one<Record<string, unknown>>(`UPDATE video_artwork SET rating = $2 WHERE id = $1 AND ${pageInWorkspace("$3")} RETURNING ${ART_COLS}`, [id, rating, currentWorkspace()]);
   if (!r) throw new ThumbError("Artwork not found.", 404);
   return artRow(r);
 }
 
-/** Average star rating and count per image model, across all Pages: movie artwork and studio images. */
+/** Average star rating and count per image model, across the workspace's Pages: movie artwork and studio images. */
 export async function modelRatings(): Promise<Record<string, { average: number; count: number }>> {
   const rows = await q<{ model: string; average: string; count: number }>(
     `SELECT model, avg(rating)::numeric(3,2) AS average, count(*)::int AS count FROM (
-       SELECT model, rating FROM video_artwork WHERE rating IS NOT NULL
-       UNION ALL SELECT model, rating FROM ai_images WHERE rating IS NOT NULL AND model IS NOT NULL
+       SELECT model, rating FROM video_artwork WHERE rating IS NOT NULL AND ${pageInWorkspace("$1")}
+       UNION ALL SELECT model, rating FROM ai_images WHERE rating IS NOT NULL AND model IS NOT NULL AND ${pageInWorkspace("$1")}
      ) r GROUP BY model`,
+    [currentWorkspace()],
   );
   return Object.fromEntries(rows.map((r) => [r.model, { average: Number(r.average), count: r.count }]));
 }

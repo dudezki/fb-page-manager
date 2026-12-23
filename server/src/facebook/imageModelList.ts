@@ -10,6 +10,7 @@ import { takesReferences } from "./referenceModels.js";
 
 /** Loaded on first use, so the pure helpers below can be unit-tested without a database. */
 const db = () => import("../db.js");
+const workspace = async () => (await import("../workspace.js")).currentWorkspace();
 
 export class ModelListError extends Error {
   constructor(
@@ -223,7 +224,7 @@ function withoutRetired(list: ImageModelList): ImageModelList {
 }
 
 export async function getImageModelList(): Promise<ImageModelList> {
-  const row = await (await db()).one<{ value: unknown }>("SELECT value FROM settings WHERE key = 'image_models'");
+  const row = await (await db()).one<{ value: unknown }>("SELECT value FROM settings WHERE workspace_id = $1 AND key = 'image_models'", [await workspace()]);
   // Saved lists may still carry the old per-model "letters" switch; the schema drops it.
   const parsed = ImageModelListSchema.safeParse(row?.value);
   return parsed.success ? withoutRetired(parsed.data) : seedList();
@@ -300,21 +301,21 @@ export async function saveImageModelList(input: ImageModelList): Promise<ImageMo
     next.defaultId = byGateway?.id ?? next.models[0]!.id;
   }
   const value = ImageModelListSchema.parse(next);
-  await (
-    await db()
-  ).q("INSERT INTO settings (key, value) VALUES ('image_models', $1) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [JSON.stringify(value)]);
+  await store(value);
   return value;
 }
+
+const store = async (list: ImageModelList) =>
+  (await db()).q("INSERT INTO settings (workspace_id, key, value) VALUES ($1, 'image_models', $2) ON CONFLICT (workspace_id, key) DO UPDATE SET value = excluded.value", [
+    await workspace(),
+    JSON.stringify(list),
+  ]);
 
 /** Makes one saved model the default, from the picker's "Use as default". */
 export async function setDefaultImageModel(id: string): Promise<void> {
   const list = await getImageModelList();
   if (!list.models.some((m) => m.id === id)) throw new HttpError(400, "That image model isn't in the picker any more.");
-  await (
-    await db()
-  ).q("INSERT INTO settings (key, value) VALUES ('image_models', $1) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [
-    JSON.stringify({ ...list, defaultId: id }),
-  ]);
+  await store({ ...list, defaultId: id });
 }
 
 /** Resolves a picker id for drawing. Unknown or removed models are refused. */

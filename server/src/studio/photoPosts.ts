@@ -5,6 +5,7 @@ import { ENVIRONMENT_IDS, MOOD_IDS, OUTFIT_COLOUR_IDS, PLACE_IDS, SHOT_IDS } fro
 export const MAX_PHOTOS = 10;
 import { z } from "zod";
 import { one, q } from "../db.js";
+import { currentWorkspace, pageInWorkspace } from "../workspace.js";
 import { GraphError, graphDelete, graphGet, graphPost } from "../facebook/graph.js";
 import { imageMime } from "../facebook/imageModels.js";
 import { getPageToken } from "../facebook/pages.js";
@@ -144,7 +145,7 @@ export async function listPhotoPosts(pageId: string): Promise<PhotoPostListItem[
 }
 
 export async function getPhotoPost(id: string) {
-  const r = await one<Record<string, unknown>>(`SELECT ${COLS} FROM photo_posts WHERE id = $1`, [id]);
+  const r = await one<Record<string, unknown>>(`SELECT ${COLS} FROM photo_posts WHERE id = $1 AND ${pageInWorkspace("$2")}`, [id, currentWorkspace()]);
   return r ? row(r) : null;
 }
 

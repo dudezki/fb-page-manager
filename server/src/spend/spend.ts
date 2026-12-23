@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { gatewayToken } from "../ai/gatewayKey.js";
 import { one, q } from "../db.js";
 import { getSettings } from "../settings.js";
+import { currentWorkspace } from "../workspace.js";
 import { currentPlanId, currentUserId } from "./context.js";
 import { amount, generationCost, generationMs } from "./cost.js";
 import { budgetLevel, daysIn, monthAndDay, paceUsd, sharePct, type BudgetLevel } from "./month.js";
@@ -34,9 +35,9 @@ export async function recordSpend(e: SpendEntry): Promise<string | null> {
   const id = randomUUID();
   try {
     await q(
-      `INSERT INTO ai_spend (id, feature, what, model, page_id, user_id, tokens_in, tokens_out, cost_usd, generation_id, plan_id, duration_ms)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
-      [id, e.feature, e.what, e.model, e.pageId ?? null, currentUserId(), e.tokensIn ?? null, e.tokensOut ?? null, e.costUsd, e.generationId ?? null, currentPlanId(), e.durationMs ?? null],
+      `INSERT INTO ai_spend (id, feature, what, model, page_id, user_id, tokens_in, tokens_out, cost_usd, generation_id, plan_id, duration_ms, workspace_id)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+      [id, e.feature, e.what, e.model, e.pageId ?? null, currentUserId(), e.tokensIn ?? null, e.tokensOut ?? null, e.costUsd, e.generationId ?? null, currentPlanId(), e.durationMs ?? null, currentWorkspace()],
     );
     return id;
   } catch (error) {
@@ -49,23 +50,25 @@ const RATED = "('Movie caption', 'Photo caption')";
 
 /** Sets (1-5) or clears (null) the stars of a caption request. Only the person who asked for it, or the owner. False when there is none. */
 export async function rateCaption(id: string, rating: number | null, by: { id: string; role: string }): Promise<boolean> {
-  const r = await one(`UPDATE ai_spend SET rating = $2 WHERE id = $1 AND what IN ${RATED} AND ($3 OR user_id = $4) RETURNING id`, [id, rating, by.role === "owner", by.id]);
+  const r = await one(`UPDATE ai_spend SET rating = $2 WHERE id = $1 AND workspace_id = $5 AND what IN ${RATED} AND ($3 OR user_id = $4) RETURNING id`, [id, rating, by.role === "owner", by.id, currentWorkspace()]);
   return !!r;
 }
 
-/** Average stars and count per text model, across all Pages. */
+/** Average stars and count per text model, across the workspace's Pages. */
 export async function textModelRatings(): Promise<Record<string, { average: number; count: number }>> {
   const rows = await q<{ model: string; average: number; count: number }>(
-    "SELECT model, avg(rating)::float8 AS average, count(*)::int AS count FROM ai_spend WHERE feature = 'text' AND rating IS NOT NULL GROUP BY model",
+    "SELECT model, avg(rating)::float8 AS average, count(*)::int AS count FROM ai_spend WHERE feature = 'text' AND rating IS NOT NULL AND workspace_id = $1 GROUP BY model",
+    [currentWorkspace()],
   );
   return Object.fromEntries(rows.map((r) => [r.model, { average: r.average, count: r.count }]));
 }
 
-/** Typical (median) response time and number of timed requests per text model, across all Pages. */
+/** Typical (median) response time and number of timed requests per text model, across the workspace's Pages. */
 export async function textModelTimes(): Promise<Record<string, { ms: number; count: number }>> {
   const rows = await q<{ model: string; ms: number; count: number }>(
     `SELECT model, percentile_cont(0.5) WITHIN GROUP (ORDER BY duration_ms)::float8 AS ms, count(*)::int AS count
-     FROM ai_spend WHERE feature = 'text' AND duration_ms > 0 GROUP BY model`,
+     FROM ai_spend WHERE feature = 'text' AND duration_ms > 0 AND workspace_id = $1 GROUP BY model`,
+    [currentWorkspace()],
   );
   return Object.fromEntries(rows.map((r) => [r.model, { ms: Math.round(r.ms), count: r.count }]));
 }
@@ -78,7 +81,8 @@ export async function textModelTimes(): Promise<Record<string, { ms: number; cou
 export async function timeUntimed(): Promise<void> {
   const rows = await q<{ id: string; generation_id: string; page_id: string | null }>(
     `SELECT id, generation_id, page_id FROM ai_spend WHERE feature = 'text' AND duration_ms IS NULL AND generation_id IS NOT NULL
-     AND created_at BETWEEN now() - interval '30 days' AND now() - interval '10 minutes' ORDER BY created_at DESC LIMIT 40`,
+     AND created_at BETWEEN now() - interval '30 days' AND now() - interval '10 minutes' AND workspace_id = $1 ORDER BY created_at DESC LIMIT 40`,
+    [currentWorkspace()],
   );
   await Promise.all(
     rows.map(async (r) => {
@@ -98,8 +102,8 @@ export async function timeUntimed(): Promise<void> {
 const monthTotal = async (month: string, tz: string) =>
   (await one<{ total: number }>(
     `SELECT coalesce(sum(cost), 0)::float8 AS total FROM ai_spend_all
-     WHERE at >= ($1::date::timestamp AT TIME ZONE $2) AND at < (($1::date + interval '1 month')::timestamp AT TIME ZONE $2)`,
-    [`${month}-01`, tz],
+     WHERE at >= ($1::date::timestamp AT TIME ZONE $2) AND at < (($1::date + interval '1 month')::timestamp AT TIME ZONE $2) AND workspace_id = $3`,
+    [`${month}-01`, tz, currentWorkspace()],
   ))!.total;
 
 export interface BudgetState {
@@ -129,8 +133,9 @@ export async function assertBudget(): Promise<void> {
 /** Looks up costs the text replies didn't carry. Quiet on failure: those requests stay listed as having no cost. */
 async function priceUnpriced(): Promise<void> {
   const rows = await q<{ id: string; generation_id: string; page_id: string | null }>(
-    `SELECT id, generation_id, page_id FROM ai_spend WHERE cost_usd IS NULL AND generation_id IS NOT NULL AND created_at > now() - interval '30 days'
+    `SELECT id, generation_id, page_id FROM ai_spend WHERE cost_usd IS NULL AND generation_id IS NOT NULL AND created_at > now() - interval '30 days' AND workspace_id = $1
      ORDER BY created_at DESC LIMIT 20`,
+    [currentWorkspace()],
   );
   await Promise.all(
     rows.map(async (r) => {
@@ -161,7 +166,7 @@ async function creditLeft(pageId: string | null): Promise<number | null> {
 }
 
 const KEY: Record<GroupBy, string> = { feature: "s.feature", page: "coalesce(s.page_id, '')", person: "coalesce(s.user_id::text, '')", model: "s.model" };
-const IN_MONTH = `s.at >= ($1::date::timestamp AT TIME ZONE $2) AND s.at < (($1::date + interval '1 month')::timestamp AT TIME ZONE $2) AND ($3::text IS NULL OR s.page_id = $3)`;
+const IN_MONTH = `s.at >= ($1::date::timestamp AT TIME ZONE $2) AND s.at < (($1::date + interval '1 month')::timestamp AT TIME ZONE $2) AND ($3::text IS NULL OR s.page_id = $3) AND s.workspace_id = $4`;
 const FROM = "FROM ai_spend_all s LEFT JOIN pages p ON p.id = s.page_id LEFT JOIN users u ON u.id = s.user_id";
 const PERSON = "coalesce(nullif(u.name, ''), u.email)";
 /** Null, not 0, when no request reported tokens. */
@@ -178,7 +183,7 @@ export async function spendReport(o: { month?: string; pageId: string | null; by
   const today = monthAndDay(new Date(), tz);
   const month = o.month ?? today.month;
   await priceUnpriced();
-  const args = [`${month}-01`, tz, o.pageId];
+  const args = [`${month}-01`, tz, o.pageId, currentWorkspace()];
   const [totals, days, groups, first, budget, creditUsd] = await Promise.all([
     one<{ total: number; requests: number; unpriced: number; untokened: number } & TokenSums>(
       `SELECT coalesce(sum(s.cost), 0)::float8 AS total, count(*)::int AS requests, count(*) FILTER (WHERE s.cost IS NULL)::int AS unpriced,
@@ -194,7 +199,7 @@ export async function spendReport(o: { month?: string; pageId: string | null; by
               count(*)::int AS n, coalesce(sum(s.cost), 0)::float8 AS cost, ${TOKENS} ${FROM} WHERE ${IN_MONTH} GROUP BY 1 ORDER BY cost DESC, n DESC`,
       args,
     ),
-    one<{ month: string | null }>("SELECT to_char(min(at) AT TIME ZONE $1, 'YYYY-MM') AS month FROM ai_spend_all", [tz]),
+    one<{ month: string | null }>("SELECT to_char(min(at) AT TIME ZONE $1, 'YYYY-MM') AS month FROM ai_spend_all WHERE workspace_id = $2", [tz, currentWorkspace()]),
     budgetState(),
     creditLeft(o.pageId),
   ]);
@@ -230,8 +235,8 @@ export async function spendRequests(o: { month: string; pageId: string | null; b
   const LIMIT = 200;
   const rows = await q<{ id: string; feature: Feature; what: string; model: string; page: string | null; person: string | null; cost: number | null; at: Date } & TokenSums>(
     `SELECT s.id, s.feature, s.what, s.model, p.name AS page, ${PERSON} AS person, s.cost, s.at, s.tokens_in, s.tokens_out ${FROM}
-     WHERE ${IN_MONTH} AND ${KEY[o.by]} = $4 ORDER BY s.at DESC LIMIT ${LIMIT + 1}`,
-    [`${o.month}-01`, tz, o.pageId, o.key],
+     WHERE ${IN_MONTH} AND ${KEY[o.by]} = $5 ORDER BY s.at DESC LIMIT ${LIMIT + 1}`,
+    [`${o.month}-01`, tz, o.pageId, currentWorkspace(), o.key],
   );
   return { requests: rows.slice(0, LIMIT).map(({ tokens_in, tokens_out, ...r }) => ({ ...r, at: new Date(r.at).toISOString(), tokens: tokens({ tokens_in, tokens_out }) })), more: rows.length > LIMIT };
 }

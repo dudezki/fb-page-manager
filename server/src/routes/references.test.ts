@@ -34,11 +34,14 @@ before(async () => {
     throw new Error("offline");
   }) as typeof fetch;
   const { default: Fastify } = await import("fastify");
+  const { openContext } = await import("../workspace.js");
+  const { FIRST_WORKSPACE } = await import("../migrations/workspaces.js");
   app = Fastify();
   app.decorateRequest("user", null);
   app.addHook("onRequest", async (req) => {
-    req.user = role ? ({ id: OWNER, role, pageIds: ["p1"] } as unknown as typeof req.user) : null;
+    req.user = role ? ({ id: OWNER, role, pageIds: ["p1"], workspaceId: FIRST_WORKSPACE, isPlatformAdmin: role === "owner" } as unknown as typeof req.user) : null;
   });
+  app.addHook("preValidation", openContext);
   await app.register((await import("./studio.js")).studioRoutes);
   await app.register((await import("./assets.js")).assetRoutes);
 });

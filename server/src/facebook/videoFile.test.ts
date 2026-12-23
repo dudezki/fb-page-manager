@@ -26,6 +26,9 @@ test("passes a Page's video through, and only from Facebook's media servers", { 
   const { q, pool, ready } = await import("../db.js");
   const { encryptSecret } = await import("../security.js");
   const { openPageVideo } = await import("./videoFile.js");
+  const { requestContext } = await import("../spend/context.js");
+  const { FIRST_WORKSPACE } = await import("../migrations/workspaces.js");
+  requestContext.enterWith({ userId: null, workspaceId: FIRST_WORKSPACE });
   await ready();
   const clean = () => q("DELETE FROM pages WHERE id = $1", [PAGE]);
   t.after(async () => {

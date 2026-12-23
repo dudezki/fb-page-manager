@@ -6,7 +6,6 @@ import { mailConfigured } from "./mail.js";
 import { sameOrigin } from "./sameOrigin.js";
 import { sameSecret } from "./sameSecret.js";
 import { syncPage } from "./facebook/insights.js";
-import { listPages } from "./facebook/pages.js";
 import { recoverStuckUploads, releasePostedVideos } from "./facebook/publish.js";
 import { sweep } from "./automation/sweep.js";
 import { runDuePosts } from "./plan/postAutomation.js";
@@ -23,7 +22,8 @@ import { spendRoutes } from "./routes/spend.js";
 import { studioRoutes } from "./routes/studio.js";
 import { wardrobeRoutes } from "./routes/wardrobe.js";
 import { weekPlanRoutes } from "./routes/weekPlan.js";
-import { requestContext } from "./spend/context.js";
+import { FIRST_WORKSPACE } from "./migrations/workspaces.js";
+import { inPageWorkspace, openContext } from "./workspace.js";
 
 const PUBLIC = new Set(["/api/auth/login", "/api/auth/logout", "/api/auth/forgot", "/api/auth/request-access", "/api/auth/link", "/api/auth/set-password", "/api/cron/sync", "/api/cron/automation"]);
 /** Meta calls each Page's webhook without a session; the route checks that Page's own verify token and app secret. */
@@ -36,7 +36,7 @@ export async function runScheduledWork(budgetMs = 240_000) {
   // First-run bootstrap: email the super admin a set-password link once, while no owner account exists.
   // Sending runs here (not locally) because the Gmail app password is a sensitive Vercel variable.
   let ownerInvite: string | undefined;
-  if (mailConfigured() && !(await one("SELECT 1 FROM users WHERE role = 'owner'"))) {
+  if (mailConfigured() && !(await one("SELECT 1 FROM workspace_members WHERE workspace_id = $1 AND role = 'owner'", [FIRST_WORKSPACE]))) {
     try {
       ownerInvite = (await inviteOwner()).reason;
     } catch (e) {
@@ -47,17 +47,6 @@ export async function runScheduledWork(budgetMs = 240_000) {
   await q("DELETE FROM login_attempts WHERE at < now() - interval '1 day'");
   await q("DELETE FROM invites WHERE expires_at < now() - interval '7 days'");
   await q("DELETE FROM usage_events WHERE at < now() - interval '30 days'");
-  const pages = (await listPages()).filter((p) => p.connected).sort((a, b) => (a.lastSyncedAt ?? "").localeCompare(b.lastSyncedAt ?? ""));
-  const results: { page: string; ok: boolean; message?: string }[] = [];
-  for (const p of pages) {
-    if (Date.now() - started > budgetMs) break;
-    try {
-      await syncPage(p.id);
-      results.push({ page: p.name, ok: true });
-    } catch (e) {
-      results.push({ page: p.name, ok: false, message: e instanceof Error ? e.message : String(e) });
-    }
-  }
   // Storage clean-up: videos already on Facebook don't need the stored copy.
   const videosRemoved = await releasePostedVideos().catch((e) => {
     console.warn("Video clean-up failed:", e instanceof Error ? e.message : e);
@@ -73,11 +62,27 @@ export async function runScheduledWork(budgetMs = 240_000) {
     console.warn("Reference clean-up failed:", e instanceof Error ? e.message : e);
     return 0;
   });
+  // Every workspace's Pages; each is synced inside its own. Last, and with each attempt noted before it starts, so a Page
+  // that takes too long or always fails goes to the back of the line and holds up nobody else's Pages or the clean-ups.
+  const pages = await q<{ id: string; name: string }>("SELECT id, name FROM pages WHERE token_enc IS NOT NULL ORDER BY GREATEST(last_synced_at, sync_tried_at) NULLS FIRST");
+  const results: { page: string; ok: boolean; message?: string }[] = [];
+  for (const p of pages) {
+    if (Date.now() - started > budgetMs) break;
+    try {
+      await q("UPDATE pages SET sync_tried_at = now() WHERE id = $1", [p.id]);
+      await inPageWorkspace(p.id, () => syncPage(p.id));
+      results.push({ page: p.name, ok: true });
+    } catch (e) {
+      results.push({ page: p.name, ok: false, message: e instanceof Error ? e.message : String(e) });
+    }
+  }
   return { ownerInvite, results, videosRemoved, motion, looseRefs };
 }
 
-export async function buildApp(): Promise<FastifyInstance> {
+/** `onRoute` hears every address the server answers, so a test can prove it tried them all. */
+export async function buildApp(onRoute?: (r: { method: string; url: string }) => void): Promise<FastifyInstance> {
   const app = Fastify({ logger: { level: "info" }, bodyLimit: 1024 * 1024, trustProxy: config.trustProxy });
+  if (onRoute) app.addHook("onRoute", (r) => [r.method].flat().forEach((method) => onRoute({ method, url: r.url })));
 
   app.decorateRequest("user", null);
   app.addHook("onRequest", async (req, reply) => {
@@ -98,7 +103,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   });
 
   // After the body is read, so the context reaches the handler: reading a body would drop one set in onRequest.
-  app.addHook("preValidation", (req, _reply, done) => requestContext.run({ userId: req.user?.id ?? null }, done));
+  app.addHook("preValidation", openContext);
 
   app.get("/api/cron/sync", async (req, reply) => {
     if (!config.cronSecret || !sameSecret(req.headers.authorization, `Bearer ${config.cronSecret}`)) return reply.code(401).send({ error: "Unauthorized." });

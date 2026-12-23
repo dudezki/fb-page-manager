@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
-import { requireOwner } from "../auth.js";
+import { requireOwner, requirePlatformAdmin } from "../auth.js";
 import { imageMime } from "../facebook/imageModels.js";
 import {
   AttributeFields,
@@ -46,6 +46,9 @@ export async function wardrobeRoutes(app: FastifyInstance) {
     };
   const Id = z.object({ id: z.string().min(1).max(80) });
   const Pictured = z.object({ type: z.enum(["items", "outfits", "hair"]), id: z.string().min(1).max(80) });
+  const isAdmin = (req: FastifyRequest) => requireOwner(req).isPlatformAdmin;
+  /** The built-in catalog is every workspace's, so only the platform's admin adds to it. */
+  const builtIn = (req: FastifyRequest) => (requirePlatformAdmin(req), req);
   const idOf = (req: FastifyRequest) => parse(Id, req.params).id;
 
   app.get(
@@ -70,35 +73,35 @@ export async function wardrobeRoutes(app: FastifyInstance) {
 
   app.post(
     "/api/wardrobe/items",
-    route(async (req) => ({ item: await createItem(parse(ItemFields, req.body)) })),
+    route(async (req) => ({ item: await createItem(parse(ItemFields, builtIn(req).body)) })),
   );
   app.patch(
     "/api/wardrobe/items/:id",
-    route(async (req) => ({ item: await updateItem(idOf(req), parse(ItemPatch, req.body)) })),
+    route(async (req) => ({ item: await updateItem(idOf(req), parse(ItemPatch, req.body), isAdmin(req)) })),
   );
   app.post(
     "/api/wardrobe/outfits",
-    route(async (req) => ({ outfit: await createOutfit(parse(OutfitFields, req.body)) })),
+    route(async (req) => ({ outfit: await createOutfit(parse(OutfitFields, builtIn(req).body)) })),
   );
   app.patch(
     "/api/wardrobe/outfits/:id",
-    route(async (req) => ({ outfit: await updateOutfit(idOf(req), parse(OutfitPatch, req.body)) })),
+    route(async (req) => ({ outfit: await updateOutfit(idOf(req), parse(OutfitPatch, req.body), isAdmin(req)) })),
   );
   app.post(
     "/api/wardrobe/hair",
-    route(async (req) => ({ hair: await createHair(parse(HairFields, req.body)) })),
+    route(async (req) => ({ hair: await createHair(parse(HairFields, builtIn(req).body)) })),
   );
   app.patch(
     "/api/wardrobe/hair/:id",
-    route(async (req) => ({ hair: await updateHair(idOf(req), parse(HairPatch, req.body)) })),
+    route(async (req) => ({ hair: await updateHair(idOf(req), parse(HairPatch, req.body), isAdmin(req)) })),
   );
   app.post(
     "/api/wardrobe/attributes",
-    route(async (req) => ({ attribute: await createAttribute(parse(AttributeFields, req.body)) })),
+    route(async (req) => ({ attribute: await createAttribute(parse(AttributeFields, builtIn(req).body)) })),
   );
   app.patch(
     "/api/wardrobe/attributes/:id",
-    route(async (req) => ({ attribute: await updateAttribute(idOf(req), parse(AttributePatch, req.body)) })),
+    route(async (req) => ({ attribute: await updateAttribute(idOf(req), parse(AttributePatch, req.body), isAdmin(req)) })),
   );
 
   app.get(
@@ -118,7 +121,7 @@ export async function wardrobeRoutes(app: FastifyInstance) {
     route(async (req) => {
       const { type, id } = parse(Pictured, req.params);
       const { jpeg } = parse(z.object({ jpeg: z.string().min(100).max(900_000).regex(/^[A-Za-z0-9+/=]+$/) }).strict(), req.body);
-      return { entry: await setWardrobeImage(type, id, Buffer.from(jpeg, "base64")) };
+      return { entry: await setWardrobeImage(type, id, Buffer.from(jpeg, "base64"), isAdmin(req)) };
     }),
   );
   app.post(
@@ -126,7 +129,7 @@ export async function wardrobeRoutes(app: FastifyInstance) {
     route(async (req, reply) => {
       const { type, id } = parse(Pictured, req.params);
       const { model } = parse(z.object({ model: z.string().trim().min(1).max(100).optional() }).strict(), req.body);
-      return await generateWardrobeImage(type, id, await pickModel(model), stopSignal(req, reply));
+      return await generateWardrobeImage(type, id, await pickModel(model), isAdmin(req), stopSignal(req, reply));
     }),
   );
 }

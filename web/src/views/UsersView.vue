@@ -29,7 +29,7 @@ const pageNames = (ids: string[]) => ids.map((id) => store.pages.find((p) => p.i
 
 async function load() {
   try {
-    [users.value, requests.value] = await Promise.all([api.users(), api.accessRequests()]);
+    [users.value, requests.value] = await Promise.all([api.users(), store.me?.user.isPlatformAdmin ? api.accessRequests() : []]);
     loadError.value = null;
   } catch (e) {
     loadError.value = e instanceof Error ? e.message : String(e);

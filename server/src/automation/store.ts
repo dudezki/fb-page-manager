@@ -72,10 +72,10 @@ export async function saveAutomationSettings(pageId: string, settings: Automatio
 }
 
 /** Pauses these Pages (null: every Page). `userId` null: the assistant paused itself, for `reason`. Returns the Pages it stopped. */
-export async function pause(pageIds: string[] | null, userId: string | null, reason: string | null = null): Promise<string[]> {
+export async function pause(pageIds: string[], userId: string | null, reason: string | null = null): Promise<string[]> {
   const rows = await q<{ page_id: string }>(
     `UPDATE automation_pages SET paused_at = now(), paused_by = $2, paused_reason = $3
-     WHERE mode <> 'off' AND paused_at IS NULL AND ($1::text[] IS NULL OR page_id = ANY($1)) RETURNING page_id`,
+     WHERE mode <> 'off' AND paused_at IS NULL AND page_id = ANY($1::text[]) RETURNING page_id`,
     [pageIds, userId, reason],
   );
   const ids = rows.map((r) => r.page_id);
@@ -408,8 +408,9 @@ export async function activity(pageId: string, o: { filter: (typeof ACTIVITY_FIL
     ${RUNS} AND ($4 = 'all' OR r.outcome = $4)
     UNION ALL
     SELECT e.id, 'event', e.at, e.thread_id, COALESCE(NULLIF(u.name, ''), u.email, CASE e.kind WHEN 'take_over' THEN 'A person' ELSE 'The assistant' END), NULL, NULL, e.detail, NULL, NULL, NULL, NULL,
-           NULL, NULL, NULL, NULL, NULL, e.kind, u.role, et.person_name
-    FROM automation_events e LEFT JOIN users u ON u.id = e.user_id LEFT JOIN inbox_threads et ON et.id = e.thread_id
+           NULL, NULL, NULL, NULL, NULL, e.kind, m.role, et.person_name
+    FROM automation_events e LEFT JOIN users u ON u.id = e.user_id
+         LEFT JOIN workspace_members m ON m.user_id = e.user_id AND m.workspace_id = (SELECT workspace_id FROM pages WHERE id = e.page_id) LEFT JOIN inbox_threads et ON et.id = e.thread_id
     WHERE e.page_id = $1 AND e.at >= $2 AND $4 = 'all' AND ($3::text IS NULL OR u.name ILIKE $3 OR u.email ILIKE $3 OR et.person_name ILIKE $3)`;
   const params = [pageId, o.from, like, o.filter];
   const [rows, total, sums] = await Promise.all([
