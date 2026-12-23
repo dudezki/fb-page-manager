@@ -6,9 +6,9 @@ const props = defineProps<{ status: BatchStatus }>();
 
 const look = computed(() => {
   return {
-    new: { label: "New", cls: "bg-accent-soft text-accent" },
-    in_progress: { label: "In progress", cls: "bg-warn-soft text-warn" },
-    uploading: { label: "Uploading", cls: "bg-accent-soft text-accent" },
+    new: { label: "New", cls: "bg-fg text-app" },
+    in_progress: { label: "In progress", cls: "bg-raised text-fg-2 ring-1 ring-line-strong ring-inset" },
+    uploading: { label: "Uploading", cls: "bg-raised text-fg-2 ring-1 ring-line-strong ring-inset" },
     scheduled: { label: "Scheduled", cls: "bg-raised text-fg-2 ring-1 ring-line-strong ring-inset" },
     published: { label: "Published", cls: "bg-ok-soft text-ok" },
     failed: { label: "Failed", cls: "bg-bad-soft text-bad" },

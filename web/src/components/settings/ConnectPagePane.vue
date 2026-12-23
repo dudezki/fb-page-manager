@@ -141,7 +141,7 @@ const stepState = (n: 1 | 2 | 3) => (n < 3 ? (done.value ? "done" : "active") : 
               />
               <button class="btn btn-primary h-[38px]" :disabled="!canConnect"><Icon name="link" /> {{ busy ? "Checking with Facebook…" : "Connect" }}</button>
             </form>
-            <div v-if="error" id="fb-token-error" role="alert" class="mt-2.5 rounded-md bg-bad-soft px-3.5 py-2.5">
+            <div v-if="error" id="fb-token-error" role="alert" class="notice notice-bad mt-2.5">
               <p class="text-small font-medium text-bad">{{ error }}</p>
               <p class="mt-0.5 text-cap text-fg-2">Check the four permissions in step 1, generate a new token and paste it again. Nothing was saved.</p>
             </div>

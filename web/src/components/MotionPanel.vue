@@ -521,14 +521,14 @@ const steps = [
   <p
     v-if="error"
     role="alert"
-    class="mb-4 max-w-[1120px] rounded-md bg-bad-soft px-3 py-2 text-small text-bad"
+    class="notice notice-bad mb-4 max-w-[1120px]"
   >
     {{ error }}
   </p>
   <p
     v-if="loadError"
     role="alert"
-    class="mb-4 max-w-[1120px] rounded-md bg-bad-soft px-3 py-2 text-small text-bad"
+    class="notice notice-bad mb-4 max-w-[1120px]"
   >
     Couldn't load Motion: {{ loadError }}
   </p>

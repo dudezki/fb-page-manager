@@ -156,7 +156,7 @@ const columns = computed(() => {
   </header>
 
   <p v-if="!page" class="text-small text-fg-3">Connect a Page in Settings first.</p>
-  <p v-if="error" role="alert" class="mb-4 rounded-md bg-bad-soft px-3 py-2 text-small text-bad">{{ error }}</p>
+  <p v-if="error" role="alert" class="notice notice-bad mb-4">{{ error }}</p>
 
   <template v-if="page">
     <div class="mb-2 flex items-center gap-3 border-b border-line">

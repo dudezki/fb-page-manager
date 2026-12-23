@@ -127,6 +127,88 @@
   }
 }
 
+/* Status: each colour has one job (Figma board 46).
+   Accent = act here · fg = new or unread · ok = it worked · warn = look at this soon · bad = failed, blocked or destructive · fg-2 = normal.
+   The icon comes with the style, so colour is never the only signal. Say what happened in the text. */
+@layer components {
+  /* A tinted band for something that needs attention. */
+  .notice {
+    position: relative;
+    padding: 9px 12px 9px 38px;
+    border-radius: var(--radius-md);
+    font-size: 13px;
+    line-height: 18px;
+  }
+  /* A line of text for the result of a small action, such as Saved. */
+  .result-ok,
+  .result-bad {
+    position: relative;
+    padding-left: 20px;
+  }
+  .notice::before,
+  .result-ok::before,
+  .result-bad::before {
+    content: "";
+    position: absolute;
+    background: currentColor;
+    mask: var(--status-icon) center / contain no-repeat;
+  }
+  .notice::before {
+    top: 10px;
+    left: 12px;
+    width: 16px;
+    height: 16px;
+  }
+  .result-ok::before,
+  .result-bad::before {
+    top: calc((1lh - 14px) / 2);
+    left: 0;
+    width: 14px;
+    height: 14px;
+  }
+  .notice-warn {
+    background: var(--color-warn-soft);
+    color: var(--color-warn);
+  }
+  .notice-bad {
+    background: var(--color-bad-soft);
+    color: var(--color-bad);
+  }
+  .notice-ok {
+    background: var(--color-ok-soft);
+    color: var(--color-ok);
+  }
+  .result-ok {
+    color: var(--color-ok);
+  }
+  .result-bad {
+    color: var(--color-bad);
+  }
+  .notice-warn,
+  .notice-bad,
+  .result-bad {
+    --status-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 9v4M12 17h.01M10.3 3.9 2.4 17.5A2 2 0 0 0 4.1 20.5h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z'/%3E%3C/svg%3E");
+  }
+  .notice-ok,
+  .result-ok {
+    --status-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m5 12.5 4.5 4.5L19 7.5'/%3E%3C/svg%3E");
+  }
+  /* How many are new or waiting. Light, so it never reads as a button or an error. */
+  .count {
+    display: grid;
+    place-items: center;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: var(--color-fg);
+    color: var(--color-app);
+    font-size: 11px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
 @layer components {
   .btn {
     display: inline-flex;

@@ -136,8 +136,8 @@ const confidenceLabel = { high: "High confidence", medium: "Medium confidence", 
       </button>
     </header>
 
-    <p v-if="error" role="alert" class="mb-4 rounded-md bg-bad-soft px-3 py-2 text-small text-bad">{{ error }}</p>
-    <details v-if="data.page.syncError" class="mb-4 rounded-md bg-warn-soft px-3 py-2 text-small text-warn">
+    <p v-if="error" role="alert" class="notice notice-bad mb-4">{{ error }}</p>
+    <details v-if="data.page.syncError" class="notice notice-warn mb-4">
       <summary class="cursor-pointer">Some Facebook data could not be read</summary>
       <pre class="mt-2 font-sans whitespace-pre-wrap text-fg-2">{{ data.page.syncError }}</pre>
     </details>
@@ -197,7 +197,7 @@ const confidenceLabel = { high: "High confidence", medium: "Medium confidence", 
         :started-at="strategyJob.startedAt"
         @retry="makeStrategy"
       />
-      <p v-if="strategyError" role="alert" class="mb-3 rounded-md bg-bad-soft px-3 py-2 text-small text-bad">{{ strategyError }}</p>
+      <p v-if="strategyError" role="alert" class="notice notice-bad mb-3">{{ strategyError }}</p>
 
       <div v-if="!enoughHistory" class="flex items-start gap-3 rounded-md bg-raised px-4 py-3">
         <Icon name="chart" :size="18" class="mt-0.5 text-fg-3" />
@@ -296,5 +296,5 @@ const confidenceLabel = { high: "High confidence", medium: "Medium confidence", 
     </div>
   </div>
 
-  <p v-else-if="error" role="alert" class="rounded-md bg-bad-soft px-3 py-2 text-small text-bad">{{ error }}</p>
+  <p v-else-if="error" role="alert" class="notice notice-bad">{{ error }}</p>
 </template>

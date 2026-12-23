@@ -365,8 +365,8 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
       <span v-if="batch.uploadedByName" class="text-cap text-fg-3 max-md:order-3 max-md:basis-full">Uploaded by {{ batch.uploadedByName }}</span>
     </header>
 
-    <p v-if="error" role="alert" class="mb-4 flex items-start gap-2 rounded-md bg-bad-soft px-3 py-2 text-small text-bad">
-      <Icon name="alert" class="mt-0.5" />{{ error }}
+    <p v-if="error" role="alert" class="notice notice-bad mb-4">
+      {{ error }}
     </p>
     <div v-if="storageJob" class="mb-4 rounded-md bg-raised px-4 py-3 text-small" aria-live="polite">
       <p class="tnum flex justify-between">
@@ -379,7 +379,7 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
         />
       </span>
     </div>
-    <p v-if="batch.status === 'failed' && batch.error" role="alert" class="mb-4 rounded-md bg-bad-soft px-3 py-2 text-small text-bad">
+    <p v-if="batch.status === 'failed' && batch.error" role="alert" class="notice notice-bad mb-4">
       Last attempt failed: {{ batch.error }}
     </p>
     <div v-if="locked" class="mb-4 flex items-center gap-3 rounded-md bg-raised px-4 py-3 text-small">
@@ -410,7 +410,7 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
         <template v-else>Sent to Facebook.</template>
         <span v-if="fbStatus || fbChecking" class="mt-1 block text-cap" aria-live="polite">
           <template v-if="!fbStatus">Checking with Facebook…</template>
-          <span v-else-if="fbStatus.state === 'ready'" class="text-ok"
+          <span v-else-if="fbStatus.state === 'ready'" class="result-ok"
             >Facebook has finished processing it{{ batch.status === "published" ? " and it is live" : "" }}.</span
           >
           <template v-else-if="fbStatus.state === 'processing'">
@@ -429,7 +429,7 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
         >Open <Icon name="arrow-up-right"
       /></a>
     </div>
-    <ul v-if="batch.warnings.length" class="mb-4 space-y-1 rounded-md bg-warn-soft px-3 py-2 text-small text-warn">
+    <ul v-if="batch.warnings.length" class="notice notice-warn mb-4 space-y-1">
       <li v-for="w in batch.warnings" :key="w">{{ w }}</li>
     </ul>
 
@@ -673,7 +673,7 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
 
           <p v-if="mode === 'now'" class="mt-3 text-cap text-fg-3">Goes to Facebook as soon as you confirm.</p>
           <template v-else>
-            <p v-if="zoneMismatch" class="mt-3 rounded-md bg-warn-soft px-3 py-2 text-cap text-warn">
+            <p v-if="zoneMismatch" class="notice notice-warn mt-3">
               Suggestions use UTC, not your time zone.
               <button type="button" class="font-medium underline" :disabled="zoneSaving" @click="useBrowserZone">Use {{ browserZone }}</button>
             </p>
@@ -762,10 +762,10 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
             {{ foldPreview }}<template v-if="form.caption.length > 125">… <span class="text-fg-3">(See more)</span></template>
           </dd>
         </dl>
-        <ul v-if="preflight.errors.length" class="mt-4 space-y-1 rounded-md bg-bad-soft px-3 py-2 text-small text-bad">
+        <ul v-if="preflight.errors.length" class="notice notice-bad mt-4 space-y-1">
           <li v-for="e in preflight.errors" :key="e">{{ e }}</li>
         </ul>
-        <ul v-if="preflight.warnings.length" class="mt-3 space-y-1 rounded-md bg-warn-soft px-3 py-2 text-small text-warn">
+        <ul v-if="preflight.warnings.length" class="notice notice-warn mt-3 space-y-1">
           <li v-for="w in preflight.warnings" :key="w">{{ w }}</li>
         </ul>
         <p class="mt-4 text-cap text-fg-3">

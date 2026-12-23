@@ -95,7 +95,7 @@ async function save() {
       </p>
     </header>
 
-    <p v-if="loadError" role="alert" class="rounded-md bg-bad-soft px-3 py-2 text-small text-bad">Couldn't load the defaults: {{ loadError }}</p>
+    <p v-if="loadError" role="alert" class="notice notice-bad">Couldn't load the defaults: {{ loadError }}</p>
 
     <SectionsSkeleton v-if="skeleton" label="Loading the defaults…" :sections="sections" />
     <form v-else-if="settings" class="fade-in space-y-8" @submit.prevent="save">
@@ -206,7 +206,7 @@ async function save() {
 
       <div class="sticky bottom-0 flex items-center gap-3 border-t border-line bg-app/95 py-3 backdrop-blur-sm">
         <button class="btn btn-primary" :disabled="saveBusy">{{ saveBusy ? "Saving…" : "Save defaults" }}</button>
-        <p v-if="saveMsg" role="status" class="text-small" :class="saveMsg.ok ? 'text-ok' : 'text-bad'">{{ saveMsg.text }}</p>
+        <p v-if="saveMsg" role="status" class="text-small" :class="saveMsg.ok ? 'result-ok' : 'result-bad'">{{ saveMsg.text }}</p>
       </div>
     </form>
   </div>

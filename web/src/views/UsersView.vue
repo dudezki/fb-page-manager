@@ -94,7 +94,7 @@ const resend = (u: User) => run(u, () => api.resendInvite(u.id), u.status === "i
     </p>
   </header>
 
-  <p v-if="store.me && !store.me.app.mailConfigured" role="alert" class="mb-4 rounded-md bg-warn-soft px-3 py-2 text-small text-warn">
+  <p v-if="store.me && !store.me.app.mailConfigured" role="alert" class="notice notice-warn mb-4">
     Email isn't set up, so invites can't be sent. Add GMAIL_USER and GMAIL_APP_PASSWORD to the Vercel project.
   </p>
 
@@ -123,7 +123,7 @@ const resend = (u: User) => run(u, () => api.resendInvite(u.id), u.status === "i
           <input v-model.number="invite.aiPerDay" type="number" min="0" max="2000" required class="field tnum mt-1.5 w-full" />
         </label>
       </div>
-      <p v-if="inviteMsg" role="status" class="rounded-md px-3 py-2 text-small" :class="inviteMsg.ok ? 'bg-ok-soft text-ok' : 'bg-bad-soft text-bad'">
+      <p v-if="inviteMsg" role="status" class="notice" :class="inviteMsg.ok ? 'notice-ok' : 'notice-bad'">
         {{ inviteMsg.text }}
       </p>
       <div class="flex flex-wrap items-center gap-3">
@@ -133,7 +133,7 @@ const resend = (u: User) => run(u, () => api.resendInvite(u.id), u.status === "i
     </form>
   </section>
 
-  <p v-if="loadError" role="alert" class="mb-4 rounded-md bg-bad-soft px-3 py-2 text-small text-bad">{{ loadError }}</p>
+  <p v-if="loadError" role="alert" class="notice notice-bad mb-4">{{ loadError }}</p>
 
   <!-- People -->
   <PeopleSkeleton v-if="skeleton" />
@@ -205,7 +205,7 @@ const resend = (u: User) => run(u, () => api.resendInvite(u.id), u.status === "i
           <button type="button" class="btn btn-ghost h-8 text-small" @click="editing = null">Cancel</button>
         </div>
       </form>
-      <p v-if="rowMsg?.id === u.id" role="status" class="mt-2 text-small" :class="rowMsg.ok ? 'text-ok' : 'text-bad'">{{ rowMsg.text }}</p>
+      <p v-if="rowMsg?.id === u.id" role="status" class="mt-2 text-small" :class="rowMsg.ok ? 'result-ok' : 'result-bad'">{{ rowMsg.text }}</p>
     </li>
   </ul>
 </template>

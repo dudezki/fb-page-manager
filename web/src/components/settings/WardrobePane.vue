@@ -143,7 +143,7 @@ const exists = computed(() => editing.value?.id == null || { items, outfits, hai
       </div>
     </div>
 
-    <p v-if="loadError" role="alert" class="flex items-center justify-between gap-4 rounded-md bg-bad-soft px-3.5 py-3 text-small text-bad">
+    <p v-if="loadError" role="alert" class="notice notice-bad flex items-center justify-between gap-4">
       Couldn't load the wardrobe.
       <button type="button" class="font-medium hover:underline" @click="loadWardrobe(true)">Try again</button>
     </p>

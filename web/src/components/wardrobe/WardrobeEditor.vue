@@ -249,7 +249,7 @@ async function generate() {
     </form>
 
     <template #footer>
-      <p v-if="error" role="alert" class="basis-full rounded-md bg-bad-soft px-3 py-2 text-small text-bad">{{ error }}</p>
+      <p v-if="error" role="alert" class="notice notice-bad basis-full">{{ error }}</p>
       <button v-if="entry && !entry.archived" type="button" class="btn border border-bad text-bad hover:bg-bad-soft" :disabled="busy || generating" @click="archive(true)">
         <span class="max-w-[220px] truncate">Archive {{ item?.name ?? outfit?.name ?? hair?.name ?? attribute?.label }}</span>
       </button>

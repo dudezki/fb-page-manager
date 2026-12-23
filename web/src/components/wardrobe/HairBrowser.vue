@@ -55,7 +55,7 @@ const message = "flex flex-wrap items-center justify-between gap-x-4 gap-y-1 rou
       </button>
     </div>
 
-    <p v-if="loadError" role="alert" :class="message" class="bg-bad-soft text-bad">
+    <p v-if="loadError" role="alert" class="notice notice-bad flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
       Couldn't load the hairstyles.
       <button type="button" class="font-medium hover:underline max-md:min-h-[44px]" @click="loadWardrobe(true)">Try again</button>
     </p>

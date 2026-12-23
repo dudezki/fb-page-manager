@@ -115,7 +115,7 @@ async function run(kind: "save" | "remove") {
           v-if="msg"
           role="status"
           class="text-small"
-          :class="msg.ok ? 'text-ok' : 'text-bad'"
+          :class="msg.ok ? 'result-ok' : 'result-bad'"
         >
           {{ msg.text }}
         </p>

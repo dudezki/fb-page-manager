@@ -233,10 +233,10 @@ onBeforeUnmount(() => window.removeEventListener("beforeunload", beforeUnload));
         </button>
       </template>
     </header>
-    <p v-if="page.syncError" class="mt-3 rounded-md bg-warn-soft px-3 py-2 text-cap whitespace-pre-line text-warn">{{ page.syncError }}</p>
-    <p v-if="pageMsg" role="status" class="mt-2 text-small" :class="pageMsg.ok ? 'text-ok' : 'text-bad'">{{ pageMsg.text }}</p>
+    <p v-if="page.syncError" class="notice notice-warn mt-3 whitespace-pre-line">{{ page.syncError }}</p>
+    <p v-if="pageMsg" role="status" class="mt-2 text-small" :class="pageMsg.ok ? 'result-ok' : 'result-bad'">{{ pageMsg.text }}</p>
 
-    <p v-if="loadError" role="alert" class="mt-8 rounded-md bg-bad-soft px-3 py-2 text-small text-bad">Couldn't load this Page's settings: {{ loadError }}</p>
+    <p v-if="loadError" role="alert" class="notice notice-bad mt-8">Couldn't load this Page's settings: {{ loadError }}</p>
     <SectionsSkeleton v-else-if="skeleton" class="mt-8" label="Loading this Page's settings…" :sections="pageSections" />
 
     <form v-else-if="s" class="fade-in mt-8 space-y-8" @submit.prevent="save">
@@ -405,7 +405,7 @@ onBeforeUnmount(() => window.removeEventListener("beforeunload", beforeUnload));
       <div class="sticky bottom-0 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line bg-app/95 py-3 backdrop-blur-sm">
         <button class="btn btn-primary" :disabled="saveBusy || !dirty || !!problem">{{ saveBusy ? "Saving…" : "Save Page settings" }}</button>
         <p v-if="problem" class="text-small text-warn">{{ problem }}</p>
-        <p v-else-if="saveMsg && !(saveMsg.ok && dirty)" role="status" class="text-small" :class="saveMsg.ok ? 'text-ok' : 'text-bad'">{{ saveMsg.text }}</p>
+        <p v-else-if="saveMsg && !(saveMsg.ok && dirty)" role="status" class="text-small" :class="saveMsg.ok ? 'result-ok' : 'result-bad'">{{ saveMsg.text }}</p>
         <p v-else-if="dirty" class="text-small text-fg-3">Unsaved changes</p>
       </div>
     </form>

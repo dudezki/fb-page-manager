@@ -79,7 +79,7 @@ async function schedule() {
 
 <template>
   <Drawer :open="open" :title="title ?? 'Schedule post'" :locked="busy" @close="emit('close')">
-    <p v-if="zoneMismatch" class="mb-3 rounded-md bg-warn-soft px-3 py-2 text-cap text-warn">
+    <p v-if="zoneMismatch" class="notice notice-warn mb-3">
       Suggestions use UTC, not your time zone.
       <button type="button" class="font-medium underline" :disabled="zoneSaving" @click="useBrowserZone">Use {{ browserZone }}</button>
     </p>
@@ -112,7 +112,7 @@ async function schedule() {
     <p id="schedule-note" class="mt-1.5 text-cap text-fg-3">{{ browserZone }} time. From 11 minutes to 29 days ahead.</p>
 
     <template #footer>
-      <p v-if="error" role="alert" class="w-full rounded-md bg-bad-soft px-3 py-2 text-small text-bad">{{ error }}</p>
+      <p v-if="error" role="alert" class="notice notice-bad w-full">{{ error }}</p>
       <button type="button" class="btn btn-primary max-md:w-full" :disabled="!iso || busy" @click="schedule">
         {{ busy ? (verb ? "Moving…" : "Scheduling…") : iso ? `${verb ?? "Schedule for"} ${when(iso)}` : (title ?? "Schedule") }}
       </button>

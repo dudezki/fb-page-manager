@@ -298,7 +298,7 @@ const num = (n: number | null) => (n === null ? "" : new Intl.NumberFormat(undef
   <p v-else-if="!page.connected" class="text-small text-fg-3">
     {{ page.name }} isn't connected. <RouterLink to="/settings" class="text-accent underline underline-offset-2">Add its token in Settings</RouterLink>
   </p>
-  <p v-if="error" role="alert" class="mb-4 rounded-md bg-bad-soft px-3 py-2 text-small text-bad">{{ error }}</p>
+  <p v-if="error" role="alert" class="notice notice-bad mb-4">{{ error }}</p>
 
   <!-- Loading: the same shape as the page -->
   <div v-if="loading" aria-hidden="true">
@@ -547,8 +547,8 @@ const num = (n: number | null) => (n === null ? "" : new Intl.NumberFormat(undef
         <button type="button" class="underline underline-offset-2 hover:text-fg" @click="load">Try again</button>
       </span>
       <span v-if="saveState === 'saving'" role="status">Saving…</span>
-      <span v-else-if="saveState === 'saved'" role="status" class="text-ok">Saved</span>
-      <span v-else-if="saveState === 'failed'" role="status" class="text-bad">Not saved</span>
+      <span v-else-if="saveState === 'saved'" role="status" class="result-ok">Saved</span>
+      <span v-else-if="saveState === 'failed'" role="status" class="result-bad">Not saved</span>
       <span v-if="modelLabel" class="ml-auto truncate">Suggestions by {{ modelLabel }}</span>
     </footer>
   </template>

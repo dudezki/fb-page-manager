@@ -156,7 +156,7 @@ const link = "shrink-0 text-small font-medium text-accent hover:underline max-md
 
       <section class="pt-4" :class="pad" aria-label="Prompt">
         <h4 class="mb-2 text-body font-medium">Prompt</h4>
-        <p v-if="previewError" role="alert" class="flex flex-wrap items-center justify-between gap-x-4 rounded-md bg-bad-soft px-3.5 py-3 text-small text-bad">
+        <p v-if="previewError" role="alert" class="notice notice-bad flex flex-wrap items-center justify-between gap-x-4">
           {{ previewError.text }}
           <button v-if="previewError.retry" type="button" class="font-medium hover:underline max-md:min-h-[44px]" @click="draft.loadPreview()">Try again</button>
         </p>

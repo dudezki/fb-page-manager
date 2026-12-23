@@ -99,7 +99,7 @@ async function run(kind: "save" | "remove" | "subscribe") {
           {{ busy === "subscribe" ? "Subscribing…" : `Subscribe ${pageName}` }}
         </button>
         <button v-if="setup.hasAppSecret" type="button" class="btn btn-ghost hover:text-bad" :disabled="!!busy" @click="run('remove')">Remove app secret</button>
-        <p v-if="msg" role="status" class="text-small" :class="msg.ok ? 'text-ok' : 'text-bad'">{{ msg.text }}</p>
+        <p v-if="msg" role="status" class="text-small" :class="msg.ok ? 'result-ok' : 'result-bad'">{{ msg.text }}</p>
       </div>
     </div>
   </section>

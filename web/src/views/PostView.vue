@@ -616,10 +616,10 @@ const preview = computed(() => {
 
   <PostSkeleton v-if="skeleton" />
   <p v-else-if="post && !page" class="text-small text-fg-3">This post's Page is no longer connected.</p>
-  <p v-else-if="page && !page.connected && !isLocked" role="alert" class="mb-4 rounded-md bg-warn-soft px-3 py-2 text-small text-warn">
+  <p v-else-if="page && !page.connected && !isLocked" role="alert" class="notice notice-warn mb-4">
     {{ page.name }} has no token, so it can't be posted to. Connect it in Settings.
   </p>
-  <p v-if="error" role="alert" class="mb-4 rounded-md bg-bad-soft px-3 py-2 text-small text-bad">{{ error }}</p>
+  <p v-if="error" role="alert" class="notice notice-bad mb-4">{{ error }}</p>
 
   <template v-if="!skeleton && page && post && isLocked">
     <PostedDetails :post="post" :page="page" :images="images" :character="character" :posted="posted" @rate="rate" @gone="gone = true" />
@@ -724,7 +724,7 @@ const preview = computed(() => {
             </div>
           </div>
           </div>
-          <p v-if="refPlan.warning" role="status" class="flex gap-2 rounded-md bg-warn-soft px-3 py-2 text-small text-warn"><Icon name="alert" class="mt-0.5" /> {{ refPlan.warning }}</p>
+          <p v-if="refPlan.warning" role="status" class="notice notice-warn">{{ refPlan.warning }}</p>
           <p v-else-if="refPlan.line" class="text-cap text-fg-3">{{ refPlan.line }}</p>
           <p v-else-if="noSet" class="text-cap text-fg-3">{{ noSet }}</p>
 
@@ -759,7 +759,7 @@ const preview = computed(() => {
 
         <!-- Assets: pick library images; copies join this post's photos, in the order picked. -->
         <template v-else>
-          <p v-if="libraryError" role="alert" class="rounded-md bg-bad-soft px-3 py-2 text-small text-bad">{{ libraryError }}</p>
+          <p v-if="libraryError" role="alert" class="notice notice-bad">{{ libraryError }}</p>
           <ul v-if="!library" class="grid grid-cols-[repeat(auto-fill,minmax(88px,1fr))] gap-2" aria-hidden="true">
             <li v-for="i in 12" :key="i" class="bone aspect-[4/5] rounded-md" />
           </ul>

@@ -248,7 +248,7 @@ function choose(id: string) {
           <span class="flex-1">{{ item.label }}</span>
           <span
             v-if="store.isOwner && item.to === '/batches' && store.newBatches.length"
-            class="tnum rounded-full bg-accent-soft px-1.5 text-cap font-medium text-accent"
+            class="count"
             :aria-label="`${store.newBatches.length} new`"
             >{{ store.newBatches.length }}</span
           >
@@ -344,7 +344,7 @@ function choose(id: string) {
               <Icon :name="t.icon" :size="22" />
               <span
                 v-if="store.isOwner && t.to === '/batches' && store.newBatches.length"
-                class="tnum absolute -top-1 right-0.5 grid h-[18px] min-w-[18px] place-items-center rounded-full bg-accent px-1 text-[11px] font-semibold text-accent-on"
+                class="count absolute -top-1 right-0.5"
                 :aria-label="`${store.newBatches.length} new`"
                 >{{ store.newBatches.length }}</span
               >
@@ -397,11 +397,11 @@ function choose(id: string) {
         </p>
         <button type="button" class="btn btn-secondary mt-4 h-12 w-full justify-center" @click="signOut"><Icon name="log-out" /> Sign out</button>
       </Drawer>
-      <div v-if="store.loadError" role="alert" class="mx-4 mt-4 flex items-center gap-2 rounded-md bg-bad-soft md:mx-6 px-3 py-2 text-small text-bad">
-        <Icon name="alert" /> {{ store.loadError }}
+      <div v-if="store.loadError" role="alert" class="notice notice-bad mx-4 mt-4 md:mx-6">
+        {{ store.loadError }}
       </div>
-      <BudgetBanner v-if="store.isOwner && store.aiBudget && (store.aiBudget.level === 'warn' || store.aiBudget.level === 'over') && route.name !== 'ai-spend'" :budget="store.aiBudget" />
-      <!-- While the upload ring shows, keep page headers clear of it. -->
+      <BudgetBanner v-if="store.isOwner && store.aiBudget && (store.aiBudget.level === 'warn' || store.aiBudget.level === 'over') && route.name !== 'ai-spend'" :budget="store.aiBudget" :class="{ 'md:!pr-20': uploads.jobs.length }" />
+      <!-- While the upload ring shows, keep the banner and page headers clear of it. -->
       <main
         class="mx-auto w-full max-w-[1240px] min-w-0 px-4 pt-4 md:px-6 md:py-6 lg:px-8"
         :class="[showTabs ? 'max-md:pb-[calc(84px+env(safe-area-inset-bottom))]' : 'max-md:pb-6', { 'md:!pr-20': uploads.jobs.length, '!max-w-none': route.name === 'inbox' || route.name === 'inbox-thread' }]"

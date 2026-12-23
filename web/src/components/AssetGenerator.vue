@@ -282,7 +282,7 @@ async function upload(file: File | undefined) {
           </button>
         </div>
       </div>
-      <p v-if="refPlan.warning" role="status" class="flex gap-2 rounded-md bg-warn-soft px-3 py-2 text-small text-warn"><Icon name="alert" class="mt-0.5" /> {{ refPlan.warning }}</p>
+      <p v-if="refPlan.warning" role="status" class="notice notice-warn">{{ refPlan.warning }}</p>
       <p v-else-if="refPlan.line" class="text-cap text-fg-3">{{ refPlan.line }}</p>
 
     </template>

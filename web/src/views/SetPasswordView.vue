@@ -81,7 +81,7 @@ async function submit() {
         <input v-model="confirm" type="password" required autocomplete="new-password" class="field mt-1.5 w-full" :aria-invalid="mismatch" />
         <span v-if="mismatch" class="mt-1 block text-cap text-warn">The passwords don't match.</span>
       </label>
-      <p v-if="error" role="alert" class="rounded-md bg-bad-soft px-3 py-2 text-small text-bad">{{ error }}</p>
+      <p v-if="error" role="alert" class="notice notice-bad">{{ error }}</p>
       <button class="btn btn-primary w-full justify-center" :disabled="busy || password.length < 12 || password !== confirm">
         {{ busy ? "Saving…" : "Save and sign in" }}
       </button>

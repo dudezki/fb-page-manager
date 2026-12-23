@@ -102,7 +102,7 @@ onBeforeUnmount(() => window.removeEventListener("beforeunload", beforeUnload));
         <span v-else class="tnum relative text-[11px] font-semibold text-fg">{{ shownPct }}%</span>
         <span
           v-if="shownCount > 0"
-          class="tnum absolute -top-1 -right-1 grid h-5 min-w-5 place-items-center rounded-full bg-accent px-1 text-[11px] font-semibold text-accent-on"
+          class="count absolute -top-1 -right-1"
           aria-hidden="true"
           >{{ shownCount }}</span
         >

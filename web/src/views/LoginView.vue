@@ -61,7 +61,7 @@ async function submit() {
         <span class="label">Password</span>
         <input v-model="password" type="password" required autocomplete="current-password" class="field mt-1.5 w-full" />
       </label>
-      <p v-if="error" role="alert" class="rounded-md bg-bad-soft px-3 py-2 text-small text-bad">{{ error }}</p>
+      <p v-if="error" role="alert" class="notice notice-bad">{{ error }}</p>
       <button class="btn btn-primary w-full justify-center" :disabled="busy">
         {{ busy ? "Please wait…" : mode === "login" ? "Sign in" : "Send reset link" }}
       </button>

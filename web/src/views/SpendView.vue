@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { RouterLink } from "vue-router";
 import Drawer from "../components/Drawer.vue";
+import Icon from "../components/Icon.vue";
 import Dropdown from "../components/Dropdown.vue";
 import SkeletonRegion from "../components/SkeletonRegion.vue";
 import SpendSkeleton from "../components/skeletons/SpendSkeleton.vue";
@@ -80,7 +81,16 @@ const thisMonth = computed(() => !!report.value && report.value.month === report
 /** The budget covers every Page in the current month, so it only shows against that same total. */
 const budget = computed(() => (thisMonth.value && !pageId.value ? report.value!.budget : null));
 const usedPct = computed(() => (budget.value && budget.value.budgetUsd > 0 ? Math.round((budget.value.spentUsd / budget.value.budgetUsd) * 100) : 0));
-const barColour = computed(() => ({ over: "bg-bad", warn: "bg-warn", ok: "bg-accent", none: "bg-accent" })[budget.value?.level ?? "ok"]);
+const barColour = computed(() => ({ over: "bg-bad", warn: "bg-warn", ok: "bg-fg-2", none: "bg-fg-2" })[budget.value?.level ?? "ok"]);
+/** What the budget level means right now, beside the bar. Null while spend is within budget. */
+const budgetNote = computed(() => {
+  const b = budget.value;
+  if (b?.level === "warn") return "Near your limit";
+  if (b?.level !== "over") return null;
+  if (b.whenOver === "warn") return "Over budget, AI still running";
+  const [y, n] = report.value!.month.split("-").map(Number) as [number, number];
+  return `AI paused until ${new Date(y, n, 1).toLocaleDateString(undefined, { day: "numeric", month: "long" })}`;
+});
 const lastDay = computed(() => {
   const [y, n] = report.value!.month.split("-").map(Number) as [number, number];
   return new Date(y, n, 0).toLocaleDateString(undefined, { day: "numeric", month: "short" });
@@ -165,7 +175,8 @@ const detail = (r: SpendRequest) => [r.model.split("/").pop(), when(r.at), pageI
       <div v-if="budget && budget.level !== 'none'" class="border-t border-line px-4 py-3.5">
         <p class="tnum flex flex-wrap justify-between gap-x-3 text-small font-medium">
           {{ usd(budget.spentUsd) }} of {{ usd(budget.budgetUsd) }} this month
-          <span v-if="report.paceUsd !== null" class="text-cap font-normal text-fg-3">On pace for about {{ usd(report.paceUsd) }} by {{ lastDay }}</span>
+          <span v-if="budgetNote" class="flex items-center gap-1.5 text-cap" :class="budget.level === 'over' ? 'text-bad' : 'text-warn'"><Icon name="alert" :size="14" /> {{ budgetNote }}</span>
+          <span v-else-if="report.paceUsd !== null" class="text-cap font-normal text-fg-3">On pace for about {{ usd(report.paceUsd) }} by {{ lastDay }}</span>
         </p>
         <div class="mt-2 h-1.5 overflow-hidden rounded-full bg-hover" role="progressbar" aria-label="Budget used" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="Math.min(100, usedPct)">
           <div class="h-full rounded-full" :class="barColour" :style="{ width: `${Math.min(100, usedPct)}%` }"></div>

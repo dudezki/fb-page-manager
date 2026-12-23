@@ -247,7 +247,7 @@ watch(
   </header>
 
   <p v-if="!page" class="text-small text-fg-3">Connect a Page in Settings first.</p>
-  <p v-if="error" role="alert" class="mb-4 rounded-md bg-bad-soft px-3 py-2 text-small text-bad">{{ error }}</p>
+  <p v-if="error" role="alert" class="notice notice-bad mb-4">{{ error }}</p>
 
   <div v-if="page" class="grid gap-8 md:grid-cols-[220px_minmax(0,1fr)]">
     <!-- List -->
@@ -401,8 +401,8 @@ watch(
               @stop="gen.stop()"
             />
             <p v-if="!selected.look.trim()" class="text-cap text-fg-3">Describe how {{ selected.name }} looks and save first.</p>
-            <p v-if="refWarning" role="status" class="flex gap-2 rounded-md bg-warn-soft px-3 py-2 text-small text-warn">
-              <Icon name="alert" class="mt-0.5" /> {{ refWarning }}
+            <p v-if="refWarning" role="status" class="notice notice-warn">
+              {{ refWarning }}
             </p>
             <input v-model="notes" class="field" :maxlength="STUDIO_LIMITS.notes" placeholder="Direction (optional): navy wool coat, soft smile" />
             <AiStatus

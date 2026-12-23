@@ -397,7 +397,7 @@ const hideBroken = (e: Event) => ((e.target as HTMLImageElement).style.visibilit
             </label>
             <button type="button" class="btn btn-secondary max-md:flex-1" :disabled="saving" @click="naming = false">Cancel</button>
             <button type="submit" class="btn btn-primary max-md:flex-1" :disabled="!name.trim() || saving">{{ saving ? "Saving…" : "Save preset" }}</button>
-            <p v-if="saveError" role="alert" class="flex basis-full flex-wrap items-center justify-between gap-x-4 rounded-md bg-bad-soft px-3.5 py-2.5 text-small text-bad">
+            <p v-if="saveError" role="alert" class="notice notice-bad flex basis-full flex-wrap items-center justify-between gap-x-4">
               {{ saveError.text }}
               <button v-if="saveError.taken" type="button" class="font-medium hover:underline max-md:min-h-[44px]" :disabled="saving" @click="draft.save(true)">Replace it</button>
             </p>

@@ -166,7 +166,7 @@ onBeforeRouteLeave(
     <p
       v-if="loadError"
       role="alert"
-      class="rounded-md bg-bad-soft px-3 py-2 text-small text-bad"
+      class="notice notice-bad"
     >
       Couldn't load the models: {{ loadError }}
     </p>
@@ -189,7 +189,7 @@ onBeforeRouteLeave(
         <p
           v-if="!catalogReadable"
           role="status"
-          class="mt-3 rounded-md bg-warn-soft px-3 py-2 text-small text-warn"
+          class="notice notice-warn mt-3"
         >
           AI Gateway's model list can't be read right now, so prices are missing
           and new models can't be added. Reordering and removing still work.
@@ -407,7 +407,7 @@ onBeforeRouteLeave(
           v-if="saveMsg"
           role="status"
           class="text-small"
-          :class="saveMsg.ok ? 'text-ok' : 'text-bad'"
+          :class="saveMsg.ok ? 'result-ok' : 'result-bad'"
         >
           {{ saveMsg.text }}
         </p>

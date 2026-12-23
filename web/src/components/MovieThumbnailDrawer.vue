@@ -289,7 +289,7 @@ function close() {
 
 <template>
   <Drawer :open="!!mode" :locked="busy === 'saving'" :title="TITLES[shownMode]" :subtitle="batch.title" @close="close">
-    <p v-if="error" role="alert" class="mb-3 rounded-md bg-bad-soft px-3 py-2 text-small text-bad">
+    <p v-if="error" role="alert" class="notice notice-bad mb-3">
       {{ error }}
     </p>
     <input
