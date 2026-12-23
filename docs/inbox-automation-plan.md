@@ -69,6 +69,8 @@ Tablets and phones show a one-line note instead of the builder; Activity and Pau
 
 **Adding steps.** Each side of a step carries a + (board 58, approved and built 23 Dec 2026). On top goes before the step, any other side after it, and whatever followed stays connected. The rules are in `web/src/lib/addStep.ts`.
 
+**How it looks.** Cards are an icon and what the step does, with an agent's capabilities as small icons (board 59, approved and built 23 Dec 2026). While a message goes through, a light runs around the step at work, passed steps and lines turn green, and a held or failed step says why. An agent's capabilities light up once it has answered, not while it works: the server only reports what was used at the end. Cards are drawn 232 wide but positions are saved for 190 (`CARD` in `addStep.ts`), so `WorkflowCanvas.vue` spreads the columns to match and saved workflows need no change.
+
 **Collect quote details.** The Page lists the details it needs (item, quantity, delivery city, date, mobile number). The assistant asks for what is missing, a question or two at a time, then confirms, writes the summary into the notes on that person, and hands over. It never gives a price for a quote; a person does.
 
 **What it may say.** Only what the Page gave it: saved replies and Page data. The existing draft rule stays: a fact it was not given becomes a `[blank]`. A reply with a blank is **not sent**; the chat is handed over and the text is kept as a draft. This is the main protection against invented prices.

@@ -18,8 +18,8 @@ const run = shallowRef<RunView | null>(null);
 const lost = ref(false);
 const player = useRunPlayer(run, (id) => {
   const s = workflow.value?.graph.nodes.find((n) => n.id === id);
-  return s ? { kind: s.kind, title: describe(s, { pageName: props.detail.page.name, modelOf: props.modelOf }).title } : null;
-});
+  return s ? { kind: s.kind, title: describe(s, props).title } : null;
+}, true);
 
 /** The reply stays long enough to be read before the next message takes the canvas. */
 const READ_MS = 4000;
@@ -76,7 +76,7 @@ const pausedText = computed(() => {
 </script>
 
 <template>
-  <RunStage :page-id="pageId" :page-name="detail.page.name" :model-of="modelOf" :graph="workflow?.graph ?? null" :run="run" :trace="player.trace.value" :panel="player.panel.value" :done="player.done.value">
+  <RunStage :page-id="pageId" :model-of="modelOf" :graph="workflow?.graph ?? null" :run="run" :trace="player.trace.value" :panel="player.panel.value" :done="player.done.value">
     <template #no-graph><StateNote v-if="lost" text="Couldn’t load the deployed workflow. Trying again…" bad /></template>
     <template #aside>
       <div role="status" class="text-small" :class="{ 'mt-4 border-t border-line pt-4': run && (lost || paused || detail.mode === 'off') }">

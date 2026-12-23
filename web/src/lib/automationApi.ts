@@ -269,6 +269,7 @@ export const CAPABILITY: Record<Capability, string> = {
   tag: "Tag the chat",
   handover: "Hand over to a person",
 };
+export const CAPABILITY_ICON: Record<Capability, IconName> = { savedReplies: "list", pageData: "chart", quote: "coins", photo: "image", note: "edit", tag: "tag", handover: "user" };
 export const TESTS: Record<ConditionTest, string> = {
   asks_person: "Asks for a person, or says stop",
   business_hours: "In business hours",
@@ -300,33 +301,33 @@ export function hoursLine(h: ConditionConfig["hours"]) {
   return `${days}, ${hour(h.from)} to ${hour(h.to)}`;
 }
 
-/** A card's title and the smaller line under it. */
-export function describe(s: Step, ctx: { pageName: string; modelOf: (id: string) => string }): { title: string; sub: string } {
+/** A card's title, what the step does, and the smaller line under it. */
+export function describe(s: Step, ctx: { modelOf: (id: string) => string }): { title: string; sub: string } {
   switch (s.kind) {
     case "trigger":
-      return { title: "New Messenger message", sub: "Only in the 24 hours after the customer writes" };
+      return { title: "New Messenger message", sub: "Within 24 hours" };
     case "condition": {
       const c = s.config;
       if (c.test === "keywords") return { title: c.keywords.length ? `Mentions ${c.keywords.slice(0, 3).join(", ")}${c.keywords.length > 3 ? "…" : ""}?` : "Mentions a keyword?", sub: "" };
       if (c.test === "has_tag") return { title: c.tag ? `Tagged “${c.tag}”?` : "Has a tag?", sub: "" };
       return { title: `${TESTS[c.test]}?`, sub: c.test === "business_hours" ? hoursLine(c.hours) : "" };
     }
-    case "agent": {
-      const n = Object.values(s.config.capabilities).filter(Boolean).length;
-      return { title: `Answer as ${ctx.pageName}`, sub: `${n} ${n === 1 ? "capability" : "capabilities"} · ${ctx.modelOf(s.config.model)}` };
-    }
+    case "agent":
+      return { title: "Answer as the Page", sub: ctx.modelOf(s.config.model) };
     case "saved_reply":
-      return { title: s.config.name ? `“${s.config.name}”` : "Choose a saved reply", sub: s.config.thenWait ? "Then waits for a person" : "" };
+      return { title: s.config.name ? `“${s.config.name}”` : "Choose a saved reply", sub: s.config.thenWait ? "Saved reply, then waits" : "Saved reply" };
     case "collect":
-      return { title: s.config.details.join(", ") || "No details yet", sub: "" };
+      return { title: "Collect details", sub: s.config.details.join(", ") || "No details yet" };
     case "tag":
-      return { title: s.config.tag ? `Tag the chat “${s.config.tag}”` : "Tag the chat", sub: "" };
+      return { title: "Tag the chat", sub: s.config.tag || "No tag yet" };
     case "note":
-      return { title: s.config.text || "Write a note", sub: "" };
+      return { title: "Write a note", sub: s.config.text || "Nothing written yet" };
     case "handover":
-      return { title: s.config.summary ? "To the team, with a summary in the notes" : "To the team", sub: "" };
+      return { title: "Hand over", sub: s.config.summary ? "With a summary in the notes" : "To the team" };
   }
 }
+/** Both on one line, where a step is named among others. */
+export const nameOf = (s: Step, ctx: { modelOf: (id: string) => string }) => Object.values(describe(s, ctx)).filter(Boolean).join(" · ");
 
 export const DEFAULT_DETAILS = ["Item", "Quantity", "Delivery city", "Date", "Mobile number"];
 const HANDOVER_LINE = "I’ve passed this to our team. They’ll reply to you here.";

@@ -179,12 +179,14 @@ function remove(id: string) {
   const g = graph.value!;
   const s = g.nodes.find((n) => n.id === id)!;
   const before = g.edges.find((e) => e.to === id)?.from ?? g.nodes.find((n) => n.kind === "trigger")!.id;
-  undo.value = { graph: JSON.stringify(g), what: describe(s, { pageName: detail.value!.page.name, modelOf }).title };
+  undo.value = { graph: JSON.stringify(g), what: `“${describe(s, { modelOf }).title}”` };
   graph.value = { nodes: g.nodes.filter((n) => n.id !== id), edges: g.edges.filter((e) => e.from !== id && e.to !== id) };
   if (selected.value === id) selected.value = null;
   adding.value = null;
   void nextTick(() => canvas.value?.focus(before));
 }
+/** A line was removed on the canvas; the draft from before it can come back. */
+const cut = (before: Graph, what: string) => (undo.value = { graph: JSON.stringify(before), what });
 /** Closes the drawer and puts the keyboard back on its step. */
 function closeStep() {
   const id = selected.value!;
@@ -305,7 +307,7 @@ const pausedText = computed(() => {
     <SkeletonRegion v-else-if="skeleton" label="Loading the workflow…">
       <div class="flex h-[76px] items-center gap-3 px-4 md:px-6"><span class="bone size-8 rounded-full" /><span class="bone h-6 w-48" /></div>
       <div class="h-[25px] border-b border-line" />
-      <div class="space-y-4 px-4 py-6 md:px-6"><span class="bone block h-20 w-[190px] rounded-lg" /><span class="bone block h-20 w-[190px] rounded-lg" /><span class="bone block h-20 w-[190px] rounded-lg" /></div>
+      <div class="space-y-4 px-4 py-6 md:px-6"><span class="bone block h-[60px] w-[232px] rounded-lg" /><span class="bone block h-[60px] w-[232px] rounded-lg" /><span class="bone block h-[60px] w-[232px] rounded-lg" /></div>
     </SkeletonRegion>
 
     <template v-else-if="detail">
@@ -377,7 +379,7 @@ const pausedText = computed(() => {
       </p>
 
       <template v-if="onRun">
-        <PastRun v-if="wide" ref="past" :page-id="pageId" :run-id="runId!" :page-name="detail.page.name" />
+        <PastRun v-if="wide" ref="past" :page-id="pageId" :run-id="runId!" />
         <StateNote v-else text="The canvas needs a wider screen. Activity still lists every run.">
           <RouterLink :to="{ name: 'automation-activity', params: { pageId } }" class="btn btn-secondary">Open Activity</RouterLink>
         </StateNote>
@@ -395,7 +397,7 @@ const pausedText = computed(() => {
         <p v-if="graph && canDeploy" class="flex items-center gap-2.5 border-b border-line bg-warn-soft px-6 py-2 text-small text-warn">
           <Icon name="alert" :size="15" />{{ live ? `Your draft’s ${detail.changes} ${detail.changes === 1 ? "change" : "changes"} will be lost. Customers keep the deployed version until you deploy.` : "Your draft will be lost. It was never deployed." }}
         </p>
-        <TemplatePicker :key="pageId" v-model="template" :page-id="pageId" :page-name="detail.page.name" :model-of="modelOf" />
+        <TemplatePicker :key="pageId" v-model="template" :page-id="pageId" :model-of="modelOf" />
       </template>
 
       <template v-else-if="graph">
@@ -409,8 +411,8 @@ const pausedText = computed(() => {
           <Icon name="alert" :size="15" /><span class="min-w-0 flex-1">Can’t deploy: {{ problems[0]!.message }}</span><span v-if="problems.length > 1" class="tnum text-cap">and {{ problems.length - 1 }} more</span>
         </button>
         <div class="flex min-h-0 flex-1">
-          <WorkflowCanvas ref="canvas" v-model="graph" v-model:selected="selected" v-model:adding="adding" :page-name="detail.page.name" :model-of="modelOf" :problems="problems" @remove="remove" />
-          <AddStepDrawer v-if="adding" :key="`${adding.id}:${adding.side}`" v-model="adding" :graph="graph" :page-name="detail.page.name" :model-of="modelOf" @close="closeAdding" @pick="(kind) => canvas?.add(kind)" />
+          <WorkflowCanvas ref="canvas" v-model="graph" v-model:selected="selected" v-model:adding="adding" :model-of="modelOf" :problems="problems" @remove="remove" @cut="cut" />
+          <AddStepDrawer v-if="adding" :key="`${adding.id}:${adding.side}`" v-model="adding" :graph="graph" :model-of="modelOf" @close="closeAdding" @pick="(kind) => canvas?.add(kind)" />
           <StepDrawer
             v-else-if="step"
             :key="step.id"

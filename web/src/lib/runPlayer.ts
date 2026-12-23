@@ -8,7 +8,11 @@ export interface Trace {
   /** What it is doing there: "Writing a reply · 4 s". */
   line: string;
   /** Where it was held back or failed. */
-  stopped: { id: string; tone: "warn" | "bad" } | null;
+  stopped: { id: string; tone: "warn" | "bad"; reason: string } | null;
+  /** The step that is waiting for the customer to write. */
+  waiting: string | null;
+  /** What happened at each step it passed, and how long the slow ones took. */
+  notes: Record<string, { detail: string; time: string }>;
 }
 export interface PanelStep extends PathStep {
   tone: "ok" | "now" | "warn" | "bad";
@@ -20,14 +24,15 @@ export interface PanelStep extends PathStep {
 const SHOWN_MS = 550;
 /** A replay doesn't keep anyone waiting as long as the AI did. */
 const REPLAY_AI_MS = 1600;
-const DOING: Partial<Record<NodeKind, string>> = { trigger: "Waiting for more messages", agent: "Writing a reply", collect: "Writing a reply" };
+const DOING: Partial<Record<NodeKind, string>> = { trigger: "Waiting for more", agent: "Writing a reply", collect: "Writing a reply" };
+const timeOf = (p: PathStep) => (p.ms && p.ms >= 950 ? whole(p.ms) : "");
 const whole = (ms: number) => `${Math.max(1, Math.round(ms / 1000))} s`;
 
 /**
  * Plays a run step by step: a live one as it happens, catching up when it is ahead, or a finished one again.
- * `titleOf` and `kindOf` name the step a run is on, which is not in its path yet.
+ * `stepOf` names the step a run is on, which is not in its path yet. `live`: the latest run, not one from the log.
  */
-export function useRunPlayer(run: Ref<RunView | null>, stepOf: (id: string) => { kind: NodeKind; title: string } | null) {
+export function useRunPlayer(run: Ref<RunView | null>, stepOf: (id: string) => { kind: NodeKind; title: string } | null, live = false) {
   const shown = ref(0); // how many steps of the path are behind it
   const replaying = ref(false);
   const now = ref(Date.now());
@@ -95,14 +100,31 @@ export function useRunPlayer(run: Ref<RunView | null>, stepOf: (id: string) => {
   const stopped = computed<Trace["stopped"]>(() => {
     const r = run.value;
     if (!r || !done.value || !r.path.length) return null;
-    if (r.outcome === "failed") return { id: r.path.at(-1)!.id, tone: "bad" };
+    if (r.outcome === "failed") return { id: r.path.at(-1)!.id, tone: "bad", reason: r.reason ?? "" };
     if (r.outcome !== "not_sent") return null;
     // Held back: the step that wrote the reply.
-    return { id: (r.path.findLast((p) => p.kind === "agent" || p.kind === "collect" || p.kind === "saved_reply") ?? r.path.at(-1)!).id, tone: "warn" };
+    return { id: (r.path.findLast((p) => p.kind === "agent" || p.kind === "collect" || p.kind === "saved_reply") ?? r.path.at(-1)!).id, tone: "warn", reason: r.reason ?? "" };
   });
-  const trace = computed<Trace | null>(() => (run.value ? { passed: steps.value.slice(0, shown.value).map((p) => p.id), current: at.value?.id ?? null, line: line.value, stopped: stopped.value } : null));
+  const waiting = computed(() => {
+    if (at.value?.kind === "trigger") return at.value.id;
+    // It asked for details and the run ended there: the next message goes on from that step.
+    const [r, last] = [run.value, run.value?.path.at(-1)];
+    return live && done.value && last?.kind === "collect" && (r!.outcome === "sent" || r!.outcome === "test") ? last.id : null;
+  });
+  const trace = computed<Trace | null>(() => {
+    if (!run.value) return null;
+    const behind = steps.value.slice(0, shown.value);
+    return {
+      passed: behind.map((p) => p.id),
+      current: at.value?.id ?? null,
+      line: line.value,
+      stopped: stopped.value,
+      waiting: waiting.value,
+      notes: Object.fromEntries(behind.map((p) => [p.id, { detail: p.detail, time: timeOf(p) }])),
+    };
+  });
   const panel = computed<PanelStep[]>(() => {
-    const behind = steps.value.slice(0, shown.value).map((p): PanelStep => ({ ...p, tone: stopped.value?.id === p.id ? stopped.value.tone : "ok", time: p.ms && p.ms >= 950 ? whole(p.ms) : "" }));
+    const behind = steps.value.slice(0, shown.value).map((p): PanelStep => ({ ...p, tone: stopped.value?.id === p.id ? stopped.value.tone : "ok", time: timeOf(p) }));
     const [doing, time] = line.value.split(" · ");
     return at.value ? [...behind, { ...at.value, detail: doing || "Checking", tone: "now", time: time ?? "" }] : behind;
   });
