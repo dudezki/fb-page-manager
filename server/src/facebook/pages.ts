@@ -1,6 +1,6 @@
 import { one, q, tx } from "../db.js";
 import { decryptSecret, encryptSecret } from "../security.js";
-import { GraphError, graphGet } from "./graph.js";
+import { GraphError, graphGet, TOKEN_REJECTED } from "./graph.js";
 
 export interface Page {
   id: string;
@@ -8,6 +8,8 @@ export interface Page {
   pictureUrl: string | null;
   captionRules: string[];
   connected: boolean;
+  /** No token, or Facebook refused the one we have at the last sync. A new token clears it. */
+  needsReconnect: boolean;
   tokenAddedAt: string | null;
   lastSyncedAt: string | null;
   syncError: string | null;
@@ -27,6 +29,7 @@ const fromRow = (r: Record<string, unknown>): Page => ({
   pictureUrl: (r.picture_url as string) ?? null,
   captionRules: r.caption_rules as string[],
   connected: r.connected as boolean,
+  needsReconnect: !r.connected || r.sync_error === TOKEN_REJECTED,
   tokenAddedAt: iso(r.token_added_at),
   lastSyncedAt: iso(r.last_synced_at),
   syncError: (r.sync_error as string) ?? null,

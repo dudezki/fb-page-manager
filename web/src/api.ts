@@ -51,6 +51,7 @@ export interface Page {
   pictureUrl: string | null;
   captionRules: string[];
   connected: boolean;
+  needsReconnect: boolean;
   tokenAddedAt: string | null;
   lastSyncedAt: string | null;
   syncError: string | null;

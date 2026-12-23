@@ -3,6 +3,7 @@ import { computed, nextTick, onUnmounted, ref, watch, watchEffect } from "vue";
 import { RouterLink, RouterView, useRoute, useRouter } from "vue-router";
 import { api } from "./api";
 import Avatar from "./components/Avatar.vue";
+import PageAvatar from "./components/PageAvatar.vue";
 import BudgetBanner from "./components/BudgetBanner.vue";
 import CountBadge from "./components/CountBadge.vue";
 import Drawer from "./components/Drawer.vue";
@@ -161,7 +162,7 @@ async function signOut() {
 /** "12.4K followers"; null when the count is unknown or the Page needs reconnecting. */
 function pageMeta(p: Page | null | undefined) {
   if (!p) return null;
-  if (!p.connected) return "Reconnect needed";
+  if (p.needsReconnect) return "Reconnect needed";
   if (p.followers === null) return null;
   return `${num(p.followers)} ${p.followers === 1 ? "follower" : "followers"}`;
 }
@@ -236,19 +237,18 @@ function choose(id: string) {
             @click="pickerOpen ? closePicker() : openPicker()"
             @keydown.down.prevent="openPicker()"
           >
-            <span v-if="store.selectedPage" class="relative shrink-0">
-              <Avatar :name="store.selectedPage.name" :src="store.selectedPage.pictureUrl" :size="36" />
-              <span v-if="elsewhere" class="absolute top-0 right-0 size-2 rounded-full bg-alert ring-2 ring-sidebar" />
-            </span>
+            <PageAvatar v-if="store.selectedPage" :page="store.selectedPage" :size="36" />
             <span v-else-if="!store.batchesLoaded" class="bone size-9 shrink-0 rounded-full" aria-hidden="true" />
             <span v-else class="grid size-9 shrink-0 place-items-center rounded-full bg-accent-soft text-accent"><Icon name="play" :size="14" /></span>
             <span class="min-w-0 flex-1">
               <span v-if="!store.selectedPage && !store.batchesLoaded" class="bone h-3 w-28" aria-hidden="true" />
               <span v-else class="block truncate text-small font-medium text-fg">{{ pageLabel }}</span>
-              <span v-if="pageMeta(store.selectedPage)" class="tnum block truncate text-cap" :class="store.selectedPage?.connected ? 'text-fg-3' : 'text-warn'">{{
+              <span v-if="pageMeta(store.selectedPage)" class="tnum block truncate text-cap" :class="store.selectedPage?.needsReconnect ? 'text-warn' : 'text-fg-3'">{{
                 pageMeta(store.selectedPage)
               }}</span>
             </span>
+            <!-- Another Page has something waiting: beside the arrows that open it -->
+            <span v-if="elsewhere" aria-hidden="true" class="size-2 shrink-0 rounded-full bg-alert" />
             <Icon name="chevrons-up-down" class="text-fg-3" />
           </button>
           <div
@@ -269,10 +269,10 @@ function choose(id: string) {
               :class="p.id === store.selectedPage?.id ? 'bg-accent-soft' : 'hover:bg-hover focus-visible:bg-hover'"
               @click="choose(p.id)"
             >
-              <Avatar :name="p.name" :src="p.pictureUrl" :size="32" />
+              <PageAvatar :page="p" :size="32" ring="ring-raised" />
               <span class="min-w-0 flex-1">
                 <span class="block truncate text-small font-medium text-fg">{{ p.name }}</span>
-                <span v-if="pageMeta(p)" class="tnum block truncate text-cap" :class="p.connected ? 'text-fg-3' : 'text-warn'">{{ pageMeta(p) }}</span>
+                <span v-if="pageMeta(p)" class="tnum block truncate text-cap" :class="p.needsReconnect ? 'text-warn' : 'text-fg-3'">{{ pageMeta(p) }}</span>
               </span>
               <CountBadge v-if="live.total(p.id)" :n="live.total(p.id)" :label="splitText(p.id)" />
               <span
@@ -371,20 +371,19 @@ function choose(id: string) {
             :aria-label="`Page: ${pageLabel}. Switch Page or sign out${elsewhere ? '. Another Page has something waiting' : ''}`"
             @click="sheetOpen = true"
           >
-            <span v-if="store.selectedPage" class="relative shrink-0">
-              <Avatar :name="store.selectedPage.name" :src="store.selectedPage.pictureUrl" :size="32" />
-              <span v-if="elsewhere" class="absolute top-0 right-0 size-2 rounded-full bg-alert ring-2 ring-sidebar" />
-            </span>
+            <PageAvatar v-if="store.selectedPage" :page="store.selectedPage" :size="32" />
             <span v-else class="grid size-8 shrink-0 place-items-center rounded-full bg-accent-soft text-accent"><Icon name="play" :size="14" /></span>
             <span class="min-w-0">
               <span class="block truncate text-small font-semibold text-fg">{{ pageLabel }}</span>
               <span
                 v-if="pageMeta(store.selectedPage)"
                 class="tnum block truncate text-[11px] leading-4"
-                :class="store.selectedPage?.connected ? 'text-fg-3' : 'text-warn'"
+                :class="store.selectedPage?.needsReconnect ? 'text-warn' : 'text-fg-3'"
                 >{{ pageMeta(store.selectedPage) }}</span
               >
             </span>
+            <!-- Another Page has something waiting: beside the arrows that open it -->
+            <span v-if="elsewhere" aria-hidden="true" class="size-2 shrink-0 rounded-full bg-alert" />
             <Icon name="chevrons-up-down" class="text-fg-3" />
           </button>
           <span class="flex-1" />
@@ -444,10 +443,10 @@ function choose(id: string) {
             :class="p.id === store.selectedPage?.id ? 'bg-accent-soft' : 'bg-surface active:bg-hover'"
             @click="chooseFromSheet(p.id)"
           >
-            <Avatar :name="p.name" :src="p.pictureUrl" :size="36" />
+            <PageAvatar :page="p" :size="36" ring="ring-surface" />
             <span class="min-w-0 flex-1">
               <span class="block truncate text-body font-medium text-fg">{{ p.name }}</span>
-              <span v-if="pageMeta(p)" class="tnum block truncate text-cap" :class="p.connected ? 'text-fg-3' : 'text-warn'">{{ pageMeta(p) }}</span>
+              <span v-if="pageMeta(p)" class="tnum block truncate text-cap" :class="p.needsReconnect ? 'text-warn' : 'text-fg-3'">{{ pageMeta(p) }}</span>
             </span>
             <CountBadge v-if="live.total(p.id)" :n="live.total(p.id)" :label="splitText(p.id)" />
           </button>

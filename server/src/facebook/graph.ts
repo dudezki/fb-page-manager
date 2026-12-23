@@ -2,6 +2,9 @@ import { config } from "../config.js";
 
 const GRAPH_HOST = "https://graph.facebook.com";
 
+/** Stored as a Page's sync_error too, which is how the app knows the Page needs a new token. */
+export const TOKEN_REJECTED = "Facebook rejected the Page token (expired or revoked). Paste a new token in Settings.";
+
 export class GraphError extends Error {
   constructor(
     message: string,
@@ -26,7 +29,7 @@ export class GraphError extends Error {
   }
   /** A message the operator can act on. Never contains the token. */
   get friendly(): string {
-    if (this.isTokenProblem) return "Facebook rejected the Page token (expired or revoked). Paste a new token in Settings.";
+    if (this.isTokenProblem) return TOKEN_REJECTED;
     if (this.isRateLimit) return "Facebook rate limit reached. Wait a while and try again.";
     if (this.isPermission) return `Facebook says the token lacks a permission for this: ${this.message}`;
     if (this.code === 1363040) return "Facebook rejected the video's aspect ratio. Reels must be vertical 9:16.";

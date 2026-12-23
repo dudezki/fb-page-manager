@@ -160,6 +160,22 @@ test("the live connection end to end", { skip: !TEST_DB && "needs TEST_DATABASE_
     assert.ok((await at()).rev > c.rev, "removing a comment is a change");
   });
 
+  await t.test("a Page needs reconnecting only when Facebook refused its token, not after a small sync problem", async () => {
+    const { getPage } = await import("../facebook/pages.js");
+    const { GraphError } = await import("../facebook/graph.js");
+    const after = async (error: string | null) => {
+      await q("UPDATE pages SET sync_error = $2 WHERE id = $1", [A, error]);
+      return (await getPage(A))!.needsReconnect;
+    };
+    const refused = Object.assign(Object.create(GraphError.prototype) as InstanceType<typeof GraphError>, { code: 190 });
+    assert.equal(await after(null), true, "no token at all");
+    await q("UPDATE pages SET token_enc = 'x' WHERE id = $1", [A]);
+    assert.equal(await after(refused.friendly), true);
+    assert.equal(await after("3 post(s) returned no insights (too new, or the token lacks read_insights)."), false);
+    assert.equal(await after(null), false);
+    await q("UPDATE pages SET token_enc = NULL WHERE id = $1", [A]);
+  });
+
   await t.test("refused without a sign-in, from another site, or at another address", async () => {
     assert.equal(await open({}).status, 401);
     assert.equal(await open({ cookie: `${COOKIE}=nope` }).status, 401);
