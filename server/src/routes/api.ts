@@ -2,12 +2,13 @@ import { Readable } from "node:stream";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { generateCaption } from "../ai/captions.js";
+import { modelSpeeds } from "../ai/modelSpeeds.js";
 import { textModels } from "../ai/textModels.js";
 import { checkGatewayKey, hasPageGatewayKey, setPageGatewayKey } from "../ai/gatewayKey.js";
 import { draftInstruction } from "../ai/instructionDraft.js";
 import { MAX_INSTRUCTION_CHARS, MAX_RULE_CHARS, MAX_RULES, polishText } from "../ai/polish.js";
 import { AiError, listOllamaModels } from "../ai/providers.js";
-import { BudgetError, rateCaption, textModelRatings } from "../spend/spend.js";
+import { BudgetError, rateCaption, textModelRatings, textModelTimes, timeUntimed } from "../spend/spend.js";
 import { contributorStats } from "../analytics/contributors.js";
 import { dashboard, MIN_POSTS_FOR_STRATEGY, suggestSlots } from "../analytics/stats.js";
 import { generateStrategy, getStrategy, NotEnoughHistory } from "../analytics/strategy.js";
@@ -1133,6 +1134,17 @@ export async function apiRoutes(app: FastifyInstance) {
       requireOwner(req);
       const [list, ratings] = await Promise.all([textModels(), textModelRatings()]);
       return { models: list?.models ?? null, others: list?.others ?? [], ratings };
+    }),
+  );
+
+  /** Apart from the list, because reading every model's speed takes a few seconds the first time in an hour. */
+  app.get(
+    "/api/settings/gateway-speeds",
+    route(async (req) => {
+      requireOwner(req);
+      const list = await textModels();
+      const [speeds] = await Promise.all([modelSpeeds(list?.models.map((m) => m.id) ?? []), timeUntimed()]);
+      return { speeds, own: await textModelTimes() };
     }),
   );
 

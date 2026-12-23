@@ -48,3 +48,8 @@ export const textRatingMigration = `
 ALTER TABLE ai_spend ADD COLUMN rating smallint CHECK (rating BETWEEN 1 AND 5);
 CREATE INDEX ai_spend_model_rating ON ai_spend (model) WHERE rating IS NOT NULL;
 `;
+
+/** How long each AI request took, so the model picker can show real times. 0 means AI Gateway no longer knows. */
+export const spendDurationMigration = `
+ALTER TABLE ai_spend ADD COLUMN duration_ms integer CHECK (duration_ms >= 0);
+`;

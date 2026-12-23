@@ -91,3 +91,31 @@ test("caption stars: who may give them, and the averages", { skip: !TEST_DB }, a
   await rateCaption(b, null, asUser(WRITER));
   assert.deepEqual((await textModelRatings())[model], { average: 5, count: 1 });
 });
+
+test("response times: the median per model, and old requests filled in from AI Gateway", { skip: !TEST_DB }, async (t) => {
+  const { q } = await import("../db.js");
+  const { recordSpend, textModelTimes, timeUntimed } = await import("../spend/spend.js");
+  const model = `test/timed-${Date.now()}`;
+  const add = (o: object) => recordSpend({ feature: "text", what: "Inbox reply", model, costUsd: 0.01, ...o });
+  for (const durationMs of [1000, 2000, 90_000]) await add({ durationMs });
+  assert.deepEqual((await textModelTimes())[model], { ms: 2000, count: 3 }, "one slow request doesn't move it");
+
+  await q("UPDATE ai_spend SET duration_ms = 0 WHERE duration_ms IS NULL"); // only the requests below are looked up
+  const known = (await add({ generationId: "gen_known" }))!;
+  const gone = (await add({ generationId: "gen_gone" }))!;
+  const down = (await add({ generationId: "gen_down" }))!;
+  process.env.AI_GATEWAY_API_KEY = "test-key";
+  t.after(() => delete process.env.AI_GATEWAY_API_KEY);
+  await q("UPDATE ai_spend SET created_at = now() - interval '1 hour' WHERE id = ANY($1)", [[known, gone, down]]);
+  const fresh = (await add({ generationId: "gen_fresh" }))!;
+  const lookup = t.mock.method(globalThis, "fetch", async (url: string) => {
+    if (url.includes("gen_known")) return Response.json({ data: { latency: 4000, generation_time: 4304 } });
+    return new Response("{}", { status: url.includes("gen_gone") ? 404 : 500 });
+  });
+  await timeUntimed();
+  const ms = async (id: string) => (await q<{ ms: number | null }>("SELECT duration_ms AS ms FROM ai_spend WHERE id = $1", [id]))[0]!.ms;
+  assert.deepEqual([await ms(known), await ms(gone), await ms(down), await ms(fresh)], [4304, 0, null, null]);
+  assert.equal((await textModelTimes())[model]!.count, 4, "an unknown time isn't counted");
+  await timeUntimed();
+  assert.equal(lookup.mock.callCount(), 4, "only the failed lookup is tried again");
+});

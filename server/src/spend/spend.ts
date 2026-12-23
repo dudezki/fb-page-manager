@@ -3,7 +3,7 @@ import { gatewayToken } from "../ai/gatewayKey.js";
 import { one, q } from "../db.js";
 import { getSettings } from "../settings.js";
 import { currentPlanId, currentUserId } from "./context.js";
-import { amount, generationCost } from "./cost.js";
+import { amount, generationCost, generationMs } from "./cost.js";
 import { budgetLevel, daysIn, monthAndDay, paceUsd, sharePct, type BudgetLevel } from "./month.js";
 
 const GATEWAY = "https://ai-gateway.vercel.sh/v1";
@@ -25,6 +25,8 @@ export interface SpendEntry {
   tokensOut?: number | null;
   costUsd: number | null;
   generationId?: string | null;
+  /** From sending the request to having the whole answer. */
+  durationMs?: number | null;
 }
 
 /** Writes one request to the ledger and returns its id. The AI result is already paid for, so a failed write is logged (null), never thrown. */
@@ -32,9 +34,9 @@ export async function recordSpend(e: SpendEntry): Promise<string | null> {
   const id = randomUUID();
   try {
     await q(
-      `INSERT INTO ai_spend (id, feature, what, model, page_id, user_id, tokens_in, tokens_out, cost_usd, generation_id, plan_id)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
-      [id, e.feature, e.what, e.model, e.pageId ?? null, currentUserId(), e.tokensIn ?? null, e.tokensOut ?? null, e.costUsd, e.generationId ?? null, currentPlanId()],
+      `INSERT INTO ai_spend (id, feature, what, model, page_id, user_id, tokens_in, tokens_out, cost_usd, generation_id, plan_id, duration_ms)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+      [id, e.feature, e.what, e.model, e.pageId ?? null, currentUserId(), e.tokensIn ?? null, e.tokensOut ?? null, e.costUsd, e.generationId ?? null, currentPlanId(), e.durationMs ?? null],
     );
     return id;
   } catch (error) {
@@ -57,6 +59,40 @@ export async function textModelRatings(): Promise<Record<string, { average: numb
     "SELECT model, avg(rating)::float8 AS average, count(*)::int AS count FROM ai_spend WHERE feature = 'text' AND rating IS NOT NULL GROUP BY model",
   );
   return Object.fromEntries(rows.map((r) => [r.model, { average: r.average, count: r.count }]));
+}
+
+/** Typical (median) response time and number of timed requests per text model, across all Pages. */
+export async function textModelTimes(): Promise<Record<string, { ms: number; count: number }>> {
+  const rows = await q<{ model: string; ms: number; count: number }>(
+    `SELECT model, percentile_cont(0.5) WITHIN GROUP (ORDER BY duration_ms)::float8 AS ms, count(*)::int AS count
+     FROM ai_spend WHERE feature = 'text' AND duration_ms > 0 GROUP BY model`,
+  );
+  return Object.fromEntries(rows.map((r) => [r.model, { ms: Math.round(r.ms), count: r.count }]));
+}
+
+/**
+ * Looks up how long text requests took that were made before the app timed them. A request AI Gateway no longer knows
+ * is set to 0, so it isn't asked for again; any other failure is tried on the next visit. The newest are left for later,
+ * because AI Gateway takes a moment to know a request.
+ */
+export async function timeUntimed(): Promise<void> {
+  const rows = await q<{ id: string; generation_id: string; page_id: string | null }>(
+    `SELECT id, generation_id, page_id FROM ai_spend WHERE feature = 'text' AND duration_ms IS NULL AND generation_id IS NOT NULL
+     AND created_at BETWEEN now() - interval '30 days' AND now() - interval '10 minutes' ORDER BY created_at DESC LIMIT 40`,
+  );
+  await Promise.all(
+    rows.map(async (r) => {
+      try {
+        const token = await gatewayToken(r.page_id);
+        if (!token) return;
+        const res = await fetch(`${GATEWAY}/generation?id=${encodeURIComponent(r.generation_id)}`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(4000) });
+        const ms = res.ok ? generationMs(await res.json()) : res.status === 404 ? 0 : null;
+        if (ms !== null) await q("UPDATE ai_spend SET duration_ms = $2 WHERE id = $1", [r.id, ms]);
+      } catch {
+        /* next visit tries again */
+      }
+    }),
+  );
 }
 
 const monthTotal = async (month: string, tz: string) =>

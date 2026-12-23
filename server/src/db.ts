@@ -5,7 +5,7 @@ import { hairMigration } from "./migrations/hair.js";
 import { inboxAttachmentsMigration, inboxLiveMigration, inboxMigration, savedRepliesMigration } from "./migrations/inbox.js";
 import { motionMigration } from "./migrations/motion.js";
 import { pageDataMigration } from "./migrations/pageData.js";
-import { spendMigration, spendTokensMigration, textRatingMigration } from "./migrations/spend.js";
+import { spendDurationMigration, spendMigration, spendTokensMigration, textRatingMigration } from "./migrations/spend.js";
 import { wardrobeMigration } from "./migrations/wardrobe.js";
 import { weekPlanMigration } from "./migrations/weekPlan.js";
 
@@ -413,6 +413,8 @@ const migrations: string[] = [
   textRatingMigration,
   // Inbox: a number per Page that moves when its Inbox changes, for the live counts. See migrations/inbox.ts.
   inboxLiveMigration,
+  // How long each AI request took. See migrations/spend.ts.
+  spendDurationMigration,
 ];
 
 let readyPromise: Promise<void> | null = null;

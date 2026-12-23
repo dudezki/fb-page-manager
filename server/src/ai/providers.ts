@@ -176,6 +176,7 @@ const gatewayProvider = (model: string, job: Job): AiProvider => ({
 
 async function gatewayChat(model: string, messages: { role: string; content: string }[], jsonSchema: unknown | null, stop: AbortSignal | undefined, job: Job, told: Pick<JsonRequest<z.ZodType>, "onCost" | "onRequest">): Promise<string> {
   const token = await gatewayToken(job.pageId);
+  const sent = Date.now();
   let res: Response;
   try {
     res = await fetch(`${GATEWAY_URL}/chat/completions`, {
@@ -202,7 +203,7 @@ async function gatewayChat(model: string, messages: { role: string; content: str
     throw new AiError(`AI Gateway error ${res.status}: ${body}`);
   }
   const data = (await res.json()) as { id?: string; usage?: { prompt_tokens?: number; completion_tokens?: number }; choices?: { message?: { content?: string | null } }[] };
-  const id = await recordSpend({ feature: "text", ...job, model, tokensIn: data.usage?.prompt_tokens, tokensOut: data.usage?.completion_tokens, costUsd: replyCost(data), generationId: data.id });
+  const id = await recordSpend({ feature: "text", ...job, model, tokensIn: data.usage?.prompt_tokens, tokensOut: data.usage?.completion_tokens, costUsd: replyCost(data), generationId: data.id, durationMs: Date.now() - sent });
   told.onCost?.(replyCost(data));
   told.onRequest?.(id ? { id, model } : null);
   return data.choices?.[0]?.message?.content ?? "";

@@ -15,14 +15,14 @@ const raw = (o: object = {}) => ({
   ...o,
 });
 
-test("a text model reads as a name, a short line and a price", () => {
+test("a text model reads as a name, a description and a price", () => {
   const m = toTextModel(raw())!;
-  assert.equal(m.summary, "The high-efficiency powerhouse.");
-  assert.equal(m.price, "$0.75 in · $3.75 out");
+  assert.equal(m.description, "Gemini 3.8 Flash is the high-efficiency powerhouse. It does more.");
+  assert.deepEqual(m.price, { in: "$0.75", out: "$3.75" });
   assert.equal(m.free, false);
   assert.equal(m.privacy, null);
-  assert.equal(toTextModel(raw({ pricing: { input: "0.000002", output: "0.00001" } }))!.price, "$2 in · $10 out");
-  assert.equal(toTextModel(raw({ pricing: { input: "0.000000035", output: "0.00000014" } }))!.price, "$0.035 in · $0.14 out");
+  assert.deepEqual(toTextModel(raw({ pricing: { input: "0.000002", output: "0.00001" } }))!.price, { in: "$2", out: "$10" });
+  assert.deepEqual(toTextModel(raw({ pricing: { input: "0.000000035", output: "0.00000014" } }))!.price, { in: "$0.035", out: "$0.14" });
 });
 
 test("image, video, batch, retired and filter models are left out", () => {

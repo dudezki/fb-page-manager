@@ -10,25 +10,19 @@ export interface TextModel {
   id: string;
   name: string;
   owner: string;
-  /** One short sentence for the list. */
-  summary: string;
   description: string;
-  /** "$0.75 in · $3.75 out" per 1M tokens; null when the list has no price. */
-  price: string | null;
+  /** Per 1M tokens, like "$0.75"; null when the list has no price. */
+  price: { in: string; out: string } | null;
   /** Only when both prices are listed as zero, never when they are missing. */
   free: boolean;
   /** Free models only: what the list says about the provider using the text. */
   privacy: "trains" | "unclear" | null;
-  /** Shown first in the picker, with this note. */
-  recommended: string | null;
+  /** Shown first in the picker. */
+  recommended: boolean;
 }
 
 /** Picked on price and the makers' descriptions, in this order. */
-const RECOMMENDED: Record<string, string> = {
-  "openai/gpt-6-luna": "Low cost.",
-  "anthropic/claude-haiku-5.5": "Low cost.",
-  "anthropic/claude-sonnet-5.6": "Larger model, higher price.",
-};
+const RECOMMENDED = ["openai/gpt-6-luna", "anthropic/claude-haiku-5.5", "anthropic/claude-sonnet-5.6"];
 
 const price = (v: unknown): number | null => {
   const n = typeof v === "number" || (typeof v === "string" && v.trim()) ? Number(v) : NaN;
@@ -41,14 +35,6 @@ const perMillion = (v: number) => {
   const r = Number(d.toFixed(digits));
   return `$${Number.isInteger(r) ? r : r.toFixed(digits).replace(/(\.\d\d)0$/, "$1")}`;
 };
-
-/** First sentence, without the "Model X is" that repeats the name above it. */
-function summarise(name: string, text: string): string {
-  const first = text.trim().split(/(?<=[.!?])\s/)[0] ?? "";
-  const cut = first.toLowerCase().startsWith(`${name.toLowerCase()} is `) ? first.slice(name.length + 4) : first;
-  const s = cut.charAt(0).toUpperCase() + cut.slice(1);
-  return s.length > 120 ? `${s.slice(0, 117).trimEnd()}…` : s;
-}
 
 /** The description says the provider keeps prompts or may learn from them. */
 const TRAINS = /\b(retain|train|improve)[^.]*\b(prompts?|outputs?|responses?|data)\b|\b(prompts?|outputs?|responses?)\b[^.]*\b(retained|train|improve)/i;
@@ -70,17 +56,15 @@ export function toTextModel(m: Record<string, unknown>): TextModel | null {
     id,
     name,
     owner: typeof m.owned_by === "string" ? m.owned_by : id.split("/")[0]!,
-    summary: summarise(name, description),
     description,
-    price: tIn === null || tOut === null ? null : `${perMillion(tIn)} in · ${perMillion(tOut)} out`,
+    price: tIn === null || tOut === null ? null : { in: perMillion(tIn), out: perMillion(tOut) },
     free,
     privacy: !free ? null : TRAINS.test(description) ? "trains" : m.no_training === "all" ? null : "unclear",
-    recommended: RECOMMENDED[id] ?? null,
+    recommended: RECOMMENDED.includes(id),
   };
 }
 
-const order = Object.keys(RECOMMENDED);
-const rank = (m: TextModel) => (m.recommended ? order.indexOf(m.id) : order.length);
+const rank = (m: TextModel) => (m.recommended ? RECOMMENDED.indexOf(m.id) : RECOMMENDED.length);
 
 export interface TextModelList {
   models: TextModel[];

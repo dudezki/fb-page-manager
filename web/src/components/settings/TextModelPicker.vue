@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, useId } from "vue";
-import type { TextModelsReply } from "../../api";
+import type { TextModel, TextModelsReply } from "../../api";
 import { PRIVACY_NOTE } from "../../lib/aiModels";
 import Icon from "../Icon.vue";
 import ModelLogo from "../ModelLogo.vue";
+import TextModelDetails from "./TextModelDetails.vue";
 import TextModelList from "./TextModelList.vue";
 
 /**
- * Picks the AI Gateway model that writes text (Figma 48), in a Page's settings and in the workspace defaults.
+ * Picks the AI Gateway model that writes text (Figma 48 and 50), in a Page's settings and in the workspace defaults.
  * An empty value means "the workspace default", which is shown in its place. `make-default` comes from the star in the
  * list and is saved at once by the parent; picking a row only changes this form.
  */
@@ -20,6 +21,12 @@ const trigger = ref<HTMLButtonElement | null>(null);
 const menu = ref<HTMLElement | null>(null);
 const open = ref(false);
 const place = ref<Record<string, string>>({});
+/** Where the details card goes: beside the list where there is room, else over it. */
+const side = ref<"right" | "left" | "over">("right");
+const opensUp = ref(false);
+const detail = ref<TextModel | null>(null);
+const canHover = window.matchMedia("(hover: hover)").matches;
+const CARD = 308; // the card and the gap before it
 
 const shownId = computed(() => model.value.trim() || props.defaultId || "");
 const models = computed(() => props.list?.models ?? null);
@@ -31,13 +38,18 @@ const gone = computed(() => !!models.value && !!shownId.value && !found.value &&
 
 function show() {
   const r = trigger.value!.getBoundingClientRect();
-  const width = Math.min(640, document.documentElement.clientWidth - 16);
+  const screen = document.documentElement.clientWidth;
+  const width = Math.min(Math.max(560, r.width), screen - 16);
+  const left = Math.max(8, Math.min(r.left, screen - 8 - width));
   const below = window.innerHeight - r.bottom - 12;
   const up = below < 420 && r.top - 12 > below;
+  side.value = left + width + CARD <= screen - 8 ? "right" : left - CARD >= 8 ? "left" : "over";
+  opensUp.value = up;
+  detail.value = null;
   place.value = {
-    width: `${Math.max(width, r.width)}px`,
-    left: `${Math.max(8, Math.min(r.left, document.documentElement.clientWidth - 8 - width))}px`,
-    maxHeight: `${Math.min(520, up ? r.top - 12 : below)}px`,
+    "--list": `${width}px`,
+    "--tall": `${Math.min(520, up ? r.top - 12 : below)}px`,
+    left: `${side.value === "left" ? left - CARD : left}px`,
     ...(up ? { bottom: `${window.innerHeight - r.top + 4}px` } : { top: `${r.bottom + 4}px` }),
   };
   open.value = true;
@@ -87,7 +99,7 @@ function pick(m: string) {
         <span v-if="found?.privacy" class="block text-cap text-warn">{{ PRIVACY_NOTE[found.privacy] }}</span>
         <span v-else-if="gone" class="block text-cap text-warn">No longer on AI Gateway</span>
         <span v-else-if="found" class="tnum block truncate text-cap text-fg-3">
-          <template v-if="rating"><span class="text-[#f5b942]" aria-hidden="true">★</span> {{ rating.average.toFixed(1) }} ({{ rating.count }}) · </template>{{ found.free ? "No charge" : found.price ? `${found.price} / 1M tokens` : "Price not listed" }}
+          <template v-if="rating"><span class="text-[#f5b942]" aria-hidden="true">★</span> {{ rating.average.toFixed(1) }} ({{ rating.count }}) · </template>{{ found.free ? "No charge" : found.price ? `${found.price.in} in · ${found.price.out} out / 1M tokens` : "Price not listed" }}
         </span>
         <span v-else-if="models && shownId" class="block text-cap text-fg-3">On AI Gateway, but not in this list</span>
         <span v-else-if="loading" class="bone mt-1 block h-2.5 w-32" />
@@ -103,14 +115,28 @@ function pick(m: string) {
 
     <!-- On the page body and placed from the button, like Dropdown.vue, so nothing clips it and it stays on screen. -->
     <Teleport to="body">
-      <div
-        v-if="open && models"
-        ref="menu"
-        :style="place"
-        class="fixed z-60 flex flex-col overflow-hidden rounded-lg border border-line-strong bg-raised shadow-[0_12px_32px_-8px_rgb(0_0_0/0.6)]"
-        @focusout="onFocusOut"
-      >
-        <TextModelList :models="models" :ratings="list!.ratings" :picked="shownId" :default-id="defaultId" :can-make-default="canMakeDefault" @pick="pick" @make-default="emit('makeDefault', $event)" @close="hide()" />
+      <div v-if="open && models" ref="menu" :style="place" class="pointer-events-none fixed z-60 flex gap-2" :class="[opensUp ? 'items-end' : 'items-start', side === 'left' && 'flex-row-reverse']" @focusout="onFocusOut">
+        <div class="pointer-events-auto flex max-h-(--tall) w-(--list) shrink-0 flex-col overflow-hidden rounded-lg border border-line-strong bg-raised shadow-[0_12px_32px_-8px_rgb(0_0_0/0.6)]">
+          <TextModelList
+            :models="models"
+            :ratings="list!.ratings"
+            :picked="shownId"
+            :default-id="defaultId"
+            :can-make-default="canMakeDefault"
+            :info-buttons="!canHover || side === 'over'"
+            @pick="pick"
+            @make-default="emit('makeDefault', $event)"
+            @detail="detail = $event"
+            @close="hide()"
+          />
+        </div>
+        <TextModelDetails
+          v-if="detail"
+          :model="detail"
+          :rating="list!.ratings[detail.id]"
+          class="pointer-events-auto shrink-0"
+          :class="side === 'over' ? 'absolute top-12 right-14 max-h-[calc(var(--tall)-96px)]' : 'max-h-(--tall)'"
+        />
       </div>
     </Teleport>
   </div>

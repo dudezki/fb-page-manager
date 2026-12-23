@@ -192,13 +192,23 @@ export interface TextModel {
   id: string;
   name: string;
   owner: string;
-  summary: string;
   description: string;
-  /** Per 1M tokens; null when AI Gateway lists no price. */
-  price: string | null;
+  /** Per 1M tokens, like "$0.75"; null when AI Gateway lists no price. */
+  price: { in: string; out: string } | null;
   free: boolean;
   privacy: "trains" | "unclear" | null;
-  recommended: string | null;
+  recommended: boolean;
+}
+/** Vercel's reading for the last hour, across all its customers; null where it measured nothing. */
+export interface ModelSpeed {
+  startMs: number | null;
+  tokensPerSecond: number | null;
+}
+export interface TextModelSpeeds {
+  /** A model that could not be read is missing. */
+  speeds: Record<string, ModelSpeed>;
+  /** This workspace's own typical (median) response time per model. */
+  own: Record<string, { ms: number; count: number }>;
 }
 export type ModelRatings = Record<string, { average: number; count: number }>;
 export interface TextModelsReply {
@@ -731,6 +741,7 @@ export const api = {
   settings: () => request<{ settings: Settings; defaultInstruction: string }>("GET", "/api/settings"),
   saveSettings: (patch: Partial<Settings>) => request<{ settings: Settings }>("PUT", "/api/settings", patch),
   textModels: () => request<TextModelsReply>("GET", "/api/settings/gateway-models"),
+  textModelSpeeds: () => request<TextModelSpeeds>("GET", "/api/settings/gateway-speeds"),
   ollamaModels: () => request<{ url: string; cloud: boolean; models: string[] | null }>("GET", "/api/settings/ollama-models"),
 
   // Users

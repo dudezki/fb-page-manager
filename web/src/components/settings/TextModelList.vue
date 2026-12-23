@@ -1,13 +1,17 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, useId } from "vue";
+import { computed, nextTick, onMounted, ref, useId, watchEffect } from "vue";
 import type { ModelRatings, TextModel } from "../../api";
-import { PRIVACY_NOTE } from "../../lib/aiModels";
+import { modelSpeeds, modelSpeedsLoading, PRIVACY_NOTE, seconds } from "../../lib/aiModels";
 import Icon from "../Icon.vue";
 import ModelLogo from "../ModelLogo.vue";
 
-/** The searchable list inside TextModelPicker. Settings is not on phones, so it has no phone layout. */
-const props = defineProps<{ models: TextModel[]; ratings: ModelRatings; picked: string; defaultId: string | null; canMakeDefault?: boolean }>();
-const emit = defineEmits<{ pick: [id: string]; makeDefault: [id: string]; close: [] }>();
+/**
+ * The searchable list inside TextModelPicker (Figma 50): one line per model. The rest is in TextModelDetails, which the
+ * picker shows for `detail`: the highlighted row where it fits beside the list with a mouse, else the row whose info
+ * button was pressed. Settings is not on phones, so there is no phone layout.
+ */
+const props = defineProps<{ models: TextModel[]; ratings: ModelRatings; picked: string; defaultId: string | null; canMakeDefault?: boolean; infoButtons: boolean }>();
+const emit = defineEmits<{ pick: [id: string]; makeDefault: [id: string]; close: []; detail: [model: TextModel | null] }>();
 
 const id = useId();
 const searchEl = ref<HTMLInputElement | null>(null);
@@ -15,6 +19,7 @@ const listEl = ref<HTMLElement | null>(null);
 const query = ref("");
 const freeOnly = ref(false);
 const active = ref(0);
+const infoFor = ref<string | null>(null);
 
 const matches = computed(() => {
   const words = query.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -31,6 +36,15 @@ const groups = computed(() => {
 });
 const flat = computed(() => groups.value.flatMap((g) => g.models));
 const current = computed(() => flat.value[active.value]);
+watchEffect(() => emit("detail", props.infoButtons ? (flat.value.find((m) => m.id === infoFor.value) ?? null) : (current.value ?? null)));
+
+/** A model the workspace has used shows its own typical time; any other, how fast Vercel saw it write in the last hour. */
+function speed(m: TextModel) {
+  const own = modelSpeeds.value?.own[m.id];
+  if (own) return { own: true, text: seconds(own.ms), spoken: `typically ${seconds(own.ms).replace(" s", " seconds")} in your requests` };
+  const rate = modelSpeeds.value?.speeds[m.id]?.tokensPerSecond;
+  return rate ? { own: false, text: `${Math.round(rate)} tok/s`, spoken: `writes ${Math.round(rate)} tokens a second` } : null;
+}
 const domId = (m: TextModel) => `${id}-${m.id.replace(/[^\w-]/g, "_")}`;
 const reveal = () => nextTick(() => current.value && document.getElementById(domId(current.value))?.scrollIntoView({ block: "nearest" }));
 
@@ -42,6 +56,7 @@ onMounted(() => {
 
 function filtered() {
   active.value = 0;
+  infoFor.value = null;
   if (listEl.value) listEl.value.scrollTop = 0;
 }
 function clear() {
@@ -110,30 +125,50 @@ function onKey(e: KeyboardEvent) {
           :key="m.id"
           role="option"
           :aria-selected="m.id === picked"
-          class="flex cursor-pointer items-center gap-3 rounded-md px-2 py-2"
-          :class="m === current && 'bg-hover'"
+          class="flex cursor-pointer items-center gap-2.5 rounded-md px-2"
+          :class="[m === current && 'bg-hover', infoButtons ? 'py-[7px]' : 'py-[5px]']"
           @mousemove="active = flat.indexOf(m)"
           @mousedown.prevent
           @click="emit('pick', m.id)"
         >
-          <ModelLogo :provider="m.owner" :size="30" class="self-start" />
-          <span class="min-w-0 flex-1">
-            <span class="flex items-baseline justify-between gap-3">
-              <span class="flex min-w-0 flex-wrap items-center gap-x-2">
-                <span class="text-small font-medium break-words text-fg">{{ m.name }}</span>
-                <span v-if="m.id === defaultId" class="rounded bg-accent/15 px-1.5 text-[11px] font-medium text-accent">Default</span>
-                <span v-if="ratings[m.id]" class="tnum text-cap text-fg-2" :aria-label="`Rated ${ratings[m.id]!.average.toFixed(1)} of 5 from ${ratings[m.id]!.count} captions`">
-                  <span class="text-[#f5b942]" aria-hidden="true">★</span> {{ ratings[m.id]!.average.toFixed(1) }} <span class="text-fg-3">({{ ratings[m.id]!.count }})</span>
-                </span>
-              </span>
-              <span v-if="m.free" class="shrink-0 rounded bg-ok-soft px-1.5 text-[11px] font-medium text-ok">Free</span>
-              <span v-else class="tnum shrink-0 text-cap" :class="m.price ? 'text-fg-2' : 'text-fg-3'">{{ m.price ?? "Price not listed" }}</span>
+          <ModelLogo :provider="m.owner" :size="30" />
+          <span class="flex min-w-0 flex-1 items-center gap-2">
+            <span class="truncate text-small font-medium text-fg">{{ m.name }}</span>
+            <span v-if="m.id === defaultId" class="shrink-0 rounded bg-accent/15 px-1.5 text-[11px] font-medium text-accent">Default</span>
+            <span v-if="ratings[m.id]" class="tnum shrink-0 text-cap text-fg-2" :aria-label="`Rated ${ratings[m.id]!.average.toFixed(1)} of 5 from ${ratings[m.id]!.count} captions`">
+              <span class="text-[#f5b942]" aria-hidden="true">★</span> {{ ratings[m.id]!.average.toFixed(1) }} <span class="text-fg-3">({{ ratings[m.id]!.count }})</span>
             </span>
-            <span class="mt-0.5 block truncate text-cap text-fg-3">{{ m.recommended ? `${m.recommended} ` : "" }}{{ m.summary }}</span>
-            <span v-if="m.privacy" class="block text-cap text-warn">{{ PRIVACY_NOTE[m.privacy] }}</span>
+            <template v-if="m.privacy">
+              <Icon name="alert" :size="14" class="text-warn" />
+              <span class="sr-only">{{ PRIVACY_NOTE[m.privacy] }}</span>
+            </template>
+          </span>
+          <span class="tnum flex w-[70px] shrink-0 items-center gap-1 text-cap" :class="speed(m)?.own ? 'text-fg' : 'text-fg-3'">
+            <template v-if="speed(m)">
+              <Icon v-if="speed(m)!.own" name="bolt" :size="12" class="text-fg-3" />
+              <span aria-hidden="true">{{ speed(m)!.text }}</span>
+              <span class="sr-only">, {{ speed(m)!.spoken }},</span>
+            </template>
+            <span v-else-if="!modelSpeeds && modelSpeedsLoading" class="bone h-2.5 w-10 bg-line-strong!" />
+          </span>
+          <span class="w-[132px] shrink-0 text-right">
+            <span v-if="m.free" class="rounded bg-ok-soft px-1.5 py-px text-[11px] font-medium text-ok">Free</span>
+            <span v-else class="tnum text-cap whitespace-nowrap" :class="m.price ? 'text-fg-2' : 'text-fg-3'">{{ m.price ? `${m.price.in} in · ${m.price.out} out` : "Price not listed" }}</span>
           </span>
           <Icon v-if="m.id === picked" name="check" :size="16" class="shrink-0 text-accent" />
           <span v-else class="w-4 shrink-0" aria-hidden="true" />
+          <button
+            v-if="infoButtons"
+            type="button"
+            tabindex="-1"
+            class="-my-[7px] -mr-2 grid size-[44px] shrink-0 place-items-center rounded-md text-fg-2 hover:text-fg"
+            :class="infoFor === m.id && 'text-accent'"
+            :aria-label="`About ${m.name}`"
+            :aria-pressed="infoFor === m.id"
+            @click.stop="infoFor = infoFor === m.id ? null : m.id"
+          >
+            <Icon name="info" :size="18" />
+          </button>
           <span v-if="canMakeDefault" class="grid size-8 shrink-0 place-items-center">
             <Icon v-if="m.id === defaultId" name="star" :size="16" class="fill-current text-[#f5b942]" />
             <button
@@ -153,8 +188,6 @@ function onKey(e: KeyboardEvent) {
       </div>
     </div>
 
-    <!-- The highlighted model in full: follows the mouse and the arrow keys, and its height never moves the list. -->
-    <p v-if="current" class="h-[66px] shrink-0 overflow-y-auto border-t border-line px-3 py-2 text-cap text-fg-2">{{ current.description }}</p>
-    <p class="shrink-0 border-t border-line px-3 py-2 text-cap text-fg-3">Prices per 1M tokens, from Vercel, updated daily</p>
+    <p class="shrink-0 border-t border-line px-3 py-2 text-cap text-fg-3">Price per 1M tokens · Seconds are your own requests; tok/s is Vercel's last hour</p>
   </div>
 </template>
