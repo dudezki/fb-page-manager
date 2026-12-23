@@ -63,7 +63,7 @@ async function loadList(o: { force?: boolean; quiet?: boolean; stored?: boolean 
     listError.value = null;
     // Keep the open thread fresh when something new arrived in it. Reading marks it read, so only when someone can see it.
     const row = detail.value && r.threads.find((t) => t.id === detail.value!.thread.id);
-    if (row && !document.hidden && detail.value && (row.lastActivityAt !== detail.value.thread.lastActivityAt || row.handler !== detail.value.thread.handler || row.handedOverAt !== detail.value.thread.handedOverAt || (row.hasDraft && !detail.value.draft))) void loadDetail(row.id, true);
+    if (row && !document.hidden && detail.value && (row.lastActivityAt !== detail.value.thread.lastActivityAt || row.handler !== detail.value.thread.handler || row.handedOverAt !== detail.value.thread.handedOverAt || row.draftAt !== (detail.value.draft?.updatedAt ?? null))) void loadDetail(row.id, true);
   } catch (e) {
     if (seq === listSeq) listError.value = e instanceof Error ? e.message : String(e);
   } finally {
