@@ -1,4 +1,5 @@
 import { one, q, tx } from "../db.js";
+import { currentWorkspace } from "../workspace.js";
 import { decryptSecret, encryptSecret } from "../security.js";
 import { GraphError, graphGet, TOKEN_REJECTED } from "./graph.js";
 
@@ -36,9 +37,11 @@ const fromRow = (r: Record<string, unknown>): Page => ({
   followers: r.followers == null ? null : Number(r.followers),
 });
 
-export const listPages = async (): Promise<Page[]> => (await q(`${SELECT} ORDER BY p.name`)).map(fromRow);
+/** The Pages of the open workspace. */
+export const listPages = async (): Promise<Page[]> => (await q(`${SELECT} WHERE p.workspace_id = $1 ORDER BY p.name`, [currentWorkspace()])).map(fromRow);
+/** A Page of the open workspace. Null for any other, also when it exists. */
 export const getPage = async (id: string): Promise<Page | null> => {
-  const r = await one(`${SELECT} WHERE p.id = $1`, [id]);
+  const r = await one(`${SELECT} WHERE p.id = $1 AND p.workspace_id = $2`, [id, currentWorkspace()]);
   return r ? fromRow(r) : null;
 };
 
@@ -50,6 +53,13 @@ export async function getPageToken(pageId: string): Promise<string | null> {
 
 export class ConnectError extends Error {}
 
+/** A Page belongs to one workspace. Its token and history stay there, so nothing is written when any of these is held by another. */
+async function assertFree(pages: PageInfo[]) {
+  const taken = await q<{ id: string }>("SELECT id FROM pages WHERE id = ANY($1::text[]) AND workspace_id <> $2", [pages.map((p) => p.id), currentWorkspace()]);
+  if (taken.length) throw new ConnectError(TAKEN);
+}
+const TAKEN = "This Page is already used in another workspace.";
+
 interface PageInfo {
   id: string;
   name: string;
@@ -59,12 +69,14 @@ interface PageInfo {
 
 async function savePage(info: PageInfo, token: string) {
   await tx(async (c) => {
-    await c.query(
-      `INSERT INTO pages (id, name, picture_url, token_enc, token_added_at) VALUES ($1, $2, $3, $4, now())
+    const saved = await c.query(
+      `INSERT INTO pages (id, name, picture_url, token_enc, token_added_at, workspace_id) VALUES ($1, $2, $3, $4, now(), $5)
        ON CONFLICT (id) DO UPDATE SET name = excluded.name, picture_url = excluded.picture_url,
-         token_enc = excluded.token_enc, token_added_at = now(), sync_error = NULL`,
-      [info.id, info.name, info.picture?.data?.url ?? null, encryptSecret(token)],
+         token_enc = excluded.token_enc, token_added_at = now(), sync_error = NULL
+       WHERE pages.workspace_id = excluded.workspace_id`,
+      [info.id, info.name, info.picture?.data?.url ?? null, encryptSecret(token), currentWorkspace()],
     );
+    if (!saved.rowCount) throw new ConnectError(TAKEN); // someone else connected it a moment ago
     if (typeof info.followers_count === "number") {
       await c.query(
         `INSERT INTO page_daily (page_id, day, metric, value) VALUES ($1, current_date, 'followers', $2)
@@ -107,6 +119,7 @@ export async function connectToken(rawToken: string): Promise<Page[]> {
       });
       const pages = accounts.data.filter((p) => p.access_token);
       if (!pages.length) throw new ConnectError("This is a user token, but it manages no Pages (or lacks pages_show_list).");
+      await assertFree(pages);
       for (const p of pages) await savePage(await withExtras(p, p.access_token!), p.access_token!);
       return Promise.all(pages.map(async (p) => (await getPage(p.id))!));
     } catch (error) {
@@ -116,6 +129,7 @@ export async function connectToken(rawToken: string): Promise<Page[]> {
   }
 
   // 3. Page token: save it; follower count and picture are best-effort.
+  await assertFree([me]);
   await savePage(await withExtras({ id: me.id, name: me.name }, token), token);
   return [(await getPage(me.id))!];
 }
@@ -141,9 +155,9 @@ async function withExtras(info: PageInfo, token: string): Promise<PageInfo> {
 
 /** Removes the token. Stats and history stay. */
 export async function disconnectPage(id: string) {
-  await q("UPDATE pages SET token_enc = NULL, token_added_at = NULL WHERE id = $1", [id]);
+  await q("UPDATE pages SET token_enc = NULL, token_added_at = NULL WHERE id = $1 AND workspace_id = $2", [id, currentWorkspace()]);
 }
 
 export async function setCaptionRules(id: string, rules: string[]) {
-  await q("UPDATE pages SET caption_rules = $2 WHERE id = $1", [id, JSON.stringify(rules)]);
+  await q("UPDATE pages SET caption_rules = $2 WHERE id = $1 AND workspace_id = $3", [id, JSON.stringify(rules), currentWorkspace()]);
 }

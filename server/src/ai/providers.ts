@@ -6,6 +6,7 @@ import { getSettings } from "../settings.js";
 import { replyCost } from "../spend/cost.js";
 import { assertBudget, recordSpend } from "../spend/spend.js";
 import { gatewayToken as signIn } from "./gatewayKey.js";
+import { mayUsePlatformKeys } from "../workspace.js";
 
 export class AiError extends Error {
   constructor(
@@ -46,6 +47,11 @@ export interface AiProvider {
 
 let anthropicClient: Anthropic | null = null;
 
+/** Claude and Ollama only have the app's own keys, which are not for other workspaces. */
+function platformKeysOnly() {
+  if (!mayUsePlatformKeys()) throw new AiError("AI isn't set up in this workspace yet. Choose Vercel AI Gateway and add a key in the Page's settings.", 503);
+}
+
 /** What the ledger calls this work, and the Page it is for. */
 interface Job {
   what: string;
@@ -56,6 +62,7 @@ const anthropicProvider = (model: string, job: Job): AiProvider => ({
   id: "anthropic",
   label: `Claude, Anthropic API (${model})`,
   async generateJson(req) {
+    platformKeysOnly();
     await assertBudget();
     anthropicClient ??= new Anthropic(config.ai.anthropicApiKey ? { apiKey: config.ai.anthropicApiKey } : {});
     // Server-side refusal fallbacks exist for Opus/Sonnet/Fable, not Haiku, so only ask for them there.
@@ -101,6 +108,7 @@ const ollamaProvider = (model: string): AiProvider => ({
   id: "ollama",
   label: `Ollama (${model || "no model set"})`,
   async generateJson(req) {
+    platformKeysOnly();
     if (!model) throw new AiError("No Ollama model is set. Choose one in Settings.", 400);
     const jsonSchema = z.toJSONSchema(req.schema);
     // Some cloud models ignore `format`, so the schema is also spelled out in the instructions.
@@ -295,6 +303,7 @@ export async function getProvider(what: string, override?: ProviderOverride | nu
 
 /** Lists models installed in Ollama, or null when Ollama is not running. */
 export async function listOllamaModels(): Promise<string[] | null> {
+  if (!mayUsePlatformKeys()) return null;
   try {
     const res = await fetch(`${config.ai.ollamaUrl}/api/tags`, { headers: ollamaHeaders(), signal: AbortSignal.timeout(5000) });
     if (!res.ok) return null;

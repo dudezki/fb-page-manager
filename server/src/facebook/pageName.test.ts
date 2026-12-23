@@ -15,6 +15,9 @@ test("a sync picks up a Page's new name, and keeps what Facebook doesn't answer"
   const { encryptSecret } = await import("../security.js");
   const { syncPage } = await import("./insights.js");
   const { getPage } = await import("./pages.js");
+  const { requestContext } = await import("../spend/context.js");
+  const { FIRST_WORKSPACE } = await import("../migrations/workspaces.js");
+  requestContext.enterWith({ userId: null, workspaceId: FIRST_WORKSPACE });
   await ready();
   const clean = () => q("DELETE FROM pages WHERE id = $1", [PAGE]);
   t.after(async () => {

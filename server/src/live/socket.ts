@@ -57,6 +57,8 @@ export function attachLive(server: Server, timing: Partial<typeof TIMING> = {}) 
     try {
       const now = await inboxRevs();
       const ids = changedIds(revs, now);
+      // A new Page: its owner's list doesn't have it yet, and shouldn't wait for the next recheck.
+      if (revs.size && ids.some((id) => !revs.has(id))) for (const c of [...clients].filter((x) => x.user.role === "owner")) await refreshAccess(c);
       const removed = !samePages(revs, now) && [...revs.keys()].some((id) => !now.has(id));
       if (removed) {
         // A Page was taken out of the app: everyone gets the whole picture again.
@@ -69,6 +71,19 @@ export function attachLive(server: Server, timing: Partial<typeof TIMING> = {}) 
     } finally {
       checking = false;
     }
+  }
+
+  /** Reads the sign-in and its Pages again, and says so when they changed. */
+  async function refreshAccess(c: Live) {
+    const user = await sessionUser(c).catch(() => undefined); // undefined: the database didn't answer, try next time
+    if (user === undefined) return;
+    if (!user) return c.ws.close(CLOSE.signedOut, "signed out");
+    const changed = accessChanged(c.user, user);
+    c.user = user;
+    if (!changed) return;
+    if (c.watch && !canUsePage(user, c.watch)) c.watch = null;
+    c.send({ v: 1, type: "access" });
+    sendFull(c, await countsByPage(user.pageIds));
   }
 
   async function recheck() {
@@ -87,18 +102,7 @@ export function attachLive(server: Server, timing: Partial<typeof TIMING> = {}) 
           c.ws.close(CLOSE.renew, "renew");
           continue;
         }
-        const user = await sessionUser(c).catch(() => undefined); // undefined: the database didn't answer, try next time
-        if (user === undefined) continue;
-        if (!user) {
-          c.ws.close(CLOSE.signedOut, "signed out");
-          continue;
-        }
-        const changed = accessChanged(c.user, user);
-        c.user = user;
-        if (!changed) continue;
-        if (c.watch && !canUsePage(user, c.watch)) c.watch = null;
-        c.send({ v: 1, type: "access" });
-        sendFull(c, await countsByPage(user.role === "owner" ? null : user.pageIds));
+        await refreshAccess(c);
       }
       const pages = [...revs.keys()].filter((id) => [...clients].some((c) => canUsePage(c.user, id)));
       const watched = [...new Set([...clients].flatMap((c) => (c.watch ? [c.watch] : [])))];
@@ -144,7 +148,7 @@ export function attachLive(server: Server, timing: Partial<typeof TIMING> = {}) 
     clients.add(c);
     start();
     try {
-      sendFull(c, await countsByPage(user.role === "owner" ? null : user.pageIds));
+      sendFull(c, await countsByPage(user.pageIds));
     } catch (e) {
       logError("first counts")(e);
       ws.close(1011, "try again");

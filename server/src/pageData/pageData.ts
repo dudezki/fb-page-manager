@@ -4,6 +4,7 @@ import { getProvider } from "../ai/providers.js";
 import { NotEnoughHistory } from "../analytics/strategy.js";
 import { MIN_POSTS_FOR_STRATEGY, postsFor, strategyFacts } from "../analytics/stats.js";
 import { one, q } from "../db.js";
+import { currentWorkspace, pageInWorkspace } from "../workspace.js";
 import { GraphError, graphGet, graphPost } from "../facebook/graph.js";
 import { getPageToken } from "../facebook/pages.js";
 import { getPageSettings } from "../pageSettings.js";
@@ -235,7 +236,7 @@ export async function getPlan(pageId: string): Promise<Plan | null> {
 }
 
 export async function getSuggestion(id: string) {
-  const r = await one<Record<string, unknown>>("SELECT * FROM page_data_suggestions WHERE id = $1", [id]);
+  const r = await one<Record<string, unknown>>(`SELECT * FROM page_data_suggestions WHERE id = $1 AND ${pageInWorkspace("$2")}`, [id, currentWorkspace()]);
   return r ? { ...suggestionRow(r), pageId: r.page_id as string, status: r.status as string } : null;
 }
 export async function setSuggestionStatus(id: string, status: "used" | "dismissed") {
@@ -243,7 +244,7 @@ export async function setSuggestionStatus(id: string, status: "used" | "dismisse
 }
 
 export async function getIdea(id: string) {
-  const r = await one<Record<string, unknown>>("SELECT * FROM page_ideas WHERE id = $1", [id]);
+  const r = await one<Record<string, unknown>>(`SELECT * FROM page_ideas WHERE id = $1 AND ${pageInWorkspace("$2")}`, [id, currentWorkspace()]);
   return r ? { ...ideaRow(r), pageId: r.page_id as string, status: r.status as string } : null;
 }
 export async function setIdeaStatus(id: string, status: "used" | "dismissed", postId: string | null) {

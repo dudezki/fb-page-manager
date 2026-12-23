@@ -3,6 +3,7 @@ import { getBatch, updateBatch, type Batch } from "../batches/repository.js";
 import { blobInfo, deleteBlobs, readAll, readBuffer, readRange, storedFileProblem } from "../batches/media.js";
 import { GraphError, graphGet, graphPost, rawPost } from "./graph.js";
 import { getPageToken } from "./pages.js";
+import { inWorkspace } from "../workspace.js";
 import { MAX_AHEAD_MS, MIN_LEAD_MS } from "./scheduleWindow.js";
 
 const VIDEO_MAX_AHEAD_MS = 180 * 24 * 3600_000;
@@ -235,14 +236,16 @@ async function releaseVideo(batch: Batch): Promise<Batch> {
 
 /** Clears stored copies of videos that are already on Facebook (posted before auto-delete, or a delete that failed). Runs from the daily job. */
 export async function releasePostedVideos(limit = 50) {
-  const rows = await q<{ id: string }>(
-    "SELECT id FROM batches WHERE status IN ('published','scheduled') AND video_path IS NOT NULL AND fb_video_id IS NOT NULL ORDER BY updated_at LIMIT $1",
+  const rows = await q<{ id: string; workspace_id: string }>(
+    "SELECT id, workspace_id FROM batches WHERE status IN ('published','scheduled') AND video_path IS NOT NULL AND fb_video_id IS NOT NULL ORDER BY updated_at LIMIT $1",
     [limit],
   );
   let removed = 0;
-  for (const { id } of rows) {
-    const b = await getBatch(id);
-    if (b && (await releaseVideo(b)).videoRemovedAt) removed++;
+  for (const { id, workspace_id } of rows) {
+    await inWorkspace(workspace_id, async () => {
+      const b = await getBatch(id);
+      if (b && (await releaseVideo(b)).videoRemovedAt) removed++;
+    });
   }
   return removed;
 }
@@ -250,15 +253,14 @@ export async function releasePostedVideos(limit = 50) {
 /** Runs the next round of a regular-video upload, unless another round holds the lease (then returns the batch as is). */
 export async function continueUpload(batchId: string): Promise<Batch> {
   const startedAt = Date.now();
+  if (!(await getBatch(batchId))) throw new PublishError("Batch not found.", 404);
   const claimed = await q(
     `UPDATE batches SET upload_lease_until = now() + interval '4 minutes', updated_at = now()
      WHERE id = $1 AND status = 'uploading' AND format = 'video' AND upload_session_id IS NOT NULL
        AND (upload_lease_until IS NULL OR upload_lease_until < now()) RETURNING id`,
     [batchId],
   );
-  const b = await getBatch(batchId);
-  if (!b) throw new PublishError("Batch not found.", 404);
-  if (!claimed.length) return b;
+  if (!claimed.length) return (await getBatch(batchId))!;
   return videoRound(batchId, startedAt);
 }
 

@@ -3,6 +3,7 @@ import { DEFAULT_SYSTEM_INSTRUCTION } from "./ai/instruction.js";
 import { config } from "./config.js";
 import { isValidTimeZone } from "./analytics/time.js";
 import { one, q } from "./db.js";
+import { currentWorkspace } from "./workspace.js";
 
 export const SettingsSchema = z.object({
   aiProvider: z.enum(["anthropic", "ollama", "gateway"]),
@@ -37,14 +38,14 @@ const defaults = (): AppSettings => ({
 });
 
 export async function getSettings(): Promise<AppSettings> {
-  const row = await one<{ value: unknown }>("SELECT value FROM settings WHERE key = 'app'");
+  const row = await one<{ value: unknown }>("SELECT value FROM settings WHERE workspace_id = $1 AND key = 'app'", [currentWorkspace()]);
   const stored = SettingsSchema.partial().safeParse(row?.value ?? {});
   return { ...defaults(), ...(stored.success ? stored.data : {}) };
 }
 
 export async function saveSettings(patch: Partial<AppSettings>): Promise<AppSettings> {
   const next = SettingsSchema.parse({ ...(await getSettings()), ...patch });
-  await q("INSERT INTO settings (key, value) VALUES ('app', $1) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [JSON.stringify(next)]);
+  await q("INSERT INTO settings (workspace_id, key, value) VALUES ($1, 'app', $2) ON CONFLICT (workspace_id, key) DO UPDATE SET value = excluded.value", [currentWorkspace(), JSON.stringify(next)]);
   return next;
 }
 

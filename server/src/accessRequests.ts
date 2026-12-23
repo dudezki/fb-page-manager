@@ -35,7 +35,7 @@ export async function requestAccess(input: { email: string; name: string; pages:
 
 /** Tells the super admin about a new request. Capped per day: the request is on the People page either way. */
 export async function announceRequest(input: { email: string; name: string; pages: string }) {
-  const owner = await one<{ email: string }>("SELECT email FROM users WHERE role = 'owner' AND status = 'active'");
+  const owner = await one<{ email: string }>("SELECT email FROM users WHERE is_platform_admin");
   if (!owner || !(await allow("access-email", EMAILS_PER_DAY, 1440))) return;
   await sendMail(accessRequestEmail({ to: owner.email, ...input, link: `${config.appUrl}/users` }));
 }

@@ -108,6 +108,9 @@ test("plain words stop a real run, wherever they are in the latest messages, and
 });
 
 test("the Agent decides what the words miss: a misspelled stop is silence, a misspelled person is the team", { skip: !TEST_DB && "needs TEST_DATABASE_URL" }, async (t) => {
+  const { requestContext } = await import("../spend/context.js");
+  const { FIRST_WORKSPACE } = await import("../migrations/workspaces.js");
+  requestContext.enterWith({ userId: null, workspaceId: FIRST_WORKSPACE });
   const { pool } = await import("../db.js");
   t.after(() => pool.end());
   let turn = {};

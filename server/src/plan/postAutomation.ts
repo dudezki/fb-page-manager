@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { one, q } from "../db.js";
 import { getPageSettings, timezoneFor } from "../pageSettings.js";
-import { requestContext } from "../spend/context.js";
+import { forUser } from "../spend/context.js";
+import { inPageWorkspace } from "../workspace.js";
 import { getCharacter, StudioError } from "../studio/studio.js";
 import { IDEA_LIMITS, PLAN_DAYS } from "./ideas.js";
 import { isDue, weekAfter } from "./schedule.js";
@@ -137,10 +138,10 @@ export async function savePostAutomation(pageId: string, s: PostAutomationSettin
 }
 
 /** Pauses it on this Page, or on every Page (null). Returns the Pages it stopped. */
-export async function pausePosts(pageId: string | null, userId: string) {
+export async function pausePosts(pageIds: string[], userId: string) {
   const rows = await q<{ page_id: string }>(
-    "UPDATE post_automations SET paused_at = now(), paused_by = $2 WHERE enabled AND paused_at IS NULL AND ($1::text IS NULL OR page_id = $1) RETURNING page_id",
-    [pageId, userId],
+    "UPDATE post_automations SET paused_at = now(), paused_by = $2 WHERE enabled AND paused_at IS NULL AND page_id = ANY($1::text[]) RETURNING page_id",
+    [pageIds, userId],
   );
   return rows.map((r) => r.page_id);
 }
@@ -173,7 +174,7 @@ async function run(pageId: string, ask: Ask, userId: string | null, stop: AbortS
     await check(pageId, ask.characterId);
     const tz = await timezoneFor(pageId);
     const plan = { start: weekAfter(new Date(), tz), tz, posts: ask.posts, characterId: ask.characterId!, steer: ask.steer };
-    const id = await requestContext.run({ userId }, () => draftWeek(pageId, userId, plan, stop, { automatic: true }));
+    const id = await forUser(userId, () => draftWeek(pageId, userId, plan, stop, { automatic: true }));
     if (id) await q("UPDATE post_automations SET last_run_at = now() WHERE page_id = $1", [pageId]);
     return id;
   } catch (e) {
@@ -200,13 +201,15 @@ export async function runDuePosts(budgetMs = 120_000, now = new Date()) {
   let failed = 0;
   for (const r of rows) {
     if (Date.now() - started > budgetMs) break; // the rest are still due in five minutes
-    if (!isDue(r, [r.armed_at, r.last_run_at], now, await timezoneFor(r.page_id))) continue;
-    try {
-      if (await run(r.page_id, settingsOf(r), r.updated_by, AbortSignal.timeout(150_000), true)) planned++;
-    } catch (e) {
-      failed++;
-      console.warn("Post automation failed:", e instanceof Error ? e.message : e);
-    }
+    await inPageWorkspace(r.page_id, async () => {
+      try {
+        if (!isDue(r, [r.armed_at, r.last_run_at], now, await timezoneFor(r.page_id))) return;
+        if (await run(r.page_id, settingsOf(r), r.updated_by, AbortSignal.timeout(150_000), true)) planned++;
+      } catch (e) {
+        failed++;
+        console.warn("Post automation failed:", e instanceof Error ? e.message : e);
+      }
+    });
   }
   return { planned, failed };
 }

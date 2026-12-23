@@ -71,6 +71,8 @@ export interface User {
   createdAt: string;
   lastLoginAt: string | null;
   pageIds: string[];
+  /** Runs the platform: answers access requests and edits the built-in wardrobe. */
+  isPlatformAdmin: boolean;
   usage?: Usage;
 }
 

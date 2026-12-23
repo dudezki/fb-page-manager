@@ -11,6 +11,7 @@ import { spendDurationMigration, spendMigration, spendTokensMigration, textRatin
 import { wardrobeMigration } from "./migrations/wardrobe.js";
 import { postAutomationMigration } from "./migrations/postAutomation.js";
 import { weekPlanMigration } from "./migrations/weekPlan.js";
+import { workspaceIsolationMigration } from "./migrations/workspaceIsolation.js";
 import { workspacesMigration } from "./migrations/workspaces.js";
 
 export const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 5, idleTimeoutMillis: 10_000, connectionTimeoutMillis: 10_000 });
@@ -432,6 +433,7 @@ export const migrations: string[] = [
   accessRequestsMigration,
   // Workspaces, stage 1: the structure, with everything in the first workspace. See migrations/workspaces.ts.
   workspacesMigration,
+  workspaceIsolationMigration,
 ];
 
 let readyPromise: Promise<void> | null = null;

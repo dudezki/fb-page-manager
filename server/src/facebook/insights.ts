@@ -197,7 +197,8 @@ async function syncPosts(pageId: string, token: string, problems: string[]) {
        ON CONFLICT (id) DO UPDATE SET title = excluded.title, caption = excluded.caption, published_at = excluded.published_at,
          duration_sec = COALESCE(excluded.duration_sec, posts.duration_sec), permalink = COALESCE(excluded.permalink, posts.permalink),
          thumbnail_url = COALESCE(excluded.thumbnail_url, posts.thumbnail_url), views = excluded.views,
-         engagements = excluded.engagements, avg_watch_sec = excluded.avg_watch_sec, synced_at = now()`,
+         engagements = excluded.engagements, avg_watch_sec = excluded.avg_watch_sec, synced_at = now()
+       WHERE posts.page_id = excluded.page_id`,
       [
         item.id,
         pageId,

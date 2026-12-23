@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { getProvider } from "../ai/providers.js";
 import { scoredTimes, strategyFacts } from "../analytics/stats.js";
 import { one, q, tx } from "../db.js";
+import { currentWorkspace, pageInWorkspace } from "../workspace.js";
 import { getPage } from "../facebook/pages.js";
 import { getPlan } from "../pageData/pageData.js";
 import { getPageSettings, timezoneFor } from "../pageSettings.js";
@@ -53,7 +54,8 @@ export const hasFacts = (s: Awaited<ReturnType<typeof getPageSettings>>) => !!(s
 async function photoCosts() {
   const rows = await q<{ model: string; cost: number }>(
     `SELECT model, avg(cost_usd)::float8 AS cost FROM ai_spend
-     WHERE what = 'Photo' AND cost_usd IS NOT NULL AND created_at > now() - interval '60 days' GROUP BY model`,
+     WHERE what = 'Photo' AND cost_usd IS NOT NULL AND created_at > now() - interval '60 days' AND workspace_id = $1 GROUP BY model`,
+    [currentWorkspace()],
   );
   return Object.fromEntries(rows.map((r) => [r.model, r.cost]));
 }
@@ -105,7 +107,7 @@ Captions:
 ${CAPTION_RULES}`;
 
 async function catalogOutfits() {
-  const rows = await q<{ id: string; name: string; kind: string }>("SELECT id, name, kind FROM wardrobe_outfits WHERE archived_at IS NULL ORDER BY sort, name");
+  const rows = await q<{ id: string; name: string; kind: string }>("SELECT id, name, kind FROM wardrobe_outfits WHERE archived_at IS NULL AND (workspace_id IS NULL OR workspace_id = $1) ORDER BY sort, name", [currentWorkspace()]);
   // A saved outfit keeps the colours of its pieces.
   return rows.map((r) => ({ id: r.id, name: r.name, colours: r.kind !== "saved" }));
 }
@@ -305,7 +307,7 @@ export async function changeIdea(post: PhotoPost, stop: AbortSignal) {
 // ---- Reading a plan ----------------------------------------------------------------------------
 
 export async function getWeekPlan(id: string) {
-  const w = await one<{ page_id: string; first_day: string }>("SELECT page_id, to_char(first_day, 'YYYY-MM-DD') AS first_day FROM week_plans WHERE id = $1", [id]);
+  const w = await one<{ page_id: string; first_day: string }>(`SELECT page_id, to_char(first_day, 'YYYY-MM-DD') AS first_day FROM week_plans WHERE id = $1 AND ${pageInWorkspace("$2")}`, [id, currentWorkspace()]);
   if (!w) return null;
   const [rows, cost, photoCostsUsd] = await Promise.all([
     q<{ id: string; outfit_name: string | null }>(

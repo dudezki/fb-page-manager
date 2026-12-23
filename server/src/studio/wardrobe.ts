@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { one, q } from "../db.js";
+import { currentWorkspace } from "../workspace.js";
 import { resolveImageModel } from "../facebook/imageModelList.js";
 import { drawWith, ImageModelError, imageMime } from "../facebook/imageModels.js";
 import { recordSpend } from "../spend/spend.js";
@@ -11,7 +12,8 @@ import { CATEGORIES, CHANGES, SPOTS, slug, type AttributeKind } from "./wardrobe
 
 /**
  * The wardrobe catalog (Figma 43, 44): clothing pieces, whole outfits, their attributes and hairstyles, kept in the database and edited
- * in Settings → Wardrobe. It belongs to the workspace, not to a Page or a character. Entries are archived, never
+ * in Settings → Wardrobe. The built-in entries (no workspace_id) are shared by every workspace
+ * and edited by the platform's admin only; an outfit someone saves belongs to their workspace. None belongs to a Page or a character. Entries are archived, never
  * deleted, because drafts and posts store their ids. wardrobePrompt.ts writes the prompt text.
  */
 export class WardrobeError extends Error {
@@ -127,13 +129,19 @@ const hairRow = (r: Row): WardrobeHair => ({
   archived: !!r.archived_at,
 });
 
+/** What the open workspace may see: the built-in catalog and its own. */
+const visible = (param: string) => `(workspace_id IS NULL OR workspace_id = ${param})`;
+/** What it may change: its own, and the built-in catalog when an admin of the platform asks. */
+const editable = (param: string, admin: boolean) => (admin ? visible(param) : `workspace_id = ${param}`);
+
 /** The whole catalog, archived entries included and marked: old drafts still show and use them. */
 export async function readWardrobe() {
+  const ws = currentWorkspace();
   const [items, outfits, attributes, hair] = await Promise.all([
-    q<Row>(`SELECT ${ITEM_COLS} FROM wardrobe_items ORDER BY sort, name`),
-    q<Row>(`SELECT ${OUTFIT_COLS} FROM wardrobe_outfits ORDER BY kind = 'saved' DESC, kind = 'aesthetic' DESC, sort, name`),
-    q<Row>(`SELECT ${ATTRIBUTE_COLS} FROM wardrobe_attributes ORDER BY sort, label`),
-    q<Row>(`SELECT ${HAIR_COLS} FROM wardrobe_hair ORDER BY sort, name`),
+    q<Row>(`SELECT ${ITEM_COLS} FROM wardrobe_items WHERE ${visible("$1")} ORDER BY sort, name`, [ws]),
+    q<Row>(`SELECT ${OUTFIT_COLS} FROM wardrobe_outfits WHERE ${visible("$1")} ORDER BY kind = 'saved' DESC, kind = 'aesthetic' DESC, sort, name`, [ws]),
+    q<Row>(`SELECT ${ATTRIBUTE_COLS} FROM wardrobe_attributes WHERE ${visible("$1")} ORDER BY sort, label`, [ws]),
+    q<Row>(`SELECT ${HAIR_COLS} FROM wardrobe_hair WHERE ${visible("$1")} ORDER BY sort, name`, [ws]),
   ]);
   return {
     categories: CATEGORIES,
@@ -158,9 +166,10 @@ export interface OutfitPick {
 }
 
 async function promptCatalog(custom: CustomOutfit | null): Promise<Catalog> {
+  const ws = currentWorkspace();
   const [items, attributes] = await Promise.all([
-    custom ? q<Row>(`SELECT ${ITEM_COLS} FROM wardrobe_items WHERE id = ANY($1)`, [custom.pieces.map((p) => p.id)]) : [],
-    q<Row>(`SELECT ${ATTRIBUTE_COLS} FROM wardrobe_attributes`),
+    custom ? q<Row>(`SELECT ${ITEM_COLS} FROM wardrobe_items WHERE id = ANY($1) AND ${visible("$2")}`, [custom.pieces.map((p) => p.id), ws]) : [],
+    q<Row>(`SELECT ${ATTRIBUTE_COLS} FROM wardrobe_attributes WHERE ${visible("$1")}`, [ws]),
   ]);
   return { items: new Map(items.map((r) => [r.id as string, itemRow(r)])), attributes: new Map(attributes.map((r) => [r.id as string, attributeRow(r)])) };
 }
@@ -172,7 +181,7 @@ async function promptCatalog(custom: CustomOutfit | null): Promise<Catalog> {
 export async function lookText(pick: OutfitPick & HairPick, hasCharacter: boolean): Promise<{ outfit: { line: string; keep: string } | null; hair: HairText | null }> {
   let style: WardrobeHair | null = null;
   if (pick.hair) {
-    const r = await one<Row>(`SELECT ${HAIR_COLS} FROM wardrobe_hair WHERE id = $1`, [pick.hair]);
+    const r = await one<Row>(`SELECT ${HAIR_COLS} FROM wardrobe_hair WHERE id = $1 AND ${visible("$2")}`, [pick.hair, currentWorkspace()]);
     if (!r) throw new WardrobeError(UNKNOWN_HAIR);
     style = hairRow(r);
   }
@@ -186,7 +195,7 @@ async function outfitText(pick: OutfitPick, hair: WardrobeHair | null): Promise<
   let prompt: string | null = null;
   if (!custom) {
     if (!pick.outfit) return null;
-    const r = await one<Row>(`SELECT ${OUTFIT_COLS} FROM wardrobe_outfits WHERE id = $1`, [pick.outfit]);
+    const r = await one<Row>(`SELECT ${OUTFIT_COLS} FROM wardrobe_outfits WHERE id = $1 AND ${visible("$2")}`, [pick.outfit, currentWorkspace()]);
     if (!r) throw new WardrobeError("That outfit isn't in the wardrobe. Pick another one.");
     ({ custom, prompt } = outfitRow(r));
   }
@@ -206,12 +215,13 @@ async function outfitText(pick: OutfitPick, hair: WardrobeHair | null): Promise<
 
 /** Refuses ids that aren't in the catalog, so a draft can only store a look that can be shown again. */
 export async function assertKnown(pick: OutfitPick & HairPick) {
-  if (pick.hair && !(await one("SELECT 1 FROM wardrobe_hair WHERE id = $1", [pick.hair]))) throw new WardrobeError(UNKNOWN_HAIR);
-  if (pick.outfit && !(await one("SELECT 1 FROM wardrobe_outfits WHERE id = $1", [pick.outfit]))) throw new WardrobeError("That outfit isn't in the wardrobe. Pick another one.");
-  if (pick.outfitOccasion && !(await one("SELECT 1 FROM wardrobe_attributes WHERE id = $1 AND kind = 'occasion'", [pick.outfitOccasion]))) throw new WardrobeError("That occasion isn't in the wardrobe.");
+  const ws = currentWorkspace();
+  if (pick.hair && !(await one(`SELECT 1 FROM wardrobe_hair WHERE id = $1 AND ${visible("$2")}`, [pick.hair, ws]))) throw new WardrobeError(UNKNOWN_HAIR);
+  if (pick.outfit && !(await one(`SELECT 1 FROM wardrobe_outfits WHERE id = $1 AND ${visible("$2")}`, [pick.outfit, ws]))) throw new WardrobeError("That outfit isn't in the wardrobe. Pick another one.");
+  if (pick.outfitOccasion && !(await one(`SELECT 1 FROM wardrobe_attributes WHERE id = $1 AND kind = 'occasion' AND ${visible("$2")}`, [pick.outfitOccasion, ws]))) throw new WardrobeError("That occasion isn't in the wardrobe.");
   if (pick.outfitCustom) {
     const ids = [...new Set(pick.outfitCustom.pieces.map((p) => p.id))];
-    const n = (await one<{ n: number }>("SELECT count(*)::int AS n FROM wardrobe_items WHERE id = ANY($1)", [ids]))?.n ?? 0;
+    const n = (await one<{ n: number }>(`SELECT count(*)::int AS n FROM wardrobe_items WHERE id = ANY($1) AND ${visible("$2")}`, [ids, ws]))?.n ?? 0;
     if (n !== ids.length) throw new WardrobeError("A piece in this outfit isn't in the wardrobe. Remove it and pick another.");
   }
 }
@@ -227,7 +237,7 @@ export async function saveOutfit(o: z.infer<typeof SaveOutfit>, userId: string) 
   const problem = outfitProblem(o.custom, await promptCatalog(o.custom));
   if (problem) throw new WardrobeError(problem);
   const taken = `You already have a preset called ${o.name}.`;
-  const same = await one<{ id: string }>("SELECT id FROM wardrobe_outfits WHERE kind = 'saved' AND archived_at IS NULL AND lower(name) = lower($1)", [o.name]);
+  const same = await one<{ id: string }>("SELECT id FROM wardrobe_outfits WHERE kind = 'saved' AND archived_at IS NULL AND lower(name) = lower($1) AND workspace_id = $2", [o.name, currentWorkspace()]);
   if (same && !o.replace) throw new WardrobeError(taken, 409);
   try {
     const r = same
@@ -236,9 +246,9 @@ export async function saveOutfit(o: z.infer<typeof SaveOutfit>, userId: string) 
           [same.id, o.name, o.custom, o.occasion],
         )
       : await one<Row>(
-          `INSERT INTO wardrobe_outfits (id, kind, name, group_name, custom, occasion, occasions, sort, created_by)
-           VALUES ($1, 'saved', $2, 'Saved', $3, $4, $5, (SELECT coalesce(max(sort), 0) + 10 FROM wardrobe_outfits), $6) RETURNING ${OUTFIT_COLS}`,
-          [`saved-${randomUUID()}`, o.name, o.custom, o.occasion, o.occasion ? [o.occasion] : [], userId],
+          `INSERT INTO wardrobe_outfits (id, kind, name, group_name, custom, occasion, occasions, sort, created_by, workspace_id)
+           VALUES ($1, 'saved', $2, 'Saved', $3, $4, $5, (SELECT coalesce(max(sort), 0) + 10 FROM wardrobe_outfits), $6, $7) RETURNING ${OUTFIT_COLS}`,
+          [`saved-${randomUUID()}`, o.name, o.custom, o.occasion, o.occasion ? [o.occasion] : [], userId, currentWorkspace()],
         );
     return outfitRow(r!);
   } catch (e) {
@@ -289,7 +299,7 @@ async function newId(table: Table, name: string) {
 async function checkRefs(f: { aesthetics?: string[]; occasions?: string[]; materials?: string[] }) {
   const has = async (ids: string[] | undefined, sql: string, what: string) => {
     if (!ids?.length) return;
-    const n = (await one<{ n: number }>(sql, [ids]))?.n ?? 0;
+    const n = (await one<{ n: number }>(`${sql} AND ${visible("$2")}`, [ids, currentWorkspace()]))?.n ?? 0;
     if (n !== ids.length) throw new WardrobeError(`One of the ${what} isn't in the wardrobe.`);
   };
   await has(f.aesthetics, "SELECT count(*)::int AS n FROM wardrobe_outfits WHERE kind = 'aesthetic' AND id = ANY($1)", "aesthetics");
@@ -298,7 +308,7 @@ async function checkRefs(f: { aesthetics?: string[]; occasions?: string[]; mater
 }
 
 const COLUMN: Record<string, string> = { canChange: "can_change", group: "group_name" };
-async function update(table: Table, id: string, patch: Record<string, unknown>, cols: string): Promise<Row> {
+async function update(table: Table, id: string, patch: Record<string, unknown>, cols: string, admin: boolean): Promise<Row> {
   const { archived: archive, ...fields } = patch;
   const keys = Object.keys(fields).filter((k) => fields[k] !== undefined);
   const sets = keys.map((k, i) => `${COLUMN[k] ?? k} = $${i + 2}`);
@@ -306,7 +316,11 @@ async function update(table: Table, id: string, patch: Record<string, unknown>, 
   if (table !== "attributes") sets.push("updated_at = now()");
   if (!sets.length) throw new WardrobeError("Nothing to change.");
   try {
-    const r = await one<Row>(`UPDATE ${TABLES[table]} SET ${sets.join(", ")} WHERE id = $1 RETURNING ${cols}`, [id, ...keys.map((k) => fields[k])]);
+    const r = await one<Row>(`UPDATE ${TABLES[table]} SET ${sets.join(", ")} WHERE id = $1 AND ${editable(`$${keys.length + 2}`, admin)} RETURNING ${cols}`, [
+      id,
+      ...keys.map((k) => fields[k]),
+      currentWorkspace(),
+    ]);
     if (!r) throw new WardrobeError("That isn't in the wardrobe any more.", 404);
     return r;
   } catch (e) {
@@ -333,7 +347,7 @@ export async function createItem(input: z.infer<typeof ItemFields>) {
   );
   return itemRow(r!);
 }
-export async function updateItem(id: string, patch: z.infer<typeof ItemPatch>) {
+export async function updateItem(id: string, patch: z.infer<typeof ItemPatch>, admin: boolean) {
   await checkRefs(patch);
   if (patch.category !== undefined || patch.spot !== undefined) {
     const now = await one<{ category: string; spot: string | null }>("SELECT category, spot FROM wardrobe_items WHERE id = $1", [id]);
@@ -341,7 +355,7 @@ export async function updateItem(id: string, patch: z.infer<typeof ItemPatch>) {
     const { category, spot } = withSpot({ category: patch.category ?? now.category, spot: patch.spot !== undefined ? patch.spot : now.spot });
     patch = { ...patch, category, spot: spot as z.infer<typeof ItemFields>["spot"] };
   }
-  return itemRow(await update("items", id, patch, ITEM_COLS));
+  return itemRow(await update("items", id, patch, ITEM_COLS, admin));
 }
 
 export async function createOutfit(f: z.infer<typeof OutfitFields>) {
@@ -353,14 +367,14 @@ export async function createOutfit(f: z.infer<typeof OutfitFields>) {
   );
   return outfitRow(r!);
 }
-export async function updateOutfit(id: string, patch: z.infer<typeof OutfitPatch>) {
+export async function updateOutfit(id: string, patch: z.infer<typeof OutfitPatch>, admin: boolean) {
   await checkRefs(patch);
-  const now = await one<{ kind: string }>("SELECT kind FROM wardrobe_outfits WHERE id = $1", [id]);
+  const now = await one<{ kind: string }>(`SELECT kind FROM wardrobe_outfits WHERE id = $1 AND ${editable("$2", admin)}`, [id, currentWorkspace()]);
   if (!now) throw new WardrobeError("That isn't in the wardrobe any more.", 404);
   if (now.kind === "saved" && (patch.prompt !== undefined || patch.group !== undefined)) throw new WardrobeError("A saved outfit is made of pieces. Change it in Photo setup and save it again.");
   // Pieces are tagged with aesthetics by id, so an aesthetic stays one.
   if (patch.group !== undefined && now.kind !== "saved" && (patch.group === "Aesthetics") !== (now.kind === "aesthetic")) throw new WardrobeError("An aesthetic stays under Aesthetics, and other outfits stay out of it.");
-  return outfitRow(await update("outfits", id, patch, OUTFIT_COLS));
+  return outfitRow(await update("outfits", id, patch, OUTFIT_COLS, admin));
 }
 
 export async function createAttribute(f: z.infer<typeof AttributeFields>) {
@@ -370,7 +384,7 @@ export async function createAttribute(f: z.infer<typeof AttributeFields>) {
   );
   return attributeRow(r!);
 }
-export const updateAttribute = async (id: string, patch: z.infer<typeof AttributePatch>) => attributeRow(await update("attributes", id, patch, ATTRIBUTE_COLS));
+export const updateAttribute = async (id: string, patch: z.infer<typeof AttributePatch>, admin: boolean) => attributeRow(await update("attributes", id, patch, ATTRIBUTE_COLS, admin));
 
 export async function createHair(f: z.infer<typeof HairFields>) {
   const r = await one<Row>(
@@ -379,30 +393,30 @@ export async function createHair(f: z.infer<typeof HairFields>) {
   );
   return hairRow(r!);
 }
-export const updateHair = async (id: string, patch: z.infer<typeof HairPatch>) => hairRow(await update("hair", id, patch, HAIR_COLS));
+export const updateHair = async (id: string, patch: z.infer<typeof HairPatch>, admin: boolean) => hairRow(await update("hair", id, patch, HAIR_COLS, admin));
 
 // ---- Thumbnails ----------------------------------------------------------------------------
 
 export type Pictured = "items" | "outfits" | "hair";
 const COLS: Record<Pictured, string> = { items: ITEM_COLS, outfits: OUTFIT_COLS, hair: HAIR_COLS };
 const entryOf = (type: Pictured, r: Row) => (type === "items" ? itemRow(r) : type === "outfits" ? outfitRow(r) : hairRow(r));
-const pictured = async (type: Pictured, id: string) => {
-  const r = await one<Row>(`SELECT ${COLS[type]} FROM ${TABLES[type]} WHERE id = $1`, [id]);
+const pictured = async (type: Pictured, id: string, admin: boolean) => {
+  const r = await one<Row>(`SELECT ${COLS[type]} FROM ${TABLES[type]} WHERE id = $1 AND ${editable("$2", admin)}`, [id, currentWorkspace()]);
   if (!r) throw new WardrobeError("That isn't in the wardrobe any more.", 404);
   return r;
 };
-export const wardrobeImage = async (type: Pictured, id: string) => (await one<{ image: Buffer | null }>(`SELECT image FROM ${TABLES[type]} WHERE id = $1`, [id]))?.image ?? null;
+export const wardrobeImage = async (type: Pictured, id: string) => (await one<{ image: Buffer | null }>(`SELECT image FROM ${TABLES[type]} WHERE id = $1 AND ${visible("$2")}`, [id, currentWorkspace()]))?.image ?? null;
 
-export async function setWardrobeImage(type: Pictured, id: string, image: Buffer) {
+export async function setWardrobeImage(type: Pictured, id: string, image: Buffer, admin: boolean) {
   if (!imageMime(image)) throw new WardrobeError("That isn't a JPEG, PNG or WebP image.");
-  const r = await one<Row>(`UPDATE ${TABLES[type]} SET image = $2, image_at = now(), updated_at = now() WHERE id = $1 RETURNING ${COLS[type]}`, [id, image]);
+  const r = await one<Row>(`UPDATE ${TABLES[type]} SET image = $2, image_at = now(), updated_at = now() WHERE id = $1 AND ${editable("$3", admin)} RETURNING ${COLS[type]}`, [id, image, currentWorkspace()]);
   if (!r) throw new WardrobeError("That isn't in the wardrobe any more.", 404);
   return entryOf(type, r);
 }
 
 /** One product photo, clothes only, or a studio portrait of a made-up person for a hairstyle. Paid: goes through the same budget check and spend record as every other image. */
-export async function generateWardrobeImage(type: Pictured, id: string, modelId: string, stop?: AbortSignal) {
-  const r = await pictured(type, id);
+export async function generateWardrobeImage(type: Pictured, id: string, modelId: string, admin: boolean, stop?: AbortSignal) {
+  const r = await pictured(type, id, admin);
   let clothes = (r.prompt as string | null) ?? "";
   if (r.custom) clothes = customOutfitLine(r.custom as CustomOutfit, null, await promptCatalog(r.custom as CustomOutfit)).replace(/ The person wears exactly this.*$/, "");
   const model = await resolveImageModel(modelId);
@@ -429,5 +443,5 @@ export async function generateWardrobeImage(type: Pictured, id: string, modelId:
   }
   await recordSpend({ feature: "photo", what: `Wardrobe thumbnail: ${r.name as string}`, model: modelId, pageId: null, tokensIn: drawn.tokensIn, tokensOut: drawn.tokensOut, costUsd: drawn.costUsd });
   if (stop?.aborted) throw new WardrobeError("Stopped · the model may still bill this image", 499);
-  return { entry: await setWardrobeImage(type, id, drawn.image), costUsd: drawn.costUsd };
+  return { entry: await setWardrobeImage(type, id, drawn.image, admin), costUsd: drawn.costUsd };
 }

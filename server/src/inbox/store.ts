@@ -2,6 +2,7 @@ import { INTEREST_DAYS, interestBar, MIN_STYLE_MESSAGES, toBars, type StoredStyl
 import type { Attachment } from "./attachments.js";
 import { personReplied } from "../automation/handover.js";
 import { one, q } from "../db.js";
+import { currentWorkspace, pageInWorkspace } from "../workspace.js";
 import type { CommentEvent, InboxEvent, MessageEvent } from "./webhook.js";
 
 /** Inbox storage: threads, their items, per-person notes, one saved draft per thread, and sync state. */
@@ -144,7 +145,7 @@ export async function inboxRevs(): Promise<Map<string, number>> {
 }
 
 export async function getThread(id: string): Promise<Thread | null> {
-  const r = await one(`SELECT ${THREAD_COLS} FROM inbox_threads t WHERE t.id = $1`, [id]);
+  const r = await one(`SELECT ${THREAD_COLS} FROM inbox_threads t WHERE t.id = $1 AND ${pageInWorkspace("$2", "t.page_id")}`, [id, currentWorkspace()]);
   return r ? threadFromRow(r) : null;
 }
 
@@ -174,8 +175,9 @@ export async function listItems(threadId: string, limit = 200): Promise<Item[]> 
 
 export async function getItem(id: string): Promise<{ id: string; threadId: string; fbId: string; fromPage: boolean; hidden: boolean; liked: boolean } | null> {
   const r = await one<{ id: string; thread_id: string; fb_id: string; from_page: boolean; hidden: boolean; liked: boolean }>(
-    "SELECT id, thread_id, fb_id, from_page, hidden, liked FROM inbox_items WHERE id = $1",
-    [id],
+    `SELECT i.id, i.thread_id, i.fb_id, i.from_page, i.hidden, i.liked FROM inbox_items i JOIN inbox_threads t ON t.id = i.thread_id
+     WHERE i.id = $1 AND ${pageInWorkspace("$2", "t.page_id")}`,
+    [id, currentWorkspace()],
   );
   return r ? { id: r.id, threadId: r.thread_id, fbId: r.fb_id, fromPage: r.from_page, hidden: r.hidden, liked: r.liked } : null;
 }

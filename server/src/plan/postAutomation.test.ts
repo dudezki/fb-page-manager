@@ -18,6 +18,9 @@ const CHARACTER = "00000000-0000-4000-8000-0000000000c1";
 test("plans a week on its schedule, as drafts", { skip: !TEST_DB && "needs TEST_DATABASE_URL" }, async (t) => {
   const { q, one, pool, ready } = await import("../db.js");
   const { getPostAutomation, pausePosts, postOverview, resumePosts, runDuePosts, runNow, savePostAutomation } = await import("./postAutomation.js");
+  const { requestContext } = await import("../spend/context.js");
+  const { FIRST_WORKSPACE } = await import("../migrations/workspaces.js");
+  requestContext.enterWith({ userId: null, workspaceId: FIRST_WORKSPACE });
   await ready();
   const clean = () => q("DELETE FROM pages WHERE id = ANY($1::text[])", [[PAGE, OTHER]]);
   t.after(async () => {
@@ -63,7 +66,7 @@ test("plans a week on its schedule, as drafts", { skip: !TEST_DB && "needs TEST_
     await q("UPDATE post_automations SET armed_at = now() + interval '1 minute' WHERE page_id = $1", [PAGE]);
     assert.deepEqual(await runDuePosts(), { planned: 0, failed: 0 });
     await makeDue();
-    await pausePosts(null, USER);
+    await pausePosts([PAGE], USER);
     assert.equal((await getPostAutomation(PAGE)).paused?.by, "Planner");
     assert.deepEqual(await runDuePosts(), { planned: 0, failed: 0 });
     await resumePosts(PAGE);

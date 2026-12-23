@@ -1,5 +1,6 @@
 import { config } from "../config.js";
 import { q } from "../db.js";
+import { inPageWorkspace } from "../workspace.js";
 import { handOver } from "./handover.js";
 import { handleMessage } from "./run.js";
 import { claimRun, finishRun } from "./store.js";
@@ -11,14 +12,17 @@ import { claimRun, finishRun } from "./store.js";
 const FRESH_MS = 15 * 60_000;
 const LATE = "noticed too late, left for a person";
 
+/** One chat's failure must not leave the others, which may be another workspace's, unanswered. */
+const alone = (fn: () => Promise<unknown>) => fn().catch((e) => console.warn("Automation sweep:", e instanceof Error ? e.message : e));
+
 export async function sweep(budgetMs = 200_000): Promise<{ ran: number; late: number; stuck: number }> {
   const started = Date.now();
   // Past the 5 minutes a function may run, so nothing still working is closed.
-  const stuck = await q<{ thread_id: string; mode: string }>(
+  const stuck = await q<{ page_id: string; thread_id: string; mode: string }>(
     `UPDATE automation_runs SET outcome = 'failed', reason = 'it took too long', finished_at = now()
-     WHERE finished_at IS NULL AND started_at < now() - interval '5 minutes' RETURNING thread_id, mode`,
+     WHERE finished_at IS NULL AND started_at < now() - interval '5 minutes' RETURNING page_id, thread_id, mode`,
   );
-  for (const r of stuck) if (r.mode === "on") await handOver(r.thread_id, "it took too long");
+  for (const r of stuck) if (r.mode === "on") await alone(() => inPageWorkspace(r.page_id, () => handOver(r.thread_id, "it took too long")));
   const rows = await q<{ page_id: string; thread_id: string; fb_id: string; created_at: Date; mode: "test" | "on" }>(
     `SELECT DISTINCT ON (t.id) t.page_id, t.id AS thread_id, i.fb_id, i.created_at, a.mode
      FROM automation_pages a
@@ -37,14 +41,16 @@ export async function sweep(budgetMs = 200_000): Promise<{ ran: number; late: nu
     if (Date.now() - started > budgetMs) break;
     const m = { pageId: r.page_id, threadId: r.thread_id, mid: r.fb_id, at: r.created_at };
     if (Date.now() - r.created_at.getTime() < FRESH_MS) {
-      await handleMessage(m, { settleMs: 0 });
+      await alone(() => inPageWorkspace(m.pageId, () => handleMessage(m, { settleMs: 0 })));
       ran++;
       continue;
     }
     // A late automatic answer reads worse than a person's.
-    const id = await claimRun({ ...m, mode: r.mode });
-    if (id) await finishRun(id, { outcome: "skipped", reason: LATE });
-    if (id && r.mode === "on") await handOver(r.thread_id, "their message was noticed too late");
+    await alone(async () => {
+      const id = await claimRun({ ...m, mode: r.mode });
+      if (id) await finishRun(id, { outcome: "skipped", reason: LATE });
+      if (id && r.mode === "on") await inPageWorkspace(m.pageId, () => handOver(r.thread_id, "their message was noticed too late"));
+    });
     late++;
   }
   return { ran, late, stuck: stuck.length };

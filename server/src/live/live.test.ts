@@ -20,14 +20,14 @@ const hub = await import("./hub.js");
 const person = (role: User["role"], pageIds: string[]) => ({ id: "u", role, pageIds }) as User;
 const n = (message: number, comment: number, rev = 1) => ({ message, comment, rev });
 
-test("a contributor hears only about assigned Pages, the owner about all", () => {
-  const got: Record<string, LiveMessage[]> = { owner: [], a: [], none: [] };
+test("everyone hears only about their own Pages: a contributor the assigned ones, an owner their workspace's", () => {
+  const got: Record<string, LiveMessage[]> = { owner: [], a: [], none: [], elsewhere: [] };
   const client = (key: string, user: User) => ({ user, watch: null, send: (m: LiveMessage) => got[key]!.push(m) });
-  const clients = [client("owner", person("owner", [])), client("a", person("contributor", ["A"])), client("none", person("contributor", []))];
+  const clients = [client("owner", person("owner", ["A", "B"])), client("a", person("contributor", ["A"])), client("none", person("contributor", [])), client("elsewhere", person("owner", ["C"]))];
   hub.announce(clients, { A: n(1, 2), B: n(3, 4) });
   assert.deepEqual(got.owner, [{ v: 1, type: "counts", full: false, pages: { A: n(1, 2), B: n(3, 4) } }]);
   assert.deepEqual(got.a, [{ v: 1, type: "counts", full: false, pages: { A: n(1, 2) } }]);
-  assert.deepEqual(got.none, []);
+  assert.deepEqual([got.none, got.elsewhere], [[], []]);
   hub.sendFull(clients[2]!, { A: n(1, 2) });
   assert.deepEqual(got.none, [{ v: 1, type: "counts", full: true, pages: {} }]);
 });
@@ -56,6 +56,8 @@ test("the live connection end to end", { skip: !TEST_DB && "needs TEST_DATABASE_
   const { attachLive } = await import("./socket.js");
   const { sha256 } = await import("../security.js");
   const { COOKIE } = await import("../auth.js");
+  const { requestContext } = await import("../spend/context.js");
+  const { FIRST_WORKSPACE } = await import("../migrations/workspaces.js");
 
   const A = "9001";
   const B = "9002";
@@ -77,6 +79,7 @@ test("the live connection end to end", { skip: !TEST_DB && "needs TEST_DATABASE_
       const id = role === "owner" ? "00000000-0000-4000-8000-000000000001" : "00000000-0000-4000-8000-0000000000c1";
       await q("INSERT INTO users (id, email, name, role, status) VALUES ($1, $2, $3, $3, 'active') ON CONFLICT DO NOTHING", [id, role === "owner" ? "owner@example.test" : "contributor@live.test", role]);
       await q("INSERT INTO sessions (id_hash, user_id, expires_at) VALUES ($1, $2, now() + interval '1 day') ON CONFLICT DO NOTHING", [sha256(`sess-${role}`), id]);
+      await q("INSERT INTO workspace_members (workspace_id, user_id, role, status, uploads_per_day, ai_per_day) VALUES ($1, $2, $3, 'active', 10, 40) ON CONFLICT DO NOTHING", [FIRST_WORKSPACE, id, role]);
       if (role === "contributor") {
         contributor = id;
         await q("INSERT INTO user_pages (user_id, page_id) VALUES ($1, $2)", [id, A]);
@@ -122,6 +125,7 @@ test("the live connection end to end", { skip: !TEST_DB && "needs TEST_DATABASE_
     parseWebhook({ object: "page", entry: [{ id: page, changes: [{ field: "feed", value: { item: "comment", verb, comment_id: id, post_id: "p1", parent_id: "p1", from: { id: "fan", name: "Fan" }, message: "where?", created_time: Math.floor(Date.now() / 1000) } }] }] });
 
   await t.test("each action changes the right count, and nothing new changes nothing", async () => {
+    requestContext.enterWith({ userId: null, workspaceId: FIRST_WORKSPACE });
     const at = async () => (await countsByPage([B]))[B]!;
     const zero = await at();
     assert.deepEqual([zero.message, zero.comment], [0, 0]);
@@ -161,6 +165,7 @@ test("the live connection end to end", { skip: !TEST_DB && "needs TEST_DATABASE_
   });
 
   await t.test("a Page needs reconnecting only when Facebook refused its token, not after a small sync problem", async () => {
+    requestContext.enterWith({ userId: null, workspaceId: FIRST_WORKSPACE });
     const { getPage } = await import("../facebook/pages.js");
     const { GraphError } = await import("../facebook/graph.js");
     const after = async (error: string | null) => {

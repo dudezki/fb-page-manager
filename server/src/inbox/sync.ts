@@ -1,3 +1,4 @@
+import { inPageWorkspace } from "../workspace.js";
 import { attachmentText, fromGraphComment, fromGraphMessage } from "./attachments.js";
 import { GraphError, graphGet } from "../facebook/graph.js";
 import { getPageToken } from "../facebook/pages.js";
@@ -232,6 +233,6 @@ export async function safetySync(pageIds: string[], watched: string[]) {
   if (!pageIds.length) return;
   const due = await syncsDue(pageIds, watched, { watchedSeconds: WATCHED_SECONDS, otherSeconds: OTHER_SECONDS, limit: 2 });
   for (const d of due) {
-    await syncInbox(d.page_id, d.kind, { minSeconds: watched.includes(d.page_id) ? WATCHED_SECONDS : OTHER_SECONDS });
+    await inPageWorkspace(d.page_id, () => syncInbox(d.page_id, d.kind, { minSeconds: watched.includes(d.page_id) ? WATCHED_SECONDS : OTHER_SECONDS }));
   }
 }
