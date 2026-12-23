@@ -38,6 +38,8 @@ const Env = z.object({
 
   FB_GRAPH_VERSION: z.string().regex(/^v\d+\.\d+$/, "Use a version like v27.0").default("v27.0"),
 
+  // The live connection for comment and message counts. "off" falls back to a check every 15 seconds.
+  LIVE_SOCKET: z.enum(["on", "off"]).default("on"),
   AI_PROVIDER: z.enum(["anthropic", "ollama", "gateway"]).default("anthropic"),
   // Vercel AI Gateway model for text, as "creator/model". On Vercel the Gateway signs in by itself;
   // elsewhere it needs AI_GATEWAY_API_KEY.
@@ -69,6 +71,7 @@ export const config = {
   mail: { user: env.GMAIL_USER, appPassword: env.GMAIL_APP_PASSWORD?.replace(/\s+/g, "") },
   tokenKey: key,
   cronSecret: env.CRON_SECRET,
+  liveSocket: env.LIVE_SOCKET === "on",
   facebook: { graphVersion: env.FB_GRAPH_VERSION },
   ai: {
     defaultProvider: env.AI_PROVIDER,

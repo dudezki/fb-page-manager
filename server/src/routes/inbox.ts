@@ -1,3 +1,4 @@
+import { waitUntil } from "@vercel/functions";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { canUsePage, consume, requireOwner, requirePage, requireUser } from "../auth.js";
@@ -11,6 +12,7 @@ import { likeComment, replyPhoto, replyToComment, sendMessage, setCommentHidden 
 import {
   applyEvents,
   clearDraft,
+  countsByPage,
   getDraft,
   getItem,
   getNotes,
@@ -27,7 +29,7 @@ import {
   type Thread,
   type ThreadKind,
 } from "../inbox/store.js";
-import { friendlyError, InboxError, isPermissionError, NEEDED_PERMISSIONS, syncInbox } from "../inbox/sync.js";
+import { friendlyError, InboxError, isPermissionError, NEEDED_PERMISSIONS, safetySync, syncInbox } from "../inbox/sync.js";
 import { agentWindowLeftMs, fillReply, LIMITS, windowLeftMs } from "../inbox/text.js";
 import { parseWebhook, verifyChallenge, verifySignature } from "../inbox/webhook.js";
 import { setAppSecret, webhookSecrets, webhookSetup } from "../inbox/webhookConfig.js";
@@ -110,13 +112,29 @@ export async function inboxRoutes(app: FastifyInstance) {
       agentWindowMs: thread.kind === "message" ? agentWindowLeftMs(thread.lastFanAt) : null };
   };
 
+  // ---- Counts for the icons and the Page switcher ---------------------------------------------
+  // `page` is the Page on screen; it only decides what the safety sync looks at first.
+  app.get(
+    "/api/inbox/counts",
+    route(async (req) => {
+      const user = requireUser(req);
+      const { page } = parse(z.object({ page: z.string().max(64).optional() }), req.query);
+      const pages = await countsByPage(user.role === "owner" ? null : user.pageIds);
+      // Not awaited: the counts answer at once, and whatever the sync finds is in the next ones.
+      const work = safetySync(Object.keys(pages), page && pages[page] ? [page] : []).catch((e) => req.log.error(e));
+      if (config.isVercel) waitUntil(work);
+      return { v: 1, live: config.liveSocket, pages };
+    }),
+  );
+
   // ---- Lists ------------------------------------------------------------------------------
   app.get(
     "/api/pages/:id/inbox",
     route(async (req) => {
       const { page } = await pageFor(req);
-      const { kind } = parse(z.object({ kind: Kind.default("message") }), req.query);
-      if (page.connected) await trySync(req, page.id, kind, false); // skips itself when synced in the last minute
+      // sync=0: what is stored, without waiting for Facebook (a live update already said something changed).
+      const { kind, sync } = parse(z.object({ kind: Kind.default("message"), sync: z.enum(["0", "1"]).default("1") }), req.query);
+      if (page.connected && sync === "1") await trySync(req, page.id, kind, false); // skips itself when synced in the last minute
       return listing(page.id, page.connected, kind);
     }),
   );

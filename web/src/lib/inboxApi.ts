@@ -109,13 +109,23 @@ export interface WebhookSetup {
   hasAppSecret: boolean;
 }
 
+export interface PageCounts {
+  message: number;
+  comment: number;
+  /** Goes up with every change to that Page's Inbox. */
+  rev: number;
+}
+
 export const inboxApi = {
+  /** What is waiting on every Page the person may use. `live`: the server also offers a live connection. */
+  counts: (pageId?: string) => request<{ live: boolean; pages: Record<string, PageCounts> }>("GET", `/api/inbox/counts${pageId ? `?page=${enc(pageId)}` : ""}`),
   // Per-Page webhook setup (super admin): each Page may come from its own Meta app.
   webhook: (pageId: string) => request<WebhookSetup>("GET", `/api/pages/${enc(pageId)}/inbox/webhook`),
   setAppSecret: (pageId: string, appSecret: string | null) =>
     request<{ ok: true; hasAppSecret: boolean }>("PUT", `/api/pages/${enc(pageId)}/inbox/webhook`, { appSecret }),
   subscribeWebhook: (pageId: string) => request<{ ok: true }>("POST", `/api/pages/${enc(pageId)}/inbox/subscribe`, {}),
-  list: (pageId: string, kind: ThreadKind) => request<InboxList>("GET", `/api/pages/${enc(pageId)}/inbox?kind=${kind}`),
+  /** `stored`: what the app already has, without waiting for Facebook. */
+  list: (pageId: string, kind: ThreadKind, stored = false) => request<InboxList>("GET", `/api/pages/${enc(pageId)}/inbox?kind=${kind}${stored ? "&sync=0" : ""}`),
   refresh: (pageId: string, kind: ThreadKind) => request<InboxList>("POST", `/api/pages/${enc(pageId)}/inbox/refresh`, { kind }),
   thread: (id: string) => request<ThreadDetail>("GET", `/api/inbox/threads/${enc(id)}`),
   saveDraft: (id: string, text: string) => request<{ draft: InboxDraft | null }>("PUT", `/api/inbox/threads/${enc(id)}/draft`, { text }),

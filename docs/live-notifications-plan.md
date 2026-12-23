@@ -1,6 +1,14 @@
 # Live comment and message counts: plan
 
-Status: **proposed on 2026-12-23, not built.** The concept is board 49 on the Figma "Screens" page.
+Status: **built on 2026-12-23.** The design is board 49 on the Figma "Screens" page. The rest of this file is the plan as approved; where the code differs, this list wins:
+
+- **`inbox_rev` is raised by a database trigger** on `inbox_threads`, so no write path can forget it. A sync that finds nothing new does not raise it.
+- **No `changed` message.** Each Page's count carries its `rev`; an open Inbox reloads when that number moves.
+- **`maxDuration` is 300 s, not 800.** The server asks the browser to reconnect at about 280 s.
+- **`LIVE_SOCKET` is on by default.** Set it to `off` for 15-second checks only.
+- **Unread clears after a reply made on Facebook** only when a sync says Facebook has nothing unread and the Page spoke last, so an automatic reply alone never hides an unread chat.
+- **The sidebar Page block keeps its outline;** the phone bar is flat. Both get a solid background on hover or press.
+- **Owner's decisions:** both steps, shared read state, Messages counts unread chats, no sound or pop-ups.
 
 ## Recommendation
 

@@ -4,7 +4,10 @@
   "buildCommand": "npm run build",
   "outputDirectory": "web/dist",
   "ignoreCommand": "echo \"env=$VERCEL_ENV ref=$VERCEL_GIT_COMMIT_REF\"; [ \"$VERCEL_ENV\" != \"production\" ] && [ \"$VERCEL_GIT_COMMIT_REF\" != \"main\" ]",
-  "functions": { "api/index.js": { "maxDuration": 300, "includeFiles": "server/dist/**", "supportsCancellation": true } },
+  "functions": {
+    "api/index.js": { "maxDuration": 300, "includeFiles": "server/dist/**", "supportsCancellation": true },
+    "api/live.js": { "maxDuration": 300, "includeFiles": "server/dist/**" }
+  },
   "headers": [
     {
       "source": "/(.*)",

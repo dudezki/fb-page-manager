@@ -245,7 +245,7 @@ export function clearSessionCookie(reply: FastifyReply) {
   reply.header("set-cookie", `${COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${config.isVercel ? "; Secure" : ""}`);
 }
 
-function readCookie(req: FastifyRequest): string | null {
+function readCookie(req: { headers: { cookie?: string } }): string | null {
   const header = req.headers.cookie ?? "";
   for (const part of header.split(";")) {
     const [k, ...v] = part.trim().split("=");
@@ -254,7 +254,8 @@ function readCookie(req: FastifyRequest): string | null {
   return null;
 }
 
-export async function sessionUser(req: FastifyRequest): Promise<User | null> {
+/** Takes anything with a cookie header: a Fastify request, or the plain one that opens a WebSocket. */
+export async function sessionUser(req: { headers: { cookie?: string } }): Promise<User | null> {
   const id = readCookie(req);
   if (!id || id.length > 100) return null;
   const r = await one<UserRow>(

@@ -90,15 +90,35 @@ export async function listThreads(pageId: string, kind: ThreadKind, limit = 200)
   return rows.map(threadFromRow);
 }
 
-/** The figures on the Messages / Comments switch: unread chats, and comments still waiting for a reply. */
-export async function inboxCounts(pageId: string): Promise<{ message: number; comment: number }> {
-  const r = await one<{ m: string; c: string }>(
-    `SELECT count(*) FILTER (WHERE kind = 'message' AND unread) AS m,
-            count(*) FILTER (WHERE kind = 'comment' AND needs_reply AND NOT hidden) AS c
-     FROM inbox_threads WHERE page_id = $1`,
-    [pageId],
+export interface PageCounts {
+  message: number;
+  comment: number;
+  /** Goes up with every change to the Page's Inbox, so an older answer never replaces a newer one. */
+  rev: number;
+}
+
+/** What is waiting on each Page: unread chats, and visible comments without a reply. `null` means every Page. */
+export async function countsByPage(pageIds: string[] | null): Promise<Record<string, PageCounts>> {
+  if (pageIds && !pageIds.length) return {};
+  const rows = await q<{ id: string; rev: string; m: string; c: string }>(
+    `SELECT p.id, p.inbox_rev AS rev, count(t.id) FILTER (WHERE t.kind = 'message') AS m, count(t.id) FILTER (WHERE t.kind = 'comment') AS c
+     FROM pages p LEFT JOIN inbox_threads t
+       ON t.page_id = p.id AND ((t.kind = 'message' AND t.unread) OR (t.kind = 'comment' AND t.needs_reply AND NOT t.hidden))
+     WHERE $1::text[] IS NULL OR p.id = ANY($1)
+     GROUP BY p.id`,
+    [pageIds],
   );
-  return { message: Number(r?.m ?? 0), comment: Number(r?.c ?? 0) };
+  return Object.fromEntries(rows.map((r) => [r.id, { message: Number(r.m), comment: Number(r.c), rev: Number(r.rev) }]));
+}
+
+export async function inboxCounts(pageId: string): Promise<{ message: number; comment: number }> {
+  const c = (await countsByPage([pageId]))[pageId];
+  return { message: c?.message ?? 0, comment: c?.comment ?? 0 };
+}
+
+/** Each Page's change number: the one small question asked every few seconds while someone is watching. */
+export async function inboxRevs(): Promise<Map<string, number>> {
+  return new Map((await q<{ id: string; rev: string }>("SELECT id, inbox_rev AS rev FROM pages")).map((r) => [r.id, Number(r.rev)]));
 }
 
 export async function getThread(id: string): Promise<Thread | null> {
@@ -369,15 +389,17 @@ export async function upsertItems(threadId: string, items: ItemInput[], flagsKno
 /**
  * Recomputes a thread's summary from its items. A new thread starts as `initialUnread`; an existing one
  * turns unread when new fan items arrived, and stays read otherwise (opening it in the app marks it read).
+ * `readOnFacebook`: Facebook counts nothing unread, so a chat whose last message is the Page's was handled there.
+ * Being answered is not enough on its own: an automatic reply would hide chats nobody has looked at.
  */
-export async function refreshThread(threadId: string, o: { created: boolean; initialUnread: boolean; newFanItems: number }) {
+export async function refreshThread(threadId: string, o: { created: boolean; initialUnread: boolean; newFanItems: number; readOnFacebook?: boolean }) {
   await q(
     `UPDATE inbox_threads t SET
        last_activity_at = COALESCE(s.last_at, t.last_activity_at),
        last_fan_at = s.last_fan,
        snippet = COALESCE(s.snippet, ''),
        needs_reply = COALESCE(NOT s.last_from_page, false),
-       unread = CASE WHEN $2::boolean THEN $3::boolean ELSE t.unread OR $4::boolean END
+       unread = CASE WHEN $2::boolean THEN $3::boolean ELSE (t.unread OR $4::boolean) AND NOT ($5::boolean AND COALESCE(s.last_from_page, false)) END
      FROM (
        SELECT max(created_at) AS last_at, max(created_at) FILTER (WHERE NOT from_page) AS last_fan,
               (SELECT text FROM inbox_items WHERE thread_id = $1 ORDER BY created_at DESC LIMIT 1) AS snippet,
@@ -385,7 +407,7 @@ export async function refreshThread(threadId: string, o: { created: boolean; ini
        FROM inbox_items WHERE thread_id = $1
      ) s
      WHERE t.id = $1`,
-    [threadId, o.created, o.initialUnread, o.newFanItems > 0],
+    [threadId, o.created, o.initialUnread, o.newFanItems > 0, o.readOnFacebook ?? false],
   );
 }
 
@@ -426,6 +448,18 @@ export async function claimSync(pageId: string, kind: ThreadKind, minSeconds: nu
     [pageId, kind, minSeconds],
   );
   return !!r;
+}
+
+/** Connected Pages among these whose Inbox was not synced for a while, longest ago first. The watched Pages are due sooner. */
+export async function syncsDue(pageIds: string[], watched: string[], o: { watchedSeconds: number; otherSeconds: number; limit: number }) {
+  return q<{ page_id: string; kind: ThreadKind }>(
+    `SELECT p.id AS page_id, k.kind FROM pages p CROSS JOIN (VALUES ('message'), ('comment')) k(kind)
+     LEFT JOIN inbox_sync s ON s.page_id = p.id AND s.kind = k.kind
+     WHERE p.id = ANY($1) AND p.token_enc IS NOT NULL
+       AND COALESCE(s.started_at, 'epoch') < now() - make_interval(secs => CASE WHEN p.id = ANY($2) THEN $3 ELSE $4 END)
+     ORDER BY (p.id = ANY($2)) DESC, COALESCE(s.started_at, 'epoch') LIMIT $5`,
+    [pageIds, watched, o.watchedSeconds, o.otherSeconds, o.limit],
+  );
 }
 
 export async function finishSync(pageId: string, kind: ThreadKind, o: { error: string | null; permissionMissing: boolean }) {

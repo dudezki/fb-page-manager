@@ -1,7 +1,7 @@
 import { attachmentText, fromGraphComment, fromGraphMessage } from "./attachments.js";
 import { GraphError, graphGet } from "../facebook/graph.js";
 import { getPageToken } from "../facebook/pages.js";
-import { claimSync, finishSync, peopleNeedingPictures, refreshThread, setPersonPicture, upsertItems, upsertThread, type ItemInput, type ThreadKind } from "./store.js";
+import { claimSync, finishSync, peopleNeedingPictures, refreshThread, setPersonPicture, syncsDue, upsertItems, upsertThread, type ItemInput, type ThreadKind } from "./store.js";
 
 /**
  * Pulls recent Messenger conversations and Page post comments from Facebook into our tables. Bounded by a time
@@ -72,7 +72,7 @@ async function syncMessages(pageId: string, token: string, deadline: number) {
       };
     });
     const fresh = await upsertItems(t.id, items);
-    await refreshThread(t.id, { created: t.created, initialUnread: (conv.unread_count ?? 0) > 0, newFanItems: fresh });
+    await refreshThread(t.id, { created: t.created, initialUnread: (conv.unread_count ?? 0) > 0, newFanItems: fresh, readOnFacebook: conv.unread_count === 0 });
   }
 }
 
@@ -198,8 +198,8 @@ async function syncPictures(pageId: string, kind: ThreadKind, token: string, dea
  * Syncs one half of a Page's Inbox when it hasn't been synced in the last minute (10 s when `force`, for the
  * refresh button). Never throws for Facebook problems: they're recorded in the sync state the list returns.
  */
-export async function syncInbox(pageId: string, kind: ThreadKind, o: { force?: boolean; budgetMs?: number } = {}) {
-  if (!(await claimSync(pageId, kind, o.force ? 10 : 60))) return;
+export async function syncInbox(pageId: string, kind: ThreadKind, o: { force?: boolean; budgetMs?: number; minSeconds?: number } = {}) {
+  if (!(await claimSync(pageId, kind, o.minSeconds ?? (o.force ? 10 : 60)))) return;
   const token = await getPageToken(pageId);
   if (!token) {
     await finishSync(pageId, kind, { error: "This Page has no token. Connect it in Settings.", permissionMissing: false });
@@ -218,5 +218,20 @@ export async function syncInbox(pageId: string, kind: ThreadKind, o: { force?: b
       await finishSync(pageId, kind, { error: "Couldn't load from Facebook. Try again.", permissionMissing: false }).catch(() => {});
       throw e;
     }
+  }
+}
+
+const WATCHED_SECONDS = 5 * 60;
+const OTHER_SECONDS = 15 * 60;
+
+/**
+ * The safety net under the webhooks while someone has the app open: a missed or missing webhook still shows up, within
+ * 5 minutes on the Page being looked at and 15 on the others. A few at a time; a comment sync is up to 26 Facebook calls.
+ */
+export async function safetySync(pageIds: string[], watched: string[]) {
+  if (!pageIds.length) return;
+  const due = await syncsDue(pageIds, watched, { watchedSeconds: WATCHED_SECONDS, otherSeconds: OTHER_SECONDS, limit: 2 });
+  for (const d of due) {
+    await syncInbox(d.page_id, d.kind, { minSeconds: watched.includes(d.page_id) ? WATCHED_SECONDS : OTHER_SECONDS });
   }
 }

@@ -75,9 +75,6 @@ router.beforeEach(async (to) => {
   if (to.name === "settings" && to.hash === "#connect") return { name: "settings-connect" };
   return true;
 });
-router.afterEach((to) => {
-  document.title = `${String(to.meta.title ?? "Page Manager")} · Page Manager`;
-});
 
 /**
  * After a deploy, a tab opened earlier still asks for the old app files, which no longer exist, so

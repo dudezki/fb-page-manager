@@ -5,14 +5,21 @@ import Avatar from "../Avatar.vue";
 import { listTime, postTitle } from "./time";
 
 /** The conversation list: filter chips, then one row per thread. The row is the link. */
-const props = defineProps<{ threads: InboxThread[]; kind: ThreadKind; selectedId: string | null; loading: boolean; now: number }>();
+const props = defineProps<{ threads: InboxThread[]; kind: ThreadKind; selectedId: string | null; loading: boolean; now: number; waiting?: boolean }>();
+const emit = defineEmits<{ filter: [waiting: boolean] }>();
 
 type Filter = "all" | "unread" | "needs" | "unanswered" | "hidden";
-const filter = ref<Filter>("all");
-watch(
-  () => props.kind,
-  () => (filter.value = "all"),
-);
+/** The filter an icon by the Page name opens. */
+const waitingFilter = (): Filter => (props.kind === "message" ? "unread" : "unanswered");
+const filter = ref<Filter>(props.waiting ? waitingFilter() : "all");
+watch([() => props.kind, () => props.waiting], ([kind, waiting], [before]) => {
+  if (waiting) filter.value = waitingFilter();
+  else if (kind !== before) filter.value = "all";
+});
+function pick(f: Filter) {
+  filter.value = f;
+  emit("filter", f === waitingFilter());
+}
 
 const chips = computed(() => {
   const ts = props.threads;
@@ -57,7 +64,7 @@ const name = (t: InboxThread) => t.personName || (t.kind === "message" ? "Messen
         :aria-checked="filter === c.key"
         class="flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 text-small font-medium max-md:h-11"
         :class="filter === c.key ? 'border-accent bg-accent-soft text-fg' : 'border-line text-fg-2 hover:border-line-strong hover:text-fg'"
-        @click="filter = c.key"
+        @click="pick(c.key)"
       >
         {{ c.label }}<span v-if="c.n" class="tnum text-cap font-normal text-fg-3">{{ c.n }}</span>
       </button>

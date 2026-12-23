@@ -8,6 +8,6 @@ export default defineConfig({
     host: "127.0.0.1",
     port: 5173,
     // Keep the browser's Host header so the API's same-origin check matches, like on Vercel.
-    proxy: { "/api": { target: "http://127.0.0.1:4310", changeOrigin: false } },
+    proxy: { "/api": { target: "http://127.0.0.1:4310", changeOrigin: false, ws: true } },
   },
 });

@@ -2,7 +2,7 @@ import pg from "pg";
 import { attachDatabasePool } from "@vercel/functions";
 import { config } from "./config.js";
 import { hairMigration } from "./migrations/hair.js";
-import { inboxAttachmentsMigration, inboxMigration, savedRepliesMigration } from "./migrations/inbox.js";
+import { inboxAttachmentsMigration, inboxLiveMigration, inboxMigration, savedRepliesMigration } from "./migrations/inbox.js";
 import { motionMigration } from "./migrations/motion.js";
 import { pageDataMigration } from "./migrations/pageData.js";
 import { spendMigration, spendTokensMigration, textRatingMigration } from "./migrations/spend.js";
@@ -411,6 +411,8 @@ const migrations: string[] = [
   spendTokensMigration,
   // Star ratings of AI captions. See migrations/spend.ts.
   textRatingMigration,
+  // Inbox: a number per Page that moves when its Inbox changes, for the live counts. See migrations/inbox.ts.
+  inboxLiveMigration,
 ];
 
 let readyPromise: Promise<void> | null = null;

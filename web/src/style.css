@@ -210,6 +210,20 @@
     font-weight: 600;
     font-variant-numeric: tabular-nums;
   }
+  /* The number may be old: the app can't reach the server. */
+  .count-stale {
+    background: var(--color-hover);
+    color: var(--color-fg-2);
+  }
+  /* One small swell when something new arrives. */
+  .count-new {
+    animation: count-new 200ms var(--ease-out-expo);
+  }
+  @keyframes count-new {
+    40% {
+      transform: scale(1.25);
+    }
+  }
 }
 
 @layer components {

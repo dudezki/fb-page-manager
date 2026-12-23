@@ -1,21 +1,25 @@
 <script setup lang="ts">
-import { computed, nextTick, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onUnmounted, ref, watch, watchEffect } from "vue";
 import { RouterLink, RouterView, useRoute, useRouter } from "vue-router";
 import { api } from "./api";
 import Avatar from "./components/Avatar.vue";
 import BudgetBanner from "./components/BudgetBanner.vue";
+import CountBadge from "./components/CountBadge.vue";
 import Drawer from "./components/Drawer.vue";
 import Icon, { type IconName } from "./components/Icon.vue";
+import InboxCounts from "./components/InboxCounts.vue";
 import SkeletonRegion from "./components/SkeletonRegion.vue";
 import UploadRing from "./components/UploadRing.vue";
 import { useSkeleton } from "./composables/useSkeleton";
 import { useAppStore } from "./stores/app";
+import { useLiveStore } from "./stores/live";
 import { useUploadsStore } from "./stores/uploads";
 import { num } from "./format";
 import type { Page } from "./api";
 
 const store = useAppStore();
 const uploads = useUploadsStore();
+const live = useLiveStore();
 const route = useRoute();
 const router = useRouter();
 const pickerOpen = ref(false);
@@ -82,6 +86,8 @@ watch(
     window.clearInterval(timer);
     if (!on) return;
     const tick = async () => {
+      // A tab nobody looks at asks for nothing, unless it is busy uploading.
+      if (document.hidden && !uploads.jobs.length) return;
       await store.refresh();
       // Facebook uploads left mid-way (reload, or another tab) carry on from here.
       if (store.isOwner) uploads.resume(store.batches);
@@ -93,11 +99,61 @@ watch(
   },
   { immediate: true },
 );
-onUnmounted(() => window.clearInterval(timer));
+const onVisible = () => {
+  if (!document.hidden && signedIn.value) void store.refresh();
+};
+document.addEventListener("visibilitychange", onVisible);
+onUnmounted(() => {
+  window.clearInterval(timer);
+  document.removeEventListener("visibilitychange", onVisible);
+});
+
+// ---- Live counts: comments and messages waiting, for every Page this person may use ------------
+watch(signedIn, (on) => (on ? live.start() : live.stop()), { immediate: true });
+onUnmounted(() => live.stop());
+watch(
+  () => live.accessTick,
+  () => void store.refresh(),
+);
+const waiting = computed(() => live.total(store.selectedPage?.id));
+const elsewhere = computed(() => store.pages.some((p) => p.id !== store.selectedPage?.id && live.total(p.id) > 0));
+/** What a Page's total is made of; a kind with nothing waiting is left out. */
+const split = (id: string) => {
+  const { comment, message } = live.of(id);
+  return [
+    ...(comment ? [{ icon: "comment" as const, text: `${comment} ${comment === 1 ? "comment" : "comments"} to answer` }] : []),
+    ...(message ? [{ icon: "message" as const, text: `${message} unread ${message === 1 ? "chat" : "chats"}` }] : []),
+  ];
+};
+const splitText = (id: string) => split(id).map((x) => x.text).join(", ");
+// The browser tab carries the number too, so it is seen from another tab.
+watchEffect(() => {
+  const n = waiting.value;
+  document.title = `${n ? `(${n > 99 ? "99+" : n}) ` : ""}${route.meta.title ? `${String(route.meta.title)} · ` : ""}Page Manager`;
+});
+
+/** A contributor's Page taken away while they were on it: say so, once, as the app moves to the next one. */
+const lostPage = ref<string | null>(null);
+watch(
+  () => store.pages,
+  (now, before) => {
+    if (store.isOwner || !signedIn.value) return;
+    const was = before.find((p) => p.id === shownPageId);
+    if (was && !now.some((p) => p.id === was.id)) lostPage.value = was.name;
+  },
+);
+let shownPageId: string | undefined;
+watch(
+  () => store.selectedPage?.id,
+  (id) => (shownPageId = id),
+  { immediate: true, flush: "post" },
+);
+watch([() => route.fullPath, signedIn], () => (lostPage.value = null));
 
 async function signOut() {
   await api.logout().catch(() => {});
   uploads.reset();
+  live.stop();
   store.reset();
   await router.push({ name: "login" });
 }
@@ -166,73 +222,91 @@ function choose(id: string) {
   </SkeletonRegion>
   <RouterView v-else-if="!signedIn" />
   <div v-else class="flex min-h-dvh">
-    <aside class="sticky top-0 flex h-dvh w-[240px] shrink-0 flex-col border-r border-line bg-sidebar px-3 py-4 max-md:hidden">
-      <!-- Page switcher -->
-      <div ref="pickerRoot" class="relative mb-4">
-        <button
-          ref="pickerButton"
-          class="flex w-full items-center gap-2.5 rounded-md border px-2 py-2 text-left transition-colors"
-          :class="pickerOpen ? 'border-line-strong bg-hover' : 'border-line bg-surface hover:bg-hover'"
-          :aria-expanded="pickerOpen"
-          aria-haspopup="menu"
-          :aria-label="`Page: ${pageLabel}. Switch Page`"
-          @click="pickerOpen ? closePicker() : openPicker()"
-          @keydown.down.prevent="openPicker()"
-        >
-          <Avatar v-if="store.selectedPage" :name="store.selectedPage.name" :src="store.selectedPage.pictureUrl" :size="36" />
-          <span v-else-if="!store.batchesLoaded" class="bone size-9 shrink-0 rounded-full" aria-hidden="true" />
-          <span v-else class="grid size-9 shrink-0 place-items-center rounded-full bg-accent-soft text-accent"><Icon name="play" :size="14" /></span>
-          <span class="min-w-0 flex-1">
-            <span v-if="!store.selectedPage && !store.batchesLoaded" class="bone h-3 w-28" aria-hidden="true" />
-            <span v-else class="block truncate text-small font-medium text-fg">{{ pageLabel }}</span>
-            <span v-if="pageMeta(store.selectedPage)" class="tnum block truncate text-cap" :class="store.selectedPage?.connected ? 'text-fg-3' : 'text-warn'">{{
-              pageMeta(store.selectedPage)
-            }}</span>
-          </span>
-          <Icon name="chevrons-up-down" class="text-fg-3" />
-        </button>
-        <div
-          v-if="pickerOpen"
-          role="menu"
-          aria-label="Switch Page"
-          class="absolute inset-x-0 top-full z-20 mt-1.5 rounded-lg border border-line-strong bg-raised p-1 shadow-[0_12px_32px_-8px_rgb(0_0_0/0.6)]"
-          @keydown="onMenuKey"
-        >
-          <p class="px-2 pt-1.5 pb-1 text-cap font-medium text-fg-3" aria-hidden="true">Switch Page</p>
+    <aside class="sticky top-0 flex h-dvh w-[240px] shrink-0 flex-col border-r border-line bg-sidebar px-3 py-4 max-md:hidden" :class="{ 'z-40': pickerOpen }">
+      <!-- The Page and what waits on it, in one outline. A background only under the mouse or while the menu is open (Figma 49). -->
+      <div class="rounded-md border border-line">
+        <div ref="pickerRoot" class="relative">
           <button
-            v-for="p in store.pages"
-            :key="p.id"
-            role="menuitemradio"
-            :aria-checked="p.id === store.selectedPage?.id"
-            tabindex="-1"
-            class="flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left outline-offset-[-2px] hover:bg-hover focus-visible:bg-hover"
-            :class="{ 'bg-hover': p.id === store.selectedPage?.id }"
-            @click="choose(p.id)"
+            ref="pickerButton"
+            class="flex w-full items-center gap-2.5 px-2 py-2 text-left transition-colors hover:bg-hover"
+            :class="[store.selectedPage?.connected ? 'rounded-t-[5px]' : 'rounded-[5px]', { 'bg-hover': pickerOpen }]"
+            :aria-expanded="pickerOpen"
+            aria-haspopup="menu"
+            :aria-label="`Page: ${pageLabel}. Switch Page${elsewhere ? '. Another Page has something waiting' : ''}`"
+            @click="pickerOpen ? closePicker() : openPicker()"
+            @keydown.down.prevent="openPicker()"
           >
-            <Avatar :name="p.name" :src="p.pictureUrl" :size="32" />
-            <span class="min-w-0 flex-1">
-              <span class="block truncate text-small font-medium text-fg">{{ p.name }}</span>
-              <span v-if="pageMeta(p)" class="tnum block truncate text-cap" :class="p.connected ? 'text-fg-3' : 'text-warn'">{{ pageMeta(p) }}</span>
+            <span v-if="store.selectedPage" class="relative shrink-0">
+              <Avatar :name="store.selectedPage.name" :src="store.selectedPage.pictureUrl" :size="36" />
+              <span v-if="elsewhere" class="absolute top-0 right-0 size-2 rounded-full bg-fg ring-2 ring-sidebar" />
             </span>
-            <Icon v-if="p.id === store.selectedPage?.id" name="check" class="text-accent" />
+            <span v-else-if="!store.batchesLoaded" class="bone size-9 shrink-0 rounded-full" aria-hidden="true" />
+            <span v-else class="grid size-9 shrink-0 place-items-center rounded-full bg-accent-soft text-accent"><Icon name="play" :size="14" /></span>
+            <span class="min-w-0 flex-1">
+              <span v-if="!store.selectedPage && !store.batchesLoaded" class="bone h-3 w-28" aria-hidden="true" />
+              <span v-else class="block truncate text-small font-medium text-fg">{{ pageLabel }}</span>
+              <span v-if="pageMeta(store.selectedPage)" class="tnum block truncate text-cap" :class="store.selectedPage?.connected ? 'text-fg-3' : 'text-warn'">{{
+                pageMeta(store.selectedPage)
+              }}</span>
+            </span>
+            <Icon name="chevrons-up-down" class="text-fg-3" />
           </button>
-          <p v-if="!store.pages.length" class="px-2 py-1.5 text-small text-fg-3">{{ pageLabel }}</p>
-          <template v-if="store.isOwner">
-            <div class="mx-1 my-1 h-px bg-line" role="separator"></div>
-            <RouterLink
-              to="/settings"
-              role="menuitem"
+          <div
+            v-if="pickerOpen"
+            role="menu"
+            aria-label="Switch Page"
+            class="absolute inset-x-0 top-full z-20 mt-1.5 rounded-lg border border-line-strong bg-raised p-1 shadow-[0_12px_32px_-8px_rgb(0_0_0/0.6)]"
+            @keydown="onMenuKey"
+          >
+            <p class="px-2 pt-1.5 pb-1 text-cap font-medium text-fg-3" aria-hidden="true">Switch Page</p>
+            <button
+              v-for="p in store.pages"
+              :key="p.id"
+              role="menuitemradio"
+              :aria-checked="p.id === store.selectedPage?.id"
               tabindex="-1"
-              class="flex items-center gap-2.5 rounded-md px-2 py-2 text-small text-fg-2 outline-offset-[-2px] hover:bg-hover hover:text-fg focus-visible:bg-hover"
-              @click="closePicker(false)"
+              class="group relative flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left outline-offset-[-2px] hover:bg-hover focus-visible:bg-hover"
+              :class="{ 'bg-hover': p.id === store.selectedPage?.id }"
+              @click="choose(p.id)"
             >
-              <span class="grid w-8 place-items-center"><Icon name="link" /></span> Connect a Page
-            </RouterLink>
-          </template>
+              <Avatar :name="p.name" :src="p.pictureUrl" :size="32" />
+              <span class="min-w-0 flex-1">
+                <span class="block truncate text-small font-medium text-fg">{{ p.name }}</span>
+                <span v-if="pageMeta(p)" class="tnum block truncate text-cap" :class="p.connected ? 'text-fg-3' : 'text-warn'">{{ pageMeta(p) }}</span>
+              </span>
+              <CountBadge v-if="live.total(p.id)" :n="live.total(p.id)" :label="splitText(p.id)" />
+              <Icon v-if="p.id === store.selectedPage?.id" name="check" class="text-accent" />
+              <span
+                v-if="live.total(p.id)"
+                aria-hidden="true"
+                class="pointer-events-none absolute top-1/2 left-full z-10 ml-3 hidden -translate-y-1/2 flex-col gap-1.5 rounded-md border border-line-strong bg-raised px-2.5 py-2 text-cap whitespace-nowrap text-fg shadow-[0_12px_32px_-8px_rgb(0_0_0/0.6)] group-hover:flex group-focus-visible:flex"
+              >
+                <span v-for="x in split(p.id)" :key="x.icon" class="tnum flex items-center gap-2"><Icon :name="x.icon" class="text-fg-2" />{{ x.text }}</span>
+              </span>
+            </button>
+            <p v-if="!store.pages.length" class="px-2 py-1.5 text-small text-fg-3">{{ pageLabel }}</p>
+            <template v-if="store.isOwner">
+              <div class="mx-1 my-1 h-px bg-line" role="separator"></div>
+              <RouterLink
+                to="/settings"
+                role="menuitem"
+                tabindex="-1"
+                class="flex items-center gap-2.5 rounded-md px-2 py-2 text-small text-fg-2 outline-offset-[-2px] hover:bg-hover hover:text-fg focus-visible:bg-hover"
+                @click="closePicker(false)"
+              >
+                <span class="grid w-8 place-items-center"><Icon name="link" /></span> Connect a Page
+              </RouterLink>
+            </template>
+          </div>
         </div>
-      </div>
 
-      <RouterLink to="/batches/new" class="btn btn-primary mb-4 w-full justify-center"><Icon name="upload" /> Upload a movie</RouterLink>
+        <InboxCounts v-if="store.selectedPage?.connected" :page-id="store.selectedPage.id" class="border-t border-line" />
+      </div>
+      <p v-if="live.staleSince && store.selectedPage?.connected" role="status" class="tnum mt-1 flex items-center gap-1.5 px-2 text-cap text-fg-3">
+        <Icon name="refresh" :size="14" /> Reconnecting. Counts from {{ live.staleSince }}
+      </p>
+
+      <RouterLink to="/batches/new" class="btn btn-primary mt-4 mb-4 w-full justify-center"><Icon name="upload" /> Upload a movie</RouterLink>
 
       <nav aria-label="Main" class="flex flex-col gap-0.5">
         <RouterLink
@@ -293,12 +367,15 @@ function choose(id: string) {
         <div class="flex h-14 items-center gap-2">
           <button
             type="button"
-            class="flex h-11 min-w-0 items-center gap-2 rounded-full border border-line bg-surface pr-3 pl-1.5 text-left active:bg-hover"
+            class="-ml-1.5 flex h-[44px] min-w-0 items-center gap-2 rounded-full pr-3 pl-1.5 text-left transition-colors hover:bg-hover active:bg-hover"
             aria-haspopup="dialog"
-            :aria-label="`Page: ${pageLabel}. Switch Page or sign out`"
+            :aria-label="`Page: ${pageLabel}. Switch Page or sign out${elsewhere ? '. Another Page has something waiting' : ''}`"
             @click="sheetOpen = true"
           >
-            <Avatar v-if="store.selectedPage" :name="store.selectedPage.name" :src="store.selectedPage.pictureUrl" :size="32" />
+            <span v-if="store.selectedPage" class="relative shrink-0">
+              <Avatar :name="store.selectedPage.name" :src="store.selectedPage.pictureUrl" :size="32" />
+              <span v-if="elsewhere" class="absolute top-0 right-0 size-2 rounded-full bg-fg ring-2 ring-sidebar" />
+            </span>
             <span v-else class="grid size-8 shrink-0 place-items-center rounded-full bg-accent-soft text-accent"><Icon name="play" :size="14" /></span>
             <span class="min-w-0">
               <span class="block truncate text-small font-semibold text-fg">{{ pageLabel }}</span>
@@ -312,9 +389,10 @@ function choose(id: string) {
             <Icon name="chevrons-up-down" class="text-fg-3" />
           </button>
           <span class="flex-1" />
+          <InboxCounts v-if="store.selectedPage?.connected" :page-id="store.selectedPage.id" compact />
           <button
             type="button"
-            class="grid size-11 shrink-0 place-items-center rounded-full"
+            class="grid size-[44px] shrink-0 place-items-center rounded-full"
             aria-haspopup="dialog"
             aria-label="Account and sign out"
             @click="sheetOpen = true"
@@ -354,6 +432,7 @@ function choose(id: string) {
         </div>
       </nav>
       <Drawer :open="sheetOpen" title="Pages and account" @close="sheetOpen = false">
+        <p v-if="live.staleSince" class="tnum mb-3 flex items-center gap-1.5 text-cap text-fg-3"><Icon name="refresh" :size="14" /> Reconnecting. Counts from {{ live.staleSince }}</p>
         <p class="mb-2 text-cap font-medium text-fg-3">Pages</p>
         <div class="space-y-1.5" role="radiogroup" aria-label="Page">
           <button
@@ -371,6 +450,7 @@ function choose(id: string) {
               <span class="block truncate text-body font-medium text-fg">{{ p.name }}</span>
               <span v-if="pageMeta(p)" class="tnum block truncate text-cap" :class="p.connected ? 'text-fg-3' : 'text-warn'">{{ pageMeta(p) }}</span>
             </span>
+            <CountBadge v-if="live.total(p.id)" :n="live.total(p.id)" :label="splitText(p.id)" />
             <Icon v-if="p.id === store.selectedPage?.id" name="check" :size="20" class="text-accent" />
           </button>
           <p v-if="!store.pages.length" class="rounded-xl bg-surface px-3 py-3 text-small text-fg-3">{{ pageLabel }}</p>
@@ -400,6 +480,7 @@ function choose(id: string) {
       <div v-if="store.loadError" role="alert" class="notice notice-bad mx-4 mt-4 md:mx-6">
         {{ store.loadError }}
       </div>
+      <div v-if="lostPage" role="status" class="notice notice-warn mx-4 mt-4 md:mx-6">You no longer have access to {{ lostPage }}.</div>
       <BudgetBanner v-if="store.isOwner && store.aiBudget && (store.aiBudget.level === 'warn' || store.aiBudget.level === 'over') && route.name !== 'ai-spend'" :budget="store.aiBudget" :class="{ 'md:!pr-20': uploads.jobs.length }" />
       <!-- While the upload ring shows, keep the banner and page headers clear of it. -->
       <main

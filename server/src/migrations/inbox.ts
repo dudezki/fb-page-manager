@@ -104,3 +104,30 @@ CREATE INDEX saved_replies_page ON saved_replies (page_id, sort);
 
 ALTER TABLE inbox_person_notes ADD COLUMN insight_at timestamptz;
 `;
+
+/**
+ * Live counts: a number per Page that goes up whenever something people see in its Inbox list changes (a new chat or
+ * comment, a reply, read, hidden, removed). Browsers are told about a Page only when this moved. A trigger does it so
+ * no path (webhook, sync, reading, replying) can forget; a sync that finds nothing new changes nothing here.
+ */
+export const inboxLiveMigration = `
+ALTER TABLE pages ADD COLUMN IF NOT EXISTS inbox_rev bigint NOT NULL DEFAULT 0;
+
+CREATE OR REPLACE FUNCTION bump_inbox_rev() RETURNS trigger LANGUAGE plpgsql AS $fn$
+BEGIN
+  UPDATE pages SET inbox_rev = inbox_rev + 1 WHERE id = COALESCE(NEW.page_id, OLD.page_id);
+  RETURN NULL;
+END $fn$;
+
+CREATE OR REPLACE TRIGGER inbox_threads_rev_new AFTER INSERT OR DELETE ON inbox_threads
+  FOR EACH ROW EXECUTE FUNCTION bump_inbox_rev();
+CREATE OR REPLACE TRIGGER inbox_threads_rev_change AFTER UPDATE ON inbox_threads
+  FOR EACH ROW
+  WHEN ((OLD.unread, OLD.needs_reply, OLD.hidden, OLD.snippet, OLD.last_activity_at, OLD.person_name)
+        IS DISTINCT FROM (NEW.unread, NEW.needs_reply, NEW.hidden, NEW.snippet, NEW.last_activity_at, NEW.person_name))
+  EXECUTE FUNCTION bump_inbox_rev();
+
+-- Only the rows that are counted, so the counts stay quick however long the Inbox gets.
+CREATE INDEX IF NOT EXISTS inbox_threads_waiting ON inbox_threads (page_id, kind)
+  WHERE (kind = 'message' AND unread) OR (kind = 'comment' AND needs_reply AND NOT hidden);
+`;

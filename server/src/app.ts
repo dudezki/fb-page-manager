@@ -3,6 +3,7 @@ import { AuthError, inviteOwner, sessionUser } from "./auth.js";
 import { config } from "./config.js";
 import { one, q } from "./db.js";
 import { mailConfigured } from "./mail.js";
+import { sameOrigin } from "./sameOrigin.js";
 import { sameSecret } from "./sameSecret.js";
 import { syncPage } from "./facebook/insights.js";
 import { listPages } from "./facebook/pages.js";
@@ -24,14 +25,6 @@ import { requestContext } from "./spend/context.js";
 const PUBLIC = new Set(["/api/auth/login", "/api/auth/logout", "/api/auth/forgot", "/api/auth/link", "/api/auth/set-password", "/api/cron/sync"]);
 /** Meta calls each Page's webhook without a session; the route checks that Page's own verify token and app secret. */
 const PUBLIC_PREFIXES = ["/api/webhooks/meta/", "/api/webhooks/motion/"];
-
-function sameOrigin(origin: string, host: string | undefined) {
-  try {
-    return !!host && new URL(origin).host === host;
-  } catch {
-    return false;
-  }
-}
 
 /** Sync every connected Page, oldest first, until the time budget runs out. Safe to call repeatedly. */
 export async function runScheduledWork(budgetMs = 240_000) {

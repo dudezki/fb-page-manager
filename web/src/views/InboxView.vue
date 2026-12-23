@@ -10,6 +10,7 @@ import ThreadPane from "../components/inbox/ThreadPane.vue";
 import { ago } from "../format";
 import { inboxApi, type InboxList, type ThreadDetail, type ThreadKind } from "../lib/inboxApi";
 import { useAppStore } from "../stores/app";
+import { useLiveStore } from "../stores/live";
 
 /**
  * Inbox: Messenger chats and Page comments for the selected Page. AI drafts a reply from the conversation;
@@ -18,12 +19,16 @@ import { useAppStore } from "../stores/app";
  */
 const props = defineProps<{ threadId?: string }>();
 const store = useAppStore();
+const live = useLiveStore();
 const route = useRoute();
 const router = useRouter();
 
 const page = computed(() => store.selectedPage);
 const kindFromRoute = (): ThreadKind => (route.query.kind === "comment" ? "comment" : "message");
 const kind = ref<ThreadKind>(kindFromRoute());
+watch(kind, (k) => (live.openKind = k), { immediate: true }); // lights the matching icon by the Page name
+/** The icons by the Page name open what is waiting (?show=waiting): unread chats, or unanswered comments. */
+const showWaiting = computed(() => !props.threadId && route.query.show === "waiting");
 
 // ---- Clock (reply windows, "5m" labels) ------------------------------------------------------
 const now = ref(Date.now());
@@ -43,7 +48,7 @@ const listError = ref<string | null>(null);
 const refreshing = ref(false);
 let listSeq = 0;
 
-async function loadList(o: { force?: boolean; quiet?: boolean } = {}) {
+async function loadList(o: { force?: boolean; quiet?: boolean; stored?: boolean } = {}) {
   const p = page.value;
   if (!p) return;
   const seq = ++listSeq;
@@ -51,13 +56,13 @@ async function loadList(o: { force?: boolean; quiet?: boolean } = {}) {
   if (!o.quiet) listLoading.value = true;
   if (o.force) refreshing.value = true;
   try {
-    const r = o.force ? await inboxApi.refresh(p.id, k) : await inboxApi.list(p.id, k);
+    const r = o.force ? await inboxApi.refresh(p.id, k) : await inboxApi.list(p.id, k, o.stored);
     if (seq !== listSeq) return;
     list.value = r;
     listError.value = null;
-    // Keep the open thread fresh when something new arrived in it.
+    // Keep the open thread fresh when something new arrived in it. Reading marks it read, so only when someone can see it.
     const row = detail.value && r.threads.find((t) => t.id === detail.value!.thread.id);
-    if (row && detail.value && row.lastActivityAt !== detail.value.thread.lastActivityAt) void loadDetail(row.id, true);
+    if (row && !document.hidden && detail.value && row.lastActivityAt !== detail.value.thread.lastActivityAt) void loadDetail(row.id, true);
   } catch (e) {
     if (seq === listSeq) listError.value = e instanceof Error ? e.message : String(e);
   } finally {
@@ -69,7 +74,7 @@ async function loadList(o: { force?: boolean; quiet?: boolean } = {}) {
 }
 
 const threads = computed(() => (list.value && list.value.kind === kind.value ? list.value.threads : []));
-const counts = computed(() => list.value?.counts ?? { message: 0, comment: 0 });
+const counts = computed(() => live.of(page.value?.id));
 const sync = computed(() => list.value?.sync ?? null);
 const permissionBlocked = computed(() => !!sync.value?.permissionMissing && !threads.value.length);
 
@@ -97,7 +102,7 @@ async function loadDetail(id: string, quiet = false) {
     const row = list.value?.threads.find((t) => t.id === id);
     if (row?.unread && list.value) {
       row.unread = false;
-      if (d.thread.kind === "message") list.value.counts.message = Math.max(0, list.value.counts.message - 1);
+      void live.refresh();
     }
     if (d.thread.kind !== kind.value) {
       kind.value = d.thread.kind;
@@ -117,6 +122,7 @@ async function loadDetail(id: string, quiet = false) {
 function onUpdated(d: ThreadDetail) {
   detail.value = d;
   void loadList({ quiet: true });
+  void live.refresh();
 }
 function onDraft(has: boolean) {
   const row = list.value?.threads.find((t) => t.id === detail.value?.thread.id);
@@ -158,6 +164,21 @@ watch(
   },
 );
 
+// Something changed on this Page (a live update, or the 15-second check): show it from what is stored.
+watch(
+  () => [page.value?.id, live.of(page.value?.id).rev] as const,
+  ([id, rev], [idBefore, before]) => {
+    if (id && id === idBefore && before && rev > before) void loadList({ quiet: true, stored: true });
+  },
+);
+const onVisible = () => {
+  if (!document.hidden) void loadList({ quiet: true, stored: true });
+};
+document.addEventListener("visibilitychange", onVisible);
+function onFilter(waiting: boolean) {
+  if (showWaiting.value && !waiting) void router.replace({ name: "inbox", query: kind.value === "comment" ? { kind: "comment" } : {} });
+}
+
 // Re-check every minute while the Inbox is open and visible; the server syncs with Facebook at most once a minute.
 const poll = setInterval(() => {
   if (document.visibilityState === "visible") void loadList({ quiet: true });
@@ -165,6 +186,8 @@ const poll = setInterval(() => {
 onMounted(() => void loadList());
 onBeforeUnmount(() => {
   clearInterval(poll);
+  document.removeEventListener("visibilitychange", onVisible);
+  live.openKind = null;
   clearInterval(clockTimer);
   wideQuery.removeEventListener("change", onWide);
 });
@@ -197,7 +220,6 @@ const pageName = computed(() => page.value?.name ?? "the Page");
           @click="switchKind(k)"
         >
           {{ k === "message" ? "Messages" : "Comments" }}
-          <span v-if="counts[k]" class="tnum text-cap font-normal text-fg-3">{{ counts[k] }}</span>
         </button>
       </div>
     </header>
@@ -231,7 +253,7 @@ const pageName = computed(() => page.value?.name ?? "the Page");
       <!-- List -->
       <aside aria-label="Conversations" class="flex min-h-0 min-w-0 flex-col md:border-r md:border-line" :class="{ 'max-md:hidden': threadId }">
         <p v-if="listError" role="alert" class="px-4 pt-3 text-small text-bad">{{ listError }}</p>
-        <ThreadList :threads="threads" :kind="kind" :selected-id="threadId ?? null" :loading="listLoading" :now="now" class="min-h-0 flex-1" />
+        <ThreadList :threads="threads" :kind="kind" :selected-id="threadId ?? null" :loading="listLoading" :now="now" :waiting="showWaiting" class="min-h-0 flex-1" @filter="onFilter" />
       </aside>
 
       <!-- Thread: full screen on phones -->
