@@ -640,7 +640,15 @@ const preview = computed(() => {
       <!-- Image -->
       <section aria-labelledby="image-h" class="flex flex-col gap-3">
         <div class="flex items-center justify-between gap-3">
-          <h2 id="image-h" class="text-section font-semibold">Image</h2>
+          <h2 id="image-h" class="flex-1 text-section font-semibold">Image</h2>
+          <AiStatus
+            v-if="mode === 'generate' && genJob.state.value"
+            :state="genJob.state.value"
+            :steps="genJob.steps.value"
+            :label="genJob.label.value"
+            :started-at="genJob.startedAt.value"
+            @retry="generate"
+          />
           <div class="flex rounded-md bg-raised p-0.5" role="radiogroup" aria-label="Image source">
             <button
               v-for="m in ['generate', 'upload', 'assets'] as const"
@@ -731,15 +739,6 @@ const preview = computed(() => {
           <p v-if="refPlan.warning" role="status" class="notice notice-warn">{{ refPlan.warning }}</p>
           <p v-else-if="refPlan.line" class="text-cap text-fg-3">{{ refPlan.line }}</p>
           <p v-else-if="noSet" class="text-cap text-fg-3">{{ noSet }}</p>
-
-          <AiStatus
-            v-if="genJob.state.value"
-            :state="genJob.state.value"
-            :steps="genJob.steps.value"
-            :label="genJob.label.value"
-            :started-at="genJob.startedAt.value"
-            @retry="generate"
-          />
           <p v-if="gen.stoppedNote.value" class="text-cap text-fg-3">If the model had already started painting, its provider may still bill that image.</p>
         </template>
 
@@ -914,7 +913,15 @@ const preview = computed(() => {
       <!-- Caption -->
       <section aria-labelledby="caption-h" class="flex flex-col gap-3">
         <div class="flex items-center justify-between gap-3">
-          <h2 id="caption-h" class="text-section font-semibold">Caption</h2>
+          <h2 id="caption-h" class="flex-1 text-section font-semibold">Caption</h2>
+          <AiStatus
+            v-if="captionJob.state.value"
+            :state="captionJob.state.value"
+            :steps="captionJob.steps.value"
+            :label="captionJob.label.value"
+            :started-at="captionJob.startedAt.value"
+            @retry="writeCaption()"
+          />
           <button v-if="captionJob.state.value !== 'working'" type="button" class="btn btn-ai" :disabled="!prompt.trim() && !notes.trim()" @click="writeCaption()">
             <Icon name="sparkles" /> {{ caption ? "Write again" : "Write caption" }}
           </button>
@@ -924,14 +931,6 @@ const preview = computed(() => {
           <span class="label">Your instructions <span class="font-normal text-fg-3">(optional)</span></span>
           <input v-model="notes" class="field" :maxlength="STUDIO_LIMITS.notes" placeholder="Mention the new café opening. Ask where they get their coffee." />
         </label>
-        <AiStatus
-          v-if="captionJob.state.value"
-          :state="captionJob.state.value"
-          :steps="captionJob.steps.value"
-          :label="captionJob.label.value"
-          :started-at="captionJob.startedAt.value"
-          @retry="writeCaption()"
-        />
         <label class="block">
           <span class="sr-only">Caption</span>
           <textarea ref="captionEl" v-model="caption" class="field min-h-[112px] resize-y" :maxlength="STUDIO_LIMITS.caption" placeholder="Write the caption, or have AI write it." />

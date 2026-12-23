@@ -331,16 +331,11 @@ async function upload(file: File | undefined) {
       <img v-if="shown" :src="aiImageUrl(shown.id)" :alt="shown.prompt || 'Generated image'" class="size-full object-cover" />
       <span v-else-if="!tilesOn" class="absolute inset-0 grid place-items-center px-4 text-center text-cap text-fg-3">Your image appears here</span>
       <GeneratingTiles v-if="tilesOn" :key="String(generating)" :src="tilesSrc" :grid="GRID[boxAspect]" :revealing="revealing" :steps="genJob.steps.value" />
+      <!-- The result line lies over the preview's lower edge, so nothing below moves. Stop lives in the model bar. -->
+      <div v-if="!generating && genJob.state.value && genJob.state.value !== 'working'" class="absolute inset-x-2 bottom-2 flex justify-center">
+        <AiStatus class="max-w-full rounded-md bg-black/75 px-2.5 py-1" :state="genJob.state.value" :label="genJob.label.value" @retry="generate" />
+      </div>
     </div>
-
-    <!-- Stop lives in the model bar, as on every other generator. -->
-    <AiStatus
-      v-if="!generating && genJob.state.value && genJob.state.value !== 'working'"
-      class="w-full"
-      :state="genJob.state.value"
-      :label="genJob.label.value"
-      @retry="generate"
-    />
     <p v-if="gen.stoppedNote.value" class="w-full text-cap text-fg-3">If the model had already started painting, its provider may still bill that image.</p>
 
     <template v-if="shown && !tilesOn">

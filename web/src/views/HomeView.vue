@@ -18,7 +18,6 @@ const data = ref<Dashboard | null>(null);
 const loading = ref(false);
 const error = ref<string | null>(null);
 const strategyBusy = ref(false);
-const strategyError = ref<string | null>(null);
 /** The written strategy, and its height when a refresh began, so the placeholders take up the same room. */
 const strategyList = ref<HTMLElement | null>(null);
 const strategyHeight = ref(0);
@@ -65,15 +64,13 @@ async function makeStrategy() {
   if (!data.value) return;
   strategyHeight.value = strategyList.value?.offsetHeight ?? 0;
   strategyBusy.value = true;
-  strategyError.value = null;
   const n = data.value.postsWithInsights;
   strategyJob.start([`Reading your last ${n} posts…`, "Looking for what worked…", "Comparing times and formats…", "Drafting the strategy…"]);
   try {
     data.value.strategy = await api.strategy(data.value.page.id);
     strategyJob.done("Strategy ready");
   } catch (e) {
-    strategyError.value = e instanceof Error ? e.message : String(e);
-    strategyJob.fail("Couldn't write it");
+    strategyJob.fail(e instanceof Error ? e.message : String(e));
   } finally {
     strategyBusy.value = false;
   }
@@ -181,28 +178,28 @@ const confidenceLabel = { high: "High confidence", medium: "Medium confidence", 
 
     <!-- Strategy (desktop only: phones keep Home to the numbers) -->
     <section class="panel mb-6 p-5 max-md:hidden" aria-labelledby="strategy-h">
-      <div class="mb-4 flex flex-wrap items-center gap-3">
-        <h2 id="strategy-h" class="flex flex-1 items-center gap-2 text-section font-semibold">
+      <div class="mb-4 flex min-h-[32px] items-center gap-3">
+        <h2 id="strategy-h" class="flex flex-1 items-center gap-2 text-section font-semibold whitespace-nowrap">
           <Icon name="sparkles" class="text-accent" /> Strategy for this week
         </h2>
-        <span v-if="data.strategy && !strategyBusy" class="text-cap text-fg-3">
+        <!-- The AI's activity sits beside the button, where the line about the last strategy is, so nothing below moves. -->
+        <AiStatus
+          v-if="strategyJob.state"
+          class="max-w-[60%]"
+          :state="strategyJob.state"
+          :steps="strategyJob.steps"
+          :label="strategyJob.label"
+          :started-at="strategyJob.startedAt"
+          @retry="makeStrategy"
+        />
+        <span v-else-if="data.strategy" class="min-w-0 truncate text-cap text-fg-3">
           From {{ data.strategy.postCount }} posts · {{ ago(data.strategy.generatedAt) }} · {{ data.strategy.provider }}
         </span>
-        <button v-if="enoughHistory && store.isOwner" class="btn btn-secondary" :disabled="strategyBusy" @click="makeStrategy">
+        <button v-if="enoughHistory && store.isOwner" class="btn btn-secondary shrink-0" :disabled="strategyBusy" @click="makeStrategy">
           <Icon name="sparkles" />
           {{ data.strategy ? "Refresh" : "Generate strategy" }}
         </button>
       </div>
-      <AiStatus
-        v-if="strategyJob.state"
-        class="mb-4"
-        :state="strategyJob.state"
-        :steps="strategyJob.steps"
-        :label="strategyJob.label"
-        :started-at="strategyJob.startedAt"
-        @retry="makeStrategy"
-      />
-      <p v-if="strategyError" role="alert" class="notice notice-bad mb-3">{{ strategyError }}</p>
 
       <div v-if="!enoughHistory" class="flex items-start gap-3 rounded-md bg-raised px-4 py-3">
         <Icon name="chart" :size="18" class="mt-0.5 text-fg-3" />

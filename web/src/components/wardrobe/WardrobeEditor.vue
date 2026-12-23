@@ -203,13 +203,13 @@ async function generate() {
           <div v-else-if="type === 'hair' || (type === 'outfits' && !saved && outfit?.kind !== 'aesthetic')"><span class="label">Group</span><Dropdown v-model="form.group" class="w-full" :options="groups" label="Group" /></div>
           <div v-else-if="type === 'attributes' && !entry"><span class="label">Kind</span><Dropdown v-model="form.kind" class="w-full" :options="KINDS" label="Kind" /></div>
           <template v-if="type !== 'attributes' && entry">
-            <div class="flex flex-wrap gap-2">
-              <button type="button" class="btn btn-secondary" :disabled="busy || generating" @click="file?.click()">Upload photo</button>
+            <div class="flex gap-2">
+              <button type="button" class="btn btn-secondary shrink-0" :disabled="busy || generating" @click="file?.click()">Upload photo</button>
               <button v-if="!generating" type="button" class="btn btn-secondary" :disabled="busy || !currentModel.id" @click="generate">Generate{{ about }}</button>
               <button v-else type="button" class="btn border border-bad text-bad hover:bg-bad-soft" @click="gen.stop()">Stop</button>
               <input ref="file" type="file" accept="image/jpeg,image/png,image/webp" class="hidden" tabindex="-1" aria-hidden="true" @change="upload(($event.target as HTMLInputElement).files?.[0])" />
+              <AiStatus v-if="job.state.value" class="h-8! flex-1" :state="job.state.value" :steps="job.steps.value" :label="job.label.value" :started-at="job.startedAt.value" @retry="generate" />
             </div>
-            <AiStatus v-if="job.state.value" :state="job.state.value" :steps="job.steps.value" :label="job.label.value" :started-at="job.startedAt.value" @retry="generate" />
             <p v-if="gen.stoppedNote.value" class="text-cap text-fg-3">The model may still bill that image.</p>
           </template>
         </div>

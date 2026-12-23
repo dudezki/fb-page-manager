@@ -64,7 +64,7 @@ const text = computed(() => (props.state === "working" ? step.value : (props.lab
     <span class="sr-only" :role="state === 'failed' ? 'alert' : 'status'">{{ text }}</span>
     <span class="relative min-w-0 overflow-hidden" aria-hidden="true">
       <Transition name="ai-step" mode="out-in">
-        <span :key="text" class="block truncate" :class="state === 'done' ? 'text-ok' : state === 'failed' ? 'text-bad' : 'text-fg-2'">{{ text }}</span>
+        <span :key="text" class="block truncate" :title="text" :class="state === 'done' ? 'text-ok' : state === 'failed' ? 'text-bad' : 'text-fg-2'">{{ text }}</span>
       </Transition>
     </span>
     <span v-if="state === 'working'" class="tnum shrink-0 font-mono text-cap font-normal text-fg-3" aria-hidden="true">{{ elapsed }}</span>

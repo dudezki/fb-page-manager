@@ -276,7 +276,17 @@ watch(
         <h2 id="persona-h" class="text-section font-semibold">{{ selected ? selected.name : "New character" }}</h2>
 
         <div v-if="!selected">
-          <label class="label" for="brief">Start from a brief <span class="font-normal text-fg-3">(optional)</span></label>
+          <div class="mb-1.5 flex min-h-6 items-center justify-between gap-3">
+            <label class="label mb-0 shrink-0" for="brief">Start from a brief <span class="font-normal text-fg-3">(optional)</span></label>
+            <AiStatus
+              v-if="draftJob.state.value"
+              :state="draftJob.state.value"
+              :steps="draftJob.steps.value"
+              :label="draftJob.label.value"
+              :started-at="draftJob.startedAt.value"
+              @retry="draftWithAi"
+            />
+          </div>
           <div class="flex gap-2">
             <input
               id="brief"
@@ -291,15 +301,6 @@ watch(
             </button>
             <button v-else type="button" class="btn h-[38px] shrink-0 bg-bad text-app" @click="draftCtl?.abort()">Stop</button>
           </div>
-          <AiStatus
-            v-if="draftJob.state.value"
-            class="mt-2"
-            :state="draftJob.state.value"
-            :steps="draftJob.steps.value"
-            :label="draftJob.label.value"
-            :started-at="draftJob.startedAt.value"
-            @retry="draftWithAi"
-          />
         </div>
 
         <label class="block">
@@ -386,6 +387,16 @@ watch(
               >
                 {{ label }}
               </button>
+              <!-- Beside the shots, so the fields below stay put. -->
+              <AiStatus
+                v-if="genJob.state.value"
+                class="h-8! min-w-0 flex-1 justify-end"
+                :state="genJob.state.value"
+                :steps="genJob.steps.value"
+                :label="genJob.label.value"
+                :started-at="genJob.startedAt.value"
+                @retry="generate"
+              />
             </div>
             <ModelPicker
               v-model="imageModel"
@@ -405,14 +416,6 @@ watch(
               {{ refWarning }}
             </p>
             <input v-model="notes" class="field" :maxlength="STUDIO_LIMITS.notes" placeholder="Direction (optional): navy wool coat, soft smile" />
-            <AiStatus
-              v-if="genJob.state.value"
-              :state="genJob.state.value"
-              :steps="genJob.steps.value"
-              :label="genJob.label.value"
-              :started-at="genJob.startedAt.value"
-              @retry="generate"
-            />
             <p v-if="gen.stoppedNote.value" class="text-cap text-fg-3">If the model had already started painting, its provider may still bill that image.</p>
           </div>
 
