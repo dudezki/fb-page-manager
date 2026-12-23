@@ -324,5 +324,6 @@ export async function inviteOwner() {
   if (existing && existing.status === "active") return { sent: false, reason: "The super admin already has a password." };
   if (!config.ownerEmail) return { sent: false, reason: "Set OWNER_EMAIL to the super admin's address first." };
   await inviteUser({ email: config.ownerEmail, name: "", role: "owner" }, null);
+  await q("UPDATE users SET is_platform_admin = true WHERE role = 'owner'");
   return { sent: true, reason: `Invite sent to ${config.ownerEmail}.` };
 }

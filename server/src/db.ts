@@ -11,6 +11,7 @@ import { spendDurationMigration, spendMigration, spendTokensMigration, textRatin
 import { wardrobeMigration } from "./migrations/wardrobe.js";
 import { postAutomationMigration } from "./migrations/postAutomation.js";
 import { weekPlanMigration } from "./migrations/weekPlan.js";
+import { workspacesMigration } from "./migrations/workspaces.js";
 
 export const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 5, idleTimeoutMillis: 10_000, connectionTimeoutMillis: 10_000 });
 if (config.isVercel) attachDatabasePool(pool);
@@ -45,7 +46,8 @@ export async function tx<T>(fn: (c: pg.PoolClient) => Promise<T>): Promise<T> {
 
 export const nowIso = () => new Date().toISOString();
 
-const migrations: string[] = [
+/** In order; the database remembers how many it has run. Exported for the tests that start from an older database. */
+export const migrations: string[] = [
   `
   CREATE TABLE users (
     id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -428,6 +430,8 @@ const migrations: string[] = [
   postAutomationMigration,
   // Requests for access from the sign-in page. See migrations/accessRequests.ts.
   accessRequestsMigration,
+  // Workspaces, stage 1: the structure, with everything in the first workspace. See migrations/workspaces.ts.
+  workspacesMigration,
 ];
 
 let readyPromise: Promise<void> | null = null;
