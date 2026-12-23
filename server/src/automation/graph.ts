@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { z } from "zod";
 
 /**
@@ -233,49 +232,4 @@ function canonical(v: unknown): string {
   if (Array.isArray(v)) return `[${v.map(canonical).join(",")}]`;
   if (v && typeof v === "object") return `{${Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, x]) => `${k}:${canonical(x)}`).join(",")}}`;
   return JSON.stringify(v);
-}
-
-export const HANDOVER_LINE = "I’ve passed this to our team. They’ll reply to you here.";
-
-/** "Answer and collect quotes", the ready-made workflow a Page starts from (Figma 52, A). */
-export function starterGraph(savedReplies: { id: string; name: string }[] = []): Graph {
-  const closed = savedReplies.find((r) => /clos|outside|after hours/i.test(r.name));
-  const id = () => randomUUID().slice(0, 8);
-  const [trigger, person, team, hours, shut, agent, unsure, tag, done] = Array.from({ length: 9 }, id) as [string, string, string, string, string, string, string, string, string];
-  const condition = (test: ConditionConfig["test"]): ConditionConfig => ({ test, hours: { days: [1, 2, 3, 4, 5, 6], from: "08:00", to: "21:00" }, keywords: [], tag: "" });
-  return {
-    nodes: [
-      { id: trigger, kind: "trigger", x: 0, y: 0, config: {} },
-      { id: person, kind: "condition", x: 0, y: 140, config: condition("asks_person") },
-      { id: team, kind: "handover", x: 300, y: 140, config: { message: HANDOVER_LINE, summary: false } },
-      { id: hours, kind: "condition", x: 0, y: 270, config: condition("business_hours") },
-      { id: shut, kind: "saved_reply", x: 300, y: 270, config: { replyId: closed?.id ?? null, name: closed?.name ?? "", thenWait: true } },
-      {
-        id: agent,
-        kind: "agent",
-        x: 0,
-        y: 400,
-        config: {
-          instructions: "Answer customers’ questions. When someone wants a quote, get the details, then pass it to us.",
-          capabilities: { savedReplies: true, pageData: true, quote: true, photo: false, note: true, tag: true, handover: true },
-          model: "",
-          repliesPerChat: 6,
-          details: [...DEFAULT_DETAILS],
-        },
-      },
-      { id: unsure, kind: "handover", x: 300, y: 400, config: { message: HANDOVER_LINE, summary: false } },
-      { id: tag, kind: "tag", x: 0, y: 550, config: { tag: "Quote" } },
-      { id: done, kind: "handover", x: 0, y: 660, config: { message: HANDOVER_LINE, summary: true } },
-    ],
-    edges: [
-      { from: trigger, exit: "next", to: person },
-      { from: person, exit: "yes", to: team },
-      { from: person, exit: "no", to: hours },
-      { from: hours, exit: "no", to: shut },
-      { from: hours, exit: "yes", to: agent },
-      { from: agent, exit: "not_sure", to: unsure },
-      { from: agent, exit: "quote_ready", to: tag },
-      { from: tag, exit: "next", to: done },
-    ],
-  };
 }

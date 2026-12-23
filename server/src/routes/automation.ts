@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { zonedParts, zonedToUtc } from "../analytics/time.js";
 import { canUsePage, requireOwner, requirePage, requireUser } from "../auth.js";
-import { AgentConfig, deployProblems, Graph, starterGraph } from "../automation/graph.js";
+import { AgentConfig, deployProblems, Graph } from "../automation/graph.js";
 import { giveBack, takeOver } from "../automation/handover.js";
 import { INSTRUCTIONS_MAX, writeInstructions } from "../automation/instructions.js";
 import { playground, PlaygroundRequest } from "../automation/playground.js";
@@ -27,6 +27,7 @@ import {
   saveDraftGraph,
   setMode,
 } from "../automation/store.js";
+import { TEMPLATE_IDS, templateGraph, TEMPLATES } from "../automation/templates.js";
 import { getPage, listPages } from "../facebook/pages.js";
 import { listSavedReplies } from "../inbox/savedReplies.js";
 import { getThread } from "../inbox/store.js";
@@ -41,6 +42,8 @@ import { errorReply, HttpError, parse, stopSignal } from "./api.js";
  */
 const PageParam = z.object({ id: z.string().min(1).max(64) });
 const Uuid = z.object({ id: z.uuid() });
+/** `replace`: the person agreed to lose the draft they have. The deployed version stays as it is. */
+const StartFrom = z.object({ template: z.enum(TEMPLATE_IDS).default("quotes"), replace: z.boolean().default(false) }).strict();
 
 export async function automationRoutes(app: FastifyInstance) {
   const route =
@@ -113,6 +116,13 @@ export async function automationRoutes(app: FastifyInstance) {
       return listAll();
     }),
   );
+  app.get(
+    "/api/automation/templates",
+    route(async (req) => {
+      requireOwner(req);
+      return { templates: TEMPLATES };
+    }),
+  );
   app.post(
     "/api/automation/pause-all",
     route(async (req) => {
@@ -129,8 +139,9 @@ export async function automationRoutes(app: FastifyInstance) {
     "/api/pages/:id/automation/starter",
     route(async (req) => {
       const { page } = await ownerPage(req);
-      if ((await getWorkflow(page.id)).draft) throw new HttpError(409, "This Page already has a workflow.");
-      await saveDraftGraph(page.id, starterGraph(await listSavedReplies(page.id)));
+      const { template, replace } = parse(StartFrom, req.body ?? {});
+      if (!replace && (await getWorkflow(page.id)).draft) throw new HttpError(409, "This Page already has a workflow.");
+      await saveDraftGraph(page.id, templateGraph(template, await listSavedReplies(page.id)));
       return detail(page.id);
     }),
   );

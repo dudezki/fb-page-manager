@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { countChanges, deployProblems, Graph, starterGraph, type Graph as G, type NodeKind } from "./graph.js";
+import { countChanges, deployProblems, Graph, type Graph as G, type NodeKind } from "./graph.js";
+import { templateGraph } from "./templates.js";
 
 const CLOSED = { id: "7f8d2c1e-5b1a-4f4e-9b0a-1d2c3b4a5f60", name: "We’re closed" };
-const good = () => starterGraph([CLOSED]);
+const good = () => templateGraph("quotes", [CLOSED]);
 const ids = new Set([CLOSED.id]);
 const find = (g: G, kind: NodeKind, n = 0) => g.nodes.filter((x) => x.kind === kind)[n]!;
 const messages = (g: G) => deployProblems(g, ids).map((p) => p.message).join("\n");
@@ -11,7 +12,7 @@ const messages = (g: G) => deployProblems(g, ids).map((p) => p.message).join("\n
 test("the starter workflow is valid and can be deployed once its saved reply is chosen", () => {
   assert.equal(Graph.safeParse(good()).success, true);
   assert.deepEqual(deployProblems(good(), ids), []);
-  assert.match(messages(starterGraph()), /no reply chosen/);
+  assert.match(messages(templateGraph("quotes")), /no reply chosen/);
 });
 
 test("a condition needs a step on both exits, and the message names it", () => {

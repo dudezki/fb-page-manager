@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { asksFor, hasKeyword, inHours } from "./conditions.js";
-import { starterGraph, type Graph } from "./graph.js";
+import { type Graph } from "./graph.js";
+import { templateGraph } from "./templates.js";
 import { replyProblem, unknownPrices } from "./replyCheck.js";
 import { walk, type AgentResult, type Runners } from "./walk.js";
 
@@ -28,7 +29,7 @@ const kinds = (x: { path: { kind: string }[] }) => x.path.map((p) => p.kind).joi
 
 test("an ordinary answer ends at the agent", async () => {
   const { r } = runners();
-  const x = await walk(starterGraph([CLOSED]), r);
+  const x = await walk(templateGraph("quotes", [CLOSED]), r);
   assert.equal(kinds(x), "trigger condition condition agent");
   assert.equal(x.reply, "We open at 8.");
   assert.equal(x.handedOver, false);
@@ -37,19 +38,19 @@ test("an ordinary answer ends at the agent", async () => {
 
 test("asking for a person hands over with one line and no AI; asking to stop is met with silence", async () => {
   const a = runners({ person: "person" });
-  const x = await walk(starterGraph([CLOSED]), a.r);
+  const x = await walk(templateGraph("quotes", [CLOSED]), a.r);
   assert.equal(kinds(x), "trigger condition handover");
   assert.match(x.reply, /passed this to our team/);
   assert.deepEqual(a.log, []);
   assert.equal(x.label, "Asks for a person");
-  const y = await walk(starterGraph([CLOSED]), runners({ person: "stop" }).r);
+  const y = await walk(templateGraph("quotes", [CLOSED]), runners({ person: "stop" }).r);
   assert.equal(y.reply, "");
   assert.equal(y.handedOver, true);
 });
 
 test("outside business hours the saved reply is said, then the chat waits for a person", async () => {
   const { r, log } = runners({ open: false });
-  const x = await walk(starterGraph([CLOSED]), r);
+  const x = await walk(templateGraph("quotes", [CLOSED]), r);
   assert.equal(x.reply, "We're closed. We open at 8 AM.");
   assert.equal(x.handedOver, true);
   assert.equal(x.reason, "after “We’re closed”");
@@ -58,7 +59,7 @@ test("outside business hours the saved reply is said, then the chat waits for a 
 
 test("a ready quote is tagged, summed up and handed over, keeping the agent's own words", async () => {
   const { r, log } = runners({ agent: answer({ reply: "Got it, the team will send the price.", exit: "quote_ready" }) });
-  const x = await walk(starterGraph([CLOSED]), r);
+  const x = await walk(templateGraph("quotes", [CLOSED]), r);
   assert.equal(kinds(x), "trigger condition condition agent tag handover");
   assert.deepEqual(log, ["agent", "tag Quote", "summary"]);
   assert.equal(x.reply, "Got it, the team will send the price.");
@@ -66,7 +67,7 @@ test("a ready quote is tagged, summed up and handed over, keeping the agent's ow
 });
 
 test("a draft with a missing connector or a loop still ends with a person, never in silence", async () => {
-  const g = starterGraph([CLOSED]);
+  const g = templateGraph("quotes", [CLOSED]);
   const agent = g.nodes.find((n) => n.kind === "agent")!;
   g.edges = g.edges.filter((e) => e.from !== agent.id);
   const x = await walk(g, runners({ agent: answer({ reply: "", exit: "not_sure" }) }).r);

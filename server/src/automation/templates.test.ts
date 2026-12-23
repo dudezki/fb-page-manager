@@ -1,0 +1,47 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { deployProblems, Graph } from "./graph.js";
+import { TEMPLATE_IDS, templateGraph, TEMPLATES } from "./templates.js";
+import { walk, type Runners } from "./walk.js";
+
+const CLOSED = { id: "7f8d2c1e-5b1a-4f4e-9b0a-1d2c3b4a5f60", name: "We’re closed" };
+
+test("every template is listed once, is valid and can be deployed", () => {
+  assert.deepEqual(TEMPLATES.map((t) => t.id), [...TEMPLATE_IDS]);
+  for (const id of TEMPLATE_IDS) {
+    const g = templateGraph(id, [CLOSED]);
+    assert.equal(Graph.safeParse(g).success, true, id);
+    assert.deepEqual(deployProblems(g, new Set([CLOSED.id])), [], id);
+    if (id !== "quotes") assert.deepEqual(deployProblems(templateGraph(id), new Set()), [], `${id} without saved replies`);
+  }
+});
+
+test("each copy has its own step ids, and no two steps overlap", () => {
+  for (const id of TEMPLATE_IDS) {
+    const [a, b] = [templateGraph(id), templateGraph(id)];
+    assert.equal(a.nodes.some((n) => b.nodes.some((m) => m.id === n.id)), false, id);
+    assert.equal(new Set(a.nodes.map((n) => `${n.x}:${n.y}`)).size, a.nodes.length, id);
+  }
+});
+
+test("after hours only: silent and with the team while open, the assistant answers while closed", async () => {
+  const run = (open: boolean) => {
+    const answer = { reply: "We open at 8.", exit: null, why: "", detail: "", label: "Agent" };
+    const r: Runners = {
+      condition: (n) => ({ yes: n.config.test === "business_hours" && open, detail: "" }),
+      savedReply: () => null,
+      agent: async () => answer,
+      collect: async () => answer,
+      tag: async () => {},
+      note: async () => {},
+      summary: async () => {},
+    };
+    return walk(templateGraph("after_hours"), r);
+  };
+  const open = await run(true);
+  assert.equal(open.reply, "");
+  assert.equal(open.handedOver, true);
+  const closed = await run(false);
+  assert.equal(closed.reply, "We open at 8.");
+  assert.equal(closed.handedOver, false);
+});
