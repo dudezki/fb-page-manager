@@ -12,9 +12,9 @@ const title = computed(() => (props.part === "add" ? "Add a capability" : CAPABI
 const missing = computed(() => CAPABILITIES.filter((c) => !props.step.config.capabilities[c]));
 const about = computed(() => {
   if (props.part === "quote") return "Collects these before it hands over. Adds the way out “Quote ready”.";
-  return props.part === "add" ? "" : `${CAPABILITY[props.part].about}.${props.part === "handover" ? " Every Agent has this." : ""}`;
+  return props.part === "add" ? "" : `${CAPABILITY[props.part].about}.`;
 });
-const removable = computed(() => props.part !== "add" && props.part !== "handover");
+const removable = computed(() => props.part !== "add");
 
 const drawer = ref<HTMLElement | null>(null);
 const options = () => [...drawer.value!.querySelectorAll<HTMLElement>("[data-capability]")];

@@ -6,11 +6,12 @@ import type { IconName } from "../components/Icon.vue";
 export type Mode = "off" | "test" | "on";
 export type NodeKind = "trigger" | "condition" | "agent" | "saved_reply" | "collect" | "tag" | "note" | "handover";
 export type Exit = "next" | "yes" | "no" | "quote_ready" | "not_sure" | "complete";
-export type Capability = "savedReplies" | "pageData" | "quote" | "photo" | "note" | "tag" | "handover";
+export type Capability = "savedReplies" | "pageData" | "quote" | "photo" | "note" | "tag";
 
 export interface AgentConfig {
   instructions: string;
-  capabilities: Record<Capability, boolean>;
+  /** `handover` is always on and never drawn: handing over is the way out "Not sure", not something an Agent uses. */
+  capabilities: Record<Capability, boolean> & { handover: true };
   model: string;
   repliesPerChat: number;
   details: string[];
@@ -286,7 +287,6 @@ export const CAPABILITY: Record<Capability, { name: string; icon: IconName; abou
   note: { name: "Notes", icon: "edit", about: "Writes a note on the customer for the team", doing: "Writing a note", log: "Write a note on the customer" },
   tag: { name: "Tags", icon: "tag", about: "Puts tags on the chat", doing: "Tagging the chat", log: "Tag the chat" },
   photo: { name: "Photos", icon: "image", about: "Sends a photo from Assets when it helps", doing: "Looking for a photo", log: "Send a photo from Assets" },
-  handover: { name: "Hand over", icon: "user", about: "Passes the chat to a person when it isn’t sure", doing: "Handing over", log: "Hand over to a person" },
 };
 export const CAPABILITIES = Object.keys(CAPABILITY) as Capability[];
 /** What is open beside the canvas for the selected Agent instead of the Agent itself. */

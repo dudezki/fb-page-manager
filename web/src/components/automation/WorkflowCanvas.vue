@@ -237,7 +237,7 @@ function onKey(e: KeyboardEvent) {
   if ((e.key !== "Delete" && e.key !== "Backspace") || adding.value) return;
   const [agent, cap] = ((document.activeElement as HTMLElement | null)?.dataset.cap ?? (part.value ? `${selected.value}:${part.value}` : "")).split(":") as [string, Part | undefined];
   if (cap && !pickedEdge.value) {
-    if (cap !== "add" && cap !== "handover") emit("detach", agent, cap);
+    if (cap !== "add") emit("detach", agent, cap);
     return e.preventDefault();
   }
   const focused = (document.activeElement as HTMLElement | null)?.dataset.step;
@@ -346,7 +346,7 @@ function useOf(s: Step, c: Capability): Use | null {
   const [t, state] = [props.trace, stateOf(s)];
   if (!t || state === "off") return t ? "off" : null;
   if (state === "working") return t.using === c ? "using" : t.used.includes(c) ? "used" : "off";
-  return t.notes[s.id]?.used.includes(c) || (c === "handover" && leftBy(s) === "not_sure") ? "used" : "off";
+  return t.notes[s.id]?.used.includes(c) ? "used" : "off";
 }
 /** The line's path, and where its button goes: on it, or beside its label. */
 function lineOf(p: EdgeProps) {

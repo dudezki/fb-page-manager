@@ -1,5 +1,5 @@
 <script lang="ts">
-/** Between two capabilities, from middle to middle. Seven side by side fit the room `addStep.ts` keeps under an Agent. */
+/** Between two capabilities, from middle to middle. A full row of them and the + fit the room `addStep.ts` keeps under an Agent. */
 export const PITCH = 86;
 /** How far the row reaches below its Agent's card. */
 export const REACH = 226;
@@ -35,7 +35,7 @@ const ring = (c: (typeof items.value)[number]) => (c.use ? RING[c.use] : props.o
 </script>
 
 <template>
-  <div class="caps">
+  <div v-if="items.length" class="caps">
     <svg width="1" height="1" class="absolute top-0 left-0 overflow-visible" fill="none" aria-hidden="true">
       <path v-for="c in items" :key="c.id" :d="c.line" :class="c.use ? STROKE[c.use] : 'stroke-fg-3'" :stroke-width="c.use === 'used' ? 2 : 1.5" :stroke-dasharray="c.use === 'used' ? undefined : '2 4'" />
       <template v-for="c in items" :key="c.id"><circle v-if="c.use === 'using' && !calm" r="4.5" class="fill-accent"><animateMotion :path="c.line" dur="0.9s" repeatCount="indefinite" calcMode="spline" keyTimes="0;1" keySplines="0.3 0 0.3 1" /></circle></template>
@@ -62,7 +62,7 @@ const ring = (c: (typeof items.value)[number]) => (c.use ? RING[c.use] : props.o
           <span v-if="c.use" class="sr-only">{{ SAID[c.use] }}</span>
         </component>
         <span v-if="c.use === 'used'" class="mark bg-ok" aria-hidden="true"><Icon name="check" :size="12" /></span>
-        <button v-if="!preview && c.id !== 'add' && c.id !== 'handover'" type="button" class="tool nodrag" :aria-label="`Remove “${CAPABILITY[c.id].name}” from “${title}”`" title="Remove this capability" @click.stop="emit('detach', c.id)" @keydown.stop><Icon name="trash" :size="14" /></button>
+        <button v-if="!preview && c.id !== 'add'" type="button" class="tool nodrag" :aria-label="`Remove “${CAPABILITY[c.id].name}” from “${title}”`" title="Remove this capability" @click.stop="emit('detach', c.id)" @keydown.stop><Icon name="trash" :size="14" /></button>
       </li>
     </ul>
   </div>
