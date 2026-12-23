@@ -624,6 +624,8 @@ export const api = {
   /** A fresh, short-lived link to play one of the Page's videos. */
   videoPlay: (pageId: string, videoId: string, signal?: AbortSignal) =>
     request<{ url: string }>("GET", `/api/pages/${enc(pageId)}/videos/${enc(videoId)}/play`, undefined, signal),
+  /** The video served by this app, so frames can be copied from it. */
+  videoFile: (pageId: string, videoId: string) => `/api/pages/${enc(pageId)}/videos/${enc(videoId)}/file`,
   videoFrames: (pageId: string, videoId: string) => request<{ frames: Frame[] }>("GET", `/api/pages/${enc(pageId)}/videos/${enc(videoId)}/frames`),
   useFrame: (pageId: string, videoId: string, frameId: string) =>
     request<{ thumbnail: string | null }>("POST", `/api/pages/${enc(pageId)}/videos/${enc(videoId)}/frame`, { frameId }),

@@ -95,6 +95,7 @@ import {
   MAX_ART_INSTRUCTIONS,
   MAX_ART_TITLE,
 } from "../facebook/thumbnails.js";
+import { openPageVideo } from "../facebook/videoFile.js";
 import { mailConfigured, MailNotConfigured } from "../mail.js";
 import { passwordProblem, sha256 } from "../security.js";
 import { getPageSettings, PageSettingsFormSchema, PageSettingsSchema, savePageSettings, timezoneFor } from "../pageSettings.js";
@@ -935,6 +936,26 @@ export async function apiRoutes(app: FastifyInstance) {
       await ownedPage(req);
       const p = parse(VideoParams, req.params);
       return { url: await videoPlayLink(p.id, p.videoId) };
+    }),
+  );
+
+  // The video itself, through this server, so the thumbnail maker can copy frames from it.
+  app.get(
+    "/api/pages/:id/videos/:videoId/file",
+    route(async (req, reply) => {
+      await ownedPage(req);
+      const p = parse(VideoParams, req.params);
+      const r = await openPageVideo(p.id, p.videoId, req.headers.range);
+      for (const name of ["content-type", "content-length", "content-range", "etag", "last-modified"]) {
+        const v = r.headers.get(name);
+        if (v) reply.header(name, v);
+      }
+      // If this address is opened as a page, nothing in it may run or load.
+      reply.header("content-security-policy", "default-src 'none'; sandbox");
+      reply.header("accept-ranges", "bytes");
+      reply.header("cache-control", "private, max-age=300");
+      reply.code(206);
+      return reply.send(Readable.fromWeb(r.body as import("node:stream/web").ReadableStream));
     }),
   );
 

@@ -17,6 +17,8 @@ const within = <T>(p: Promise<T>, ms: number, what: string) =>
 
 export interface OpenVideo {
   duration: number;
+  width: number;
+  height: number;
   /** The frame at that second, scaled so its longer side is at most `maxSide`. One call at a time. */
   frameAt(sec: number, maxSide?: number): Promise<HTMLCanvasElement>;
   close(): void;
@@ -49,6 +51,14 @@ export async function openVideo(src: string): Promise<OpenVideo> {
     if (!v.videoWidth || !Number.isFinite(v.duration)) throw new UnreadableVideo("This browser can't show the video's picture.");
   } catch (e) {
     close();
+    // The browser reports a refused address the same way as a codec it can't play, so ask the server which it was.
+    if (e instanceof UnreadableVideo && !src.startsWith("blob:")) {
+      const ok = await fetch(src, { headers: { range: "bytes=0-0" }, signal: AbortSignal.timeout(OPEN_MS) }).then(
+        (r) => (void r.body?.cancel(), r.ok),
+        () => false,
+      );
+      if (!ok) throw new Error("The video didn't load.");
+    }
     throw e;
   }
 
@@ -71,6 +81,8 @@ export async function openVideo(src: string): Promise<OpenVideo> {
 
   return {
     duration: v.duration,
+    width: v.videoWidth,
+    height: v.videoHeight,
     async frameAt(sec, maxSide = MAX_SIDE) {
       await seek(sec);
       const k = Math.min(1, maxSide / Math.max(v.videoWidth, v.videoHeight));
