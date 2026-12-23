@@ -218,6 +218,9 @@ export const saveProgress = (id: string, stepId: string, path: PathStep[]) =>
 export const saveUsed = (id: string, path: PathStep[], on: PathStep) =>
   q("UPDATE automation_runs SET path = $2 WHERE id = $1 AND finished_at IS NULL", [id, JSON.stringify([...path, { ...on, open: true }])]);
 
+/** In place of a step: every step is done and the reply is on its way to Facebook. The web app reads it as "Sending…". */
+export const SENDING = "reply";
+
 export async function finishRun(id: string, e: RunEnd): Promise<boolean> {
   const r = await one(
     `UPDATE automation_runs SET outcome = $2, reason = $3, workflow_id = $4, path = $5, step_label = $6, why = $7, reply_text = $8, provider = $9, cost_usd = $10,
@@ -275,7 +278,7 @@ export async function dailyUse(pageId: string, threadId: string, mode: Mode, fro
 
 /** A run that hasn't finished by now never will: its server stopped. */
 const LOST = "2 minutes";
-const RUN = `SELECT r.id, r.thread_id, t.person_name, r.mode, r.workflow_id, r.path, r.step_id, r.outcome, r.reason, r.reply_text, r.provider, r.cost_usd::float8 AS cost, r.started_at,
+const RUN = `SELECT r.id, r.thread_id, t.person_name, r.mode, r.workflow_id, r.path, r.step_id, r.outcome, r.reason, r.reply_text, r.provider, r.cost_usd::float8 AS cost, r.started_at, r.finished_at,
     GREATEST(0, round(extract(epoch FROM now() - r.step_at) * 1000))::float8 AS step_ms, r.finished_at IS NOT NULL AS finished, r.started_at < now() - interval '${LOST}' AS late,
     (SELECT i.text FROM inbox_items i WHERE i.thread_id = r.thread_id AND i.fb_id = r.trigger_mid) AS message`;
 const FROM_RUNS = "FROM automation_runs r JOIN inbox_threads t ON t.id = r.thread_id WHERE r.page_id = $1";
@@ -298,6 +301,7 @@ function runView(r: Record<string, unknown>) {
     stepId: (r.step_id as string) ?? null,
     stepMs: (r.step_ms as number) ?? 0,
     finished: !!r.finished || lost,
+    finishedAt: iso(r.finished_at),
     /** Null once finished: a newer message answers for this one. */
     outcome: lost ? ("failed" as const) : ((r.outcome as Outcome) ?? null),
     reason: lost ? "it took too long" : ((r.reason as string) ?? null),

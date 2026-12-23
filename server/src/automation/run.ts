@@ -12,7 +12,7 @@ import { assistantTakes, handOver, personInCharge } from "./handover.js";
 import { inReplyOrder, whoAnswered } from "./order.js";
 import { SETTLE_MS } from "./settings.js";
 import { customerSigns } from "./signs.js";
-import { answersIn, claimRun, dailyUse, dayStart, finishRun, getAutomation, liveWorkflow, pause, refusedInARow, saveProgress, saveUsed, stillOpen, type RunEnd } from "./store.js";
+import { answersIn, claimRun, dailyUse, dayStart, finishRun, getAutomation, liveWorkflow, pause, refusedInARow, saveProgress, saveUsed, SENDING, stillOpen, type RunEnd } from "./store.js";
 import { saveSnapshot } from "./snapshot.js";
 import type { PathStep } from "./walk.js";
 
@@ -137,6 +137,7 @@ export async function handleMessage(m: StoredMessage, o: { settleMs?: number } =
       if (!r.reply || r.held) await signs!.stop();
       else {
         await signs!.settled(); // a late "typing…" would stay up after the reply
+        await note(saveProgress(runId!, SENDING, log.path!));
         if (!(await stillOpen(runId!))) return;
         try {
           log.sentMid = await sendAutomatic(chat, runId!, r.reply, r.photoId);

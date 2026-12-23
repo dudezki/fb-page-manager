@@ -1,23 +1,38 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { describe, modelName, replyCost, type Graph, type RunView } from "../../lib/automationApi";
+import { clockOrDay, describe, modelName, replyCost, type Graph, type RunView } from "../../lib/automationApi";
+import { REPLY_TITLE, replyId, replyStatus, SENDING, type ReplyStatus } from "../../lib/replyCards";
 import type { PanelStep, Trace } from "../../lib/runPlayer";
 import { useAppStore } from "../../stores/app";
 import Icon from "../Icon.vue";
 import WorkflowCanvas from "./asyncCanvas";
 
 /** A run on its workflow (Figma 57): the path it takes on the canvas, and what happened at each step beside it. */
-const props = defineProps<{ pageId: string; modelOf: (id: string) => string; graph: Graph | null; run: RunView | null; trace: Trace | null; panel: PanelStep[]; done: boolean }>();
+const props = defineProps<{ pageId: string; modelOf: (id: string) => string; makerOf: (id: string) => string; graph: Graph | null; run: RunView | null; trace: Trace | null; panel: PanelStep[]; done: boolean }>();
 const app = useAppStore(); // the Inbox opens on the selected Page, so the link selects this one first
 
+/** What became of the reply, on the card at the end of its path (Figma 60). */
+const reply = computed(() => {
+  const [r, t] = [props.run, props.trace];
+  if (!props.graph || !r || !t) return null;
+  return replyStatus(props.graph, r, { done: props.done, sending: !r.finished && r.stepId === SENDING && !t.current, sentAt: r.finishedAt ? clockOrDay(r.finishedAt) : "" });
+});
+/** A reply that was stopped is marked on its own card, not on the step that wrote it. */
+const stoppedReply = computed(() => reply.value?.state === "held" || reply.value?.state === "failed");
+const drawn = computed(() => props.trace && { ...props.trace, stopped: stoppedReply.value ? null : props.trace.stopped, reply: reply.value });
+
+type Tone = PanelStep["tone"] | "draft";
+const TONE: Record<ReplyStatus["state"], Tone> = { sending: "now", sent: "ok", draft: "draft", held: "warn", failed: "bad" };
 /** Steps carry the names on their cards; the log's own are for runs without a workflow copy. */
-const steps = computed(() =>
-  props.panel.map((p) => {
+const steps = computed(() => {
+  const list = props.panel.map((p): { id: string; title: string; detail: string; time: string; tone: Tone } => {
     const n = props.graph?.nodes.find((x) => x.id === p.id);
-    return n ? { ...p, title: describe(n, props).title } : p;
-  }),
-);
-const COLOR = { ok: "text-ok", now: "text-accent", warn: "text-warn", bad: "text-bad" };
+    return { ...p, title: n ? describe(n, props).title : p.title, tone: stoppedReply.value && p.tone !== "now" ? "ok" : p.tone };
+  });
+  return reply.value ? [...list, { id: replyId(reply.value.after), title: REPLY_TITLE, detail: reply.value.text, time: "", tone: TONE[reply.value.state] }] : list;
+});
+const COLOR: Record<Tone, string> = { ok: "text-ok", now: "text-accent", warn: "text-warn", bad: "text-bad", draft: "text-fg-2" };
+const MARK = { ok: "check", warn: "alert", bad: "alert", draft: "minus" } as const;
 /** How it ended, unless it simply replied. */
 const ending = computed(() => {
   const r = props.run;
@@ -38,7 +53,7 @@ const spoken = computed(() => ending.value?.text ?? (props.done ? "Done" : [step
 
 <template>
   <div class="flex min-h-0 flex-1">
-    <WorkflowCanvas v-if="graph" :model-value="graph" :selected="null" :model-of="modelOf" :problems="[]" :trace="trace" preview />
+    <WorkflowCanvas v-if="graph" :model-value="graph" :selected="null" :model-of="modelOf" :maker-of="makerOf" :problems="[]" :trace="drawn" preview />
     <div v-else class="min-w-0 flex-1"><slot name="no-graph" /></div>
 
     <aside aria-label="This message" class="flex w-[336px] shrink-0 flex-col overflow-y-auto border-l border-line-strong bg-raised px-[18px] py-4">
@@ -51,7 +66,7 @@ const spoken = computed(() => ending.value?.text ?? (props.done ? "Done" : [step
         <ol class="mt-4 space-y-3.5">
           <li v-for="s in steps" :key="s.id" class="fade-in grid grid-cols-[14px_minmax(0,1fr)_auto] gap-x-3" :aria-current="s.tone === 'now' ? 'step' : undefined">
             <span class="grid h-5 place-items-center" :class="COLOR[s.tone]">
-              <span v-if="s.tone === 'now'" class="size-2.5 rounded-full bg-accent" /><Icon v-else :name="s.tone === 'ok' ? 'check' : 'alert'" :size="14" />
+              <span v-if="s.tone === 'now'" class="size-2.5 rounded-full bg-accent" /><Icon v-else :name="MARK[s.tone]" :size="14" />
             </span>
             <span class="text-small font-medium text-fg wrap-anywhere">{{ s.title }}</span>
             <span class="tnum text-cap leading-5 text-fg-2">{{ s.time }}</span>

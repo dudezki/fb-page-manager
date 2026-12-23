@@ -57,10 +57,13 @@ function opening({ add, join }: Build): string {
   return person;
 }
 
-/** The room an agent's capabilities take under it (`ROOM` in web/src/lib/addStep.ts), and the space between two rows on its right. */
-export const AGENT_ROOM = 310;
+/**
+ * The room an agent with its capabilities takes, from its top, and the rows on its right (web/src/lib/addStep.ts). The
+ * first row, a little above its top, is where the canvas draws the reply.
+ */
+export const AGENT_ROOM = 380;
 export const AGENT_ROOM_WIDE = 500;
-const ROW = 88;
+export const agentRow = (i: number) => 88 * i - 24;
 
 /**
  * An agent at `y` (in `column`) that hands over what it isn't sure of and, when it collects details, tags the chat and
@@ -69,11 +72,11 @@ const ROW = 88;
 function answering({ add, join }: Build, y: number, config: AgentConfig, tag = "", column = 0): string {
   const id = add("agent", column, y, config);
   const { quote } = config.capabilities;
-  join(id, "not_sure", add("handover", column + 1, quote ? y + ROW : y, { message: HANDOVER_LINE, summary: false }));
+  join(id, "not_sure", add("handover", column + 1, y + agentRow(quote ? 2 : 1), { message: HANDOVER_LINE, summary: false }));
   if (quote) {
-    const tagged = add("tag", column + 1, y, { tag });
+    const tagged = add("tag", column + 1, y + agentRow(1), { tag });
     join(id, "quote_ready", tagged);
-    join(tagged, "next", add("handover", column + 2, y, { message: HANDOVER_LINE, summary: true }));
+    join(tagged, "next", add("handover", column + 2, y + agentRow(1), { message: HANDOVER_LINE, summary: true }));
   }
   return id;
 }

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { deployProblems, Graph } from "./graph.js";
-import { AGENT_ROOM, AGENT_ROOM_WIDE, TEMPLATE_IDS, templateGraph, TEMPLATES } from "./templates.js";
+import { AGENT_ROOM, AGENT_ROOM_WIDE, agentRow, TEMPLATE_IDS, templateGraph, TEMPLATES } from "./templates.js";
 import { walk, type Runners } from "./walk.js";
 
 const CLOSED = { id: "7f8d2c1e-5b1a-4f4e-9b0a-1d2c3b4a5f60", name: "We’re closed" };
@@ -41,12 +41,14 @@ test("connectors run right or down, the way the canvas draws them, and an agent'
   }
 });
 
-test("nothing sits where an agent's capabilities are drawn", () => {
+test("nothing sits where an agent's reply and capabilities are drawn", () => {
   for (const id of TEMPLATE_IDS) {
     const g = templateGraph(id);
     for (const a of g.nodes.filter((n) => n.kind === "agent")) {
-      const under = g.nodes.filter((n) => n.id !== a.id && n.x + 190 > a.x && n.x < a.x + AGENT_ROOM_WIDE && n.y >= a.y + 170 && n.y < a.y + AGENT_ROOM);
+      const under = g.nodes.filter((n) => n.id !== a.id && n.x + 190 > a.x && n.x < a.x + AGENT_ROOM_WIDE && n.y >= a.y + agentRow(a.config.capabilities.quote ? 3 : 2) && n.y < a.y + AGENT_ROOM);
       assert.deepEqual(under.map((n) => n.kind), [], id);
+      const reply = g.nodes.filter((n) => n.x === a.x + 300 && n.y < a.y + agentRow(1) && n.y + 80 > a.y + agentRow(0));
+      assert.deepEqual(reply.map((n) => n.kind), [], id);
     }
   }
 });

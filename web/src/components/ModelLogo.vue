@@ -8,7 +8,7 @@
  */
 import { computed } from "vue";
 
-const props = defineProps<{ provider: string; size?: number }>();
+const props = defineProps<{ provider: string; size?: number; /** A circle, as on an Agent's card. */ round?: boolean }>();
 const ALIAS: Record<string, string> = { google: "gemini", bfl: "flux", klingai: "kling" };
 const LOGOS = Object.fromEntries(
   Object.entries(import.meta.glob<string>("../assets/model-logos/*.svg", { eager: true, query: "?url", import: "default" })).map(([path, url]) => [
@@ -29,7 +29,8 @@ const px = computed(() => props.size ?? 32);
 
 <template>
   <span
-    class="inline-grid shrink-0 place-items-center rounded-md bg-raised ring-1 ring-line"
+    class="inline-grid shrink-0 place-items-center ring-1"
+    :class="round ? 'rounded-full bg-app ring-line-strong' : 'rounded-md bg-raised ring-line'"
     :style="{ width: `${px}px`, height: `${px}px` }"
     aria-hidden="true"
   >
