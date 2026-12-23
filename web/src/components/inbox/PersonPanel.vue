@@ -8,11 +8,14 @@ import Avatar from "../Avatar.vue";
 import Icon from "../Icon.vue";
 import ChatStyleBars from "./ChatStyleBars.vue";
 import ReadHeading from "./ReadHeading.vue";
+import AiKeyNotice from "../AiKeyNotice.vue";
+import { useAiReady } from "../../lib/aiReady";
 import { shortDate } from "./time";
 
 /** Who the conversation is with: figures we actually have, and the team's notes the AI reads when drafting. */
 const props = defineProps<{ detail: ThreadDetail; pageName: string; inDrawer?: boolean }>();
 
+const aiReady = useAiReady("text", () => props.detail.thread.pageId);
 const notes = ref(props.detail.notes);
 const state = ref<"saved" | "saving" | "failed">("saved");
 let saved = props.detail.notes;
@@ -85,7 +88,7 @@ watch(
 const updating = computed(() => (enough.value ? !!style.value.reading : !!insight.value.readAt && !!notes.value.trim()));
 const newItems = computed(() => (enough.value ? style.value.newItems : insight.value.newItems));
 const canRead = computed(() => !reading.value && !found.value && (!updating.value || newItems.value > 0));
-const action = computed(() => (!canRead.value ? null : !updating.value ? "Read the chat" : enough.value ? `Update · ${newItems.value} new` : "Update"));
+const action = computed(() => (!canRead.value || !aiReady.value ? null : !updating.value ? "Read the chat" : enough.value ? `Update · ${newItems.value} new` : "Update"));
 /** "Vercel AI Gateway (anthropic/claude-sonnet-5)" → "claude-sonnet-5". */
 const model = computed(() => found.value?.provider.match(/\(([^)]+)\)/)?.[1]?.split("/").pop() ?? found.value?.provider ?? "");
 
@@ -190,6 +193,7 @@ const canNote = computed(() => !!props.detail.thread.personId);
         <h3 v-else id="style-h" class="flex min-h-6 items-center text-small font-medium text-fg-2">Chat psychology</h3>
         <p v-if="!enough" class="tnum text-small text-fg-2">{{ style.have }} of {{ style.needed }} messages needed. Too early to tell.</p>
         <ChatStyleBars v-else-if="style.reading || reading" :reading="style.reading" :loading="reading" />
+        <AiKeyNotice v-else-if="!aiReady" to="read chats with AI" />
         <p v-else class="text-small text-fg-2">See how this person chats and how to answer them.</p>
         <template v-if="enough">
           <AiStatus v-if="job.state.value === 'failed'" state="failed" :label="job.label.value" class="h-auto! whitespace-normal!" @retry="read" />

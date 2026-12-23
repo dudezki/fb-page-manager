@@ -1,7 +1,7 @@
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 import { spendApi, type SpendBudget } from "../lib/spendApi";
-import { api, ApiError, type Batch, type Me, type Page } from "../api";
+import { api, ApiError, type Batch, type ListedPage, type Me } from "../api";
 
 const PAGE_KEY = "pm.selectedPage"; // only a Page id, never a token
 /** "1" while this browser is likely signed in. Only picks what a reload draws first; the server decides access. */
@@ -9,7 +9,7 @@ const SIGNED_IN_KEY = "pm.signedIn";
 
 export const useAppStore = defineStore("app", () => {
   const me = ref<Me | null>(null);
-  const pages = ref<Page[]>([]);
+  const pages = ref<ListedPage[]>([]);
   const batches = ref<Batch[]>([]);
   const selectedPageId = ref<string | null>(localStorage.getItem(PAGE_KEY));
   const loadError = ref<string | null>(null);

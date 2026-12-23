@@ -6,10 +6,12 @@ import { announceRequest, declineRequest, listAccessRequests, requestAccess } fr
 import { generateCaption } from "../ai/captions.js";
 import { modelSpeeds } from "../ai/modelSpeeds.js";
 import { textModels } from "../ai/textModels.js";
-import { checkGatewayKey, hasPageGatewayKey, setPageGatewayKey } from "../ai/gatewayKey.js";
+import { hasPageGatewayKey, setPageGatewayKey } from "../ai/gatewayKey.js";
+import { withAi } from "../ai/ready.js";
+import { AI_PROVIDERS, aiKeys, checkKey, setWorkspaceKey, type AiProviderId } from "../ai/workspaceKeys.js";
 import { draftInstruction } from "../ai/instructionDraft.js";
 import { MAX_INSTRUCTION_CHARS, MAX_RULE_CHARS, MAX_RULES, polishText } from "../ai/polish.js";
-import { AiError, listOllamaModels } from "../ai/providers.js";
+import { AiError, ollamaInfo } from "../ai/providers.js";
 import { BudgetError, rateCaption, textModelRatings, textModelTimes, timeUntimed } from "../spend/spend.js";
 import { contributorStats } from "../analytics/contributors.js";
 import { dashboard, MIN_POSTS_FOR_STRATEGY, suggestSlots } from "../analytics/stats.js";
@@ -108,6 +110,16 @@ import { WardrobeError } from "../studio/wardrobe.js";
 
 const IdParam = z.object({ id: z.string().min(1).max(120) });
 const UserIdParam = z.object({ id: z.uuid() });
+
+/** An AI provider's key to save, or null to remove the saved one. */
+const KeyBody = z.object({ key: z.string().trim().regex(/^[A-Za-z0-9_\-.]{20,300}$/, "That doesn't look like an API key.").nullable() }).strict();
+const KEY_FROM: Record<AiProviderId, string> = { gateway: "Vercel AI Gateway", anthropic: "Anthropic", ollama: "Ollama Cloud" };
+/** Refuses a key its provider doesn't accept, or that couldn't be checked. */
+async function mustWork(provider: AiProviderId, key: string, stop?: AbortSignal) {
+  const check = await checkKey(provider, key, stop);
+  if (check === "rejected") throw new HttpError(400, `${KEY_FROM[provider]} refused this key. Nothing was saved.`);
+  if (check === "unreachable") throw new HttpError(502, `Couldn't reach ${KEY_FROM[provider]} to check the key. Nothing was saved; try again.`);
+}
 const LOCKED = ["uploading", "scheduled", "published", "removed"];
 const UPLOAD_LINKS_PER_HOUR = 60;
 
@@ -319,13 +331,15 @@ export async function apiRoutes(app: FastifyInstance) {
     "/api/me",
     route(async (req) => {
       const user = requireUser(req);
-      const settings = await getSettings();
+      const [settings, keys] = await Promise.all([getSettings(), aiKeys()]);
       return {
         user,
         usage: await usageToday(user.id),
         app: {
           graphVersion: config.facebook.graphVersion,
           aiProvider: settings.aiProvider,
+          /** The AI providers this workspace can use now. None means AI is off here, except on Pages with their own key. */
+          aiReady: keys.filter((k) => k.source).map((k) => k.provider),
           aiModel:
             settings.aiProvider === "anthropic" ? settings.anthropicModel : settings.aiProvider === "gateway" ? settings.gatewayModel : settings.ollamaModel,
           timezone: settings.timezone,
@@ -342,7 +356,7 @@ export async function apiRoutes(app: FastifyInstance) {
     "/api/pages",
     route(async (req) => {
       const user = requireUser(req);
-      return (await listPages()).filter((p) => canUsePage(user, p.id));
+      return withAi((await listPages()).filter((p) => canUsePage(user, p.id)));
     }),
   );
 
@@ -436,15 +450,11 @@ export async function apiRoutes(app: FastifyInstance) {
       requireOwner(req);
       const p = parse(IdParam, req.params);
       const { key } = parse(
-        z.object({ key: z.string().trim().regex(/^[A-Za-z0-9_\-.]{20,300}$/, "That doesn't look like an AI Gateway API key.").nullable() }).strict(),
+        KeyBody,
         req.body,
       );
       if (!(await getPage(p.id))) throw new HttpError(404, "Page not found.");
-      if (key) {
-        const check = await checkGatewayKey(key);
-        if (check === "rejected") throw new HttpError(400, "AI Gateway rejected that key. Check it in Vercel → AI Gateway → API keys.");
-        if (check === "unreachable") throw new HttpError(502, "Couldn't reach AI Gateway to check the key. Nothing saved; try again.");
-      }
+      if (key) await mustWork("gateway", key);
       await setPageGatewayKey(p.id, key);
       return { hasKey: !!key };
     }),
@@ -1200,11 +1210,39 @@ export async function apiRoutes(app: FastifyInstance) {
     }),
   );
 
+  // This workspace's own AI keys. Owner only; a key is never sent back, only its last 4 characters.
+  app.get(
+    "/api/settings/ai-keys",
+    route(async (req) => {
+      requireOwner(req);
+      return { keys: await aiKeys() };
+    }),
+  );
+
+  app.put(
+    "/api/settings/ai-keys/:provider",
+    route(async (req, reply) => {
+      requireOwner(req);
+      const { provider } = parse(z.object({ provider: z.enum(AI_PROVIDERS) }), req.params);
+      const { key } = parse(KeyBody, req.body);
+      // Cancelled while the provider was being asked: nothing is saved.
+      const stop = stopSignal(req, reply);
+      if (key) await mustWork(provider, key, stop);
+      if (stop.aborted) throw new HttpError(499, "Cancelled. Nothing was saved.");
+      await setWorkspaceKey(provider, key);
+      const keys = await aiKeys();
+      // A workspace whose default AI has no key starts using the one it just added.
+      let { aiProvider } = await getSettings();
+      if (key && !keys.find((k) => k.provider === aiProvider)?.source) ({ aiProvider } = await saveSettings({ aiProvider: provider }));
+      return { keys, aiProvider };
+    }),
+  );
+
   app.get(
     "/api/settings/ollama-models",
     route(async (req) => {
       requireOwner(req);
-      return { url: config.ai.ollamaUrl, cloud: !!config.ai.ollamaApiKey, models: await listOllamaModels() };
+      return ollamaInfo();
     }),
   );
 

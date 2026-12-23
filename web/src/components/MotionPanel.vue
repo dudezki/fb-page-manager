@@ -17,6 +17,8 @@ import { canCutClips, clipFrames, cutClip } from "../lib/clipCut";
 import { putBytes, readVideoMeta, type VideoMeta } from "../upload";
 import AiStatus from "./AiStatus.vue";
 import ClipTrim from "./ClipTrim.vue";
+import AiKeyNotice from "./AiKeyNotice.vue";
+import { useAiReady } from "../lib/aiReady";
 import Icon from "./Icon.vue";
 
 /**
@@ -35,6 +37,7 @@ const PROMPT_MAX = 2500;
 const POLL_MS = 10_000;
 
 const pageId = ref<string | null>(store.selectedPage?.id ?? null);
+const aiReady = useAiReady("pictures", pageId);
 const budget = ref<MotionBudget | null>(null);
 const characters = ref<Character[] | null>(null);
 const characterId = ref<string | null>(null);
@@ -179,6 +182,7 @@ const checklist = computed(() => [
 const canMake = computed(
   () =>
     !!pageId.value &&
+    aiReady.value &&
     checklist.value.every((c) => c.ok) &&
     !capProblem.value &&
     !working.value &&
@@ -545,7 +549,9 @@ const steps = [
       @submit.prevent="make"
     >
       <!-- Model, quality and the action: one group. -->
+      <AiKeyNotice v-if="!aiReady" to="make motion videos" />
       <div
+        v-else
         class="flex h-11 items-stretch overflow-hidden rounded-md border border-line-strong max-md:hidden"
       >
         <span
@@ -1087,7 +1093,7 @@ const steps = [
 
   <!-- Phones: the action sits in a sticky bar at the thumb. -->
   <div
-    v-if="!job && !uploading"
+    v-if="!job && !uploading && aiReady"
     class="sticky bottom-0 z-20 -mx-4 mt-6 -mb-6 border-t border-line bg-sidebar/95 px-4 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur md:hidden"
   >
     <button

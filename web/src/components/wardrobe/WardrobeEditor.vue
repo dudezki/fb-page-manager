@@ -10,6 +10,8 @@ import AiStatus from "../AiStatus.vue";
 import Drawer from "../Drawer.vue";
 import Dropdown from "../Dropdown.vue";
 import Icon from "../Icon.vue";
+import AiKeyNotice from "../AiKeyNotice.vue";
+import { useAppStore } from "../../stores/app";
 import ChipField from "./ChipField.vue";
 
 /** Adds or edits one entry of the wardrobe catalog (Figma 43 L, 44 I). Mounted per entry; `id` null adds a new one. */
@@ -25,6 +27,9 @@ function finish() {
   setTimeout(() => emit("close"), 200);
 }
 
+const app = useAppStore();
+/** These pictures belong to the workspace, so a Page's own key doesn't make them. */
+const aiReady = computed(() => !app.me || app.me.app.aiReady.includes("gateway"));
 const NOUN = { items: "piece", outfits: "outfit", hair: "hairstyle", attributes: "attribute" }[props.type];
 const item = computed(() => (props.type === "items" && props.id ? items.value.get(props.id) : undefined));
 const outfit = computed(() => (props.type === "outfits" && props.id ? outfits.value.get(props.id) : undefined));
@@ -205,11 +210,12 @@ async function generate() {
           <template v-if="type !== 'attributes' && entry">
             <div class="flex gap-2">
               <button type="button" class="btn btn-secondary shrink-0" :disabled="busy || generating" @click="file?.click()">Upload photo</button>
-              <button v-if="!generating" type="button" class="btn btn-secondary" :disabled="busy || !currentModel.id" @click="generate">Generate{{ about }}</button>
-              <button v-else type="button" class="btn border border-bad text-bad hover:bg-bad-soft" @click="gen.stop()">Stop</button>
+              <button v-if="aiReady && !generating" type="button" class="btn btn-secondary" :disabled="busy || !currentModel.id" @click="generate">Generate{{ about }}</button>
+              <button v-else-if="aiReady" type="button" class="btn border border-bad text-bad hover:bg-bad-soft" @click="gen.stop()">Stop</button>
               <input ref="file" type="file" accept="image/jpeg,image/png,image/webp" class="hidden" tabindex="-1" aria-hidden="true" @change="upload(($event.target as HTMLInputElement).files?.[0])" />
               <AiStatus v-if="job.state.value" class="h-8! flex-1" :state="job.state.value" :steps="job.steps.value" :label="job.label.value" :started-at="job.startedAt.value" @retry="generate" />
             </div>
+            <AiKeyNotice v-if="!aiReady" to="make pictures with AI" />
             <p v-if="gen.stoppedNote.value" class="text-cap text-fg-3">The model may still bill that image.</p>
           </template>
         </div>

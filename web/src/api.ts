@@ -58,6 +58,11 @@ export interface Page {
   followers: number | null;
 }
 
+/** A Page in the app's own list, with whether its AI has a key: for text, and for pictures and motion videos. */
+export interface ListedPage extends Page {
+  ai: { text: boolean; pictures: boolean };
+}
+
 export type Role = "owner" | "contributor";
 
 export interface User {
@@ -97,6 +102,8 @@ export interface Me {
     graphVersion: string;
     aiProvider: AiProviderId;
     aiModel: string;
+    /** The providers this workspace has a key for. */
+    aiReady: AiProviderId[];
     timezone: string;
     minPostsForStrategy: number;
     mailConfigured: boolean;
@@ -191,6 +198,14 @@ export interface Slots {
 }
 
 export type AiProviderId = "anthropic" | "ollama" | "gateway";
+export interface AiKey {
+  provider: AiProviderId;
+  /** Whose key runs it: this workspace's, the app's (the first workspace only), or nobody's. */
+  source: "workspace" | "app" | null;
+  last4: string | null;
+  /** The app's key takes over when this workspace's is removed. */
+  fallback: boolean;
+}
 
 /** The AI request behind a caption, so its stars count for the right model. Null when the provider's requests aren't recorded. */
 export interface AiRequestRef {
@@ -607,7 +622,7 @@ export const api = {
   me: () => request<Me>("GET", "/api/me"),
 
   // Pages
-  pages: () => request<Page[]>("GET", "/api/pages"),
+  pages: () => request<ListedPage[]>("GET", "/api/pages"),
   connect: (token: string) => request<{ pages: Page[] }>("POST", "/api/pages/connect", { token }),
   disconnect: (id: string) => request<{ ok: true }>("DELETE", `/api/pages/${enc(id)}`),
   sync: (id: string) => request<{ posts: number; problems: string[] }>("POST", `/api/pages/${enc(id)}/sync`),
@@ -761,6 +776,10 @@ export const api = {
   saveSettings: (patch: Partial<Settings>) => request<{ settings: Settings }>("PUT", "/api/settings", patch),
   textModels: () => request<TextModelsReply>("GET", "/api/settings/gateway-models"),
   textModelSpeeds: () => request<TextModelSpeeds>("GET", "/api/settings/gateway-speeds"),
+  // This workspace's own AI keys (super admin). Write-only: the API only says how each one ends.
+  aiKeys: () => request<{ keys: AiKey[] }>("GET", "/api/settings/ai-keys"),
+  setAiKey: (provider: AiProviderId, key: string | null, signal?: AbortSignal) =>
+    request<{ keys: AiKey[]; aiProvider: AiProviderId }>("PUT", `/api/settings/ai-keys/${provider}`, { key }, signal),
   ollamaModels: () => request<{ url: string; cloud: boolean; models: string[] | null }>("GET", "/api/settings/ollama-models"),
 
   // Users

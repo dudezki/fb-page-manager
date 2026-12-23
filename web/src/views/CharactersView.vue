@@ -8,6 +8,8 @@ import { useAiJob } from "../composables/useAiJob";
 import { fileToJpegBase64, type Aspect } from "../lib/cropImage";
 import { formatCost, modelById, useImageModelChoice } from "../lib/imageModels";
 import { useStopGeneration } from "../lib/stopGeneration";
+import AiKeyNotice from "../components/AiKeyNotice.vue";
+import { useAiReady } from "../lib/aiReady";
 import { useAppStore } from "../stores/app";
 
 /**
@@ -17,6 +19,7 @@ import { useAppStore } from "../stores/app";
  */
 const store = useAppStore();
 const page = computed(() => store.selectedPage);
+const aiReady = useAiReady("text");
 
 const characters = ref<Character[]>([]);
 const loaded = ref(false);
@@ -275,7 +278,8 @@ watch(
       <section aria-labelledby="persona-h" class="flex max-w-[720px] flex-col gap-4">
         <h2 id="persona-h" class="text-section font-semibold">{{ selected ? selected.name : "New character" }}</h2>
 
-        <div v-if="!selected">
+        <AiKeyNotice v-if="!selected && !aiReady" to="draft characters with AI" />
+        <div v-else-if="!selected">
           <div class="mb-1.5 flex min-h-6 items-center justify-between gap-3">
             <label class="label mb-0 shrink-0" for="brief">Start from a brief <span class="font-normal text-fg-3">(optional)</span></label>
             <AiStatus

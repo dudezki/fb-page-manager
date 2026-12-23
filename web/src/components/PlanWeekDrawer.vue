@@ -9,6 +9,8 @@ import { useStopGeneration } from "../lib/stopGeneration";
 import { about, planModel, weekLabel, weekPlanApi, type PlanBody, type PlanSetup } from "../lib/weekPlanApi";
 import AiStatus from "./AiStatus.vue";
 import Drawer from "./Drawer.vue";
+import AiKeyNotice from "./AiKeyNotice.vue";
+import { useAiReady } from "../lib/aiReady";
 import Dropdown from "./Dropdown.vue";
 
 /**
@@ -18,6 +20,7 @@ import Dropdown from "./Dropdown.vue";
 const props = defineProps<{ open: boolean; pageId: string; day: Date }>();
 const emit = defineEmits<{ close: [] }>();
 const router = useRouter();
+const aiReady = useAiReady("text", () => props.pageId);
 const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 
 const STEER_MAX = 500; // as on the server (plan/ideas.ts)
@@ -160,6 +163,7 @@ async function draft() {
       </div>
     </template>
 
+    <AiKeyNotice v-else-if="!aiReady" to="plan a week with AI" />
     <p v-else-if="error" role="alert" class="flex items-center gap-3 text-small text-fg-2">
       <span class="min-w-0 flex-1">{{ error }}</span>
       <button type="button" class="shrink-0 font-medium text-accent hover:underline max-md:min-h-[44px]" @click="retryLoad">Try again</button>
@@ -196,7 +200,7 @@ async function draft() {
       </details>
     </template>
 
-    <template v-if="!working && characters?.length && setup?.hasFacts !== false && !error" #footer>
+    <template v-if="!working && aiReady && characters?.length && setup?.hasFacts !== false && !error" #footer>
       <p v-if="note" :role="note.bad ? 'alert' : 'status'" class="w-full text-small" :class="note.bad ? 'text-bad' : 'text-fg-2'">{{ note.text }}</p>
       <div class="flex w-full items-center gap-3 max-md:flex-col max-md:items-stretch">
         <p class="min-w-0 flex-1 text-cap text-fg-3">{{ ready ? costLine : "" }}</p>

@@ -27,6 +27,8 @@ import { referencePlan, type ReferenceIds, type ReferenceKind } from "../lib/ref
 import { formatCost, modelById, useImageModelChoice } from "../lib/imageModels";
 import { useStopGeneration } from "../lib/stopGeneration";
 import { useAppStore } from "../stores/app";
+import AiKeyNotice from "../components/AiKeyNotice.vue";
+import { useAiReady } from "../lib/aiReady";
 import { ago, when } from "../format";
 
 /**
@@ -52,6 +54,7 @@ const skeleton = useSkeleton(loading);
 const isLocked = computed(() => !!post.value && post.value.status !== "draft");
 const isScheduled = computed(() => post.value?.status === "scheduled");
 /** The Page this post belongs to (not necessarily the one picked in the sidebar). */
+const aiReady = useAiReady("text", () => post.value?.pageId);
 const page = computed(() => (post.value ? (store.pages.find((p) => p.id === post.value!.pageId) ?? null) : null));
 
 // ---- Fields ------------------------------------------------------------------------------
@@ -667,6 +670,7 @@ const preview = computed(() => {
 
         <template v-if="mode === 'generate'">
           <ModelPicker
+            :page-id="post?.pageId"
             v-model="imageModel"
             v-model:default="defaultModel"
             v-model:aspect="aspect"
@@ -922,26 +926,29 @@ const preview = computed(() => {
             :started-at="captionJob.startedAt.value"
             @retry="writeCaption()"
           />
-          <button v-if="captionJob.state.value !== 'working'" type="button" class="btn btn-ai" :disabled="!prompt.trim() && !notes.trim()" @click="writeCaption()">
+          <button v-if="aiReady && captionJob.state.value !== 'working'" type="button" class="btn btn-ai" :disabled="!prompt.trim() && !notes.trim()" @click="writeCaption()">
             <Icon name="sparkles" /> {{ caption ? "Write again" : "Write caption" }}
           </button>
-          <button v-else type="button" class="btn bg-bad text-app" @click="captionCtl?.abort()">Stop</button>
+          <button v-else-if="aiReady" type="button" class="btn bg-bad text-app" @click="captionCtl?.abort()">Stop</button>
         </div>
-        <label class="block">
+        <AiKeyNotice v-if="!aiReady" to="write captions with AI" />
+        <label v-else class="block">
           <span class="label">Your instructions <span class="font-normal text-fg-3">(optional)</span></span>
           <input v-model="notes" class="field" :maxlength="STUDIO_LIMITS.notes" placeholder="Mention the new café opening. Ask where they get their coffee." />
         </label>
         <label class="block">
           <span class="sr-only">Caption</span>
-          <textarea ref="captionEl" v-model="caption" class="field min-h-[112px] resize-y" :maxlength="STUDIO_LIMITS.caption" placeholder="Write the caption, or have AI write it." />
+          <textarea ref="captionEl" v-model="caption" class="field min-h-[112px] resize-y" :maxlength="STUDIO_LIMITS.caption" :placeholder="aiReady ? 'Write the caption, or have AI write it.' : 'Write the caption.'" />
         </label>
         <CaptionRating v-if="captionRequest && captionRequest.postId === post?.id && captionJob.state.value !== 'working'" :request="captionRequest" class="-mt-1" />
         <div class="flex flex-wrap items-center gap-2">
           <span class="tnum flex-1 text-cap text-fg-3">{{ caption.length }} characters</span>
           <CaptionTools :target="captionEl" :disabled="captionJob.state.value === 'working'" />
+          <template v-if="aiReady">
           <span class="mx-1 h-5 w-px bg-line-strong" aria-hidden="true" />
           <button type="button" class="btn btn-ghost" :disabled="!caption.trim() || captionJob.state.value === 'working'" @click="writeCaption('shorter')">Shorter</button>
           <button type="button" class="btn btn-ghost" :disabled="!caption.trim() || captionJob.state.value === 'working'" @click="writeCaption('stronger_hook')">Stronger hook</button>
+          </template>
         </div>
         <label class="block">
           <span class="label">Hashtags</span>

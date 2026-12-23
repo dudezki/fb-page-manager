@@ -8,6 +8,8 @@ import { useStopGeneration } from "../../lib/stopGeneration";
 import { about } from "../../lib/weekPlanApi";
 import AiStatus from "../AiStatus.vue";
 import Dropdown from "../Dropdown.vue";
+import AiKeyNotice from "../AiKeyNotice.vue";
+import { useAiReady } from "../../lib/aiReady";
 import Icon from "../Icon.vue";
 
 /** Post automation for one Page (Figma 64 C): when it plans the next week, how many posts, and what to focus on. Drafts only. */
@@ -18,6 +20,7 @@ const STEER_MAX = 500; // as on the server (plan/ideas.ts)
 const STEPS = ["Reading Page data · step 1 of 4", "Reading what worked · step 2 of 4", "Matching ideas to your best times · step 3 of 4", "Writing captions · step 4 of 4"];
 
 const data = ref<PostAutomation | null>(null);
+const aiReady = useAiReady("text", () => props.pageId);
 const characters = ref<Character[]>([]);
 const failed = ref(false);
 const note = ref<{ text: string; bad: boolean } | null>(null);
@@ -146,9 +149,10 @@ defineExpose({ leave });
         </div>
         <template v-else>
           <p v-if="note && note.text !== 'Saved'" :role="note.bad ? 'alert' : 'status'" class="mb-2.5 text-small" :class="note.bad ? 'text-bad' : 'text-fg-2'">{{ note.text }}</p>
+          <AiKeyNotice v-if="!aiReady" to="plan weeks with AI" class="mb-3" />
           <div class="flex items-center gap-2.5">
             <button type="submit" class="btn btn-primary" :disabled="saving || !dirty">{{ saving ? "Saving…" : "Save" }}</button>
-            <button type="button" class="btn btn-secondary" :disabled="saving || dirty || !form.characterId || data.running" @click="planNow">Plan next week now</button>
+            <button v-if="aiReady" type="button" class="btn btn-secondary" :disabled="saving || dirty || !form.characterId || data.running" @click="planNow">Plan next week now</button>
             <span class="ml-auto text-cap text-fg-3" role="status">{{ dirty ? "Unsaved changes" : note?.text === "Saved" ? "Saved" : "" }}</span>
           </div>
         </template>

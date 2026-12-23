@@ -10,6 +10,8 @@ import SuggestionBlock from "../components/pageData/SuggestionBlock.vue";
 import { useAiJob } from "../composables/useAiJob";
 import { ago } from "../format";
 import { pageDataApi, type PageData, type PageDataField, type PageDataSuggestion, type PageIdea } from "../lib/pageDataApi";
+import AiKeyNotice from "../components/AiKeyNotice.vue";
+import { useAiReady } from "../lib/aiReady";
 import { useAppStore } from "../stores/app";
 
 /**
@@ -21,6 +23,7 @@ import { useAppStore } from "../stores/app";
 const store = useAppStore();
 const router = useRouter();
 const page = computed(() => store.selectedPage);
+const aiReady = useAiReady("text");
 
 const data = ref<PageData | null>(null);
 const loading = ref(false);
@@ -277,13 +280,14 @@ const num = (n: number | null) => (n === null ? "" : new Intl.NumberFormat(undef
   <header class="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2">
     <h1 class="flex-1 text-page font-semibold">Page data</h1>
     <span v-if="data" class="text-cap text-fg-3">{{ readsNote }}</span>
-    <template v-if="data">
+    <template v-if="data && aiReady">
       <button v-if="suggestJob.state.value !== 'working'" type="button" class="btn btn-ai" :disabled="aiBusy" @click="suggest">
         <Icon name="sparkles" /> Suggest from insights
       </button>
       <button v-else type="button" class="btn bg-bad text-app" @click="suggestCtl?.abort()">Stop</button>
     </template>
   </header>
+  <AiKeyNotice v-if="data && !aiReady" to="get suggestions and ideas with AI" class="mb-3" />
   <div v-if="suggestJob.state.value" class="mb-3 flex flex-wrap items-center gap-x-3">
     <AiStatus
       :state="suggestJob.state.value"
@@ -422,10 +426,10 @@ const num = (n: number | null) => (n === null ? "" : new Intl.NumberFormat(undef
 
           <div class="mb-2 flex items-center gap-3">
             <h2 class="label mb-0 flex-1">Ideas</h2>
-            <button v-if="ideasJob.state.value !== 'working'" type="button" class="btn btn-ai" :disabled="aiBusy" @click="moreIdeas">
+            <button v-if="aiReady && ideasJob.state.value !== 'working'" type="button" class="btn btn-ai" :disabled="aiBusy" @click="moreIdeas">
               <Icon name="sparkles" /> More ideas
             </button>
-            <button v-else type="button" class="btn bg-bad text-app" @click="ideasCtl?.abort()">Stop</button>
+            <button v-else-if="aiReady" type="button" class="btn bg-bad text-app" @click="ideasCtl?.abort()">Stop</button>
           </div>
           <AiStatus
             v-if="ideasJob.state.value"

@@ -13,6 +13,8 @@ import { useSkeleton } from "../../composables/useSkeleton";
 import ChoiceCards from "./ChoiceCards.vue";
 import InstructionField from "./InstructionField.vue";
 import AiGatewayKey from "./AiGatewayKey.vue";
+import AiKeyNotice from "../AiKeyNotice.vue";
+import { useAiReady } from "../../lib/aiReady";
 import TextModelPicker from "./TextModelPicker.vue";
 import MessengerWebhook from "./MessengerWebhook.vue";
 import SavedReplies from "./SavedReplies.vue";
@@ -95,6 +97,9 @@ const zones = computed(() => {
   const list = (Intl as unknown as { supportedValuesOf?: (k: string) => string[] }).supportedValuesOf?.("timeZone") ?? [];
   return ["UTC", ...list.filter((z) => z !== "UTC")];
 });
+/** Claude and Ollama need the workspace's key; a choice already made stays listed. The Gateway is always there: a Page can have its own key. */
+const offered = (p: "anthropic" | "ollama") => s.value?.aiProvider === p || !!store.me?.app.aiReady.includes(p);
+const aiReady = useAiReady("text", () => props.page.id);
 const workspaceAi = computed(() => (store.me ? `${providerName[store.me.app.aiProvider]}, ${store.me.app.aiModel || "no model set"}` : ""));
 const problem = computed(() => {
   if (!s.value) return null;
@@ -290,10 +295,11 @@ onBeforeUnmount(() => window.removeEventListener("beforeunload", beforeUnload));
               The system instruction behind every caption on this Page. The persona above and the rules below are added on top.
             </p>
           </div>
-          <button type="button" class="btn btn-ai" :disabled="drafting || aiOwner !== null" @click="generateInstruction">
+          <button v-if="aiReady" type="button" class="btn btn-ai" :disabled="drafting || aiOwner !== null" @click="generateInstruction">
             <Icon name="wand" /> Generate with AI
           </button>
         </div>
+        <AiKeyNotice v-if="!aiReady" class="mt-4" to="write this instruction with AI" />
 
         <fieldset class="mt-4 inline-flex gap-0.5 rounded-md bg-raised p-0.5 disabled:opacity-60" :disabled="drafting">
           <legend class="sr-only">Which instruction this Page uses</legend>
@@ -339,8 +345,8 @@ onBeforeUnmount(() => window.removeEventListener("beforeunload", beforeUnload));
             aria-label="Workspace default instruction, read only"
             >{{ workspace?.systemInstruction }}</pre>
           <p class="mt-1.5 text-cap text-fg-3">
-            Read only here. Edit it under <RouterLink :to="{ name: 'settings' }" class="text-fg-2 underline hover:text-fg">Workspace defaults</RouterLink>,
-            switch to Custom, or use Generate with AI to write one for this Page.
+            Read only here. Edit it under <RouterLink :to="{ name: 'settings' }" class="text-fg-2 underline hover:text-fg">Workspace defaults</RouterLink
+            >{{ aiReady ? ", switch to Custom, or use Generate with AI to write one for this Page." : ", or switch to Custom." }}
           </p>
         </template>
       </section>
@@ -372,8 +378,8 @@ onBeforeUnmount(() => window.removeEventListener("beforeunload", beforeUnload));
               <span class="label">AI for this Page</span>
               <select v-model="s.aiProvider" class="field" @change="s.aiModel = ''">
                 <option :value="null">Workspace default · {{ workspaceAi }}</option>
-                <option value="anthropic">Claude</option>
-                <option value="ollama">Ollama</option>
+                <option v-if="offered('anthropic')" value="anthropic">Claude</option>
+                <option v-if="offered('ollama')" value="ollama">Ollama</option>
                 <option value="gateway">Vercel AI Gateway</option>
               </select>
             </label>
