@@ -32,7 +32,7 @@ void load();
     <div class="w-[360px] shrink-0 overflow-y-auto border-r border-line">
       <StateNote v-if="failed" text="Couldn’t load the templates." bad><button type="button" class="btn btn-secondary" @click="load">Try again</button></StateNote>
       <SkeletonRegion v-else-if="skeleton" label="Loading the templates…">
-        <div v-for="i in 5" :key="i" class="h-[83px] border-b border-line px-6 py-3.5"><span class="bone block h-3.5 w-36" /><span class="bone mt-2.5 block h-3 w-full" /><span class="bone mt-2 block h-3 w-3/4" /></div>
+        <div v-for="i in 9" :key="i" class="h-[83px] border-b border-line px-6 py-3.5"><span class="bone block h-3.5 w-36" /><span class="bone mt-2.5 block h-3 w-full" /><span class="bone mt-2 block h-3 w-3/4" /></div>
       </SkeletonRegion>
       <fieldset v-else-if="templates">
         <legend class="sr-only">Templates</legend>

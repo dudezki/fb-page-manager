@@ -31,7 +31,7 @@ const facts = computed(() => {
   const r = props.run;
   if (!r?.provider) return "";
   const ms = r.path.reduce((n, p) => n + (p.kind === "trigger" ? 0 : (p.ms ?? 0)), 0);
-  return [r.mode === "test" ? (r.reply ? "Test reply" : "Test") : "", modelName(r.provider), replyCost(r.costUsd), ms ? `${Math.max(1, Math.round(ms / 1000))} s` : ""].filter(Boolean).join(" · ");
+  return [r.mode === "test" ? "Test" : "", modelName(r.provider), replyCost(r.costUsd), ms ? `${Math.max(1, Math.round(ms / 1000))} s` : ""].filter(Boolean).join(" · ");
 });
 const spoken = computed(() => ending.value?.text ?? (props.done ? "Done" : [steps.value.at(-1)?.title, steps.value.at(-1)?.detail].filter(Boolean).join(": ")));
 </script>
@@ -60,7 +60,8 @@ const spoken = computed(() => ending.value?.text ?? (props.done ? "Done" : [step
         </ol>
         <template v-if="done">
           <p v-if="ending" class="mt-4 text-small wrap-anywhere" :class="ending.tone">{{ ending.text }}</p>
-          <p v-if="run.reply" class="fade-in mt-4 rounded-lg bg-accent-soft px-3 py-2.5 text-small whitespace-pre-line text-fg wrap-anywhere">{{ run.reply }}</p>
+          <p v-if="run.reply && run.mode === 'test' && !ending?.text.startsWith('Not sent')" class="mt-4 text-small text-fg-2">Test reply, not sent to them:</p>
+          <p v-if="run.reply" class="fade-in mt-2 rounded-lg bg-accent-soft px-3 py-2.5 text-small whitespace-pre-line text-fg wrap-anywhere">{{ run.reply }}</p>
           <p v-if="facts" class="tnum mt-3 text-cap text-fg-2">{{ facts }}</p>
         </template>
         <p class="sr-only" role="status">{{ spoken }}</p>

@@ -30,7 +30,7 @@ test("connectors run right or down, the way the canvas draws them, so none cross
     for (const e of g.edges) {
       const [from, to] = [e.from, e.to].map((x) => g.nodes.find((n) => n.id === x)!) as [(typeof g.nodes)[0], (typeof g.nodes)[0]];
       // Same rule as sideExit in web/src/lib/automationApi.ts.
-      const side = from.kind === "condition" ? (from.config.test === "business_hours" ? "no" : "yes") : from.kind === "agent" ? "not_sure" : null;
+      const side = from.kind === "condition" ? (from.config.test === "asks_person" ? "yes" : "no") : from.kind === "agent" ? "not_sure" : null;
       if (e.exit === side) assert.ok(to.x > from.x && to.y === from.y, `${id}: ${e.exit}`);
       else assert.ok(to.x === from.x && to.y > from.y, `${id}: ${e.exit}`);
     }
@@ -57,4 +57,33 @@ test("after hours only: silent and with the team while open, the assistant answe
   const closed = await run(false);
   assert.equal(closed.reply, "We open at 8.");
   assert.equal(closed.handedOver, false);
+});
+
+test("creator welcome: the first message is welcomed, later ones are just chatted with", async () => {
+  const run = async (first: boolean) => {
+    let instructions = "";
+    const r: Runners = {
+      condition: (n) => ({ yes: n.config.test === "first_message" && first, detail: "" }),
+      savedReply: () => null,
+      agent: async (n) => {
+        instructions = n.config.instructions;
+        return { reply: "Hi!", exit: null, why: "", detail: "", label: "Agent" };
+      },
+      collect: async () => ({ reply: "", exit: null, why: "", detail: "", label: "" }),
+      tag: async () => {},
+      note: async () => {},
+      summary: async () => {},
+    };
+    await walk(templateGraph("creator_welcome"), r);
+    return instructions;
+  };
+  assert.match(await run(true), /first message/);
+  assert.match(await run(false), /^Chat with followers/);
+});
+
+test("creator templates only collect details for brand deals", () => {
+  for (const id of TEMPLATE_IDS.filter((t) => t.startsWith("creator_"))) {
+    const collects = templateGraph(id).nodes.some((n) => n.kind === "agent" && n.config.capabilities.quote);
+    assert.equal(collects, id === "creator_collabs", id);
+  }
 });
