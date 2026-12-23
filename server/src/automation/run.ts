@@ -1,0 +1,93 @@
+import { setTimeout as sleep } from "node:timers/promises";
+import { one } from "../db.js";
+import { clearAssistantDraft, getThread, listItems, saveAssistantDraft, saveNotes, type StoredMessage } from "../inbox/store.js";
+import { windowLeftMs } from "../inbox/text.js";
+import { BudgetError } from "../spend/spend.js";
+import { chatEffects, chatState, pageContext } from "./context.js";
+import { execute } from "./execute.js";
+import { personInCharge } from "./handover.js";
+import { SETTLE_MS } from "./settings.js";
+import { claimRun, dayStart, finishRun, getAutomation, liveWorkflow, pause, replyCounts, type RunEnd } from "./store.js";
+
+/**
+ * One automatic answer to one customer message, started from the webhook after Meta has its reply.
+ *
+ * Only Test is built: the workflow runs on the real message, and what it would have said is saved as the chat's draft
+ * and logged. Nothing here sends to Facebook, and a Page can't be switched On (see setMode).
+ */
+
+/** The whole run, AI included. Well inside the function's 300 seconds. */
+const RUN_MS = 100_000;
+
+export async function handleMessage(m: StoredMessage, o: { settleMs?: number } = {}): Promise<void> {
+  const state = await getAutomation(m.pageId);
+  if (state.mode !== "test" || state.paused) return;
+  const workflow = await liveWorkflow(m.pageId);
+  if (!workflow) return;
+  const runId = await claimRun({ ...m, mode: state.mode });
+  if (!runId) return; // Meta delivered it again
+  const end = (e: RunEnd) => finishRun(runId, { workflowId: workflow.id, ...e });
+
+  try {
+    if (!windowLeftMs(m.at)) return void (await end({ outcome: "skipped", reason: "over 24 hours since their message" }));
+    await sleep(o.settleMs ?? SETTLE_MS);
+    if (!(await isNewest(m))) return void (await end({ outcome: null }));
+    // A draft for an earlier message is out of date now, whatever comes of this one.
+    await clearAssistantDraft(m.threadId);
+
+    const now = await getAutomation(m.pageId);
+    if (now.mode !== state.mode || now.paused) return void (await end({ outcome: "skipped", reason: now.paused ? "paused" : "switched off" }));
+    const thread = await getThread(m.threadId);
+    if (!thread) return;
+    const items = await listItems(thread.id, 40);
+    const answered = items.find((i) => i.fromPage && Date.parse(i.createdAt) >= m.at.getTime());
+    if (answered) return void (await end({ outcome: "skipped", reason: `${answered.sentByName || "a person"} answered` }));
+    const chat = await one<{ handler_at: Date | null }>("SELECT handler_at FROM inbox_threads WHERE id = $1", [thread.id]);
+    if (personInCharge({ handler: thread.handler, since: chat?.handler_at ?? null, times: items.map((i) => new Date(i.createdAt)), quietHours: now.settings.quietHours })) {
+      return void (await end({ outcome: "skipped", reason: "a person is in this chat" }));
+    }
+
+    const page = await pageContext(m.pageId, thread.personName);
+    const counts = await replyCounts(m.pageId, thread.id, state.mode, dayStart(new Date(), page.tz));
+    if (counts.page >= now.settings.repliesPerPage) {
+      const reason = `${now.settings.repliesPerPage} ${now.settings.repliesPerPage === 1 ? "reply" : "replies"} today`;
+      await pause([m.pageId], null, reason);
+      return void (await end({ outcome: "skipped", reason: `the Page reached ${reason}` }));
+    }
+
+    const r = await execute({
+      ...page,
+      graph: workflow.graph,
+      items: items.map((i) => ({ fromPage: i.fromPage, text: i.text })),
+      state: await chatState(m.pageId, thread.id, thread.personId),
+      effects: chatEffects(m.pageId, thread.id, thread.personId, (notes) => saveNotes(m.pageId, thread.personId, notes, null)),
+      now: new Date(),
+      openingLine: counts.ever ? "" : now.settings.openingLine,
+      repliesToday: counts.chat,
+      what: "Inbox auto-reply",
+      signal: AbortSignal.timeout(RUN_MS),
+    });
+    const log: RunEnd = { outcome: null, path: r.path, label: r.label, why: r.why, reply: r.reply, provider: r.provider, costUsd: r.costUsd, requestIds: r.requestIds };
+    // They wrote again while the AI was working: the newer message's run answers both. The cost still counts.
+    if (!(await isNewest(m))) return void (await end({ ...log, reply: null }));
+    if (!(await end({ ...log, outcome: r.held ? "not_sent" : r.handedOver ? "handover" : "test", reason: r.held?.reason ?? (r.handedOver ? r.reason : null) }))) return;
+    if (r.reply) await saveAssistantDraft(thread.id, r.reply, r.provider, runId);
+  } catch (e) {
+    const budget = e instanceof BudgetError;
+    if (budget) await pause([m.pageId], null, "this month’s AI budget is used up");
+    else console.error("[automation] run failed:", e instanceof Error ? e.message : e);
+    await end({ outcome: "failed", reason: budget ? "the AI budget is used up" : failure(e) });
+  }
+}
+
+/** The customer's newest message answers for the ones before it. */
+async function isNewest(m: StoredMessage): Promise<boolean> {
+  const r = await one<{ fb_id: string }>("SELECT fb_id FROM inbox_items WHERE thread_id = $1 AND NOT from_page ORDER BY created_at DESC, fb_id DESC LIMIT 1", [m.threadId]);
+  return r?.fb_id === m.mid;
+}
+
+function failure(e: unknown): string {
+  const message = e instanceof Error ? e.message : String(e);
+  // Our own messages are written for people; anything else (a database error) is not.
+  return e instanceof Error && "status" in e ? `the AI didn’t answer. ${message}` : "something went wrong in the app";
+}

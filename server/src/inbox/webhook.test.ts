@@ -47,7 +47,7 @@ test("parses Messenger messages and echoes", () => {
     ],
   });
   assert.equal(events.length, 3);
-  assert.deepEqual(events[0], { type: "message", pageId: "PAGE1", personId: "PSID9", fromPage: false, mid: "m_1", text: "omg where is that café??", attachments: [], at: new Date(1766300000000) });
+  assert.deepEqual(events[0], { type: "message", pageId: "PAGE1", personId: "PSID9", fromPage: false, mid: "m_1", text: "omg where is that café??", attachments: [], at: new Date(1766300000000), appId: null });
   assert.equal(events[1]!.type === "message" && events[1]!.fromPage && events[1]!.personId, "PSID9");
   assert.equal(events[2]!.type === "message" && events[2]!.text, ATTACHMENT_TEXT);
 });

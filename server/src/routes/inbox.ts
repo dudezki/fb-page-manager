@@ -1,6 +1,7 @@
 import { waitUntil } from "@vercel/functions";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
+import { handleMessage } from "../automation/run.js";
 import { canUsePage, consume, requireOwner, requirePage, requireUser } from "../auth.js";
 import { config } from "../config.js";
 import { graphPost } from "../facebook/graph.js";
@@ -366,7 +367,10 @@ export async function inboxRoutes(app: FastifyInstance) {
       // Meta retries and eventually disables a webhook that keeps failing, so a storage problem is logged, not returned.
       try {
         // A Page's secret vouches for that Page only: events for any other Page in the payload are ignored.
-        await applyEvents(parseWebhook(body).filter((e) => e.pageId === p.data.pageId));
+        const messages = await applyEvents(parseWebhook(body).filter((e) => e.pageId === p.data.pageId));
+        // Meta gets its answer now; the automation works on afterwards, once per message.
+        const work = Promise.all(messages.map((m) => handleMessage(m).catch((e) => req.log.error(e))));
+        if (config.isVercel) waitUntil(work);
       } catch (e) {
         req.log.error(e);
       }

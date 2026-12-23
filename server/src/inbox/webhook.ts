@@ -42,6 +42,8 @@ export interface MessageEvent {
   text: string;
   attachments: Attachment[];
   at: Date;
+  /** On an echo: the Meta app that sent it. Absent for customers' messages. */
+  appId: string | null;
 }
 
 export interface CommentEvent {
@@ -99,6 +101,7 @@ export function parseWebhook(body: unknown): InboxEvent[] {
         text: str(message.text) || attachmentText(attachments),
         attachments,
         at: Number.isFinite(ts) && ts > 0 ? new Date(ts) : new Date(),
+        appId: fromPage ? str(message.app_id) || null : null,
       });
     }
 

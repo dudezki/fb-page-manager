@@ -1,4 +1,5 @@
 import type { User } from "../auth.js";
+import { personReplied } from "../automation/handover.js";
 import { GraphError, graphPost } from "../facebook/graph.js";
 import { imageMime } from "../facebook/imageModels.js";
 import { getPageToken } from "../facebook/pages.js";
@@ -96,6 +97,7 @@ export async function sendMessage(thread: Thread, text: string, user: User, phot
       return facebookRefused(e, "pages_messaging", "photo");
     }
     await addSentItem(thread.id, sent.message_id ?? `local:${Date.now()}`, "Sent a photo", user.id, thread.pageId, [photo.attachment]);
+    await personReplied(thread.id, user.id);
     if (!text) {
       await clearDraft(thread.id);
       return { warning: null };
@@ -120,6 +122,7 @@ export async function sendMessage(thread: Thread, text: string, user: User, phot
   }
   await addSentItem(thread.id, r.message_id ?? `local:${Date.now()}`, text, user.id, thread.pageId);
   await clearDraft(thread.id);
+  await personReplied(thread.id, user.id);
   return { warning: null };
 }
 
