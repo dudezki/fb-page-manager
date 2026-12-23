@@ -12,6 +12,7 @@ import LimitsDrawer from "../components/automation/LimitsDrawer.vue";
 import PlaygroundDialog from "../components/automation/PlaygroundDialog.vue";
 import StateNote from "../components/automation/StateNote.vue";
 import StepDrawer from "../components/automation/StepDrawer.vue";
+import TemplatePicker from "../components/automation/TemplatePicker.vue";
 import { useSkeleton } from "../composables/useSkeleton";
 import { automationApi, canDelete, clockOrDay, describe, modelName, shortDay, type AutomationDetail, type Graph, type Mode } from "../lib/automationApi";
 import { useAppStore } from "../stores/app";
@@ -103,7 +104,8 @@ watch(
   () => {
     saveSoon();
     detail.value = graph.value = null;
-    selected.value = undo.value = null;
+    selected.value = undo.value = template.value = null;
+    picking.value = false;
     void load();
   },
 );
@@ -115,6 +117,25 @@ onBeforeUnmount(() => {
   window.removeEventListener("beforeunload", leaving);
   wideQuery.removeEventListener("change", onWide);
 });
+
+// ---- Templates (Figma 56) --------------------------------------------------------------------
+const picking = ref(false); // asked for from the builder; a Page with no workflow starts here
+const template = ref<string | null>(null);
+const choosing = computed(() => tab.value === "workflow" && wide.value && (picking.value || (!graph.value && !!detail.value?.receives)));
+function openTemplates() {
+  saveSoon(); // so the count of changes is right, and Cancel loses nothing
+  selected.value = template.value = null;
+  picking.value = true;
+}
+const useTemplate = async () => {
+  const replace = !!graph.value;
+  const ok = await act(async () => {
+    clearTimeout(timer);
+    await saving?.catch(() => {}); // a save on its way would land on top of the template
+    return automationApi.start(props.pageId, template.value!, replace);
+  });
+  if (ok) picking.value = false;
+};
 
 const step = computed(() => graph.value?.nodes.find((n) => n.id === selected.value) ?? null);
 const modelOf = (id: string) => (id ? modelName(id) : (detail.value?.ai.name ?? ""));
@@ -235,7 +256,7 @@ const pausedText = computed(() => {
         <div class="flex flex-wrap items-center gap-3">
           <Avatar :name="detail.page.name" :src="detail.page.pictureUrl" :size="32" />
           <h1 class="min-w-0 flex-1 truncate text-page font-semibold">{{ detail.page.name }}</h1>
-          <div v-if="live && detail.receives" role="radiogroup" aria-label="Assistant" class="flex rounded-md border border-line-strong max-lg:hidden">
+          <div v-if="live && detail.receives && !choosing" role="radiogroup" aria-label="Assistant" class="flex rounded-md border border-line-strong max-lg:hidden">
             <button
               v-for="m in MODES"
               :key="m.value"
@@ -251,9 +272,13 @@ const pausedText = computed(() => {
             </button>
           </div>
           <button v-if="detail.mode !== 'off' && !detail.paused" type="button" class="btn btn-secondary lg:hidden" :disabled="busy" @click="setPaused(true)"><Icon name="pause" /> Pause</button>
-          <button v-if="tab === 'workflow' && graph" type="button" class="btn btn-secondary max-lg:hidden" @click="dialog = 'limits'">Limits</button>
-          <button v-if="graph" type="button" class="btn btn-secondary max-md:hidden" @click="dialog = 'playground'"><Icon name="play" :size="14" /> Playground</button>
-          <button v-if="tab === 'workflow' && canDeploy" type="button" class="btn btn-primary max-lg:hidden" :disabled="busy" @click="askDeploy">Deploy</button>
+          <button v-if="tab === 'workflow' && graph && !choosing" type="button" class="btn btn-secondary max-lg:hidden" @click="dialog = 'limits'">Limits</button>
+          <button v-if="graph && !choosing" type="button" class="btn btn-secondary max-md:hidden" @click="dialog = 'playground'"><Icon name="play" :size="14" /> Playground</button>
+          <button v-if="tab === 'workflow' && canDeploy && !choosing" type="button" class="btn btn-primary max-lg:hidden" :disabled="busy" @click="askDeploy">Deploy</button>
+          <template v-if="choosing">
+            <button v-if="graph" type="button" class="btn btn-secondary" :disabled="busy" @click="picking = false">Cancel</button>
+            <button v-if="template" type="button" class="btn btn-primary" :disabled="busy" @click="useTemplate">{{ graph ? "Replace the draft" : "Use this workflow" }}</button>
+          </template>
         </div>
         <nav aria-label="Automation" class="mt-3 flex gap-6">
           <RouterLink
@@ -287,11 +312,14 @@ const pausedText = computed(() => {
       <StateNote v-else-if="!detail.receives && !graph" text="This Page isn’t receiving messages yet.">
         <RouterLink :to="{ name: 'settings-page', params: { pageId } }" class="btn btn-secondary">Set up the Inbox webhook</RouterLink>
       </StateNote>
-      <StateNote v-else-if="!graph" text="Start from a ready-made workflow, then change it.">
-        <button type="button" class="btn btn-secondary" :disabled="busy" @click="act(() => automationApi.starter(pageId))">Use “Answer and collect quotes”</button>
-      </StateNote>
+      <template v-else-if="choosing">
+        <p v-if="graph && canDeploy" class="flex items-center gap-2.5 border-b border-line bg-warn-soft px-6 py-2 text-small text-warn">
+          <Icon name="alert" :size="15" />{{ live ? `Your draft’s ${detail.changes} ${detail.changes === 1 ? "change" : "changes"} will be lost. Customers keep the deployed version until you deploy.` : "Your draft will be lost. It was never deployed." }}
+        </p>
+        <TemplatePicker :key="pageId" v-model="template" :page-id="pageId" :page-name="detail.page.name" :model-of="modelOf" />
+      </template>
 
-      <template v-else>
+      <template v-else-if="graph">
         <button
           v-if="canDeploy && problems.length"
           type="button"
@@ -302,7 +330,7 @@ const pausedText = computed(() => {
           <Icon name="alert" :size="15" /><span class="min-w-0 flex-1">Can’t deploy: {{ problems[0]!.message }}</span><span v-if="problems.length > 1" class="tnum text-cap">and {{ problems.length - 1 }} more</span>
         </button>
         <div class="flex min-h-0 flex-1">
-          <WorkflowCanvas ref="canvas" v-model="graph" v-model:selected="selected" :page-name="detail.page.name" :model-of="modelOf" :problems="problems" @remove="remove" />
+          <WorkflowCanvas ref="canvas" v-model="graph" v-model:selected="selected" :page-name="detail.page.name" :model-of="modelOf" :problems="problems" @remove="remove" @templates="openTemplates" />
           <StepDrawer
             v-if="step"
             :key="step.id"

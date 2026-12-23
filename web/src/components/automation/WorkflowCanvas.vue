@@ -12,14 +12,16 @@ import Icon from "../Icon.vue";
  */
 const graph = defineModel<Graph>({ required: true });
 const selected = defineModel<string | null>("selected", { required: true });
-const props = defineProps<{ pageName: string; modelOf: (id: string) => string; problems: Problem[] }>();
-const emit = defineEmits<{ remove: [id: string] }>();
+const props = defineProps<{ pageName: string; modelOf: (id: string) => string; problems: Problem[]; /** Only to look at: no adding, moving or connecting. */ preview?: boolean }>();
+const emit = defineEmits<{ remove: [id: string]; templates: [] }>();
 
 const STEPS = (Object.keys(KIND) as NodeKind[]).filter((k): k is Exclude<NodeKind, "trigger"> => k !== "trigger");
 const WIDTH = 190;
 const root = ref<HTMLElement | null>(null);
 const pickedEdge = ref<string | null>(null);
-const { viewport, zoomIn, zoomOut, zoomTo, screenToFlowCoordinate, setViewport, connectionStartHandle } = useVueFlow({ id: "workflow" });
+const flowId = props.preview ? "workflow-preview" : "workflow";
+const START = { x: 28, y: 24, zoom: 1 };
+const { viewport, zoomIn, zoomOut, zoomTo, screenToFlowCoordinate, setViewport, connectionStartHandle } = useVueFlow(flowId);
 const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 const troubled = computed(() => new Map(props.problems.filter((p) => p.nodeId).map((p) => [p.nodeId!, p.message])));
@@ -95,6 +97,7 @@ function onDragStart(e: DragEvent, kind: string) {
   e.dataTransfer!.effectAllowed = "copy";
 }
 function onDrop(e: DragEvent) {
+  if (props.preview) return;
   const kind = STEPS.find((k) => k === e.dataTransfer?.getData(DRAG));
   if (!kind) return;
   const p = screenToFlowCoordinate({ x: e.clientX, y: e.clientY });
@@ -102,6 +105,7 @@ function onDrop(e: DragEvent) {
 }
 
 function open(id: string) {
+  if (props.preview) return;
   pickedEdge.value = null;
   selected.value = id;
 }
@@ -113,6 +117,7 @@ function onCardKey(e: KeyboardEvent, s: Step) {
   e.preventDefault();
 }
 function onKey(e: KeyboardEvent) {
+  if (props.preview) return;
   if (e.key === "Escape") {
     pickedEdge.value = null;
     selected.value = null;
@@ -141,6 +146,8 @@ function reveal(id: string) {
 }
 watch(selected, (id) => id && setTimeout(() => reveal(id), 30)); // after the drawer has taken its room
 
+watch(graph, () => props.preview && void setViewport(START)); // another template starts from its top
+
 const label = (s: Step) => {
   const d = describe(s, props);
   return [KIND[s.kind].label, d.title, d.sub, troubled.value.get(s.id)].filter(Boolean).join(". ");
@@ -151,7 +158,7 @@ defineExpose({ connect, reveal });
 
 <template>
   <div class="flex min-w-0 flex-1">
-    <div class="w-[158px] shrink-0 border-r border-line px-2 py-3.5">
+    <div v-if="!preview" class="w-[158px] shrink-0 border-r border-line px-2 py-3.5">
       <p class="px-2 pb-1.5 text-cap text-fg-3">Drag a step in</p>
       <button
         v-for="k in STEPS"
@@ -165,6 +172,8 @@ defineExpose({ connect, reveal });
       >
         <Icon :name="KIND[k].icon" :size="14" :class="k === 'agent' ? 'text-accent' : 'text-fg-2'" />{{ KIND[k].label }}
       </button>
+      <div class="my-1.5 border-t border-line" />
+      <button type="button" class="flex h-[34px] w-full items-center gap-2 rounded-md px-2 text-left text-small text-fg hover:bg-raised" @click="emit('templates')"><Icon name="list" :size="14" class="text-fg-2" />Templates</button>
     </div>
 
     <div
@@ -176,10 +185,10 @@ defineExpose({ connect, reveal });
       @keydown="onKey"
     >
       <VueFlow
-        id="workflow"
+        :id="flowId"
         :nodes="nodes"
         :edges="edges"
-        :default-viewport="{ x: 28, y: 24, zoom: 1 }"
+        :default-viewport="START"
         :min-zoom="0.4"
         :max-zoom="1.6"
         :connection-mode="ConnectionMode.Loose"
@@ -190,25 +199,26 @@ defineExpose({ connect, reveal });
         :nodes-focusable="false"
         :edges-focusable="false"
         :elements-selectable="false"
-        :nodes-connectable="true"
+        :nodes-connectable="!preview"
+        :nodes-draggable="!preview"
         :node-drag-threshold="3"
         pan-on-scroll
         :zoom-on-double-click="false"
         @connect="onConnect"
         @node-click="open($event.node.id)"
         @node-drag-stop="place($event.node.id, $event.node.position.x, $event.node.position.y)"
-        @edge-click="((pickedEdge = $event.edge.id), root?.querySelector<HTMLElement>('.vue-flow')?.focus())"
+        @edge-click="!preview && ((pickedEdge = $event.edge.id), root?.querySelector<HTMLElement>('.vue-flow')?.focus())"
         @pane-click="((pickedEdge = null), (selected = null))"
       >
         <template #node-step="{ data: s }: { data: Step }">
           <div
-            role="button"
-            tabindex="0"
+            :role="preview ? 'group' : 'button'"
+            :tabindex="preview ? undefined : 0"
             :data-step="s.id"
             :aria-label="label(s)"
-            :aria-pressed="selected === s.id"
+            :aria-pressed="preview ? undefined : selected === s.id"
             class="w-[190px] rounded-lg border bg-raised px-3 py-2.5 text-left transition-colors duration-150"
-            :class="selected === s.id ? 'border-accent ring-1 ring-accent' : troubled.has(s.id) ? 'border-warn/60' : 'border-line-strong hover:border-fg-3'"
+            :class="selected === s.id ? 'border-accent ring-1 ring-accent' : troubled.has(s.id) ? 'border-warn/60' : preview ? 'border-line-strong' : 'border-line-strong hover:border-fg-3'"
             :title="troubled.get(s.id)"
             @keydown="onCardKey($event, s)"
           >
@@ -230,7 +240,7 @@ defineExpose({ connect, reveal });
         <button type="button" class="tnum w-10 text-center hover:text-fg" aria-label="Reset the zoom" @click="zoomTo(1)">{{ Math.round(viewport.zoom * 100) }}%</button>
         <button type="button" class="grid h-full w-8 place-items-center hover:text-fg" aria-label="Zoom in" @click="zoomIn()"><Icon name="plus" :size="13" /></button>
       </div>
-      <p class="pointer-events-none absolute right-4 bottom-4 text-cap text-fg-3 max-xl:hidden">Drag from a dot to connect · Delete removes a step</p>
+      <p v-if="!preview" class="pointer-events-none absolute right-4 bottom-4 text-cap text-fg-3 max-xl:hidden">Drag from a dot to connect · Delete removes a step</p>
     </div>
   </div>
 </template>
@@ -260,7 +270,7 @@ defineExpose({ connect, reveal });
 .workflow .vue-flow__handle.is-quiet {
   opacity: 0;
 }
-.workflow .vue-flow__node {
+.workflow .vue-flow__node.draggable {
   cursor: grab;
 }
 .workflow .vue-flow__node.dragging {

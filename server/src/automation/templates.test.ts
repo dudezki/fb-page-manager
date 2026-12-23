@@ -24,6 +24,19 @@ test("each copy has its own step ids, and no two steps overlap", () => {
   }
 });
 
+test("connectors run right or down, the way the canvas draws them, so none cross", () => {
+  for (const id of TEMPLATE_IDS) {
+    const g = templateGraph(id);
+    for (const e of g.edges) {
+      const [from, to] = [e.from, e.to].map((x) => g.nodes.find((n) => n.id === x)!) as [(typeof g.nodes)[0], (typeof g.nodes)[0]];
+      // Same rule as sideExit in web/src/lib/automationApi.ts.
+      const side = from.kind === "condition" ? (from.config.test === "business_hours" ? "no" : "yes") : from.kind === "agent" ? "not_sure" : null;
+      if (e.exit === side) assert.ok(to.x > from.x && to.y === from.y, `${id}: ${e.exit}`);
+      else assert.ok(to.x === from.x && to.y > from.y, `${id}: ${e.exit}`);
+    }
+  }
+});
+
 test("after hours only: silent and with the team while open, the assistant answers while closed", async () => {
   const run = (open: boolean) => {
     const answer = { reply: "We open at 8.", exit: null, why: "", detail: "", label: "Agent" };

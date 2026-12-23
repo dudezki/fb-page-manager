@@ -92,6 +92,14 @@ export interface AutomationDetail {
   canSend: boolean;
 }
 
+/** A ready-made workflow. */
+export interface Template {
+  id: string;
+  name: string;
+  about: string;
+  graph: Graph;
+}
+
 export interface PathStep {
   id: string;
   kind: NodeKind;
@@ -159,7 +167,9 @@ export const automationApi = {
   overview: () => request<{ pages: OverviewPage[] }>("GET", "/api/automation"),
   pauseAll: () => request<{ pages: OverviewPage[]; paused: number }>("POST", "/api/automation/pause-all", {}),
   get: (pageId: string) => request<AutomationDetail>("GET", at(pageId)),
-  starter: (pageId: string) => request<AutomationDetail>("POST", at(pageId, "/starter"), {}),
+  templates: (pageId: string) => request<{ templates: Template[] }>("GET", at(pageId, "/templates")),
+  /** Makes a template the draft. `replace`: over the draft there is. */
+  start: (pageId: string, template: string, replace: boolean) => request<AutomationDetail>("POST", at(pageId, "/starter"), { template, replace }),
   saveDraft: (pageId: string, graph: Graph) => request<{ changes: number; problems: Problem[] }>("PUT", at(pageId, "/draft"), { graph }),
   discardDraft: (pageId: string) => request<AutomationDetail>("DELETE", at(pageId, "/draft")),
   deploy: (pageId: string) => request<AutomationDetail>("POST", at(pageId, "/deploy"), {}),

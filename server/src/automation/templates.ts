@@ -53,14 +53,14 @@ function opening({ add, join }: Build): string {
   return person;
 }
 
-/** An agent at `y` that hands over what it isn't sure of and, when it collects details, tags the chat and sums them up. */
-function answering({ add, join }: Build, y: number, config: AgentConfig, tag = ""): string {
-  const id = add("agent", 0, y, config);
-  join(id, "not_sure", add("handover", 1, y, { message: HANDOVER_LINE, summary: false }));
+/** An agent at `y` (in `column`) that hands over what it isn't sure of and, when it collects details, tags the chat and sums them up. */
+function answering({ add, join }: Build, y: number, config: AgentConfig, tag = "", column = 0): string {
+  const id = add("agent", column, y, config);
+  join(id, "not_sure", add("handover", column + 1, y, { message: HANDOVER_LINE, summary: false }));
   if (config.capabilities.quote) {
-    const tagged = add("tag", 0, y + 150, { tag });
+    const tagged = add("tag", column, y + 150, { tag });
     join(id, "quote_ready", tagged);
-    join(tagged, "next", add("handover", 0, y + 260, { message: HANDOVER_LINE, summary: true }));
+    join(tagged, "next", add("handover", column, y + 260, { message: HANDOVER_LINE, summary: true }));
   }
   return id;
 }
@@ -90,8 +90,8 @@ const BUILD: Record<TemplateId, (b: Build, savedReplies: SavedReply[]) => void> 
     const hours = b.add("condition", 0, 270, condition("business_hours"));
     b.join(person, "no", hours);
     // The team is there, so the customer hears from a person and not from a hand-over line.
-    b.join(hours, "yes", b.add("handover", 1, 270, { message: "", summary: false }));
-    b.join(hours, "no", answering(b, 400, agent("We’re closed right now. Answer customers’ questions, and tell them our team will reply when we open if they need more.", [])));
+    b.join(hours, "yes", b.add("handover", 0, 400, { message: "", summary: false }));
+    b.join(hours, "no", answering(b, 270, agent("We’re closed right now. Answer customers’ questions, and tell them our team will reply when we open if they need more.", []), "", 1));
   },
 };
 

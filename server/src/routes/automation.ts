@@ -116,13 +116,6 @@ export async function automationRoutes(app: FastifyInstance) {
       return listAll();
     }),
   );
-  app.get(
-    "/api/automation/templates",
-    route(async (req) => {
-      requireOwner(req);
-      return { templates: TEMPLATES };
-    }),
-  );
   app.post(
     "/api/automation/pause-all",
     route(async (req) => {
@@ -135,6 +128,14 @@ export async function automationRoutes(app: FastifyInstance) {
   // ---- One Page: the workflow (owner) --------------------------------------------------------
   app.get("/api/pages/:id/automation", route(async (req) => detail((await ownerPage(req)).page.id)));
 
+  /** With each one's steps as this Page would get them, to look at before choosing. */
+  app.get(
+    "/api/pages/:id/automation/templates",
+    route(async (req) => {
+      const savedReplies = await listSavedReplies((await ownerPage(req)).page.id);
+      return { templates: TEMPLATES.map((t) => ({ ...t, graph: templateGraph(t.id, savedReplies) })) };
+    }),
+  );
   app.post(
     "/api/pages/:id/automation/starter",
     route(async (req) => {
