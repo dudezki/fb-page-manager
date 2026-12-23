@@ -7,8 +7,8 @@ import Dropdown from "../components/Dropdown.vue";
 import SkeletonRegion from "../components/SkeletonRegion.vue";
 import SpendSkeleton from "../components/skeletons/SpendSkeleton.vue";
 import { useSkeleton } from "../composables/useSkeleton";
-import { usd, when } from "../format";
-import { spendApi, type SpendDay, type SpendFeature, type SpendGroup, type SpendGroupBy, type SpendReport, type SpendRequest } from "../lib/spendApi";
+import { tokenCount, usd, when } from "../format";
+import { spendApi, type SpendDay, type SpendFeature, type SpendGroup, type SpendGroupBy, type SpendReport, type SpendRequest, type SpendTokens } from "../lib/spendApi";
 import { useAppStore } from "../stores/app";
 
 const store = useAppStore();
@@ -96,8 +96,27 @@ const lastDay = computed(() => {
   return new Date(y, n, 0).toLocaleDateString(undefined, { day: "numeric", month: "short" });
 });
 
-const dayTotal = (d: SpendDay) => FEATURES.reduce((s, f) => s + d[f.key], 0);
+// ---- Chart: cost by feature, or tokens in and out ----
+const TOKEN_SERIES = [
+  { key: "tokensIn", label: "In", legend: "In: what the AI read", shade: "bg-token-in" },
+  { key: "tokensOut", label: "Out", legend: "Out: what it wrote", shade: "bg-token-out" },
+] as const;
+const CHARTS = [
+  { value: "cost", label: "Cost" },
+  { value: "tokens", label: "Tokens" },
+] as const;
+const chosenChart = ref<"cost" | "tokens">("cost");
+/** A month without tokens has no switch, so it shows cost whatever was picked before. */
+const chart = computed(() => (report.value?.tokens ? chosenChart.value : "cost"));
+const series = computed(() => (chart.value === "tokens" ? TOKEN_SERIES : FEATURES.map((f) => ({ ...f, legend: f.label }))));
+const amount = (n: number) => (chart.value === "tokens" ? tokenCount(n) : usd(n));
+const dayTotal = (d: SpendDay) => series.value.reduce((s, f) => s + d[f.key], 0);
 const top = computed(() => Math.max(0.01, ...(report.value?.days ?? []).map(dayTotal)));
+
+const tokenSum = (t: SpendTokens) => tokenCount(t.in + t.out);
+const inOut = (t: SpendTokens) => `${tokenCount(t.in)} in · ${tokenCount(t.out)} out`;
+const byTheSecond = (g: SpendGroup) => by.value === "feature" && g.key === "motion";
+const noTokens = (g: SpendGroup) => (byTheSecond(g) ? "Billed by the second" : "No tokens");
 const dayName = (d: number) => {
   const [y, n] = report.value!.month.split("-").map(Number) as [number, number];
   return new Date(y, n - 1, d).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
@@ -109,6 +128,9 @@ const made = (g: SpendGroup) => {
   const unit = by.value === "feature" ? (feature(g.key)?.unit ?? ["request", "requests"]) : ["request", "requests"];
   return `${g.n.toLocaleString()} ${g.n === 1 ? unit[0] : unit[1]}`;
 };
+
+/** The Tokens column only exists in a month that has some. */
+const columns = computed(() => (report.value?.tokens ? "md:grid-cols-[minmax(0,1fr)_140px_140px_64px_80px]" : "md:grid-cols-[minmax(0,1fr)_160px_72px_88px]"));
 
 // ---- One row's requests ----
 const opened = ref<SpendGroup | null>(null);
@@ -171,6 +193,10 @@ const detail = (r: SpendRequest) => [r.model.split("/").pop(), when(r.at), pageI
           <dt class="text-cap text-fg-2">credit left on the gateway</dt>
           <dd class="tnum text-stat font-semibold">{{ usd(report.creditUsd) }}</dd>
         </div>
+        <div v-if="report.tokens" class="flex flex-col-reverse px-4 py-3.5">
+          <dt class="text-cap text-fg-2">tokens <span class="tnum ml-1.5 text-fg-3">{{ inOut(report.tokens) }}</span></dt>
+          <dd class="tnum text-stat font-semibold">{{ tokenSum(report.tokens) }}</dd>
+        </div>
       </dl>
       <div v-if="budget && budget.level !== 'none'" class="border-t border-line px-4 py-3.5">
         <p class="tnum flex flex-wrap justify-between gap-x-3 text-small font-medium">
@@ -197,13 +223,27 @@ const detail = (r: SpendRequest) => [r.model.split("/").pop(), when(r.at), pageI
     <template v-else>
       <section aria-labelledby="day-h" class="mt-7 max-md:hidden">
         <div class="flex flex-wrap items-center gap-x-4 gap-y-1">
-          <h2 id="day-h" class="flex-1 text-section font-semibold">By day</h2>
-          <span v-for="f in FEATURES" :key="f.key" class="flex items-center gap-1.5 text-cap text-fg-2"><span class="size-2.5" :class="f.shade" aria-hidden="true"></span>{{ f.label }}</span>
+          <h2 id="day-h" class="text-section font-semibold">By day</h2>
+          <div v-if="report.tokens" role="group" aria-label="Chart shows" class="flex divide-x divide-line-strong overflow-hidden rounded-md border border-line-strong">
+            <button
+              v-for="c in CHARTS"
+              :key="c.value"
+              type="button"
+              class="h-8 px-3 text-cap font-medium outline-offset-[-2px] transition-colors"
+              :class="chart === c.value ? 'bg-raised text-fg' : 'text-fg-2 hover:text-fg'"
+              :aria-pressed="chart === c.value"
+              @click="chosenChart = c.value"
+            >
+              {{ c.label }}
+            </button>
+          </div>
+          <span class="flex-1" aria-hidden="true"></span>
+          <span v-for="f in series" :key="f.key" class="flex items-center gap-1.5 text-cap text-fg-2"><span class="size-2.5" :class="f.shade" aria-hidden="true"></span>{{ f.legend }}</span>
         </div>
         <div class="mt-3 flex h-[212px] items-end gap-1 border-b border-line px-3 pb-1" aria-hidden="true">
           <div v-for="(d, i) in report.days" :key="d.day" class="group relative flex h-full max-w-14 min-w-0 flex-1 flex-col items-center justify-end">
-            <div class="flex w-full max-w-[22px] flex-col-reverse" :style="{ height: `${(dayTotal(d) / top) * 180}px` }">
-              <template v-for="f in FEATURES" :key="f.key"><div v-if="d[f.key] > 0" :class="f.shade" :style="{ flexGrow: d[f.key] }"></div></template>
+            <div class="flex w-full max-w-[22px] flex-col-reverse" :class="{ 'gap-0.5': chart === 'tokens' }" :style="{ height: `${(dayTotal(d) / top) * 180}px` }">
+              <template v-for="f in series" :key="f.key"><div v-if="d[f.key] > 0" :class="f.shade" :style="{ flexGrow: d[f.key] }"></div></template>
             </div>
             <span class="tnum mt-1 text-[11px] leading-4" :class="thisMonth && i === report.days.length - 1 ? 'font-semibold text-accent' : 'text-fg-3'">{{ d.day }}</span>
             <div
@@ -211,9 +251,9 @@ const detail = (r: SpendRequest) => [r.model.split("/").pop(), when(r.at), pageI
               class="pointer-events-none absolute top-0 z-10 w-48 rounded-md border border-line-strong bg-raised p-2.5 text-cap opacity-0 transition-opacity hoverable:group-hover:opacity-100"
               :class="i < report.days.length / 2 ? 'left-full' : 'right-full'"
             >
-              <p class="tnum flex justify-between font-medium text-fg"><span>{{ dayName(d.day) }}</span><span>{{ usd(dayTotal(d)) }}</span></p>
-              <template v-for="f in FEATURES" :key="f.key">
-                <p v-if="d[f.key] > 0" class="tnum mt-1 flex justify-between text-fg-2"><span>{{ f.label }}</span><span>{{ usd(d[f.key]) }}</span></p>
+              <p class="tnum flex justify-between font-medium text-fg"><span>{{ dayName(d.day) }}</span><span>{{ amount(dayTotal(d)) }}</span></p>
+              <template v-for="f in series" :key="f.key">
+                <p v-if="d[f.key] > 0" class="tnum mt-1 flex items-center gap-1.5 text-fg-2"><span class="size-2 shrink-0" :class="f.shade"></span><span class="flex-1">{{ f.label }}</span><span>{{ amount(d[f.key]) }}</span></p>
               </template>
             </div>
           </div>
@@ -221,9 +261,9 @@ const detail = (r: SpendRequest) => [r.model.split("/").pop(), when(r.at), pageI
         <!-- The box is what hides it: browsers let a table (and its caption) grow past sr-only's 1px. -->
         <div class="sr-only">
           <table>
-            <caption>AI spend by day</caption>
-            <tr><th scope="col">Day</th><th scope="col">Cost</th></tr>
-            <template v-for="d in report.days" :key="d.day"><tr v-if="dayTotal(d) > 0"><th scope="row">{{ dayName(d.day) }}</th><td>{{ usd(dayTotal(d)) }}</td></tr></template>
+            <caption>AI {{ chart === "tokens" ? "tokens" : "spend" }} by day</caption>
+            <tr><th scope="col">Day</th><th v-for="f in series" :key="f.key" scope="col">{{ f.label }}</th><th scope="col">Total</th></tr>
+            <template v-for="d in report.days" :key="d.day"><tr v-if="dayTotal(d) > 0"><th scope="row">{{ dayName(d.day) }}</th><td v-for="f in series" :key="f.key">{{ amount(d[f.key]) }}</td><td>{{ amount(dayTotal(d)) }}</td></tr></template>
           </table>
         </div>
       </section>
@@ -234,14 +274,15 @@ const detail = (r: SpendRequest) => [r.model.split("/").pop(), when(r.at), pageI
           <Dropdown v-model="by" :options="GROUPS" label="Group" />
         </div>
         <div class="border-t border-line">
-          <div class="grid grid-cols-[minmax(0,1fr)_160px_72px_88px] gap-4 border-b border-line px-4 py-2 text-cap text-fg-3 max-md:hidden" aria-hidden="true">
-            <span>{{ { feature: "Feature", page: "Page", person: "Person", model: "Model" }[by] }}</span><span>Made</span><span class="text-right">Share</span><span class="text-right">Cost</span>
+          <div class="grid gap-4 border-b border-line px-4 py-2 text-cap text-fg-3 max-md:hidden" :class="columns" aria-hidden="true">
+            <span>{{ { feature: "Feature", page: "Page", person: "Person", model: "Model" }[by] }}</span><span>Made</span><span v-if="report.tokens" class="text-right">Tokens</span><span class="text-right">Share</span><span class="text-right">Cost</span>
           </div>
           <button
             v-for="g in report.groups"
             :key="g.key"
             type="button"
-            class="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 border-b border-line px-4 py-2.5 text-left outline-offset-[-2px] transition-colors hover:bg-surface max-md:min-h-[56px] md:grid-cols-[minmax(0,1fr)_160px_72px_88px]"
+            class="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 border-b border-line px-4 py-2.5 text-left outline-offset-[-2px] transition-colors hover:bg-surface max-md:min-h-[56px]"
+            :class="columns"
             aria-haspopup="dialog"
             @click="openRow(g)"
           >
@@ -249,12 +290,17 @@ const detail = (r: SpendRequest) => [r.model.split("/").pop(), when(r.at), pageI
               <span v-if="by === 'feature'" class="size-2.5 shrink-0" :class="feature(g.key)?.shade" aria-hidden="true"></span>
               <span class="truncate text-small font-medium max-md:text-[16px]">{{ label(g) }}</span>
             </span>
-            <span class="tnum text-cap text-fg-2 max-md:order-last max-md:col-span-2">{{ made(g) }}</span>
+            <span class="tnum text-cap text-fg-2 max-md:order-last max-md:col-span-2">
+              {{ made(g) }}<span v-if="report.tokens" class="md:hidden"> · {{ g.tokens ? `${tokenSum(g.tokens)} tokens` : noTokens(g).toLowerCase() }}</span>
+            </span>
+            <span v-if="report.tokens" class="tnum text-right max-md:hidden" :class="g.tokens ? 'text-small text-fg' : 'text-cap text-fg-3'">{{ g.tokens ? tokenSum(g.tokens) : noTokens(g) }}</span>
             <span class="tnum text-right text-small text-fg-2 max-md:hidden">{{ g.sharePct }}%</span>
             <span class="tnum text-right text-small font-medium max-md:text-[16px]">{{ usd(g.cost) }}</span>
           </button>
         </div>
-        <p class="px-4 pt-3 text-cap text-fg-3">Counts requests made in this app only.</p>
+        <p class="px-4 pt-3 text-cap text-fg-3">Counts requests made in this app only.
+          <template v-if="report.tokens && report.untokened">{{ report.untokened.toLocaleString() }} of {{ report.requests.toLocaleString() }} requests reported no tokens.</template>
+        </p>
       </section>
     </template>
   </div>
@@ -274,7 +320,10 @@ const detail = (r: SpendRequest) => [r.model.split("/").pop(), when(r.at), pageI
             <span class="block truncate text-small font-medium">{{ r.what }}</span>
             <span class="tnum block text-cap break-words text-fg-3">{{ detail(r) }}</span>
           </span>
-          <span class="tnum text-small" :class="r.cost === null ? 'text-fg-3' : 'font-medium'">{{ r.cost === null ? "No cost" : usd(r.cost) }}</span>
+          <span class="tnum shrink-0 text-right">
+            <span class="block text-small" :class="r.cost === null ? 'text-fg-3' : 'font-medium'">{{ r.cost === null ? "No cost" : usd(r.cost) }}</span>
+            <span v-if="r.feature !== 'motion'" class="block text-cap" :class="r.tokens ? 'text-fg-2' : 'text-fg-3'">{{ r.tokens ? inOut(r.tokens) : "No tokens" }}</span>
+          </span>
         </li>
       </ul>
       <p v-if="list.more" class="pt-3 text-cap text-fg-3">Showing the newest 200.</p>

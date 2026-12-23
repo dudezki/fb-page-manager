@@ -33,3 +33,12 @@ CREATE VIEW ai_spend_all AS
   SELECT id, 'motion', CASE WHEN title = '' THEN 'Motion video' ELSE title END, model, page_id, created_by, coalesce(cost_usd, est_cost_usd)::float8, started_at
   FROM motion_videos WHERE started_at IS NOT NULL AND status IN ('running','done','stopped','saved','deleted');
 `;
+
+/** The same view with the token counts at the end, so AI spend can total them. Motion is billed by the second and has none. */
+export const spendTokensMigration = `
+CREATE OR REPLACE VIEW ai_spend_all AS
+  SELECT id, feature, what, model, page_id, user_id, cost_usd::float8 AS cost, created_at AS at, tokens_in, tokens_out FROM ai_spend
+  UNION ALL
+  SELECT id, 'motion', CASE WHEN title = '' THEN 'Motion video' ELSE title END, model, page_id, created_by, coalesce(cost_usd, est_cost_usd)::float8, started_at, NULL::integer, NULL::integer
+  FROM motion_videos WHERE started_at IS NOT NULL AND status IN ('running','done','stopped','saved','deleted');
+`;

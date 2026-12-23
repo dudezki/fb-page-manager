@@ -109,6 +109,14 @@ const KEY: Record<GroupBy, string> = { feature: "s.feature", page: "coalesce(s.p
 const IN_MONTH = `s.at >= ($1::date::timestamp AT TIME ZONE $2) AND s.at < (($1::date + interval '1 month')::timestamp AT TIME ZONE $2) AND ($3::text IS NULL OR s.page_id = $3)`;
 const FROM = "FROM ai_spend_all s LEFT JOIN pages p ON p.id = s.page_id LEFT JOIN users u ON u.id = s.user_id";
 const PERSON = "coalesce(nullif(u.name, ''), u.email)";
+/** Null, not 0, when no request reported tokens. */
+const TOKENS = "sum(s.tokens_in)::float8 AS tokens_in, sum(s.tokens_out)::float8 AS tokens_out";
+
+interface TokenSums {
+  tokens_in: number | null;
+  tokens_out: number | null;
+}
+const tokens = (r: TokenSums) => (r.tokens_in === null && r.tokens_out === null ? null : { in: r.tokens_in ?? 0, out: r.tokens_out ?? 0 });
 
 export async function spendReport(o: { month?: string; pageId: string | null; by: GroupBy }) {
   const { timezone: tz } = await getSettings();
@@ -117,17 +125,18 @@ export async function spendReport(o: { month?: string; pageId: string | null; by
   await priceUnpriced();
   const args = [`${month}-01`, tz, o.pageId];
   const [totals, days, groups, first, budget, creditUsd] = await Promise.all([
-    one<{ total: number; requests: number; unpriced: number }>(
-      `SELECT coalesce(sum(s.cost), 0)::float8 AS total, count(*)::int AS requests, count(*) FILTER (WHERE s.cost IS NULL)::int AS unpriced ${FROM} WHERE ${IN_MONTH}`,
+    one<{ total: number; requests: number; unpriced: number; untokened: number } & TokenSums>(
+      `SELECT coalesce(sum(s.cost), 0)::float8 AS total, count(*)::int AS requests, count(*) FILTER (WHERE s.cost IS NULL)::int AS unpriced,
+              count(*) FILTER (WHERE s.tokens_in IS NULL AND s.tokens_out IS NULL)::int AS untokened, ${TOKENS} ${FROM} WHERE ${IN_MONTH}`,
       args,
     ),
-    q<{ day: number; feature: Feature; cost: number }>(
-      `SELECT extract(day FROM s.at AT TIME ZONE $2)::int AS day, s.feature, coalesce(sum(s.cost), 0)::float8 AS cost ${FROM} WHERE ${IN_MONTH} GROUP BY 1, 2`,
+    q<{ day: number; feature: Feature; cost: number } & TokenSums>(
+      `SELECT extract(day FROM s.at AT TIME ZONE $2)::int AS day, s.feature, coalesce(sum(s.cost), 0)::float8 AS cost, ${TOKENS} ${FROM} WHERE ${IN_MONTH} GROUP BY 1, 2`,
       args,
     ),
-    q<{ key: string; label: string | null; n: number; cost: number }>(
+    q<{ key: string; label: string | null; n: number; cost: number } & TokenSums>(
       `SELECT ${KEY[o.by]} AS key, max(${{ feature: "s.feature", page: "p.name", person: PERSON, model: "s.model" }[o.by]}) AS label,
-              count(*)::int AS n, coalesce(sum(s.cost), 0)::float8 AS cost ${FROM} WHERE ${IN_MONTH} GROUP BY 1 ORDER BY cost DESC, n DESC`,
+              count(*)::int AS n, coalesce(sum(s.cost), 0)::float8 AS cost, ${TOKENS} ${FROM} WHERE ${IN_MONTH} GROUP BY 1 ORDER BY cost DESC, n DESC`,
       args,
     ),
     one<{ month: string | null }>("SELECT to_char(min(at) AT TIME ZONE $1, 'YYYY-MM') AS month FROM ai_spend_all", [tz]),
@@ -135,10 +144,13 @@ export async function spendReport(o: { month?: string; pageId: string | null; by
     creditLeft(o.pageId),
   ]);
   const total = totals!.total;
-  const byDay = Array.from({ length: month === today.month ? today.day : daysIn(month) }, (_, i) => ({ day: i + 1, photo: 0, motion: 0, text: 0, artwork: 0 }));
+  const byDay = Array.from({ length: month === today.month ? today.day : daysIn(month) }, (_, i) => ({ day: i + 1, photo: 0, motion: 0, text: 0, artwork: 0, tokensIn: 0, tokensOut: 0 }));
   for (const d of days) {
     const slot = byDay[d.day - 1];
-    if (slot) slot[d.feature] = d.cost;
+    if (!slot) continue;
+    slot[d.feature] = d.cost;
+    slot.tokensIn += d.tokens_in ?? 0;
+    slot.tokensOut += d.tokens_out ?? 0;
   }
   return {
     month,
@@ -147,9 +159,11 @@ export async function spendReport(o: { month?: string; pageId: string | null; by
     totalUsd: total,
     requests: totals!.requests,
     unpriced: totals!.unpriced,
+    tokens: tokens(totals!),
+    untokened: totals!.untokened,
     paceUsd: paceUsd(total, month, today),
     days: byDay,
-    groups: groups.map((g) => ({ ...g, sharePct: sharePct(g.cost, total) })),
+    groups: groups.map((g) => ({ key: g.key, label: g.label, n: g.n, cost: g.cost, sharePct: sharePct(g.cost, total), tokens: tokens(g) })),
     budget,
     creditUsd,
   };
@@ -159,10 +173,10 @@ export async function spendReport(o: { month?: string; pageId: string | null; by
 export async function spendRequests(o: { month: string; pageId: string | null; by: GroupBy; key: string }) {
   const { timezone: tz } = await getSettings();
   const LIMIT = 200;
-  const rows = await q<{ id: string; feature: Feature; what: string; model: string; page: string | null; person: string | null; cost: number | null; at: Date }>(
-    `SELECT s.id, s.feature, s.what, s.model, p.name AS page, ${PERSON} AS person, s.cost, s.at ${FROM}
+  const rows = await q<{ id: string; feature: Feature; what: string; model: string; page: string | null; person: string | null; cost: number | null; at: Date } & TokenSums>(
+    `SELECT s.id, s.feature, s.what, s.model, p.name AS page, ${PERSON} AS person, s.cost, s.at, s.tokens_in, s.tokens_out ${FROM}
      WHERE ${IN_MONTH} AND ${KEY[o.by]} = $4 ORDER BY s.at DESC LIMIT ${LIMIT + 1}`,
     [`${o.month}-01`, tz, o.pageId, o.key],
   );
-  return { requests: rows.slice(0, LIMIT).map((r) => ({ ...r, at: new Date(r.at).toISOString() })), more: rows.length > LIMIT };
+  return { requests: rows.slice(0, LIMIT).map(({ tokens_in, tokens_out, ...r }) => ({ ...r, at: new Date(r.at).toISOString(), tokens: tokens({ tokens_in, tokens_out }) })), more: rows.length > LIMIT };
 }

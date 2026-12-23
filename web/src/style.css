@@ -62,6 +62,9 @@
   --color-chart-motion: #b36bff;
   --color-chart-artwork: #7443c4;
   --color-chart-text: #ee8434;
+  /* Tokens read and written, on the same page. Fills only: plum is too dark for text. */
+  --color-token-in: #03999f;
+  --color-token-out: #a03a72;
 
   --radius-sm: 4px;
   --radius-md: 6px;

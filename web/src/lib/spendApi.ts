@@ -11,13 +11,19 @@ export interface SpendBudget {
   warnPct: number;
   whenOver: "pause" | "warn";
 }
-export type SpendDay = { day: number } & Record<SpendFeature, number>;
+/** What the AI read (in) and wrote (out). Null where no provider reported any. */
+export interface SpendTokens {
+  in: number;
+  out: number;
+}
+export type SpendDay = { day: number; tokensIn: number; tokensOut: number } & Record<SpendFeature, number>;
 export interface SpendGroup {
   key: string;
   label: string | null;
   n: number;
   cost: number;
   sharePct: number;
+  tokens: SpendTokens | null;
 }
 export interface SpendReport {
   month: string;
@@ -27,6 +33,9 @@ export interface SpendReport {
   requests: number;
   /** Requests whose provider reported no cost; they count as $0. */
   unpriced: number;
+  tokens: SpendTokens | null;
+  /** Requests whose provider reported no tokens. */
+  untokened: number;
   paceUsd: number | null;
   days: SpendDay[];
   groups: SpendGroup[];
@@ -42,6 +51,7 @@ export interface SpendRequest {
   page: string | null;
   person: string | null;
   cost: number | null;
+  tokens: SpendTokens | null;
   at: string;
 }
 

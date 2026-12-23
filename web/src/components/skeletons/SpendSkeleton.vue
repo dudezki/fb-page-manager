@@ -4,8 +4,8 @@ import SkeletonRegion from "../SkeletonRegion.vue";
 
 <template>
   <SkeletonRegion label="Loading AI spend…">
-    <div class="grid border-y border-line md:grid-cols-3">
-      <div v-for="i in 3" :key="i" class="p-4"><span class="bone h-7 w-24" /><span class="bone mt-2 h-3 w-36" /></div>
+    <div class="grid border-y border-line md:grid-cols-4">
+      <div v-for="i in 4" :key="i" class="p-4"><span class="bone h-7 w-24" /><span class="bone mt-2 h-3 w-36" /></div>
     </div>
     <span class="bone mt-8 h-4 w-16" />
     <span class="bone mt-4 h-[180px] w-full rounded-md max-md:hidden" />

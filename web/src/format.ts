@@ -3,6 +3,9 @@ const whole = new Intl.NumberFormat();
 
 export const num = (n: number | null | undefined) => (n === null || n === undefined ? "—" : n >= 10_000 ? compact.format(n) : whole.format(Math.round(n)));
 
+/** Token counts, always short: "505K", "2.1K", "840". */
+export const tokenCount = (n: number) => compact.format(n);
+
 /** US dollars to the cent; a real but tiny amount reads "<$0.01" instead of "$0.00". */
 export const usd = (n: number) => (n > 0 && n < 0.005 ? "<$0.01" : `$${n.toFixed(2)}`);
 

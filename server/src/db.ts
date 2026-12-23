@@ -5,7 +5,7 @@ import { hairMigration } from "./migrations/hair.js";
 import { inboxAttachmentsMigration, inboxMigration, savedRepliesMigration } from "./migrations/inbox.js";
 import { motionMigration } from "./migrations/motion.js";
 import { pageDataMigration } from "./migrations/pageData.js";
-import { spendMigration } from "./migrations/spend.js";
+import { spendMigration, spendTokensMigration } from "./migrations/spend.js";
 import { wardrobeMigration } from "./migrations/wardrobe.js";
 import { weekPlanMigration } from "./migrations/weekPlan.js";
 
@@ -407,6 +407,8 @@ const migrations: string[] = [
   weekPlanMigration,
   // Inbox: saved replies per Page, and how far the AI has read for the notes. See migrations/inbox.ts.
   savedRepliesMigration,
+  // AI spend: token counts in the view the page reads. See migrations/spend.ts.
+  spendTokensMigration,
 ];
 
 let readyPromise: Promise<void> | null = null;
