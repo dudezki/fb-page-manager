@@ -28,6 +28,8 @@ const pickerOpen = ref(false);
 const booting = ref(true);
 void router.isReady().finally(() => (booting.value = false));
 const bootSkeleton = useSkeleton(booting);
+// The bones are the signed-in app's frame, so a signed-out visitor never sees them.
+const bootsIntoApp = store.wasSignedIn() && !router.resolve(window.location.pathname).meta.public;
 
 const signedIn = computed(() => !route.meta.public && !!store.me);
 const nav = computed(() => {
@@ -210,7 +212,7 @@ function choose(id: string) {
 </script>
 
 <template>
-  <SkeletonRegion v-if="booting && bootSkeleton" label="Loading Page Manager…">
+  <SkeletonRegion v-if="booting && bootSkeleton && bootsIntoApp" label="Loading Page Manager…">
     <div class="flex min-h-dvh">
       <div class="w-[240px] shrink-0 space-y-3 border-r border-line bg-sidebar px-3 py-4 max-md:hidden">
         <span class="bone h-[54px] rounded-md" />

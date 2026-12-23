@@ -71,6 +71,8 @@ const store = useAppStore(pinia);
 const safeNext = (n: unknown) => (typeof n === "string" && n.startsWith("/") && !n.startsWith("//") ? n : "/");
 
 router.beforeEach(async (to) => {
+  // Sent here by the check below: the server has just said nobody is signed in, so don't ask it again.
+  if (to.name === "login" && to.redirectedFrom) return true;
   // Already signed in (e.g. a reload right after signing in): skip the sign-in screen.
   if (to.name === "login") return store.me || (await store.loadMe()) ? safeNext(to.query.next) : true;
   if (to.meta.public) return true;

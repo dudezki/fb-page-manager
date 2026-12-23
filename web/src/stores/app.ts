@@ -1,9 +1,11 @@
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 import { spendApi, type SpendBudget } from "../lib/spendApi";
-import { api, type Batch, type Me, type Page } from "../api";
+import { api, ApiError, type Batch, type Me, type Page } from "../api";
 
 const PAGE_KEY = "pm.selectedPage"; // only a Page id, never a token
+/** "1" while this browser is likely signed in. Only picks what a reload draws first; the server decides access. */
+const SIGNED_IN_KEY = "pm.signedIn";
 
 export const useAppStore = defineStore("app", () => {
   const me = ref<Me | null>(null);
@@ -29,13 +31,18 @@ export const useAppStore = defineStore("app", () => {
     localStorage.setItem(PAGE_KEY, id);
   }
 
+  const wasSignedIn = () => localStorage.getItem(SIGNED_IN_KEY) === "1";
+
   /** Loads the signed-in user. Returns false when nobody is signed in. */
   async function loadMe() {
     try {
       me.value = await api.me();
+      localStorage.setItem(SIGNED_IN_KEY, "1");
       return true;
-    } catch {
+    } catch (e) {
       me.value = null;
+      // A dropped connection says nothing about the session, so only a refusal clears the hint.
+      if (e instanceof ApiError && e.status === 401) localStorage.removeItem(SIGNED_IN_KEY);
       return false;
     }
   }
@@ -73,6 +80,7 @@ export const useAppStore = defineStore("app", () => {
 
   /** Clears everything tied to the account (on sign-out or a different user signing in). */
   function reset() {
+    localStorage.removeItem(SIGNED_IN_KEY);
     me.value = null;
     pages.value = [];
     batches.value = [];
@@ -81,5 +89,5 @@ export const useAppStore = defineStore("app", () => {
     loadError.value = null;
   }
 
-  return { me, pages, batches, batchesLoaded, selectedPage, pageBatches, newBatches, aiBudget, refreshBudget, loadError, isOwner, selectPage, loadMe, refresh, upsertBatch, removeBatch, reset };
+  return { me, pages, batches, batchesLoaded, selectedPage, pageBatches, newBatches, aiBudget, refreshBudget, loadError, isOwner, selectPage, wasSignedIn, loadMe, refresh, upsertBatch, removeBatch, reset };
 });
