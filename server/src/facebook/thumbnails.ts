@@ -9,6 +9,7 @@ import { recordSpend } from "../spend/spend.js";
 import { resolveImageModel } from "./imageModelList.js";
 import { insightsFor, sum } from "./insights.js";
 import { getPageToken } from "./pages.js";
+import { playLink } from "./playLink.js";
 
 /**
  * Thumbnails for videos already on the Page: list them straight from Facebook (so old videos are
@@ -40,6 +41,8 @@ export interface PageVideo {
   lengthSec: number | null;
   permalink: string | null;
   thumbnail: string | null;
+  /** Whether Facebook offered a file to play: null when the list could not be asked. */
+  playable: boolean | null;
 }
 
 interface Remote {
@@ -50,9 +53,11 @@ interface Remote {
   length?: number;
   permalink_url?: string;
   picture?: string;
+  source?: string;
 }
 
-const toVideo = (r: Remote, kind: VideoKind): PageVideo => ({
+const toVideo = (r: Remote, kind: VideoKind, asked = false): PageVideo => ({
+  playable: asked ? playLink(r.source) !== null : null,
   id: r.id,
   kind,
   title: r.title?.trim() || null,
@@ -77,19 +82,27 @@ export async function listPageVideos(pageId: string, kind: VideoKind, after?: st
   const edge = kind === "reel" ? `${pageId}/video_reels` : `${pageId}/videos`;
   type ListRes = { data: Remote[]; paging?: { cursors?: { after?: string }; next?: string } };
   let res: ListRes;
+  // The play link is only read to know whether a video can be played; the link itself is asked for again on play,
+  // because it expires. If the edge refuses the field, the list still loads and every video offers play.
+  let asked = false;
   try {
-    res = await graphGet<ListRes>(edge, token, { fields: FIELDS, limit: PAGE_SIZE, after });
+    res = await graphGet<ListRes>(edge, token, { fields: `${FIELDS},source`, limit: PAGE_SIZE, after });
+    asked = true;
   } catch (e) {
-    // Some edges reject a field list; fall back to ids, then read each item's details.
+    // Some edges reject a field list: first without the play link, then ids only, reading each item's details.
     if (!(e instanceof GraphError) || e.code !== 100) throw new ThumbError(friendly(e), 502);
     try {
-      res = await graphGet<ListRes>(edge, token, { limit: PAGE_SIZE, after });
+      res = await graphGet<ListRes>(edge, token, { fields: FIELDS, limit: PAGE_SIZE, after }).catch((e1) => {
+        if (e1 instanceof GraphError && e1.code === 100) return graphGet<ListRes>(edge, token, { limit: PAGE_SIZE, after }).then((r) => ({ ...r, ids: true }));
+        throw e1;
+      });
+      if (!("ids" in res)) return { videos: res.data.map((r) => toVideo(r, kind)), next: res.paging?.next ? (res.paging.cursors?.after ?? null) : null };
       res.data = await Promise.all(res.data.map((d) => graphGet<Remote>(d.id, token, { fields: FIELDS }).catch(() => d)));
     } catch (e2) {
       throw new ThumbError(friendly(e2), 502);
     }
   }
-  return { videos: res.data.map((r) => toVideo(r, kind)), next: res.paging?.next ? (res.paging.cursors?.after ?? null) : null };
+  return { videos: res.data.map((r) => toVideo(r, kind, asked)), next: res.paging?.next ? (res.paging.cursors?.after ?? null) : null };
 }
 
 export interface VideoStats {
@@ -146,6 +159,21 @@ async function videoOnPage(pageId: string, videoId: string, token: string): Prom
     if (e instanceof ThumbError) throw e;
     throw new ThumbError(friendly(e), e instanceof GraphError && e.httpStatus === 404 ? 404 : 502);
   }
+}
+
+/** A fresh link to play one of the Page's videos. Facebook's links expire, so this is asked for on each play. */
+export async function videoPlayLink(pageId: string, videoId: string): Promise<string> {
+  const token = await tokenFor(pageId);
+  let v: { source?: string; from?: { id: string } };
+  try {
+    v = await graphGet<{ source?: string; from?: { id: string } }>(videoId, token, { fields: "source,from" });
+  } catch (e) {
+    throw new ThumbError(friendly(e), e instanceof GraphError && e.httpStatus === 404 ? 404 : 502);
+  }
+  if (v.from?.id && v.from.id !== pageId) throw new ThumbError("That video belongs to a different Page.", 404);
+  const url = playLink(v.source);
+  if (!url) throw new ThumbError("Facebook didn't give a file to play for this video.", 404);
+  return url;
 }
 
 export interface Frame {

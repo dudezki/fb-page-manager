@@ -174,8 +174,8 @@ onBeforeRouteLeave(
       v-if="skeleton"
       label="Loading the artwork models…"
       :sections="[
-        { title: 'In the picker', fields: 2 },
-        { title: 'Add a model', fields: 1 },
+        { title: 'In the picker', note: 2, body: 349 },
+        { title: 'Add a model', note: 2, body: 63.5 },
       ]"
     />
 

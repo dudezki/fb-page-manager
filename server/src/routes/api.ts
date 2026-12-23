@@ -85,6 +85,7 @@ import {
   listFrames,
   listMovieArtwork,
   listPageVideos,
+  videoPlayLink,
   videoStats,
   markMovieArtworkUsed,
   modelRatings,
@@ -925,6 +926,15 @@ export async function apiRoutes(app: FastifyInstance) {
         req.query,
       );
       return { stats: await videoStats(pageId, query.kind, [...new Set(query.ids.split(","))]) };
+    }),
+  );
+
+  app.get(
+    "/api/pages/:id/videos/:videoId/play",
+    route(async (req) => {
+      await ownedPage(req);
+      const p = parse(VideoParams, req.params);
+      return { url: await videoPlayLink(p.id, p.videoId) };
     }),
   );
 

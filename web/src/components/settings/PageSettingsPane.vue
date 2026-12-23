@@ -62,11 +62,16 @@ const roles = computed(
 );
 
 const s = ref<PageSettings | null>(null);
+// Heights of the loaded sections at desktop width, for a Page on the workspace instruction with no saved replies and
+// no AI Gateway key of its own.
 const pageSections = [
-  { title: "Persona and role" },
-  { title: "Caption instruction", fields: 1, tall: true },
-  { title: "Rules for this Page", fields: 1 },
-  { title: "Model and time zone" },
+  { title: "Persona and role", note: 2, body: 394.25 },
+  { title: "Caption instruction", note: 2, body: 280.25 },
+  { title: "Rules for this Page", note: 1, body: 181.25 },
+  { title: "Model and time zone", note: 1, body: 100.75 },
+  { title: "Saved replies", note: 1, body: 28.5 },
+  { title: "AI Gateway key", note: 0, body: 84.75 },
+  { title: "Inbox webhook", note: 2, body: 277.75 },
 ];
 const rulesText = ref("");
 const workspace = ref<Settings | null>(null);

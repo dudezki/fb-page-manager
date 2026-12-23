@@ -305,6 +305,8 @@ export interface PageVideo {
   lengthSec: number | null;
   permalink: string | null;
   thumbnail: string | null;
+  /** Whether Facebook offered a file to play; null when it could not be asked. */
+  playable: boolean | null;
 }
 export interface VideoStats {
   views: number | null;
@@ -619,6 +621,9 @@ export const api = {
     ),
   videoStats: (pageId: string, kind: VideoKind, ids: string[]) =>
     request<{ stats: Record<string, VideoStats> }>("GET", `/api/pages/${enc(pageId)}/video-stats?kind=${kind}&ids=${ids.map(enc).join(",")}`),
+  /** A fresh, short-lived link to play one of the Page's videos. */
+  videoPlay: (pageId: string, videoId: string, signal?: AbortSignal) =>
+    request<{ url: string }>("GET", `/api/pages/${enc(pageId)}/videos/${enc(videoId)}/play`, undefined, signal),
   videoFrames: (pageId: string, videoId: string) => request<{ frames: Frame[] }>("GET", `/api/pages/${enc(pageId)}/videos/${enc(videoId)}/frames`),
   useFrame: (pageId: string, videoId: string, frameId: string) =>
     request<{ thumbnail: string | null }>("POST", `/api/pages/${enc(pageId)}/videos/${enc(videoId)}/frame`, { frameId }),
