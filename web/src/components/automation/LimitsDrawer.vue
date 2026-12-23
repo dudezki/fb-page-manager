@@ -3,12 +3,11 @@ import { reactive, ref, watch } from "vue";
 import { automationApi, type AutomationDetail } from "../../lib/automationApi";
 import Drawer from "../Drawer.vue";
 import Dropdown from "../Dropdown.vue";
-import SwitchRow from "./SwitchRow.vue";
 
 /** Limits for one Page (Figma 52, A4), and the rules no workflow can switch off. They apply at once, without a deploy. */
 const props = defineProps<{ open: boolean; detail: AutomationDetail }>();
 const emit = defineEmits<{ close: []; saved: [AutomationDetail] }>();
-const form = reactive({ repliesPerPage: 300, quiet: "24", openingLine: "", markSeen: true, showTyping: true });
+const form = reactive({ repliesPerPage: 300, quiet: "24", openingLine: "" });
 const saving = ref(false);
 const error = ref<string | null>(null);
 const QUIET = [
@@ -23,7 +22,7 @@ watch(
   (on) => {
     if (!on) return;
     const s = props.detail.settings;
-    Object.assign(form, { repliesPerPage: s.repliesPerPage, quiet: String(s.quietHours), openingLine: s.openingLine, markSeen: s.markSeen, showTyping: s.showTyping });
+    Object.assign(form, { repliesPerPage: s.repliesPerPage, quiet: String(s.quietHours), openingLine: s.openingLine });
     error.value = null;
   },
   { immediate: true },
@@ -32,7 +31,7 @@ async function save() {
   saving.value = true;
   error.value = null;
   try {
-    emit("saved", await automationApi.saveSettings(props.detail.page.id, { repliesPerPage: Number(form.repliesPerPage), quietHours: Number(form.quiet) as 0 | 12 | 24 | 72, openingLine: form.openingLine.trim(), markSeen: form.markSeen, showTyping: form.showTyping }));
+    emit("saved", await automationApi.saveSettings(props.detail.page.id, { repliesPerPage: Number(form.repliesPerPage), quietHours: Number(form.quiet) as 0 | 12 | 24 | 72, openingLine: form.openingLine.trim() }));
     emit("close");
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e);
@@ -54,12 +53,6 @@ async function save() {
         <span class="label" aria-hidden="true">After a person replies, it stays quiet</span>
         <Dropdown v-model="form.quiet" label="After a person replies, it stays quiet" :options="QUIET" class="w-full justify-between" />
         <p class="mt-1.5 text-cap text-fg-3">“Give back to the assistant” in the Inbox ends the wait sooner.</p>
-      </div>
-      <div role="group" aria-labelledby="limits-arrives">
-        <span id="limits-arrives" class="label">When a message arrives</span>
-        <SwitchRow v-model="form.markSeen" label="Mark it as seen" class="max-md:min-h-11" />
-        <SwitchRow v-model="form.showTyping" label="Show “typing…” while it writes" class="max-md:min-h-11" />
-        <p class="mt-1.5 text-cap text-fg-3">Both happen only when the assistant is going to reply by itself. In Test nothing is shown to the customer; Activity says what would have been.</p>
       </div>
       <label class="block">
         <span class="label">Opening line</span>

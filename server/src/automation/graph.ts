@@ -13,13 +13,16 @@ const Clock = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Use a time like 08:
 const Tag = z.string().trim().max(30);
 const Details = z.array(z.string().trim().min(1).max(40)).max(10);
 
-export const CAPABILITIES = ["savedReplies", "pageData", "quote", "photo", "note", "tag", "handover"] as const;
+export const CAPABILITIES = ["seen", "typing", "savedReplies", "pageData", "quote", "photo", "note", "tag", "handover"] as const;
 export type Capability = (typeof CAPABILITIES)[number];
 
 export const AgentConfig = z.object({
   instructions: z.string().max(12_000),
-  /** Handing over to a person can't be switched off. */
-  capabilities: z.object({ savedReplies: z.boolean(), pageData: z.boolean(), quote: z.boolean(), photo: z.boolean(), note: z.boolean(), tag: z.boolean(), handover: z.literal(true) }),
+  /**
+   * Handing over to a person can't be switched off. `seen` and `typing` are what the customer sees meanwhile, not
+   * something the AI chooses; workflows from before they were capabilities lack them (see `withSigns`).
+   */
+  capabilities: z.object({ seen: z.boolean().optional(), typing: z.boolean().optional(), savedReplies: z.boolean(), pageData: z.boolean(), quote: z.boolean(), photo: z.boolean(), note: z.boolean(), tag: z.boolean(), handover: z.literal(true) }),
   /** An AI Gateway model for this step only. Empty follows the Page's own AI choice. */
   model: z.string().trim().max(100),
   repliesPerChat: z.number().int().min(1).max(50),
@@ -78,6 +81,19 @@ export function exitsOf(n: Node): Exit[] {
       return ["next"];
   }
 }
+
+export interface CustomerSigns {
+  seen?: boolean;
+  typing?: boolean;
+}
+/**
+ * "Seen" and "typing…" were switches of the whole Page before they became capabilities. An Agent saved before that gets
+ * what its Page's switches said, each time it is read, so it does the same as before without a new deploy.
+ */
+export const withSigns = (g: Graph, page: Required<CustomerSigns>): Graph => ({
+  ...g,
+  nodes: g.nodes.map((n) => (n.kind === "agent" ? { ...n, config: { ...n.config, capabilities: { ...n.config.capabilities, seen: n.config.capabilities.seen ?? page.seen, typing: n.config.capabilities.typing ?? page.typing } } } : n)),
+});
 
 const quoted = (s: string) => `“${s}”`;
 

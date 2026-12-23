@@ -1,5 +1,5 @@
 import { computed, onBeforeUnmount, ref, watch, type Ref } from "vue";
-import { CAPABILITY, usedIn, type Capability, type NodeKind, type PathStep, type RunView } from "./automationApi";
+import { CAPABILITY, usedIn, type Capability, type NodeKind, type PathStep, type RunView, type Signs } from "./automationApi";
 import type { ReplyStatus } from "./replyCards";
 
 /** What the canvas draws of a run: where the message has been, and where it is now. */
@@ -13,10 +13,12 @@ export interface Trace {
   /** The step that is waiting for the customer to write. */
   waiting: string | null;
   /** What happened at each step it passed, and how long the slow ones took. */
-  notes: Record<string, { detail: string; time: string; used: Capability[] }>;
+  notes: Record<string, { detail: string; time: string; used: Capability[]; signs: Signs }>;
   /** The capability in use at the step it is on, and all used there so far. */
   using: Capability | null;
   used: Capability[];
+  /** What the customer sees at the step it is on. */
+  signs: Signs;
   /** What became of the reply; added by RunStage.vue, which knows the workflow. */
   reply?: ReplyStatus | null;
 }
@@ -64,6 +66,11 @@ export function useRunPlayer(run: Ref<RunView | null>, stepOf: (id: string) => {
     const p = steps.value[shown.value];
     if (!p) return [];
     return run.value!.path.includes(p) ? usedIn(p) : p.kind === "agent" ? (run.value!.using ?? []) : [];
+  });
+
+  const signs = computed<Signs>(() => {
+    const p = at.value;
+    return (p && (run.value!.path.includes(p) ? p.signs : p.kind === "agent" ? run.value!.signs : null)) ?? {};
   });
 
   function advance() {
@@ -153,9 +160,10 @@ export function useRunPlayer(run: Ref<RunView | null>, stepOf: (id: string) => {
       line: line.value,
       stopped: stopped.value,
       waiting: waiting.value,
-      notes: Object.fromEntries(behind.map((p) => [p.id, { detail: p.detail, time: timeOf(p), used: usedIn(p) }])),
+      notes: Object.fromEntries(behind.map((p) => [p.id, { detail: p.detail, time: timeOf(p), used: usedIn(p), signs: p.signs ?? {} }])),
       using: using.value,
       used: used.value.slice(0, uses.value),
+      signs: signs.value,
     };
   });
   const panel = computed<PanelStep[]>(() => {

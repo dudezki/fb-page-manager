@@ -1,9 +1,9 @@
 import { zonedParts, zonedToUtc } from "../analytics/time.js";
 import { config } from "../config.js";
 import { one, q, tx } from "../db.js";
-import { countChanges, Graph, type Graph as WorkflowGraph } from "./graph.js";
+import { countChanges, Graph, withSigns, type CustomerSigns, type Graph as WorkflowGraph } from "./graph.js";
 import { logEvent } from "./handover.js";
-import { readSettings, type AutomationSettings } from "./settings.js";
+import { readSettings, readSigns, type AutomationSettings } from "./settings.js";
 import type { Snapshot } from "./snapshot.js";
 import type { PathStep } from "./walk.js";
 
@@ -28,6 +28,8 @@ export interface PageAutomation {
   /** Set while paused; `mode` keeps what it goes back to. */
   paused: { at: string; by: string | null; reason: string | null } | null;
   settings: AutomationSettings;
+  /** What its old switches for "Seen" and "typing…" said. A Collect details step, which has no capabilities, still follows them. */
+  signs: Required<CustomerSigns>;
 }
 
 export async function getAutomation(pageId: string): Promise<PageAutomation> {
@@ -40,6 +42,7 @@ export async function getAutomation(pageId: string): Promise<PageAutomation> {
     mode: r?.mode ?? "off",
     paused: r?.paused_at ? { at: iso(r.paused_at)!, by: r.by, reason: r.paused_reason } : null,
     settings: readSettings(r?.settings),
+    signs: readSigns(r?.settings),
   };
 }
 
@@ -59,10 +62,11 @@ export async function setMode(pageId: string, mode: Mode, userId: string) {
   await logEvent({ pageId, kind: "mode", detail: mode, userId });
 }
 
+/** Over what is stored, so the old switches for "Seen" and "typing…" stay for the workflows that still need them. */
 export async function saveAutomationSettings(pageId: string, settings: AutomationSettings, userId: string) {
   await q(
     `INSERT INTO automation_pages (page_id, settings, updated_by) VALUES ($1, $2, $3)
-     ON CONFLICT (page_id) DO UPDATE SET settings = EXCLUDED.settings, updated_by = EXCLUDED.updated_by, updated_at = now()`,
+     ON CONFLICT (page_id) DO UPDATE SET settings = automation_pages.settings || EXCLUDED.settings, updated_by = EXCLUDED.updated_by, updated_at = now()`,
     [pageId, JSON.stringify(settings), userId],
   );
 }
@@ -94,14 +98,17 @@ export interface Version {
   deployedAt: string;
 }
 
-const parsed = (graph: unknown): WorkflowGraph | null => {
-  const r = Graph.safeParse(graph);
-  return r.success ? r.data : null;
+/** The settings of a workflow's Page, to read an older workflow with. */
+const PAGE_SETTINGS = "(SELECT a.settings FROM automation_pages a WHERE a.page_id = automation_workflows.page_id) AS page_settings";
+const parsed = (r: { graph: unknown; page_settings: unknown } | null | undefined): WorkflowGraph | null => {
+  const g = Graph.safeParse(r?.graph);
+  return g.success ? withSigns(g.data, readSigns(r!.page_settings)) : null;
 };
 
 interface WorkflowRow extends Record<string, unknown> {
   id: string;
   graph: unknown;
+  page_settings: unknown;
   deployed_at: Date;
 }
 export interface LiveWorkflow {
@@ -110,21 +117,21 @@ export interface LiveWorkflow {
   deployedAt: string;
 }
 function workflowOf(r: WorkflowRow | null | undefined): LiveWorkflow | null {
-  const graph = r && parsed(r.graph);
-  return graph ? { id: r.id, graph, deployedAt: r.deployed_at.toISOString() } : null;
+  const graph = parsed(r);
+  return r && graph ? { id: r.id, graph, deployedAt: r.deployed_at.toISOString() } : null;
 }
 
 export async function liveWorkflow(pageId: string): Promise<LiveWorkflow | null> {
-  return workflowOf(await one<WorkflowRow>("SELECT id, graph, deployed_at FROM automation_workflows WHERE page_id = $1 AND status = 'live'", [pageId]));
+  return workflowOf(await one<WorkflowRow>(`SELECT id, graph, deployed_at, ${PAGE_SETTINGS} FROM automation_workflows WHERE page_id = $1 AND status = 'live'`, [pageId]));
 }
 
 export async function getWorkflow(pageId: string) {
-  const rows = await q<{ id: string; status: "draft" | "live" | "old"; graph: unknown; deployed_at: Date | null }>(
-    `SELECT id, status, CASE WHEN status <> 'old' THEN graph END AS graph, deployed_at FROM automation_workflows
+  const rows = await q<{ id: string; status: "draft" | "live" | "old"; graph: unknown; page_settings: unknown; deployed_at: Date | null }>(
+    `SELECT id, status, CASE WHEN status <> 'old' THEN graph END AS graph, deployed_at, ${PAGE_SETTINGS} FROM automation_workflows
      WHERE page_id = $1 ORDER BY deployed_at DESC NULLS FIRST LIMIT 21`,
     [pageId],
   );
-  const graphOf = (s: string) => parsed(rows.find((r) => r.status === s)?.graph);
+  const graphOf = (s: string) => parsed(rows.find((r) => r.status === s));
   const [draft, live] = [graphOf("draft"), graphOf("live")];
   return {
     draft,
@@ -134,8 +141,8 @@ export async function getWorkflow(pageId: string) {
 }
 
 export async function getDraftGraph(pageId: string): Promise<WorkflowGraph> {
-  const r = await one<{ graph: unknown }>("SELECT graph FROM automation_workflows WHERE page_id = $1 AND status = 'draft'", [pageId]);
-  const graph = r && parsed(r.graph);
+  const r = await one<{ graph: unknown; page_settings: unknown }>(`SELECT graph, ${PAGE_SETTINGS} FROM automation_workflows WHERE page_id = $1 AND status = 'draft'`, [pageId]);
+  const graph = parsed(r);
   if (!graph) throw new AutomationError("This Page has no workflow yet. Start from the ready-made one.", 404);
   return graph;
 }
@@ -159,9 +166,9 @@ export async function deploy(pageId: string, graph: WorkflowGraph, userId: strin
 
 /** Makes an older version live again and leaves the draft alone. `check` may refuse it. */
 export async function rollBack(pageId: string, versionId: string, userId: string, check: (g: WorkflowGraph) => void) {
-  const r = await one<{ graph: unknown; deployed_at: Date }>("SELECT graph, deployed_at FROM automation_workflows WHERE id = $1 AND page_id = $2 AND status = 'old'", [versionId, pageId]);
+  const r = await one<{ graph: unknown; page_settings: unknown; deployed_at: Date }>(`SELECT graph, deployed_at, ${PAGE_SETTINGS} FROM automation_workflows WHERE id = $1 AND page_id = $2 AND status = 'old'`, [versionId, pageId]);
   if (!r) throw new AutomationError("That version is no longer here.", 404);
-  const graph = parsed(r.graph);
+  const graph = parsed(r);
   if (!graph) throw new AutomationError("That version was made by an older app and can’t run any more.");
   check(graph);
   await tx(async (c) => {
@@ -297,6 +304,8 @@ function runView(r: Record<string, unknown>) {
     path: path.filter((p) => !p.open),
     /** What the Agent it is on has used so far. */
     using: open?.used ?? [],
+    /** What the customer sees while that Agent answers. */
+    signs: open?.signs ?? {},
     /** The step it is on, and for how long. */
     stepId: (r.step_id as string) ?? null,
     stepMs: (r.step_ms as number) ?? 0,
@@ -325,7 +334,7 @@ export async function watch(pageId: string, o: { run?: string; workflow?: string
   const run = row ? runView(row) : null;
   // A run keeps the version it started with; between runs it is the one the next message gets.
   const own = row && (followed || !run!.finished) ? (row.workflow_id as string | null) : null;
-  const drawn = (own && workflowOf(await one<WorkflowRow>("SELECT id, graph, deployed_at FROM automation_workflows WHERE id = $1 AND page_id = $2", [own, pageId]))) || (await liveWorkflow(pageId));
+  const drawn = (own && workflowOf(await one<WorkflowRow>(`SELECT id, graph, deployed_at, ${PAGE_SETTINGS} FROM automation_workflows WHERE id = $1 AND page_id = $2`, [own, pageId]))) || (await liveWorkflow(pageId));
   return {
     mode: state.mode,
     paused: state.paused,
@@ -339,7 +348,8 @@ export async function watch(pageId: string, o: { run?: string; workflow?: string
 export async function getRun(pageId: string, runId: string) {
   const r = await one<Record<string, unknown>>(`${RUN}, r.snapshot ${FROM_RUNS} AND r.id = $2`, [pageId, runId]);
   if (!r) throw new AutomationError("That run is no longer here.", 404);
-  return { ...runView(r), snapshot: (r.snapshot as Snapshot) ?? null };
+  const s = r.snapshot as Snapshot | null;
+  return { ...runView(r), snapshot: s && { ...s, graph: withSigns(s.graph, readSigns(s.settings)) } };
 }
 
 // ---- What the screens show ---------------------------------------------------------------------

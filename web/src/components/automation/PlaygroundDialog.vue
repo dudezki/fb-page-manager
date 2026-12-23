@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { useStopGeneration } from "../../lib/stopGeneration";
 import { seconds } from "../../lib/aiModels";
-import { automationApi, KIND, replyCost, type ChatState, type PlaygroundResult } from "../../lib/automationApi";
+import { automationApi, KIND, replyCost, type ChatState, type Graph, type PlaygroundResult } from "../../lib/automationApi";
 import AiStatus from "../AiStatus.vue";
 import Dropdown from "../Dropdown.vue";
 import Icon from "../Icon.vue";
@@ -12,7 +12,7 @@ import Modal from "../Modal.vue";
  * The Playground (Figma 52, B): the owner writes as a customer and the draft answers, with the path each message took
  * beside it. Nothing is sent or saved; closing it forgets the chat. `prepare` saves the draft's last edits first.
  */
-const props = defineProps<{ open: boolean; pageId: string; signs: { markSeen: boolean; showTyping: boolean }; prepare?: () => Promise<void> }>();
+const props = defineProps<{ open: boolean; pageId: string; graph: Graph | null; prepare?: () => Promise<void> }>();
 const emit = defineEmits<{ close: [] }>();
 
 type AsIf = "now" | "open" | "closed";
@@ -50,8 +50,8 @@ const facts = computed(() => {
 
 /** What the customer would see before this reply on a Page that is On. */
 const live = computed(() => {
-  const seen = props.signs.markSeen && "“Seen”";
-  const typing = props.signs.showTyping && shown.value?.r.path.some((p) => p.kind === "agent") && "“typing…”";
+  const shows = (c: "seen" | "typing") => props.graph?.nodes.some((n) => n.kind === "agent" && n.config.capabilities[c] && shown.value?.r.path.some((p) => p.id === n.id));
+  const [seen, typing] = [shows("seen") && "“Seen”", shows("typing") && "“typing…”"];
   return `Shown here only. Live, the customer would see ${[seen, typing, "this reply"].filter(Boolean).join(", then ")}.`;
 });
 

@@ -36,6 +36,9 @@ test("who gets an answer after a chat was handed over", { skip: !TEST_DB && "nee
   let turn: { outcome: string; reply: string } | "down" = { outcome: "answered", reply: "Hi there!" };
   let prompt = "";
   const sent: string[] = [];
+  /** Everything the customer would see, in order: "seen", "typing", "typing off" and replies. */
+  let saw: string[] = [];
+  let refuse = "";
   let n = 0;
   t.mock.method(globalThis, "fetch", async (url: string | URL, init: { body: string | URLSearchParams }) => {
     if (!String(url).includes("graph.facebook.com")) {
@@ -43,8 +46,14 @@ test("who gets an answer after a chat was handed over", { skip: !TEST_DB && "nee
       prompt = JSON.parse(init.body as string).messages[1].content;
       return Response.json({ message: { content: JSON.stringify({ calls: [], sources: [], reason: "", ...turn }) } });
     }
-    const message = (init.body as URLSearchParams).get("message");
-    if (message) sent.push(JSON.parse(message).text);
+    const body = init.body as URLSearchParams;
+    const [message, action] = [body.get("message"), body.get("sender_action")];
+    if (action === refuse) return Response.json({ error: { message: "no", code: 100 } }, { status: 400 });
+    if (action) saw.push(action);
+    if (message) {
+      sent.push(JSON.parse(message).text);
+      saw.push("reply");
+    }
     return Response.json({ message_id: `sent-${++n}` });
   });
 
@@ -113,5 +122,76 @@ test("who gets an answer after a chat was handed over", { skip: !TEST_DB && "nee
     assert.deepEqual((await b.says("stpo mesaging me")).sent, []);
     turn = { outcome: "answered", reply: "Hi there!" };
     assert.equal((await b.says("hi")).reason, "they asked to stop");
+  });
+
+  await t.test("Seen and typing are each Agent's own, and an older workflow does what its Page's switches said", async () => {
+    turn = { outcome: "answered", reply: "Hi there!" };
+    const { getAutomation, getWorkflow, liveWorkflow, saveAutomationSettings, saveDraftGraph } = await import("./store.js");
+    const { says } = await chat("g");
+    let last = "";
+    const path = async () => (await one<{ path: { kind: string; signs?: unknown }[] }>("SELECT path FROM automation_runs WHERE trigger_mid = $1", [last]))!.path;
+    const see = async (text = "hello") => {
+      saw = [];
+      await says(text);
+      last = (await one<{ trigger_mid: string }>("SELECT trigger_mid FROM automation_runs WHERE page_id = $1 ORDER BY started_at DESC LIMIT 1", [PAGE]))!.trigger_mid;
+      return saw;
+    };
+    const live = async (caps: Record<string, unknown> | null) => {
+      const g = templateGraph("creator_chat");
+      const a = g.nodes.find((x) => x.kind === "agent")!;
+      if (a.kind !== "agent") throw new Error("no agent");
+      if (caps) Object.assign(a.config.capabilities, caps);
+      else {
+        delete a.config.capabilities.seen;
+        delete a.config.capabilities.typing;
+      }
+      await deploy(PAGE, g, USER);
+    };
+    const agentSigns = async () => (await path()).find((p) => p.kind === "agent")?.signs;
+
+    await live({});
+    assert.deepEqual(await see(), ["mark_seen", "typing_on", "reply"]);
+    assert.deepEqual(await agentSigns(), { seen: "shown", typing: "shown" });
+    await live({ seen: false });
+    assert.deepEqual(await see(), ["typing_on", "reply"]);
+    await live({ seen: false, typing: false });
+    assert.deepEqual(await see(), ["reply"]);
+    assert.equal(await agentSigns(), undefined);
+
+    // Saved before they were capabilities.
+    await live(null);
+    assert.deepEqual(await see(), ["mark_seen", "typing_on", "reply"]);
+    await q(`UPDATE automation_pages SET settings = '{"markSeen": false, "showTyping": true}' WHERE page_id = $1`, [PAGE]);
+    assert.deepEqual(await see(), ["typing_on", "reply"]);
+    await saveAutomationSettings(PAGE, { ...(await getAutomation(PAGE)).settings, repliesPerPage: 250 }, USER);
+    assert.equal((await getAutomation(PAGE)).settings.repliesPerPage, 250);
+    assert.deepEqual(await see(), ["typing_on", "reply"], "saving the limits keeps what the old switches said");
+    await saveDraftGraph(PAGE, (await liveWorkflow(PAGE))!.graph);
+    assert.equal((await getWorkflow(PAGE)).changes, 0, "nothing to deploy");
+
+    // Refused: noted, and the reply still goes out.
+    await live({});
+    refuse = "typing_on";
+    assert.deepEqual(await see(), ["mark_seen", "reply"]);
+    assert.deepEqual(await agentSigns(), { seen: "shown", typing: "refused" });
+    refuse = "";
+
+    // Handed over: "typing…" stops. No Agent: neither is shown.
+    turn = { outcome: "not_sure", reply: "" };
+    assert.deepEqual((await see("are you a robot")).slice(0, 2), ["mark_seen", "typing_on"]);
+    turn = { outcome: "stop", reply: "" };
+    assert.deepEqual(await see("no more plaese"), ["mark_seen", "typing_on", "typing_off"]);
+    await giveBack((await one<{ id: string }>("SELECT id FROM inbox_threads WHERE page_id = $1 AND person_id = 'g'", [PAGE]))!.id, USER);
+    assert.deepEqual(await see("stop"), []);
+
+    // Test: nothing is asked of Facebook, and the run says what would have shown.
+    await q("UPDATE automation_pages SET mode = 'test' WHERE page_id = $1", [PAGE]);
+    turn = { outcome: "answered", reply: "Hi there!" };
+    const other = await chat("h");
+    saw = [];
+    await other.says("hello");
+    last = (await one<{ trigger_mid: string }>("SELECT trigger_mid FROM automation_runs WHERE page_id = $1 ORDER BY started_at DESC LIMIT 1", [PAGE]))!.trigger_mid;
+    assert.deepEqual(saw, []);
+    assert.deepEqual(await agentSigns(), { seen: "test", typing: "test" });
   });
 });

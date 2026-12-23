@@ -6,7 +6,12 @@ import type { IconName } from "../components/Icon.vue";
 export type Mode = "off" | "test" | "on";
 export type NodeKind = "trigger" | "condition" | "agent" | "saved_reply" | "collect" | "tag" | "note" | "handover";
 export type Exit = "next" | "yes" | "no" | "quote_ready" | "not_sure" | "complete";
-export type Capability = "savedReplies" | "pageData" | "quote" | "photo" | "note" | "tag";
+/** What the customer sees while an Agent answers. The app shows these; the AI doesn’t choose them. */
+export type Sign = "seen" | "typing";
+/** Facebook accepted it, refused it, or the Page is in Test and it was only noted. */
+export type SignState = "shown" | "refused" | "test";
+export type Signs = Partial<Record<Sign, SignState>>;
+export type Capability = Sign | "savedReplies" | "pageData" | "quote" | "photo" | "note" | "tag";
 
 export interface AgentConfig {
   instructions: string;
@@ -58,9 +63,6 @@ export interface AutomationSettings {
   repliesPerPage: number;
   quietHours: 0 | 12 | 24 | 72;
   openingLine: string;
-  /** On only: what the customer sees before a reply. */
-  markSeen: boolean;
-  showTyping: boolean;
 }
 export interface Version {
   id: string;
@@ -111,7 +113,8 @@ export interface PathStep {
   detail: string;
   /** Missing on runs from before this was kept. */
   ms?: number;
-  /** "Seen" or "typing…": what the customer saw, or in Test would have seen. */
+  signs?: Signs;
+  /** On runs from before signs were kept: "Seen" or "typing…", in words. */
   shown?: string;
   /** What an Agent used, in order. Missing on older runs. */
   used?: Capability[];
@@ -184,6 +187,8 @@ export interface RunView {
   stepMs: number;
   /** What the Agent it is on has used so far. */
   using: Capability[];
+  /** What the customer sees while that Agent answers. */
+  signs: Signs;
   finished: boolean;
   finishedAt: string | null;
   /** Null once finished: a newer message answers for this one. */
@@ -278,9 +283,11 @@ export const KIND: Record<NodeKind, { label: string; icon: IconName }> = {
 export const EXIT_LABEL: Record<Exit, string> = { next: "", yes: "Yes", no: "No", quote_ready: "Quote ready", not_sure: "Not sure", complete: "Complete" };
 /**
  * What an Agent can use, in the order it is drawn. `log` is how the server words it in a run's log, the only record of
- * what was used on older runs.
+ * what was used on older runs; null for a sign, which is kept apart.
  */
-export const CAPABILITY: Record<Capability, { name: string; icon: IconName; about: string; doing: string; log: string }> = {
+export const CAPABILITY: Record<Capability, { name: string; icon: IconName; about: string; doing: string; log: string | null }> = {
+  seen: { name: "Seen", icon: "eye", about: "Shows “Seen” when the Agent takes a message", doing: "", log: null },
+  typing: { name: "Typing", icon: "typing", about: "Shows “typing…” while the Agent writes", doing: "", log: null },
   savedReplies: { name: "Saved replies", icon: "list", about: "Answers from your saved replies", doing: "Reading saved replies", log: "Answer from saved replies" },
   pageData: { name: "Page data", icon: "chart", about: "Answers from what your Page says about itself", doing: "Reading Page data", log: "Answer from Page data" },
   quote: { name: "Quote details", icon: "coins", about: "Collects details before it hands over", doing: "Saving quote details", log: "Collect quote details" },
@@ -293,7 +300,10 @@ export const CAPABILITIES = Object.keys(CAPABILITY) as Capability[];
 export type Part = Capability | "add";
 export type AgentStep = Extract<Step, { kind: "agent" }>;
 export const capabilitiesOf = (s: Step) => (s.kind === "agent" ? CAPABILITIES.filter((c) => s.config.capabilities[c]) : []);
-export const usedIn = (p: PathStep): Capability[] => p.used ?? (p.kind === "agent" ? CAPABILITIES.filter((c) => p.detail.includes(CAPABILITY[c].log)) : []);
+export const usedIn = (p: PathStep): Capability[] => p.used ?? (p.kind === "agent" ? CAPABILITIES.filter((c) => CAPABILITY[c].log && p.detail.includes(CAPABILITY[c].log)) : []);
+/** "Seen, then typing…": the signs of a run that ended like this. */
+export const signsLine = (path: PathStep[], as: SignState) =>
+  [path.some((p) => p.signs?.seen === as) && "Seen", path.some((p) => p.signs?.typing === as) && "typing…"].filter(Boolean).join(", then ");
 /** These match set words, so they miss typos and other wordings. Older workflows may have them; new steps can't: an Agent decides. */
 export const WORD_TESTS: ConditionTest[] = ["asks_person", "keywords"];
 export const TESTS: Record<ConditionTest, string> = {
@@ -367,7 +377,7 @@ export function newStep(kind: Exclude<NodeKind, "trigger">, x: number, y: number
       return {
         ...place,
         kind,
-        config: { instructions: "", capabilities: { savedReplies: true, pageData: true, quote: false, photo: false, note: false, tag: false, handover: true }, model: "", repliesPerChat: 6, details: [...DEFAULT_DETAILS] },
+        config: { instructions: "", capabilities: { seen: true, typing: true, savedReplies: true, pageData: true, quote: false, photo: false, note: false, tag: false, handover: true }, model: "", repliesPerChat: 6, details: [...DEFAULT_DETAILS] },
       };
     case "saved_reply":
       return { ...place, kind, config: { replyId: null, name: "", thenWait: false } };
