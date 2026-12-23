@@ -44,6 +44,18 @@ test("asking for a person can't be removed, bypassed or sent anywhere but a hand
   assert.match(messages(moved), /can answer before/);
 });
 
+test("a Hand over with a message can't speak before the check for a person; a silent one can", () => {
+  const g = good();
+  const [t, person, hours] = [find(g, "trigger"), find(g, "condition", 0), find(g, "condition", 1)];
+  const early: Extract<G["nodes"][number], { kind: "handover" }> = { id: "early", kind: "handover", x: 600, y: 0, config: { message: "We’ll reply soon.", summary: false } };
+  g.nodes.push({ ...structuredClone(hours), id: "first" } as G["nodes"][number], early);
+  g.edges.find((e) => e.from === t.id)!.to = "first";
+  g.edges.push({ from: "first", exit: "no", to: "early" }, { from: "first", exit: "yes", to: person.id });
+  assert.match(messages(g), /“To the team” can answer before/);
+  early.config.message = "";
+  assert.equal(messages(g), "");
+});
+
 test("loops, extra triggers, double connectors and dead ends are refused", () => {
   const g = good();
   const tag = find(g, "tag");

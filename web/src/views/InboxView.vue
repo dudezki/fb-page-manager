@@ -63,7 +63,7 @@ async function loadList(o: { force?: boolean; quiet?: boolean; stored?: boolean 
     listError.value = null;
     // Keep the open thread fresh when something new arrived in it. Reading marks it read, so only when someone can see it.
     const row = detail.value && r.threads.find((t) => t.id === detail.value!.thread.id);
-    if (row && !document.hidden && detail.value && (row.lastActivityAt !== detail.value.thread.lastActivityAt || row.handler !== detail.value.thread.handler || row.handedOverAt !== detail.value.thread.handedOverAt || (row.hasDraft && !detail.value.draft))) void loadDetail(row.id, true);
+    if (row && !document.hidden && detail.value && (row.lastActivityAt !== detail.value.thread.lastActivityAt || row.handler !== detail.value.thread.handler || row.handedOverAt !== detail.value.thread.handedOverAt || row.draftAt !== (detail.value.draft?.updatedAt ?? null))) void loadDetail(row.id, true);
   } catch (e) {
     if (seq === listSeq) listError.value = e instanceof Error ? e.message : String(e);
   } finally {
@@ -109,12 +109,14 @@ async function toggleAssistant() {
   if (!id || assistantBusy.value) return;
   assistantBusy.value = true;
   try {
-    assistant.value = await (assistantLine.value?.paused ? automationApi.resume(id) : automationApi.pause(id));
+    const s = await (assistantLine.value?.paused ? automationApi.resume(id) : automationApi.pause(id));
+    if (id !== page.value?.id) return; // another Page is open now
+    assistant.value = s;
     listError.value = null;
     void loadList({ quiet: true, stored: true });
     if (detail.value) void loadDetail(detail.value.thread.id, true);
   } catch (e) {
-    listError.value = e instanceof Error ? e.message : String(e);
+    if (id === page.value?.id) listError.value = e instanceof Error ? e.message : String(e);
   } finally {
     assistantBusy.value = false;
   }
@@ -256,7 +258,7 @@ const pageName = computed(() => page.value?.name ?? "the Page");
       <h1 class="flex-1 text-page font-semibold">Inbox</h1>
       <p v-if="page?.connected && assistantLine" class="flex items-center gap-2.5 text-small" :title="assistantLine.title || undefined">
         <span class="max-md:sr-only" :class="assistantLine.paused ? 'text-warn' : 'text-fg-2'">{{ assistantLine.text }}</span>
-        <button type="button" class="font-medium text-accent hover:underline max-md:min-h-11 max-md:px-1" :aria-label="`${assistantLine.paused ? 'Resume' : 'Pause'} the assistant`" :disabled="assistantBusy" @click="toggleAssistant">{{ assistantLine.paused ? "Resume" : "Pause" }}</button>
+        <button type="button" class="font-medium text-accent hover:underline max-md:min-h-11 max-md:w-min max-md:px-1 max-md:text-left max-md:leading-tight" :aria-label="`${assistantLine.paused ? 'Resume' : 'Pause'} the assistant`" :disabled="assistantBusy" @click="toggleAssistant">{{ assistantLine.paused ? "Resume" : "Pause" }}<span class="md:hidden">{{ " assistant" }}</span></button>
       </p>
       <div v-if="page?.connected" role="tablist" aria-label="Inbox" class="flex rounded-md border border-line p-0.5">
         <button

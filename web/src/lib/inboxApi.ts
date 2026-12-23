@@ -22,6 +22,7 @@ export interface InboxThread {
   needsReply: boolean;
   hidden: boolean;
   hasDraft: boolean;
+  draftAt: string | null;
   /** Who answers this chat while the Page's assistant is on. */
   handler: "none" | "assistant" | "person";
   /** Set while a chat the assistant passed on waits for a person, with why. */

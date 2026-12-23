@@ -153,7 +153,14 @@ const label = (s: Step) => {
   return [KIND[s.kind].label, d.title, d.sub, troubled.value.get(s.id)].filter(Boolean).join(". ");
 };
 const entered = (id: string, side: "top" | "left") => edges.value.some((e) => e.target === id && e.targetHandle === side);
-defineExpose({ connect, reveal });
+/** Puts the keyboard on a step. Vue Flow hides a card until it has measured it, so this waits, unless the person went elsewhere. */
+function focus(id: string, tries = 40) {
+  const card = root.value?.querySelector<HTMLElement>(`[data-step="${id}"]`);
+  if (!card || document.activeElement !== document.body) return;
+  card.focus({ preventScroll: true });
+  if (document.activeElement !== card && tries) setTimeout(() => focus(id, tries - 1), 25);
+}
+defineExpose({ connect, reveal, focus: (id: string) => focus(id) });
 </script>
 
 <template>

@@ -1,19 +1,20 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { one } from "../db.js";
-import { clearAssistantDraft, getThread, listItems, saveAssistantDraft, saveNotes, type StoredMessage } from "../inbox/store.js";
+import { clearAssistantDraft, getThread, listItems, saveAssistantDraft, type Item, type StoredMessage } from "../inbox/store.js";
 import { windowLeftMs } from "../inbox/text.js";
 import { BudgetError } from "../spend/spend.js";
-import { chatEffects, chatState, pageContext } from "./context.js";
-import { execute } from "./execute.js";
+import { chatState, NO_EFFECTS, pageContext } from "./context.js";
+import { execute, newUsage } from "./execute.js";
 import { personInCharge } from "./handover.js";
 import { SETTLE_MS } from "./settings.js";
-import { claimRun, dayStart, finishRun, getAutomation, liveWorkflow, pause, replyCounts, type RunEnd } from "./store.js";
+import { claimRun, dailyUse, dayStart, finishRun, getAutomation, liveWorkflow, pause, type RunEnd } from "./store.js";
 
 /**
  * One automatic answer to one customer message, started from the webhook after Meta has its reply.
  *
  * Only Test is built: the workflow runs on the real message, and what it would have said is saved as the chat's draft
- * and logged. Nothing here sends to Facebook, and a Page can't be switched On (see setMode).
+ * and logged. Nothing else is written: not the chat's tags or quote, nor the notes on the person. Nothing here sends to
+ * Facebook, and a Page can't be switched On (see setMode).
  */
 
 /** The whole run, AI included. Well inside the function's 300 seconds. */
@@ -26,6 +27,7 @@ export async function handleMessage(m: StoredMessage, o: { settleMs?: number } =
   if (!workflow) return;
   const runId = await claimRun({ ...m, mode: state.mode });
   if (!runId) return; // Meta delivered it again
+  const usage = newUsage();
   const end = (e: RunEnd) => finishRun(runId, { workflowId: workflow.id, ...e });
 
   try {
@@ -40,17 +42,17 @@ export async function handleMessage(m: StoredMessage, o: { settleMs?: number } =
     const thread = await getThread(m.threadId);
     if (!thread) return;
     const items = await listItems(thread.id, 40);
-    const answered = items.find((i) => i.fromPage && Date.parse(i.createdAt) >= m.at.getTime());
-    if (answered) return void (await end({ outcome: "skipped", reason: `${answered.sentByName || "a person"} answered` }));
+    const answered = whoAnswered(items, m);
+    if (answered) return void (await end({ outcome: "skipped", reason: `${answered} answered` }));
     const chat = await one<{ handler_at: Date | null }>("SELECT handler_at FROM inbox_threads WHERE id = $1", [thread.id]);
     if (personInCharge({ handler: thread.handler, since: chat?.handler_at ?? null, times: items.map((i) => new Date(i.createdAt)), quietHours: now.settings.quietHours })) {
       return void (await end({ outcome: "skipped", reason: "a person is in this chat" }));
     }
 
     const page = await pageContext(m.pageId, thread.personName);
-    const counts = await replyCounts(m.pageId, thread.id, state.mode, dayStart(new Date(), page.tz));
-    if (counts.page >= now.settings.repliesPerPage) {
-      const reason = `${now.settings.repliesPerPage} ${now.settings.repliesPerPage === 1 ? "reply" : "replies"} today`;
+    const today = await dailyUse(m.pageId, thread.id, state.mode, dayStart(new Date(), page.tz));
+    if (today.page >= now.settings.repliesPerPage) {
+      const reason = `its limit of ${now.settings.repliesPerPage} a day`;
       await pause([m.pageId], null, reason);
       return void (await end({ outcome: "skipped", reason: `the Page reached ${reason}` }));
     }
@@ -60,24 +62,37 @@ export async function handleMessage(m: StoredMessage, o: { settleMs?: number } =
       graph: workflow.graph,
       items: items.map((i) => ({ fromPage: i.fromPage, text: i.text })),
       state: await chatState(m.pageId, thread.id, thread.personId),
-      effects: chatEffects(m.pageId, thread.id, thread.personId, (notes) => saveNotes(m.pageId, thread.personId, notes, null)),
+      effects: NO_EFFECTS,
       now: new Date(),
-      openingLine: counts.ever ? "" : now.settings.openingLine,
-      repliesToday: counts.chat,
+      openingLine: today.ever ? "" : now.settings.openingLine,
+      repliesToday: today.replies,
+      usedToday: today.chat,
+      usage,
       what: "Inbox auto-reply",
       signal: AbortSignal.timeout(RUN_MS),
     });
     const log: RunEnd = { outcome: null, path: r.path, label: r.label, why: r.why, reply: r.reply, provider: r.provider, costUsd: r.costUsd, requestIds: r.requestIds };
     // They wrote again while the AI was working: the newer message's run answers both. The cost still counts.
     if (!(await isNewest(m))) return void (await end({ ...log, reply: null }));
+    // So did a person, perhaps: their answer stands, and a draft would only be in the way.
+    const beaten = whoAnswered(await listItems(thread.id, 40), m);
+    if (beaten) return void (await end({ ...log, reply: null, outcome: "skipped", reason: `${beaten} answered` }));
     if (!(await end({ ...log, outcome: r.held ? "not_sent" : r.handedOver ? "handover" : "test", reason: r.held?.reason ?? (r.handedOver ? r.reason : null) }))) return;
-    if (r.reply) await saveAssistantDraft(thread.id, r.reply, r.provider, runId);
+    if (r.reply) await saveAssistantDraft(thread.id, r.reply, r.provider, runId, m.at);
   } catch (e) {
     const budget = e instanceof BudgetError;
     if (budget) await pause([m.pageId], null, "this month’s AI budget is used up");
     else console.error("[automation] run failed:", e instanceof Error ? e.message : e);
-    await end({ outcome: "failed", reason: budget ? "the AI budget is used up" : failure(e) });
+    // No request left when the budget stopped it. Otherwise it counts, and its cost is unknown unless one was reported.
+    const spent = budget && !usage.requestIds.length ? {} : { ...usage, costUsd: usage.costUsd || null };
+    await end({ outcome: "failed", reason: budget ? "the AI budget is used up" : failure(e), ...spent });
   }
+}
+
+/** Who on the Page's side has written since the customer's message; null when nobody has. */
+function whoAnswered(items: Item[], m: StoredMessage): string | null {
+  const i = items.find((x) => x.fromPage && Date.parse(x.createdAt) >= m.at.getTime());
+  return i ? i.sentByName || "a person" : null;
 }
 
 /** The customer's newest message answers for the ones before it. */

@@ -26,8 +26,12 @@ export interface ExecuteInput extends CapabilityContext {
   pretendOpen?: boolean;
   /** Said before the first automatic reply in a chat; empty when it has been said, or there is none. */
   openingLine: string;
-  /** Replies this chat had today, against the Agent's own limit. */
+  /** Automatic replies this chat had today. */
   repliesToday: number;
+  /** What counts today against the Agent's own limit: answers that never went out too. */
+  usedToday: number;
+  /** Filled in as the run goes, so a run that fails still knows what it spent. */
+  usage?: Usage;
   /** How the AI requests are listed on AI spend. */
   what: string;
   signal?: AbortSignal;
@@ -45,6 +49,8 @@ export interface ExecuteResult extends WalkResult, Usage {
   /** Why the reply may not be sent; null when it may. */
   held: ReplyProblem | null;
 }
+
+export const newUsage = (): Usage => ({ provider: null, costUsd: 0, requestIds: [] });
 
 /** One attempt may take this long; a slow model gets a second one. */
 const ATTEMPT_MS = 45_000;
@@ -65,10 +71,10 @@ export function latestMessages(items: ChatLine[]): string[] {
 }
 
 export async function execute(o: ExecuteInput): Promise<ExecuteResult> {
-  const usage: Usage & { asked: boolean } = { provider: null, costUsd: 0, requestIds: [], asked: false };
+  const usage = o.usage ?? newUsage();
   const latest = latestMessages(o.items);
   const given: string[] = o.items.filter((i) => i.fromPage).map((i) => i.text);
-  given.push(o.state.notes);
+  // The notes are no source: the AI writes in them too, so a price a customer made up could come back as a fact.
 
   const ask = async (provider: AiProvider, system: string, prompt: string) => {
     for (let attempt = 1; ; attempt++) {
@@ -91,12 +97,11 @@ export async function execute(o: ExecuteInput): Promise<ExecuteResult> {
   };
 
   const agent = async (config: AgentConfig, name: "Agent" | "Collect details", done: "quote_ready" | "complete"): Promise<AgentResult> => {
-    if (o.repliesToday >= config.repliesPerChat) {
+    if (o.usedToday >= config.repliesPerChat) {
       return { reply: "", exit: "not_sure", why: "", reason: `reached ${config.repliesPerChat} a day in this chat`, detail: `Reached its limit of ${config.repliesPerChat} a day in this chat`, label: name };
     }
     const provider = await getProvider(o.what, config.model ? { aiProvider: "gateway", aiModel: config.model } : o.settings, o.pageId);
     usage.provider = provider.label;
-    usage.asked = true;
     given.push(config.instructions);
     const used = nothingUsed();
     const system = agentSystem({ pageName: o.pageName, settings: o.settings, config });
@@ -205,9 +210,9 @@ export async function execute(o: ExecuteInput): Promise<ExecuteResult> {
     },
   });
 
-  const held = r.reply ? replyProblem(r.reply, { persona: usage.asked ? (o.settings?.persona ?? "") : "", sources: [...given, handoverLines(o.graph)] }) : null;
+  const held = r.reply ? replyProblem(r.reply, { persona: usage.provider ? (o.settings?.persona ?? "") : "", sources: [...given, handoverLines(o.graph)] }) : null;
   if (r.reply && !held && o.openingLine) r.reply = `${o.openingLine}\n\n${r.reply}`;
-  return { ...r, held, provider: usage.provider, costUsd: usage.asked ? usage.costUsd : 0, requestIds: usage.requestIds };
+  return { ...r, held, ...usage };
 }
 
 const handoverLines = (g: Graph) => g.nodes.map((n) => (n.kind === "handover" ? n.config.message : "")).join("\n");

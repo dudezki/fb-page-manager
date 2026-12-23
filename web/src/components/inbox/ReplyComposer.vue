@@ -50,16 +50,6 @@ const autoLine = computed(() => {
   const what = props.testing || r.outcome === "test" ? "Test reply · not sent" : `The assistant didn’t send this${r.reason ? `: ${r.reason}` : ""}`;
   return [what, r.provider && modelName(r.provider), r.provider && replyCost(r.costUsd)].filter(Boolean).join(" · ");
 });
-// One that arrives while the chat is open goes into an empty box; it never replaces what someone wrote.
-watch(
-  () => props.detail.draft,
-  (d) => {
-    if (!d?.run || text.value || saved || working.value || sending.value) return;
-    text.value = saved = d.text;
-    provider.value = d.provider;
-    autoRun.value = d.run;
-  },
-);
 const error = ref<string | null>(null);
 const sending = ref(false);
 const copied = ref(false);
@@ -326,6 +316,35 @@ async function run(a: Action) {
     ctl = null;
   }
 }
+
+// ---- The assistant's draft changing while the chat is open ---------------------------------------
+type Draft = ThreadDetail["draft"];
+const untouchedText = (d: Draft) => (d?.run && !d.updatedByName ? d.text : null);
+/** What the assistant wrote, while it is what the box was given. */
+let given = untouchedText(props.detail.draft);
+let missed = false;
+/** A newer draft, or none, replaces the assistant's own words or fills an empty box; never what someone wrote. */
+function follow() {
+  const d = props.detail.draft;
+  const untouched = !!autoRun.value && given !== null && text.value === given;
+  if (!untouched && (!d?.run || text.value || saved)) return;
+  clearTimeout(timer);
+  text.value = saved = d?.text ?? "";
+  provider.value = d?.provider ?? null;
+  autoRun.value = d?.run ?? null;
+  given = untouchedText(d);
+}
+const occupied = computed(() => working.value || sending.value || !!review.value);
+watch(
+  () => props.detail.draft,
+  () => (occupied.value ? (missed = true) : follow()),
+);
+watch(occupied, (on) => {
+  if (on || !missed) return;
+  missed = false;
+  follow();
+});
+
 const diff = computed(() => (review.value ? textDiff(review.value.before, review.value.after) : []));
 async function keep() {
   review.value = null;

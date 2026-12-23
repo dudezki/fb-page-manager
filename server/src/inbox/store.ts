@@ -25,6 +25,8 @@ export interface Thread {
   needsReply: boolean;
   hidden: boolean;
   hasDraft: boolean;
+  /** When its draft last changed, so an open chat can tell that it did. */
+  draftAt: string | null;
   /** Who is answering this chat on a Page whose assistant is On: nobody in particular, the assistant, or a person. */
   handler: "none" | "assistant" | "person";
   /** Set while a chat the assistant handed over still waits for a person, with why. */
@@ -61,7 +63,7 @@ const iso = (d: unknown) => (d instanceof Date ? d.toISOString() : null);
 
 const THREAD_COLS = `t.id, t.page_id, t.kind, t.fb_id, t.person_id, t.person_name, t.person_picture, t.post_id, t.post_message, t.post_permalink, t.post_picture,
   t.post_created_at, t.permalink, t.snippet, t.last_fan_at, t.last_activity_at, t.unread, t.needs_reply, t.hidden, t.handler, t.handed_over_at, t.handover_reason, t.tags,
-  EXISTS (SELECT 1 FROM inbox_drafts d WHERE d.thread_id = t.id) AS has_draft`;
+  (SELECT d.updated_at FROM inbox_drafts d WHERE d.thread_id = t.id) AS draft_at`;
 
 const threadFromRow = (r: Record<string, unknown>): Thread => ({
   id: r.id as string,
@@ -87,7 +89,8 @@ const threadFromRow = (r: Record<string, unknown>): Thread => ({
   unread: r.unread as boolean,
   needsReply: r.needs_reply as boolean,
   hidden: r.hidden as boolean,
-  hasDraft: r.has_draft as boolean,
+  hasDraft: !!r.draft_at,
+  draftAt: iso(r.draft_at),
   handler: r.handler as Thread["handler"],
   handedOverAt: iso(r.handed_over_at),
   handoverReason: (r.handover_reason as string) ?? null,
@@ -282,21 +285,32 @@ export async function saveDraft(threadId: string, text: string, userId: string, 
   return getDraft(threadId);
 }
 
-/** Saves what the assistant wrote as the draft. A draft a person is working on is left alone; false then. */
-export async function saveAssistantDraft(threadId: string, text: string, provider: string | null, runId: string): Promise<boolean> {
+/** Open Inboxes look again: a draft the assistant writes or removes changes no thread, so the trigger misses it. */
+const TELL = "UPDATE pages SET inbox_rev = inbox_rev + 1 WHERE id = (SELECT t.page_id FROM inbox_threads t JOIN changed c ON c.thread_id = t.id)";
+
+/**
+ * Saves what the assistant wrote as the draft. False, and nothing saved, when a person is working on a draft or the
+ * Page has written since `at`, the message it answers.
+ */
+export async function saveAssistantDraft(threadId: string, text: string, provider: string | null, runId: string, at: Date): Promise<boolean> {
   const r = await one(
-    `INSERT INTO inbox_drafts (thread_id, text, provider, run_id) VALUES ($1, $2, $3, $4)
-     ON CONFLICT (thread_id) DO UPDATE SET text = EXCLUDED.text, provider = EXCLUDED.provider, run_id = EXCLUDED.run_id, updated_at = now()
-     WHERE inbox_drafts.updated_by IS NULL
-     RETURNING 1 AS ok`,
-    [threadId, text, provider, runId],
+    `WITH changed AS (
+       INSERT INTO inbox_drafts (thread_id, text, provider, run_id)
+       SELECT $1::uuid, $2::text, $3::text, $4::uuid
+       WHERE NOT EXISTS (SELECT 1 FROM inbox_items WHERE thread_id = $1::uuid AND from_page AND created_at >= $5::timestamptz)
+       ON CONFLICT (thread_id) DO UPDATE SET text = EXCLUDED.text, provider = EXCLUDED.provider, run_id = EXCLUDED.run_id, updated_at = now()
+       WHERE inbox_drafts.updated_by IS NULL
+       RETURNING thread_id
+     )
+     ${TELL} RETURNING 1 AS ok`,
+    [threadId, text, provider, runId, at],
   );
   return !!r;
 }
 
 /** Removes a draft the assistant wrote and nobody touched: a newer message made it out of date. */
 export async function clearAssistantDraft(threadId: string) {
-  await q("DELETE FROM inbox_drafts WHERE thread_id = $1 AND updated_by IS NULL AND run_id IS NOT NULL", [threadId]);
+  await q(`WITH changed AS (DELETE FROM inbox_drafts WHERE thread_id = $1 AND updated_by IS NULL AND run_id IS NOT NULL RETURNING thread_id) ${TELL}`, [threadId]);
 }
 
 export async function clearDraft(threadId: string) {

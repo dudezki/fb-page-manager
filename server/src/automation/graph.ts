@@ -198,7 +198,7 @@ export function deployProblems(g: Graph, savedReplyIds?: ReadonlySet<string>): P
     const unguarded = (n: Node): Node | null => {
       if (seen.has(n.id) || guards.includes(n)) return null;
       seen.add(n.id);
-      if (REPLIES.includes(n.kind)) return n;
+      if (REPLIES.includes(n.kind) || (n.kind === "handover" && n.config.message)) return n; // a Hand over speaks too, unless its message is empty
       for (const m of after(n)) {
         const found = unguarded(m);
         if (found) return found;

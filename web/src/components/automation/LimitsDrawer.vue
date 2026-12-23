@@ -45,8 +45,9 @@ async function save() {
   <Drawer :open="open" :title="`Limits for ${detail.page.name}`" :locked="saving" @close="emit('close')">
     <form id="limits" class="space-y-5" @submit.prevent="save">
       <label class="block">
-        <span class="label">Replies a day</span>
+        <span class="label">Answers a day</span>
         <span class="flex items-center gap-2.5 text-small text-fg-2"><input v-model.number="form.repliesPerPage" type="number" min="1" max="5000" required class="field tnum w-20" />then it pauses and tells you</span>
+        <span class="mt-1.5 block text-cap text-fg-3">Answers held back or failed count too: the AI was still paid for.</span>
       </label>
       <div>
         <span class="label" aria-hidden="true">After a person replies, it stays quiet</span>

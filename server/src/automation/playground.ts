@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { modelName } from "./modelName.js";
 import type { ChatState } from "./capabilities.js";
-import { pageContext } from "./context.js";
+import { NO_EFFECTS, pageContext } from "./context.js";
 import { execute } from "./execute.js";
 import type { Graph } from "./graph.js";
 import { getAutomation } from "./store.js";
@@ -21,17 +21,17 @@ export async function playground(pageId: string, graph: Graph, o: z.infer<typeof
   const started = Date.now();
   const [page, automation] = await Promise.all([pageContext(pageId, "Customer"), getAutomation(pageId)]);
   const state: ChatState = structuredClone(o.state);
-  const nothing = async () => {};
   const r = await execute({
     ...page,
     graph,
     items: o.messages,
     state,
-    effects: { saveNotes: nothing, saveQuote: nothing, saveTags: nothing },
+    effects: NO_EFFECTS,
     now: new Date(),
     pretendOpen: o.asIf === "now" ? undefined : o.asIf === "open",
     openingLine: o.messages.some((m) => m.fromPage) ? "" : automation.settings.openingLine,
     repliesToday: o.messages.filter((m) => m.fromPage).length,
+    usedToday: o.messages.filter((m) => m.fromPage).length,
     what: "Automation Playground",
     signal,
   });

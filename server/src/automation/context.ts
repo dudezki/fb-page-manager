@@ -1,5 +1,5 @@
 import { listAssets } from "../assets/assets.js";
-import { one, q } from "../db.js";
+import { one } from "../db.js";
 import { getPage } from "../facebook/pages.js";
 import { listSavedReplies } from "../inbox/savedReplies.js";
 import { fillReply } from "../inbox/text.js";
@@ -9,7 +9,9 @@ import type { ChatEffects, ChatState } from "./capabilities.js";
 
 /** What a workflow reads about a Page and a chat, shared by real messages and the Playground. */
 
-export async function pageContext(pageId: string, personName: string) {
+export async function pageContext(pageId: string, name: string) {
+  // People choose their own Facebook name, and saved replies are filled with it: one with a number could pass for a price.
+  const personName = /\d/.test(name) ? "" : name;
   const [page, settings, tz, replies] = await Promise.all([getPage(pageId), getPageSettings(pageId), timezoneFor(pageId), listSavedReplies(pageId)]);
   const pageName = page?.name ?? "";
   let profile: Promise<string> | null = null;
@@ -49,10 +51,6 @@ export async function chatState(pageId: string, threadId: string, personId: stri
   return { notes: notes?.notes ?? "", tags: t?.tags ?? [], quote: t?.quote ?? {} };
 }
 
-export const chatEffects = (pageId: string, threadId: string, personId: string, saveNotes: (notes: string) => Promise<void>): ChatEffects => ({
-  saveQuote: async (quote) => void (await q("UPDATE inbox_threads SET quote = $2 WHERE id = $1", [threadId, JSON.stringify(quote)])),
-  saveTags: async (tags) => void (await q("UPDATE inbox_threads SET tags = $2 WHERE id = $1", [threadId, tags])),
-  saveNotes: async (notes) => {
-    if (personId) await saveNotes(notes);
-  },
-});
+const nothing = async () => {};
+/** Test and the Playground change nothing about the chat or the person: what a run saves lasts for that run. */
+export const NO_EFFECTS: ChatEffects = { saveQuote: nothing, saveNotes: nothing, saveTags: nothing };

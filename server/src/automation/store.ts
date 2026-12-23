@@ -210,15 +210,20 @@ export function dayStart(now: Date, tz: string): Date {
   return zonedToUtc(p.year, p.month, p.day, 0, tz);
 }
 
-/** Automatic replies since `from`, in one chat and on the whole Page, and whether the chat ever had one. */
-export async function replyCounts(pageId: string, threadId: string, mode: Mode, from: Date) {
-  const r = await one<{ page: number; chat: number; ever: boolean }>(
-    `SELECT count(*) FILTER (WHERE started_at >= $4)::int AS page, count(*) FILTER (WHERE started_at >= $4 AND thread_id = $2)::int AS chat,
-            COALESCE(bool_or(thread_id = $2), false) AS ever
-     FROM automation_runs WHERE page_id = $1 AND mode = $3 AND reply_text IS NOT NULL AND outcome IN ('sent','test','handover') AND (started_at >= $4 OR thread_id = $2)`,
+/**
+ * What counts toward the daily limits since `from`: every automatic reply, and every run that asked the AI, because a
+ * held, failed or overtaken answer costs the same. Also the replies this chat had since then, and whether it ever had one.
+ */
+export async function dailyUse(pageId: string, threadId: string, mode: Mode, from: Date) {
+  const r = await one<{ page: number; chat: number; replies: number; ever: boolean }>(
+    `SELECT count(*) FILTER (WHERE today)::int AS page, count(*) FILTER (WHERE today AND here)::int AS chat,
+            count(*) FILTER (WHERE today AND here AND replied)::int AS replies, COALESCE(bool_or(here AND replied), false) AS ever
+     FROM (SELECT started_at >= $4 AS today, thread_id = $2 AS here, provider, reply_text IS NOT NULL AND COALESCE(outcome IN ('sent','test','handover'), false) AS replied
+           FROM automation_runs WHERE page_id = $1 AND mode = $3 AND (started_at >= $4 OR thread_id = $2)) r
+     WHERE replied OR provider IS NOT NULL`,
     [pageId, threadId, mode, from],
   );
-  return { page: r!.page, chat: r!.chat, ever: r!.ever };
+  return r!;
 }
 
 // ---- What the screens show ---------------------------------------------------------------------
