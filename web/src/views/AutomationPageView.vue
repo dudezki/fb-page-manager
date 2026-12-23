@@ -20,7 +20,7 @@ import TemplatePicker from "../components/automation/TemplatePicker.vue";
 import WatchLive from "../components/automation/WatchLive.vue";
 import { useSkeleton } from "../composables/useSkeleton";
 import { automationApi, CAPABILITIES, CAPABILITY, canDelete, clockOrDay, describe, makerOf, modelName, shortDay, type AutomationDetail, type Capability, type Graph, type Mode, type Part } from "../lib/automationApi";
-import { makeRoom, type Adding, type NewKind } from "../lib/addStep";
+import { makeRoom, removeStep, type Adding, type NewKind } from "../lib/addStep";
 import { useAppStore } from "../stores/app";
 
 /**
@@ -50,7 +50,7 @@ const selected = ref<string | null>(null);
 const part = ref<Part | null>(null);
 /** The + that was clicked, while its step is being chosen. */
 const adding = ref<Adding | null>(null);
-const canvas = ref<{ add: (kind: NewKind) => void; connect: (from: string, exit: never, to: string | null) => void; reveal: (id: string) => void; focus: (id: string, part?: Part | null) => void } | null>(null);
+const canvas = ref<{ heightOf: (id: string) => number | undefined; add: (kind: NewKind) => void; connect: (from: string, exit: never, to: string | null) => void; reveal: (id: string) => void; focus: (id: string, part?: Part | null) => void } | null>(null);
 const undo = ref<{ graph: string; what: string } | null>(null);
 const saveFailed = ref<string | null>(null);
 let saved = ""; // what the server has
@@ -183,8 +183,9 @@ function remove(id: string) {
   const g = graph.value!;
   const s = g.nodes.find((n) => n.id === id)!;
   const before = g.edges.find((e) => e.to === id)?.from ?? g.nodes.find((n) => n.kind === "trigger")!.id;
-  undo.value = { graph: JSON.stringify(g), what: `“${describe(s, { modelOf }).title}”` };
-  graph.value = { nodes: g.nodes.filter((n) => n.id !== id), edges: g.edges.filter((e) => e.from !== id && e.to !== id) };
+  const after = removeStep(g, id, canvas.value?.heightOf);
+  undo.value = { graph: JSON.stringify(g), what: `“${describe(s, { modelOf }).title}”${after.nodes.length < g.nodes.length - 1 ? " and its Hand over" : ""}` };
+  graph.value = after;
   if (selected.value === id) selected.value = null;
   adding.value = null;
   void nextTick(() => canvas.value?.focus(before));
@@ -453,7 +454,7 @@ const pausedText = computed(() => {
             :graph="graph"
             :detail="detail"
             :problems="problems.filter((p) => p.nodeId === step!.id)"
-            :deletable="canDelete(step, graph)"
+            :deletable="canDelete(step)"
             @close="closeStep"
             @connect="(exit, to) => canvas?.connect(step!.id, exit as never, to)"
             @remove="remove(step!.id)"

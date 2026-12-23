@@ -25,35 +25,24 @@ test("a condition needs a step on both exits, and the message names it", () => {
   assert.match(messages(g), /isn't connected/); // the closed reply is now loose
 });
 
-test("asking for a person can't be removed, bypassed or sent anywhere but a hand over", () => {
-  const g = good();
-  const guard = find(g, "condition", 0);
-  const removed = { nodes: g.nodes.filter((n) => n.id !== guard.id), edges: g.edges.filter((e) => e.from !== guard.id && e.to !== guard.id) };
-  assert.match(messages(removed), /can be moved, but not removed/);
-
+test("the check for a person can be moved or left out, but it leads nowhere but a hand over", () => {
   const rerouted = good();
   rerouted.edges.find((e) => e.from === find(rerouted, "condition", 0).id && e.exit === "yes")!.to = find(rerouted, "saved_reply").id;
   assert.match(messages(rerouted), /must lead straight to a Hand over/);
 
-  // Hours first, and the closed reply answers before anyone checked for "stop".
   const moved = good();
   const [t, person, hours] = [find(moved, "trigger"), find(moved, "condition", 0), find(moved, "condition", 1)];
   moved.edges.find((e) => e.from === t.id)!.to = hours.id;
   moved.edges.find((e) => e.from === hours.id && e.exit === "yes")!.to = person.id;
   moved.edges.find((e) => e.from === person.id && e.exit === "no")!.to = find(moved, "agent").id;
-  assert.match(messages(moved), /can answer before/);
-});
+  assert.equal(messages(moved), "");
 
-test("a Hand over with a message can't speak before the check for a person; a silent one can", () => {
   const g = good();
-  const [t, person, hours] = [find(g, "trigger"), find(g, "condition", 0), find(g, "condition", 1)];
-  const early: Extract<G["nodes"][number], { kind: "handover" }> = { id: "early", kind: "handover", x: 600, y: 0, config: { message: "We’ll reply soon.", summary: false } };
-  g.nodes.push({ ...structuredClone(hours), id: "first" } as G["nodes"][number], early);
-  g.edges.find((e) => e.from === t.id)!.to = "first";
-  g.edges.push({ from: "first", exit: "no", to: "early" }, { from: "first", exit: "yes", to: person.id });
-  assert.match(messages(g), /“To the team” can answer before/);
-  early.config.message = "";
-  assert.equal(messages(g), "");
+  const guard = find(g, "condition", 0);
+  const to = (exit: string) => g.edges.find((e) => e.from === guard.id && e.exit === exit)!.to;
+  const [yes, no] = [to("yes"), to("no")];
+  const without = { nodes: g.nodes.filter((n) => n.id !== guard.id && n.id !== yes), edges: g.edges.filter((e) => e.from !== guard.id).map((e) => (e.to === guard.id ? { ...e, to: no } : e)) };
+  assert.equal(messages(without), "");
 });
 
 test("loops, extra triggers, double connectors and dead ends are refused", () => {

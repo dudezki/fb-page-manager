@@ -88,7 +88,7 @@ export function titleOf(n: Node): string {
       return "New Messenger message";
     case "condition": {
       const c = n.config;
-      if (c.test === "asks_person") return "Asks for a person, or says stop?";
+      if (c.test === "asks_person") return "Asks for a person?";
       if (c.test === "business_hours") return "In business hours?";
       if (c.test === "first_message") return "First message of the chat?";
       if (c.test === "keywords") return c.keywords.length ? `Mentions ${c.keywords.slice(0, 3).join(", ")}${c.keywords.length > 3 ? "…" : ""}?` : "Mentions a keyword?";
@@ -186,27 +186,10 @@ export function deployProblems(g: Graph, savedReplyIds?: ReadonlySet<string>): P
     if (n.kind === "agent" && n.config.capabilities.quote && !n.config.details.length) add(n, "The Agent collects quote details, but none are listed.");
   }
 
-  // Asking for a person, or to stop, always reaches one, and is checked before anything answers.
-  const guards = g.nodes.filter((n) => n.kind === "condition" && n.config.test === "asks_person");
-  if (!guards.length) add(null, "“Asks for a person, or says stop?” can be moved, but not removed. Add it back.");
-  for (const n of guards) {
-    const yes = next.get(`${n.id}:yes`);
+  // Asking for a person reaches one. Asking to stop needs no step: `walk` checks it before any of them.
+  for (const n of g.nodes) {
+    const yes = n.kind === "condition" && n.config.test === "asks_person" && next.get(`${n.id}:yes`);
     if (yes && yes.kind !== "handover") add(n, `${quoted(titleOf(n))} must lead straight to a Hand over for Yes.`);
-  }
-  if (guards.length && !loop) {
-    const seen = new Set<string>();
-    const unguarded = (n: Node): Node | null => {
-      if (seen.has(n.id) || guards.includes(n)) return null;
-      seen.add(n.id);
-      if (REPLIES.includes(n.kind) || (n.kind === "handover" && n.config.message)) return n; // a Hand over speaks too, unless its message is empty
-      for (const m of after(n)) {
-        const found = unguarded(m);
-        if (found) return found;
-      }
-      return null;
-    };
-    const early = unguarded(triggers[0]!);
-    if (early) add(early, `${quoted(titleOf(early))} can answer before “Asks for a person, or says stop?” is checked. Move that condition above it.`);
   }
   return out;
 }

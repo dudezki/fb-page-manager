@@ -158,12 +158,11 @@ export async function execute(o: ExecuteInput): Promise<ExecuteResult> {
 
   const r = await walk(o.graph, {
     onStep: o.onStep,
+    stop: () => latest.some((t) => asksFor(t) === "stop"),
     condition(n) {
       const c = n.config;
       if (c.test === "asks_person") {
-        const asked = latest.map(asksFor).filter(Boolean);
-        if (asked.includes("stop")) return { yes: true, detail: "Yes: asked to stop", reason: "asked to stop", silent: true };
-        return asked.length ? { yes: true, detail: "Yes", reason: "asked for a person" } : { yes: false, detail: "No" };
+        return latest.some((t) => asksFor(t) === "person") ? { yes: true, detail: "Yes", reason: "asked for a person" } : { yes: false, detail: "No" };
       }
       if (c.test === "business_hours") {
         const yes = o.pretendOpen ?? inHours(o.now, o.tz, c.hours);

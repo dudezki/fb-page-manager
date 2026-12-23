@@ -244,7 +244,7 @@ function onKey(e: KeyboardEvent) {
   const edge = graph.value.edges.find((x) => edgeId(x) === pickedEdge.value);
   const id = focused ?? selected.value;
   if (edge) removeEdge(edgeId(edge));
-  else if (id && byId.value.has(id) && canDelete(byId.value.get(id)!, graph.value)) emit("remove", id);
+  else if (id && byId.value.has(id) && canDelete(byId.value.get(id)!)) emit("remove", id);
   else return;
   e.preventDefault();
 }
@@ -374,7 +374,7 @@ function focus(id: string, p?: Part | null, tries = 40) {
   card.focus({ preventScroll: true });
   if (document.activeElement !== card && tries) setTimeout(() => focus(id, p, tries - 1), 25);
 }
-defineExpose({ add, connect, reveal, focus: (id: string, p?: Part | null) => focus(id, p) });
+defineExpose({ heightOf, add, connect, reveal, focus: (id: string, p?: Part | null) => focus(id, p) });
 </script>
 
 <template>
@@ -453,7 +453,7 @@ defineExpose({ add, connect, reveal, focus: (id: string, p?: Part | null) => foc
               </span>
             </div>
             <span v-if="isPast(s) && s.kind !== 'agent'" class="mark" :class="{ done: 'bg-ok', held: 'bg-warn', failed: 'bg-bad' }[stateOf(s) as string]" aria-hidden="true"><Icon :name="stateOf(s) === 'done' ? 'check' : 'alert'" :size="12" /></span>
-            <span v-if="!preview && !adding && canDelete(s, graph)" class="tools"><button type="button" class="tool nodrag" :aria-label="`Delete “${describe(s, props).title}”`" title="Delete this step" @click.stop="emit('remove', s.id)" @keydown.stop><Icon name="trash" :size="14" /></button></span>
+            <span v-if="!preview && !adding && canDelete(s)" class="tools"><button type="button" class="tool nodrag" :aria-label="`Delete “${describe(s, props).title}”`" title="Delete this step" @click.stop="emit('remove', s.id)" @keydown.stop><Icon name="trash" :size="14" /></button></span>
             <AgentCapabilities v-if="s.kind === 'agent'" :step="s" :title="describe(s, props).title" :open="selected === s.id ? part : null" :preview="preview" :calm="calm" :state-of="(c) => useOf(s, c)" @open="(p) => openPart(s.id, p)" @detach="(c) => emit('detach', s.id, c)" />
           </div>
           <Handle
