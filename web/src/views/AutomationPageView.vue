@@ -19,7 +19,7 @@ import StepDrawer from "../components/automation/StepDrawer.vue";
 import TemplatePicker from "../components/automation/TemplatePicker.vue";
 import WatchLive from "../components/automation/WatchLive.vue";
 import { useSkeleton } from "../composables/useSkeleton";
-import { automationApi, CAPABILITIES, CAPABILITY, canDelete, clockOrDay, describe, modelName, shortDay, type AutomationDetail, type Capability, type Graph, type Mode, type Part } from "../lib/automationApi";
+import { automationApi, CAPABILITIES, CAPABILITY, canDelete, clockOrDay, describe, makerOf, modelName, shortDay, type AutomationDetail, type Capability, type Graph, type Mode, type Part } from "../lib/automationApi";
 import { makeRoom, type Adding, type NewKind } from "../lib/addStep";
 import { useAppStore } from "../stores/app";
 
@@ -178,6 +178,7 @@ const useTemplate = async () => {
 
 const step = computed(() => graph.value?.nodes.find((n) => n.id === selected.value) ?? null);
 const modelOf = (id: string) => (id ? modelName(id) : (detail.value?.ai.name ?? ""));
+const makerFor = (id: string) => makerOf(id || (detail.value?.ai.model ?? ""));
 function remove(id: string) {
   const g = graph.value!;
   const s = g.nodes.find((n) => n.id === id)!;
@@ -204,7 +205,7 @@ const setCapability = (g: Graph, id: string, c: Capability, on: boolean): Graph 
 /** Attached as soon as it is clicked. The list stays while there is more to add; quote details open, to be filled in. */
 function attach(c: Capability) {
   const id = selected.value!;
-  graph.value = setCapability(graph.value!, id, c, true);
+  graph.value = makeRoom(setCapability(graph.value!, id, c, true)); // quote details add a row to its card
   const s = step.value;
   if (c === "quote") part.value = c;
   else if (s?.kind === "agent" && CAPABILITIES.every((x) => s.config.capabilities[x])) {
@@ -423,12 +424,12 @@ const pausedText = computed(() => {
       <StateNote v-else-if="!detail.receives && !graph" text="This Page isn’t receiving messages yet.">
         <RouterLink :to="{ name: 'settings-page', params: { pageId } }" class="btn btn-secondary">Set up the Inbox webhook</RouterLink>
       </StateNote>
-      <WatchLive v-else-if="onLive" :key="pageId" :detail="detail" :model-of="modelOf" :busy="busy" @state="(s) => Object.assign(detail!, s)" @test="setMode('test')" @resume="setPaused(false)" />
+      <WatchLive v-else-if="onLive" :key="pageId" :detail="detail" :model-of="modelOf" :maker-of="makerFor" :busy="busy" @state="(s) => Object.assign(detail!, s)" @test="setMode('test')" @resume="setPaused(false)" />
       <template v-else-if="choosing">
         <p v-if="graph && canDeploy" class="flex items-center gap-2.5 border-b border-line bg-warn-soft px-6 py-2 text-small text-warn">
           <Icon name="alert" :size="15" />{{ live ? `Your draft’s ${detail.changes} ${detail.changes === 1 ? "change" : "changes"} will be lost. Customers keep the deployed version until you deploy.` : "Your draft will be lost. It was never deployed." }}
         </p>
-        <TemplatePicker :key="pageId" v-model="template" :page-id="pageId" :model-of="modelOf" />
+        <TemplatePicker :key="pageId" v-model="template" :page-id="pageId" :model-of="modelOf" :maker-of="makerFor" />
       </template>
 
       <template v-else-if="graph">
@@ -442,7 +443,7 @@ const pausedText = computed(() => {
           <Icon name="alert" :size="15" /><span class="min-w-0 flex-1">Can’t deploy: {{ problems[0]!.message }}</span><span v-if="problems.length > 1" class="tnum text-cap">and {{ problems.length - 1 }} more</span>
         </button>
         <div class="flex min-h-0 flex-1">
-          <WorkflowCanvas ref="canvas" v-model="graph" v-model:selected="selected" v-model:part="part" v-model:adding="adding" :model-of="modelOf" :problems="problems" @remove="remove" @detach="detach" @cut="cut" />
+          <WorkflowCanvas ref="canvas" v-model="graph" v-model:selected="selected" v-model:part="part" v-model:adding="adding" :model-of="modelOf" :maker-of="makerFor" :problems="problems" @remove="remove" @detach="detach" @cut="cut" />
           <AddStepDrawer v-if="adding" :key="`${adding.id}:${adding.side}`" v-model="adding" :graph="graph" :model-of="modelOf" @close="closeAdding" @pick="(kind) => canvas?.add(kind)" />
           <CapabilityDrawer v-else-if="step?.kind === 'agent' && part" :key="`${step.id}:${part}`" :step="step" :part="part" @close="closeStep" @attach="attach" @detach="(c) => detach(step!.id, c)" />
           <StepDrawer

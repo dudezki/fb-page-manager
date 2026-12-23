@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, shallowRef, watch } from "vue";
 import { useSkeleton } from "../../composables/useSkeleton";
-import { automationApi, clockOrDay, modelName, shortDay, type PastRun } from "../../lib/automationApi";
+import { automationApi, clockOrDay, makerOf, modelName, shortDay, type PastRun } from "../../lib/automationApi";
 import { useRunPlayer } from "../../lib/runPlayer";
 import SkeletonRegion from "../SkeletonRegion.vue";
 import RunStage from "./RunStage.vue";
@@ -31,6 +31,8 @@ watch(() => [props.pageId, props.runId], load, { immediate: true });
 
 const snapshot = computed(() => run.value?.snapshot ?? null);
 const modelOf = (id: string) => (id ? modelName(id) : (snapshot.value?.model ?? ""));
+/** The copy keeps only the default model's name; the run's own record says whose it is, when it is the same one. */
+const makerFor = (id: string) => makerOf(id || (run.value?.provider && modelName(run.value.provider) === snapshot.value?.model ? run.value.provider : ""));
 
 const copied = ref("Copy JSON");
 async function copy() {
@@ -54,7 +56,7 @@ defineExpose({ ready: computed(() => !!snapshot.value), copied, copy, replay: pl
     </div>
   </SkeletonRegion>
   <template v-else-if="run">
-    <RunStage :page-id="pageId" :model-of="modelOf" :graph="snapshot?.graph ?? null" :run="run" :trace="player.trace.value" :panel="player.panel.value" :done="player.done.value">
+    <RunStage :page-id="pageId" :model-of="modelOf" :maker-of="makerFor" :graph="snapshot?.graph ?? null" :run="run" :trace="player.trace.value" :panel="player.panel.value" :done="player.done.value">
       <template #no-graph><StateNote text="This run is from before workflow copies were kept. Its path and reply are still here." /></template>
     </RunStage>
     <footer class="flex min-h-[34px] items-center gap-3 border-t border-line px-6 text-cap text-fg-2">

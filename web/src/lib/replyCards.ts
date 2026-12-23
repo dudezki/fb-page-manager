@@ -1,4 +1,4 @@
-import { reach, type Side } from "./addStep";
+import { reach, REPLY_TOP, type Side } from "./addStep";
 import type { Graph, NodeKind, RunView } from "./automationApi";
 
 /**
@@ -54,7 +54,7 @@ export function repliesAfter(g: Graph): { after: string; label: string }[] {
   });
 }
 
-const hits = (a: Box, b: Box) => a.x < b.x + b.w + CLEAR && b.x < a.x + a.w + CLEAR && a.y < b.y + b.h + CLEAR && b.y < a.y + a.h + CLEAR;
+const hits = (a: Box, b: Box, by = CLEAR) => a.x < b.x + b.w + by && b.x < a.x + a.w + by && a.y < b.y + b.h + by && b.y < a.y + a.h + by;
 
 /**
  * Finds each reply card a place that covers nothing. `boxes`: the steps as drawn. `taken`: other things on the canvas,
@@ -62,9 +62,10 @@ const hits = (a: Box, b: Box) => a.x < b.x + b.w + CLEAR && b.x < a.x + a.w + CL
  */
 export function placeReplies(g: Graph, boxes: Map<string, Box>, taken: Box[] = [], used: Set<string> = new Set()): ReplyCard[] {
   const full = [...boxes.values(), ...taken];
-  const kindOf = new Map(g.nodes.map((n) => [n.id, n.kind]));
+  const agents = new Set(g.nodes.filter((n) => n.kind === "agent").map((n) => n.id));
   const out: ReplyCard[] = [];
-  for (const { after, label } of repliesAfter(g)) {
+  // An Agent's place is kept for it (`covers` in addStep.ts), so the others go around it.
+  for (const { after, label } of repliesAfter(g).sort((a, b) => Number(agents.has(b.after)) - Number(agents.has(a.after)))) {
     const at = boxes.get(after);
     if (!at) continue; // not drawn yet
     const box = (x: number, y: number): Box => ({ x, y, ...REPLY_SIZE });
@@ -75,15 +76,16 @@ export function placeReplies(g: Graph, boxes: Map<string, Box>, taken: Box[] = [
       for (let o = full.find((f) => hits(b, f)); o; o = full.find((f) => hits(b, f))) b = box(x, o.y + o.h + STACK);
       return b;
     };
+    const kept = box(at.x + COLUMN, at.y + REPLY_TOP);
     const below = box(at.x, at.y + at.h + BELOW);
     const right = down(at.x + COLUMN, at.y);
     const left = box(at.x - COLUMN, at.y);
     const open = (side: Side) => !used.has(`${after}:${side}`);
     const near = right.y - at.y <= NEAR;
-    // Under an Agent is where its capabilities are, and its ways out share its right side.
+    // An Agent's reply is its first way out, on its right like the rest.
     const spot: [ReplyCard["side"], Box] =
-      kindOf.get(after) === "agent"
-        ? near ? ["right", right] : open("left") && free(left) ? ["left", left] : ["right", right]
+      agents.has(after)
+        ? ["right", full.some((o) => hits(kept, o, 0)) ? down(kept.x, kept.y) : kept]
         : open("bottom") && free(below) ? ["bottom", below]
         : open("right") && near ? ["right", right]
         : open("left") && free(left) ? ["left", left]

@@ -9,7 +9,7 @@ import RunStage from "./RunStage.vue";
  * Watch live (Figma 57): the deployed workflow, moving as a customer's message goes through it. One message at a time:
  * it follows one to its end, then shows the newest. It only looks; the draft waits untouched.
  */
-const props = defineProps<{ detail: AutomationDetail; modelOf: (id: string) => string; busy: boolean }>();
+const props = defineProps<{ detail: AutomationDetail; modelOf: (id: string) => string; makerOf: (id: string) => string; busy: boolean }>();
 const emit = defineEmits<{ state: [s: AssistantState]; test: []; resume: [] }>();
 
 const pageId = props.detail.page.id;
@@ -76,7 +76,7 @@ const pausedText = computed(() => {
 </script>
 
 <template>
-  <RunStage :page-id="pageId" :model-of="modelOf" :graph="workflow?.graph ?? null" :run="run" :trace="player.trace.value" :panel="player.panel.value" :done="player.done.value">
+  <RunStage :page-id="pageId" :model-of="modelOf" :maker-of="makerOf" :graph="workflow?.graph ?? null" :run="run" :trace="player.trace.value" :panel="player.panel.value" :done="player.done.value">
     <template #no-graph><StateNote v-if="lost" text="Couldn’t load the deployed workflow. Trying again…" bad /></template>
     <template #aside>
       <div role="status" class="text-small" :class="{ 'mt-4 border-t border-line pt-4': run && (lost || paused || detail.mode === 'off') }">

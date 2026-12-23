@@ -2,19 +2,21 @@
 import "@vue-flow/core/dist/style.css";
 import { BezierEdge, ConnectionMode, EdgeLabelRenderer, getBezierPath, Handle, MarkerType, Position, useVueFlow, VueFlow, type Connection, type Edge, type EdgeProps, type Node } from "@vue-flow/core";
 import { computed, nextTick, ref, watch } from "vue";
-import { addStep, CARD, covers, exitFor, facing, makeRoom, MAX_STEPS, sidesOf, type Adding, type NewKind, type Side } from "../../lib/addStep";
+import { addStep, CARD, exitFor, facing, makeRoom, MAX_STEPS, rowAt, rowsOf, sidesOf, tall, under as roomUnder, type Adding, type NewKind, type Row, type Side } from "../../lib/addStep";
 import { canDelete, capabilitiesOf, CAPABILITY, describe, EXIT_LABEL, exitsOf, KIND, newStep, sideExit, type Capability, type Exit, type Graph, type Part, type Problem, type Step } from "../../lib/automationApi";
 import { placeReplies, REPLY_ID, REPLY_SIZE, REPLY_TITLE, type Box, type ReplyCard, type ReplyStatus } from "../../lib/replyCards";
 import type { Trace } from "../../lib/runPlayer";
 import Icon from "../Icon.vue";
+import ModelLogo from "../ModelLogo.vue";
 import AgentCapabilities, { PITCH, REACH, type Use } from "./AgentCapabilities.vue";
 
 /**
  * The workflow canvas (Figma 52), and the only file that knows Vue Flow: it draws the draft and turns clicks, drags
  * and keys back into changes to it. A step's four sides each carry a + (Figma 58): a click asks for a new step there, a
- * drag connects to another step. Cards are an icon and what the step does (Figma 59), and an
- * Agent has what it may use under it (Figma 61). Where a path answers, the reply is drawn as its last card (Figma 60). Connectors are dashed, curved and moving, as the owner asked; they stand still for
- * people who prefer reduced motion.
+ * drag connects to another step. Cards are an icon and what the step does (Figma 59). An Agent has the logo of its
+ * model, a row for each way out (Figma 62), and what it may use under it (Figma 61). Where a path answers, the reply is
+ * drawn as its last card (Figma 60). Connectors are dashed, curved and moving, as the owner asked; they stand still
+ * for people who prefer reduced motion.
  */
 const graph = defineModel<Graph>({ required: true });
 const selected = defineModel<string | null>("selected", { required: true });
@@ -22,7 +24,7 @@ const selected = defineModel<string | null>("selected", { required: true });
 const part = defineModel<Part | null>("part", { default: null });
 /** The + that was clicked: the new step's place is drawn until one is chosen. */
 const adding = defineModel<Adding | null>("adding", { default: null });
-const props = defineProps<{ modelOf: (id: string) => string; problems: Problem[]; /** Only to look at: no adding, moving or connecting. */ preview?: boolean; /** With `preview`: a message on its way through (Figma 57). */ trace?: Trace | null }>();
+const props = defineProps<{ modelOf: (id: string) => string; /** Whose model it is, for its logo. */ makerOf: (id: string) => string; problems: Problem[]; /** Only to look at: no adding, moving or connecting. */ preview?: boolean; /** With `preview`: a message on its way through (Figma 57). */ trace?: Trace | null }>();
 const emit = defineEmits<{ remove: [id: string]; cut: [before: Graph, what: string]; detach: [id: string, c: Capability] }>();
 
 const SIDES: Record<Side, { position: Position; label: string }> = {
@@ -61,46 +63,42 @@ const ways = computed(() => {
 const passed = computed(() => new Set(props.trace?.passed));
 /** The sides each connector runs between. Two ways out never share a line. */
 const sides = computed(() => {
-  const out = new Map<string, [Side | "lower", Side]>();
+  const out = new Map<string, [Side | `exit:${Exit}`, Side]>();
   for (const e of shown.value.edges) {
     const [from, to] = [byId.value.get(e.from), byId.value.get(e.to)];
     if (!from || !to) continue;
     const [a, b] = facing(from, to, heightOf);
     const shares = exitsOf(from).length > 1 && a === "bottom" && sideExit(from) === e.exit && shown.value.edges.some((o) => o.from === e.from && o.exit !== e.exit && facing(from, byId.value.get(o.to) ?? to, heightOf)[0] === "bottom");
-    // An Agent's two ways out leave one above the other, in the order of the steps they lead to.
-    const other = from.kind === "agent" ? byId.value.get(shown.value.edges.find((o) => o.from === e.from && o.exit !== e.exit)?.to ?? "") : null;
-    const lower = other && (to.y - other.y || (e.exit === "not_sure" ? 1 : -1)) > 0;
-    out.set(edgeId(e), shares ? ["right", "right"] : [lower ? "lower" : a, b]);
+    out.set(edgeId(e), shares ? ["right", "right"] : [from.kind === "agent" ? `exit:${e.exit}` : a, b]);
   }
   return out;
 });
 /** Drawn where a path answers, wherever there is room. Not part of the workflow, so never saved. */
 const replies = computed(() => {
-  const boxes = new Map<string, Box>(shown.value.nodes.map((s) => [s.id, { x: s.x * WIDER, y: s.y, w: WIDTH, h: heightOf(s.id) || (s.kind === "agent" ? 80 : 60) }]));
-  const taken = shown.value.nodes.flatMap((s) => covers(s.kind, s.x, s.y, heightOf(s.id) || 80).slice(1)).map(([x, y, w, h]): Box => ({ x: x * WIDER, y, w: w * WIDER, h }));
+  const boxes = new Map<string, Box>(shown.value.nodes.map((s) => [s.id, { x: s.x * WIDER, y: s.y, w: WIDTH, h: s.kind === "agent" ? tall(s, heightOf) : heightOf(s.id) || 60 }]));
+  const taken = shown.value.nodes.flatMap((s) => roomUnder(s)).map(([x, y, w, h]): Box => ({ x: x * WIDER, y, w: w * WIDER, h }));
   const used = new Set(shown.value.edges.flatMap((e) => ((s) => (s ? [`${e.from}:${s[0]}`, `${e.to}:${s[1]}`] : []))(sides.value.get(edgeId(e)))));
   return placeReplies(shown.value, boxes, taken, used).filter((r) => r.after !== NEW);
 });
 /** Where the canvas opens: at the first step, with a reply on its left in view too. */
 const start = computed(() => ({ ...START, x: START.x - Math.min(0, ...replies.value.map((r) => r.x)) }));
 const OPPOSITE = { bottom: "top", right: "left", left: "right" } as const;
-/** An Agent's reply leaves its right side in order with its ways out, so their lines don't cross. */
-const exitsRight = (r: ReplyCard) => (byId.value.get(r.after)?.kind === "agent" && r.side === "right" ? shown.value.edges.filter((e) => e.from === r.after).map((e) => byId.value.get(e.to)?.y ?? 0) : []);
 const replyEdges = computed<Edge[]>(() =>
   replies.value.map((r) => {
     const status = replyOf(r);
+    const agent = byId.value.get(r.after)?.kind === "agent";
     const color = status?.state === "sending" ? "var(--color-accent)" : status?.state === "sent" ? "var(--color-ok)" : "var(--color-fg-3)";
     return {
       id: `${r.id}:line`,
       source: r.after,
-      sourceHandle: exitsRight(r).some((y) => y < r.y) ? "lower" : r.side,
+      sourceHandle: agent ? "exit:answered" : r.side,
       target: r.id,
       targetHandle: OPPOSITE[r.side],
       type: "line",
       selectable: false,
       class: props.trace && !status ? "is-faded" : "",
       animated: !calm && (!props.trace || status?.state === "sending"),
-      label: r.label || undefined,
+      label: (!agent && r.label) || undefined,
       labelStyle: { fill: status?.state === "sending" || status?.state === "sent" ? color : "var(--color-fg-2)", fontSize: "12px" },
       labelBgStyle: { fill: "var(--color-app)" },
       labelBgPadding: [5, 2] as [number, number],
@@ -124,13 +122,13 @@ const edges = computed<Edge[]>(() => [
       {
         id: edgeId(e),
         source: e.from,
-        sourceHandle: replies.value.some((r) => r.after === e.from && exitsRight(r).length === 1 && r.y < to.y) ? "lower" : sides.value.get(edgeId(e))![0],
+        sourceHandle: sides.value.get(edgeId(e))![0],
         target: e.to,
         targetHandle: sides.value.get(edgeId(e))![1],
         type: "line",
         class: props.trace && !way ? "is-faded" : "",
         animated: !calm && (!props.trace || way === "moving"),
-        label: EXIT_LABEL[e.exit] || undefined,
+        label: (from.kind !== "agent" && EXIT_LABEL[e.exit]) || undefined, // named on the Agent's row
         labelStyle: { fill: lit ?? "var(--color-fg-2)", fontSize: "12px" },
         labelBgStyle: { fill: "var(--color-app)" },
         labelBgPadding: [5, 2] as [number, number],
@@ -158,9 +156,10 @@ function loops(from: string, to: string) {
 }
 /** A drag from the top leads into the step; from any other side, out of it. */
 function ends(c: Connection) {
-  const [from, to, side] = c.sourceHandle === "top" ? [c.target, c.source, "bottom" as const] : [c.source, c.target, c.sourceHandle as Side];
+  const [from, to, side] = c.sourceHandle === "top" ? [c.target, c.source, c.targetHandle?.startsWith("exit:") ? c.targetHandle : "bottom"] : [c.source, c.target, c.sourceHandle ?? "right"];
   const step = byId.value.get(from);
-  return { from, to, exit: step ? exitFor(graph.value, step, side) : null };
+  const exit = side.startsWith("exit:") ? (side.slice(5) as Row) : step ? exitFor(graph.value, step, side as Side) : null;
+  return { from, to, exit: step && exit !== "answered" ? exit : null };
 }
 const valid = (c: Connection) => {
   const { from, to, exit } = ends(c);
@@ -200,10 +199,10 @@ function openPart(id: string, p: Part) {
   selected.value = id;
   part.value = p;
 }
-function ask(s: Step, side: Side) {
+function ask(s: Step, side: Side, exit?: Exit) {
   pickedEdge.value = null;
   selected.value = null;
-  adding.value = { id: s.id, side, exit: side === "top" ? null : exitFor(graph.value, s, side) };
+  adding.value = { id: s.id, side, exit: side === "top" ? null : (exit ?? exitFor(graph.value, s, side)) };
 }
 /** Puts the chosen step where its place was drawn. */
 function add(kind: NewKind) {
@@ -256,7 +255,7 @@ function fit() {
   const box = root.value?.getBoundingClientRect();
   if (!box) return;
   const all = shown.value.nodes.map((s) => {
-    const [x, y, h] = [s.x * WIDER, s.y, heightOf(s.id) || 60];
+    const [x, y, h] = [s.x * WIDER, s.y, tall(s, heightOf)];
     return s.kind === "agent" ? [x, y, x + Math.max(WIDTH, (capabilitiesOf(s).length + (props.preview ? 0 : 1)) * PITCH), y + h + REACH] : [x, y, x + WIDTH, y + h];
   });
   all.push(...replies.value.map((r) => [r.x, r.y, r.x + r.w, r.y + r.h]));
@@ -320,6 +319,15 @@ function leftBy(s: Step): Exit | null {
   const next = t.passed[t.passed.indexOf(s.id) + 1] ?? t.current;
   return graph.value.edges.find((e) => e.from === s.id && e.to === next)?.exit ?? null;
 }
+/** An Agent's row the message left by. */
+function tookBy(s: Step): Row | null {
+  const state = stateOf(s);
+  if (!state || state === "off" || state === "working" || state === "waiting") return null;
+  return leftBy(s) ?? (props.trace?.reply?.after === s.id ? "answered" : null);
+}
+/** The rows it didn't leave by fade once it is known. */
+const isPast = (s: Step) => ["done", "held", "failed"].includes(stateOf(s) ?? "");
+const ROW_LABEL: Record<Row, string> = { ...EXIT_LABEL, answered: "Answered" };
 /** The smaller line: what the step is set to, or what is happening there. */
 function under(s: Step) {
   const [t, state] = [props.trace, stateOf(s)];
@@ -356,8 +364,8 @@ const label = (s: Step) => {
 };
 /** Sides a connector touches keep their dot when the + is away. */
 const joined = computed(() => new Set(edges.value.flatMap((e) => [`${e.source}:${e.sourceHandle}`, `${e.target}:${e.targetHandle}`])));
-/** An Agent has nothing leaving from below: its capabilities are there. */
-const handlesOf = (s: Step) => (Object.entries(SIDES) as [Side, (typeof SIDES)[Side]][]).filter(([side]) => s.kind !== "agent" || side !== "bottom");
+/** An Agent's capabilities are below it, and its ways out have a row each on its right. */
+const handlesOf = (s: Step) => (Object.entries(SIDES) as [Side, (typeof SIDES)[Side]][]).filter(([side]) => s.kind !== "agent" || side === "top" || side === "left");
 const canAdd = (s: Step, side: Side) => !props.preview && s.id !== NEW && sidesOf(s).includes(side);
 /** Puts the keyboard on a step. Vue Flow hides a card until it has measured it, so this waits, unless the person went elsewhere. */
 function focus(id: string, p?: Part | null, tries = 40) {
@@ -409,20 +417,34 @@ defineExpose({ add, connect, reveal, focus: (id: string, p?: Part | null) => foc
         <template #node-step="{ data: s }: { data: Step }">
           <div v-if="s.id === NEW" :data-step="s.id" class="grid h-[60px] w-[232px] place-items-center rounded-lg border border-dashed border-accent bg-accent-soft text-small font-medium text-accent">New step</div>
           <div v-else class="step relative" :class="{ 'is-off': stateOf(s) === 'off', 'is-open': selected === s.id && !part }">
-            <span v-if="stateOf(s) === 'working' || stateOf(s) === 'waiting'" class="run-ring" :class="{ 'is-ai': s.kind === 'agent' || s.kind === 'collect', 'is-waiting': stateOf(s) === 'waiting', 'is-start': s.kind === 'trigger' }" aria-hidden="true" />
+            <span v-if="stateOf(s) === 'working' || stateOf(s) === 'waiting'" class="run-ring" :class="{ 'is-ai': s.kind === 'agent' || s.kind === 'collect', 'is-waiting': stateOf(s) === 'waiting', 'is-agent': s.kind === 'agent', 'is-start': s.kind === 'trigger' }" aria-hidden="true" />
             <div
               :role="preview ? 'group' : 'button'"
               :tabindex="preview ? undefined : 0"
               :data-step="s.id"
               :aria-label="label(s)"
               :aria-pressed="preview ? undefined : selected === s.id && !part"
-              class="card relative w-[232px] rounded-lg border bg-raised py-[11px] pr-3 text-left transition-colors duration-150"
-              :class="[look(s), s.kind === 'agent' ? 'min-h-[80px]' : 'min-h-[60px]', s.kind === 'trigger' ? 'rounded-l-[30px] pl-[13px]' : 'pl-[11px]']"
+              class="card relative w-[232px] border text-left transition-colors duration-150"
+              :class="[look(s), s.kind === 'agent' ? 'agent' : 'min-h-[60px] rounded-lg bg-raised py-[11px] pr-3', s.kind === 'trigger' ? 'rounded-l-[30px] pl-[13px]' : s.kind === 'agent' ? '' : 'pl-[11px]']"
+              :style="s.kind === 'agent' ? { height: `${tall(s, heightOf)}px` } : undefined"
               :title="troubled.get(s.id)"
               @keydown="onCardKey($event, s)"
             >
-              <span class="flex items-start gap-2.5">
-                <span class="mt-0.5 grid size-8 shrink-0 place-items-center" :class="[s.kind === 'trigger' ? 'rounded-full' : 'rounded-[8px]', s.kind === 'agent' ? 'bg-accent-soft text-accent' : 'bg-hover text-fg']"><Icon :name="KIND[s.kind].icon" :size="18" /></span>
+              <template v-if="s.kind === 'agent'">
+                <span class="flex h-[54px] items-center gap-[10px] pr-3 pl-[5px]">
+                  <ModelLogo :provider="makerOf(s.config.model)" :size="44" round />
+                  <span class="min-w-0 flex-1">
+                    <span class="block truncate text-small font-medium text-fg">{{ describe(s, props).title }}</span>
+                    <span class="tnum block truncate text-cap" :class="under(s).tone" :title="under(s).text">{{ under(s).text }}</span>
+                  </span>
+                  <Icon v-if="troubled.has(s.id)" name="alert" :size="14" class="shrink-0 text-warn" />
+                </span>
+                <span class="mt-[5px] block pr-[18px]">
+                  <span v-for="x in rowsOf(s)" :key="x" class="block h-[28px] text-right text-cap leading-[28px]" :class="tookBy(s) === x ? 'font-medium text-ok' : ['text-fg', isPast(s) && 'opacity-45']">{{ ROW_LABEL[x] }}</span>
+                </span>
+              </template>
+              <span v-else class="flex items-start gap-2.5">
+                <span class="mt-0.5 grid size-8 shrink-0 place-items-center bg-hover text-fg" :class="s.kind === 'trigger' ? 'rounded-full' : 'rounded-[8px]'"><Icon :name="KIND[s.kind].icon" :size="18" /></span>
                 <span class="flex min-h-9 min-w-0 flex-1 flex-col justify-center">
                   <span class="line-clamp-2 text-small font-medium text-fg wrap-anywhere">{{ describe(s, props).title }}</span>
                   <span v-if="under(s).text" class="tnum mt-0.5 line-clamp-2 text-cap wrap-anywhere" :class="under(s).tone">{{ under(s).text }}</span>
@@ -430,7 +452,7 @@ defineExpose({ add, connect, reveal, focus: (id: string, p?: Part | null) => foc
                 <Icon v-if="troubled.has(s.id)" name="alert" :size="14" class="mt-0.5 shrink-0 text-warn" />
               </span>
             </div>
-            <span v-if="stateOf(s) === 'done' || stateOf(s) === 'held' || stateOf(s) === 'failed'" class="mark" :class="{ done: 'bg-ok', held: 'bg-warn', failed: 'bg-bad' }[stateOf(s) as string]" aria-hidden="true"><Icon :name="stateOf(s) === 'done' ? 'check' : 'alert'" :size="12" /></span>
+            <span v-if="isPast(s) && s.kind !== 'agent'" class="mark" :class="{ done: 'bg-ok', held: 'bg-warn', failed: 'bg-bad' }[stateOf(s) as string]" aria-hidden="true"><Icon :name="stateOf(s) === 'done' ? 'check' : 'alert'" :size="12" /></span>
             <span v-if="!preview && !adding && canDelete(s, graph)" class="tools"><button type="button" class="tool nodrag" :aria-label="`Delete “${describe(s, props).title}”`" title="Delete this step" @click.stop="emit('remove', s.id)" @keydown.stop><Icon name="trash" :size="14" /></button></span>
             <AgentCapabilities v-if="s.kind === 'agent'" :step="s" :title="describe(s, props).title" :open="selected === s.id ? part : null" :preview="preview" :calm="calm" :state-of="(c) => useOf(s, c)" @open="(p) => openPart(s.id, p)" @detach="(c) => emit('detach', s.id, c)" />
           </div>
@@ -441,13 +463,28 @@ defineExpose({ add, connect, reveal, focus: (id: string, p?: Part | null) => foc
             type="source"
             :position="d.position"
             :connectable-start="canAdd(s, side)"
-            :class="{ 'is-quiet': !joined.has(`${s.id}:${side}`) && !connectionStartHandle, 'has-plus': canAdd(s, side), 'is-open': adding ? adding.id === s.id : selected === s.id && !part, 'is-pressed': adding?.id === s.id && adding.side === side }"
+            :class="{ 'is-in': s.kind === 'agent', 'is-lit': s.kind === 'agent' && isPast(s), 'is-now': s.kind === 'agent' && stateOf(s) === 'working', 'is-quiet': (s.kind !== 'agent' || side === 'left') && !joined.has(`${s.id}:${side}`) && !connectionStartHandle, 'has-plus': canAdd(s, side), 'is-open': adding ? adding.id === s.id : selected === s.id && !part, 'is-pressed': adding?.id === s.id && adding.side === side }"
           >
             <button v-if="canAdd(s, side)" type="button" class="plus" :aria-label="`${d.label} “${describe(s, props).title}”`" :title="side === 'top' ? 'Add a step before, or drag to connect' : 'Add a step after, or drag to connect'" :aria-pressed="adding?.id === s.id && adding.side === side" @click.stop="ask(s, side)" @keydown.enter.stop @keydown.space.stop>
               <Icon name="plus" :size="12" />
             </button>
           </Handle>
-          <Handle v-if="s.kind === 'agent'" id="lower" type="source" :position="Position.Right" :connectable="false" :class="{ 'is-quiet': !joined.has(`${s.id}:lower`) }" />
+          <template v-if="s.kind === 'agent'">
+            <Handle
+              v-for="(x, i) in rowsOf(s)"
+              :id="`exit:${x}`"
+              :key="x"
+              type="source"
+              :position="Position.Right"
+              :connectable="x !== 'answered'"
+              :connectable-start="x !== 'answered' && canAdd(s, 'right')"
+              class="is-out"
+              :class="{ 'is-lit': tookBy(s) === x, 'is-past': isPast(s) && tookBy(s) !== x, 'has-plus': x !== 'answered' && canAdd(s, 'right'), 'is-open': adding ? adding.id === s.id : selected === s.id && !part, 'is-pressed': adding?.id === s.id && adding.exit === x }"
+              :style="{ top: `${rowAt(i)}px` }"
+            >
+              <button v-if="x !== 'answered' && canAdd(s, 'right')" type="button" class="plus" :aria-label="`Add a step after “${describe(s, props).title}”, ${ROW_LABEL[x]}`" title="Add a step after, or drag to connect" :aria-pressed="adding?.id === s.id && adding.exit === x" @click.stop="ask(s, 'right', x)" @keydown.enter.stop @keydown.space.stop><Icon name="plus" :size="12" /></button>
+            </Handle>
+          </template>
         </template>
         <template #node-reply="{ data: r }: { data: ReplyCard }">
           <div class="step relative" :class="{ 'is-off': trace && !replyOf(r) }">
@@ -500,8 +537,33 @@ defineExpose({ add, connect, reveal, focus: (id: string, p?: Part | null) => foc
 .workflow .vue-flow__handle-right {
   top: 30px;
 }
-.workflow .vue-flow__handle-right[data-handleid="lower"] {
-  top: 60px;
+/* An Agent's points: a ring to come in by, a larger dot for each way out. Under it, a diamond for what it can use. */
+.workflow .vue-flow__handle.is-in:not(.is-quiet) {
+  width: 11px;
+  height: 11px;
+  border: 2px solid var(--color-fg-3);
+  background: var(--color-app);
+}
+.workflow .vue-flow__handle.is-in.is-lit:not(.is-quiet) {
+  border-color: var(--color-ok);
+}
+.workflow .vue-flow__handle.is-in.is-now:not(.is-quiet) {
+  border-color: var(--color-accent);
+}
+.workflow .vue-flow__handle.is-out {
+  width: 14px;
+  height: 14px;
+  border-width: 2px;
+}
+.workflow .vue-flow__handle.is-out.is-lit {
+  background: var(--color-ok);
+}
+.workflow .vue-flow__handle.is-out.is-past {
+  background: var(--color-line-strong);
+}
+/* The rows are close together, so their targets are too. */
+.workflow .vue-flow__handle.is-out::after {
+  inset: -7px;
 }
 /* A larger target than the dot itself. */
 .workflow .vue-flow__handle::after {
@@ -571,6 +633,11 @@ defineExpose({ add, connect, reveal, focus: (id: string, p?: Part | null) => foc
 .workflow .step.is-off {
   opacity: 0.45;
 }
+/* The top-left corner goes around the logo. Painted on the card itself, so its outline stays on top. */
+.workflow .card.agent {
+  border-radius: 28px 12px 12px;
+  background: linear-gradient(var(--color-raised) 54px, var(--color-line) 54px 55px, var(--color-surface) 55px);
+}
 .workflow .card.at-rest {
   border-color: var(--card-edge);
 }
@@ -587,6 +654,9 @@ defineExpose({ add, connect, reveal, focus: (id: string, p?: Part | null) => foc
 }
 .workflow .run-ring.is-start {
   border-radius: 34px 14px 14px 34px;
+}
+.workflow .run-ring.is-agent {
+  border-radius: 32px 16px 16px;
 }
 .workflow .run-ring::before {
   content: "";

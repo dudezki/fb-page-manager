@@ -249,6 +249,11 @@ export function modelName(label: string) {
     .map((w) => (/^gpt$/i.test(w) ? "GPT" : w.charAt(0).toUpperCase() + w.slice(1)))
     .join(" ");
 }
+/** Whose model it is, for its logo: "Vercel AI Gateway (openai/gpt-6-luna)" or "openai/gpt-6-luna" → "openai". Empty when unknown. */
+export function makerOf(label: string) {
+  const id = /\(([^()]+)\)\s*$/.exec(label)?.[1] ?? label;
+  return id.includes("/") ? id.split("/")[0]! : /^claude/i.test(id) ? "anthropic" : "";
+}
 export const clock = (iso: string) => new Date(iso).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 export const shortDay = (iso: string) => new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short" });
 const isToday = (iso: string) => new Date(iso).toDateString() === new Date().toDateString();
