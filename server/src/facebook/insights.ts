@@ -67,11 +67,11 @@ async function syncPageDaily(pageId: string, token: string, problems: string[]) 
   } catch (e) {
     problems.push(`followers_count: ${msg(e)}`);
   }
-  // Refresh the Page picture (its link expires). Best effort: on failure the stored one stays and the sync isn't marked.
+  // Refresh the Page's name (it can be renamed on Facebook) and picture (its link expires). Best effort: on failure the
+  // stored ones stay and the sync isn't marked.
   try {
-    const info = await graphGet<{ picture?: { data?: { url?: string } } }>(pageId, token, { fields: PAGE_PICTURE_FIELD });
-    const url = info.picture?.data?.url;
-    if (url) await q("UPDATE pages SET picture_url = $2 WHERE id = $1", [pageId, url]);
+    const info = await graphGet<{ name?: string; picture?: { data?: { url?: string } } }>(pageId, token, { fields: `name,${PAGE_PICTURE_FIELD}` });
+    await q("UPDATE pages SET name = COALESCE($2, name), picture_url = COALESCE($3, picture_url) WHERE id = $1", [pageId, info.name?.trim() || null, info.picture?.data?.url || null]);
   } catch (e) {
     if (fatal(e)) throw e;
   }
