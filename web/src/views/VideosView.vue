@@ -13,6 +13,8 @@ import StarRating from "../components/StarRating.vue";
 import { formatCost, modelById, useImageModelChoice } from "../lib/imageModels";
 import Icon, { type IconName } from "../components/Icon.vue";
 import SkeletonRegion from "../components/SkeletonRegion.vue";
+import VideoDialog from "../components/VideoDialog.vue";
+import VideoPlayer from "../components/VideoPlayer.vue";
 import VideosSkeleton from "../components/skeletons/VideosSkeleton.vue";
 import { useSkeleton } from "../composables/useSkeleton";
 import { duration } from "../format";
@@ -35,6 +37,9 @@ const loading = ref(false);
 const freshLoading = ref(false);
 const skeleton = useSkeleton(freshLoading);
 const error = ref<string | null>(null);
+/** The one video playing in its card, and the one open in the list view's dialog. */
+const playingId = ref<string | null>(null);
+const dialogFor = ref<PageVideo | null>(null);
 
 // Switching Pages (or Videos/Reels) quickly starts several loads; only the newest may change the list.
 let loadRun = 0;
@@ -47,6 +52,10 @@ async function load(more = false) {
   const ctrl = (loadAbort = new AbortController());
   loading.value = true;
   freshLoading.value = !more;
+  if (!more) {
+    playingId.value = null;
+    dialogFor.value = null;
+  }
   error.value = null;
   try {
     const r = await api.pageVideos(page.value.id, kind.value, more ? next.value : null, ctrl.signal);
@@ -550,6 +559,7 @@ const draftLabel = (a: Artwork) =>
           <div class="relative grid h-[81px] w-36 shrink-0 place-items-center overflow-hidden rounded-md bg-black">
             <img v-if="v.thumbnail" :src="v.thumbnail" alt="" class="size-full" :class="v.kind === 'reel' ? 'object-contain' : 'object-cover'" loading="lazy" />
             <span v-else class="flex flex-col items-center gap-1 text-cap text-fg-3"><Icon name="image" /> No thumbnail</span>
+            <VideoPlayer v-if="page && v.playable !== false" compact :page-id="page.id" :video-id="v.id" :label="label(v)" :length-sec="v.lengthSec" :current="false" @start="dialogFor = v" />
             <span v-if="done === v.id" class="absolute inset-x-0 bottom-0 bg-ok-soft/90 py-0.5 text-center text-cap text-ok" role="status">Updated</span>
           </div>
 
@@ -597,6 +607,15 @@ const draftLabel = (a: Artwork) =>
           <div class="relative overflow-hidden rounded-t-[9px] bg-black">
             <img v-if="v.thumbnail" :src="v.thumbnail" alt="" class="block h-auto min-h-24 w-full object-cover" loading="lazy" />
             <span v-else class="flex aspect-video flex-col items-center justify-center gap-1 text-cap text-fg-3"><Icon name="image" /> No thumbnail</span>
+            <VideoPlayer
+              v-if="page && v.playable !== false"
+              :page-id="page.id"
+              :video-id="v.id"
+              :label="label(v)"
+              :length-sec="v.lengthSec"
+              :current="playingId === v.id"
+              @start="playingId = v.id"
+            />
             <span v-if="done === v.id" class="absolute inset-x-0 bottom-0 bg-ok-soft/90 py-0.5 text-center text-cap text-ok" role="status">Updated</span>
             <p
               v-if="counts(v)"
@@ -672,6 +691,17 @@ const draftLabel = (a: Artwork) =>
       </button>
     </div>
   </template>
+  <VideoDialog
+    v-if="dialogFor && page"
+    :key="dialogFor.id"
+    :page-id="page.id"
+    :video-id="dialogFor.id"
+    :label="label(dialogFor)"
+    :length-sec="dialogFor.lengthSec"
+    :thumbnail="dialogFor.thumbnail"
+    @close="dialogFor = null"
+  />
+
   <Drawer
     :open="!!open"
     :locked="busy === 'applying'"

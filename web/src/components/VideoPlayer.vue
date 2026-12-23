@@ -1,0 +1,248 @@
+<script lang="ts">
+import { ref } from "vue";
+
+/** The sound choice, kept for the session across every player. */
+const muted = ref(false);
+</script>
+
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, watch } from "vue";
+import { api } from "../api";
+import { duration } from "../format";
+import Icon from "./Icon.vue";
+
+/**
+ * Plays one of the Page's videos over its thumbnail (Figma 55). It fills its parent, which must be positioned and
+ * holds the thumbnail. Before play only the strip along the bottom shows: a play button and the length. Pressing it
+ * asks for Facebook's link (it expires, so it is never kept), then the same strip holds pause, the time, a scrubber,
+ * sound and full screen. `current` says whether this is the page's one playing video: when it turns false the video
+ * stops and the thumbnail is back. `compact` leaves only the play button, for small thumbnails.
+ */
+const props = defineProps<{ pageId: string; videoId: string; label: string; lengthSec: number | null; current: boolean; compact?: boolean; autoplay?: boolean }>();
+const emit = defineEmits<{ start: [] }>();
+
+type State = "idle" | "loading" | "playing" | "paused" | "failed";
+const state = ref<State>("idle");
+const src = ref<string | null>(null);
+const video = ref<HTMLVideoElement | null>(null);
+const root = ref<HTMLElement | null>(null);
+const time = ref(0);
+const total = ref(props.lengthSec ?? 0);
+const active = computed(() => state.value === "playing" || state.value === "paused");
+let ctl: AbortController | null = null;
+
+async function start() {
+  if (state.value === "loading") return;
+  emit("start");
+  state.value = "loading";
+  ctl?.abort();
+  const mine = (ctl = new AbortController());
+  try {
+    const r = await api.videoPlay(props.pageId, props.videoId, mine.signal);
+    if (mine.signal.aborted) return;
+    src.value = r.url;
+    await nextTick();
+    await video.value?.play();
+  } catch {
+    if (!mine.signal.aborted) fail();
+  }
+}
+function fail() {
+  src.value = null;
+  state.value = "failed";
+}
+function reset() {
+  ctl?.abort();
+  video.value?.pause();
+  src.value = null;
+  time.value = 0;
+  state.value = "idle";
+}
+watch(
+  () => props.current,
+  (on) => {
+    if (!on && state.value !== "idle") reset();
+  },
+);
+watch(
+  () => [props.pageId, props.videoId],
+  () => reset(),
+);
+onBeforeUnmount(() => ctl?.abort());
+if (props.autoplay) void start();
+
+function toggle() {
+  const v = video.value;
+  if (!v) return void start();
+  if (v.paused) void v.play().catch(fail);
+  else v.pause();
+}
+function seek(to: number) {
+  const v = video.value;
+  if (!v) return;
+  v.currentTime = Math.min(Math.max(0, to), total.value || v.duration || 0);
+  time.value = v.currentTime;
+}
+function fullScreen() {
+  const v = video.value as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null;
+  if (!v) return;
+  if (document.fullscreenElement) void document.exitFullscreen();
+  else if (v.requestFullscreen) void v.requestFullscreen().catch(() => {});
+  else v.webkitEnterFullscreen?.(); // iPhone: only the system player goes full screen
+}
+function onKey(e: KeyboardEvent) {
+  if (!active.value || e.metaKey || e.ctrlKey || e.altKey) return;
+  const onButton = (e.target as HTMLElement).tagName === "BUTTON";
+  const onRange = (e.target as HTMLElement).tagName === "INPUT";
+  if (e.key === " " && !onButton) toggle();
+  else if (e.key === "ArrowRight" && !onRange) seek(time.value + 5);
+  else if (e.key === "ArrowLeft" && !onRange) seek(time.value - 5);
+  else if (e.key.toLowerCase() === "m") muted.value = !muted.value;
+  else if (e.key.toLowerCase() === "f") fullScreen();
+  else return;
+  e.preventDefault();
+}
+
+// The controls stay while the pointer is over the player or focus is inside, and fade 2 s after it leaves.
+const awake = ref(true);
+let nap: ReturnType<typeof setTimeout> | undefined;
+function wake(stay = false) {
+  clearTimeout(nap);
+  awake.value = true;
+  if (!stay) nap = setTimeout(() => (awake.value = false), 2000);
+}
+onBeforeUnmount(() => clearTimeout(nap));
+const shown = computed(() => state.value !== "playing" || awake.value);
+const played = computed(() => (total.value ? Math.min(100, (time.value / total.value) * 100) : 0));
+</script>
+
+<template>
+  <div
+    ref="root"
+    class="group/player absolute inset-0"
+    :class="active ? '' : 'pointer-events-none'"
+    @keydown="onKey"
+    @pointerenter="wake(true)"
+    @pointermove="wake(true)"
+    @pointerleave="wake()"
+    @focusin="wake(true)"
+    @focusout="wake()"
+  >
+    <video
+      v-if="src"
+      ref="video"
+      :src="src"
+      :muted="muted"
+      playsinline
+      preload="auto"
+      class="absolute inset-0 size-full bg-black object-contain"
+      :aria-label="label"
+      @click="toggle"
+      @playing="((state = 'playing'), wake())"
+      @pause="state = active ? 'paused' : state"
+      @ended="((state = 'paused'), wake(true))"
+      @timeupdate="time = video?.currentTime ?? 0"
+      @durationchange="total = Number.isFinite(video?.duration) && video!.duration > 0 ? video!.duration : total"
+      @error="fail"
+    />
+
+    <!-- The strip: one line on wide thumbnails; on phones the scrubber and the time take their own line above 44px controls. -->
+    <div
+      v-if="!compact || active || state === 'failed'"
+      class="pointer-events-auto absolute inset-x-0 bottom-0 flex flex-wrap items-center gap-x-1 bg-linear-to-t from-black/80 to-transparent px-1.5 pt-4 pb-1 text-cap text-white transition-opacity duration-200 motion-reduce:transition-none"
+      :class="shown ? 'opacity-100' : 'opacity-0 focus-within:opacity-100'"
+    >
+      <template v-if="active">
+        <input
+          type="range"
+          min="0"
+          :max="total || 0"
+          step="0.1"
+          :value="time"
+          class="scrub order-first mx-2 h-5 min-w-0 basis-[calc(100%-60px)] md:order-none md:mx-1 md:flex-1 md:basis-0"
+          :style="{ '--played': `${played}%` }"
+          aria-label="Position"
+          :aria-valuetext="`${duration(time)} of ${duration(total)}`"
+          @input="seek(Number(($event.target as HTMLInputElement).value))"
+        />
+        <button type="button" class="ctl -order-1" :aria-label="state === 'playing' ? 'Pause' : 'Play'" @click="toggle">
+          <Icon :name="state === 'playing' ? 'pause' : 'play'" :size="18" :class="state === 'playing' ? '' : 'fill-current'" />
+        </button>
+        <span class="tnum px-0.5 max-md:order-first max-md:w-[40px] max-md:text-right md:-order-1">{{ duration(Math.floor(time)) }}</span>
+        <span class="tnum px-0.5 text-white/80 max-md:hidden">{{ duration(total) }}</span>
+        <button type="button" class="ctl max-md:ml-auto" :aria-label="muted ? 'Turn sound on' : 'Turn sound off'" :aria-pressed="muted" @click="muted = !muted">
+          <Icon :name="muted ? 'volume-off' : 'volume'" :size="18" />
+        </button>
+        <button type="button" class="ctl" aria-label="Full screen" @click="fullScreen"><Icon name="maximize" :size="18" /></button>
+      </template>
+      <template v-else-if="state === 'failed'">
+        <span class="flex min-h-8 min-w-0 flex-1 items-center gap-1.5 px-1 max-md:min-h-[44px]" role="alert">
+          <Icon name="alert" :size="14" class="text-bad" /><span class="truncate">Couldn't play this video.</span>
+        </span>
+        <button type="button" class="h-8 shrink-0 px-2 font-medium underline underline-offset-2 max-md:h-[44px]" @click="start">Try again</button>
+      </template>
+      <template v-else>
+        <button
+          type="button"
+          class="ctl border border-white/25 bg-black/55"
+          :disabled="state === 'loading'"
+          :aria-label="state === 'loading' ? `Getting ${label}` : `Play ${label}`"
+          @click="start"
+        >
+          <span v-if="state === 'loading'" class="size-[18px] animate-spin rounded-full border-2 border-white/30 border-t-white motion-reduce:animate-none" />
+          <Icon v-else name="play" :size="18" class="fill-current" />
+        </button>
+        <span v-if="state === 'loading'" class="px-1" role="status">Getting the video…</span>
+        <span v-else-if="lengthSec" class="tnum px-1">{{ duration(lengthSec) }}</span>
+      </template>
+    </div>
+
+    <!-- Small thumbnails: the play button alone. -->
+    <button
+      v-else
+      type="button"
+      class="ctl pointer-events-auto absolute bottom-1.5 left-1.5 border border-white/25 bg-black/55 text-white"
+      :aria-label="`Play ${label}`"
+      @click="emit('start')"
+    >
+      <Icon name="play" :size="18" class="fill-current" />
+    </button>
+  </div>
+</template>
+
+<style scoped>
+@reference "../style.css";
+.ctl {
+  @apply grid size-[32px] shrink-0 place-items-center rounded-full outline-offset-2 hover:bg-white/15 max-md:size-[44px];
+}
+.scrub {
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+.scrub::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(to right, var(--color-accent) var(--played), rgb(255 255 255 / 0.3) var(--played));
+}
+.scrub::-moz-range-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(to right, var(--color-accent) var(--played), rgb(255 255 255 / 0.3) var(--played));
+}
+.scrub::-webkit-slider-thumb {
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  margin-top: -4px;
+  border-radius: 50%;
+  background: #fff;
+}
+.scrub::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border: 0;
+  border-radius: 50%;
+  background: #fff;
+}
+</style>
