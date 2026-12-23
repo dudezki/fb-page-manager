@@ -444,7 +444,7 @@ export interface PhotoPost {
   imageId: string | null;
   /** Every photo in the post, in order; the first is the cover. */
   imageIds: string[];
-  /** Clothes and background photos sent with older posts' prompts; no longer added (the Outfit and Place picks replaced them). */
+  /** Clothes and background photos sent with the prompt. */
   clothesId: string | null;
   backgroundId: string | null;
   prompt: string;
@@ -644,6 +644,9 @@ export const api = {
     body: { characterId: string | null; prompt: string; style: PhotoStyle; shot: string | null; mood: string | null; outfit: string | null; outfitColour: string | null; outfitCustom: CustomOutfit | null; outfitOccasion: string | null; hair: string | null; hairColour: string | null; hairBangs: string | null; place: string | null; environment: string | null; model: string; aspect: NonNullable<Artwork["aspect"]> },
     signal?: AbortSignal,
   ) => request<{ image: AiImage; post: PhotoPost }>("POST", `/api/photo-posts/${enc(id)}/images`, body, signal),
+  setPostReference: (id: string, kind: "clothes" | "background", jpeg: string) =>
+    request<{ post: PhotoPost }>("PUT", `/api/photo-posts/${enc(id)}/references/${kind}`, { jpeg }),
+  removePostReference: (id: string, kind: "clothes" | "background") => request<{ post: PhotoPost }>("DELETE", `/api/photo-posts/${enc(id)}/references/${kind}`),
   uploadPostImage: (id: string, jpeg: string) => request<{ image: AiImage; post: PhotoPost }>("POST", `/api/photo-posts/${enc(id)}/uploads`, { jpeg }),
   postCaption: (
     pageId: string,

@@ -9,6 +9,7 @@ import { useSkeleton } from "../composables/useSkeleton";
 import ModelPicker from "../components/ModelPicker.vue";
 import ImagePeek from "../components/ImagePeek.vue";
 import PostedDetails from "../components/PostedDetails.vue";
+import ReferencePhotos from "../components/ReferencePhotos.vue";
 import PresetPicker from "../components/PresetPicker.vue";
 import type { CustomOutfit } from "../lib/wardrobeApi";
 import ScheduleDrawer from "../components/ScheduleDrawer.vue";
@@ -21,6 +22,7 @@ import { postHashtags } from "../lib/hashtags";
 import StarRating from "../components/StarRating.vue";
 import { useAiJob } from "../composables/useAiJob";
 import { fileToJpegBase64, type Aspect } from "../lib/cropImage";
+import { referencePlan, type ReferenceIds, type ReferenceKind } from "../lib/referencePhotos";
 import { formatCost, modelById, useImageModelChoice } from "../lib/imageModels";
 import { useStopGeneration } from "../lib/stopGeneration";
 import { useAppStore } from "../stores/app";
@@ -290,13 +292,33 @@ const gen = useStopGeneration();
 const genJob = useAiJob();
 const generating = ref(false);
 
-/** The character's images that go with the prompt; none when the model takes no reference images. */
-const refCount = computed(() => (currentModel.value.references && character.value ? Math.min(character.value.setIds.length, STUDIO_LIMITS.references) : 0));
-const refPlan = computed(() => (refCount.value ? `${refCount.value} image${refCount.value === 1 ? " goes" : "s go"} with your prompt: ${character.value!.name} (${refCount.value}).` : ""));
-const refWarning = computed(() =>
-  currentModel.value.id && !currentModel.value.references && character.value?.setIds.length
-    ? `${currentModel.value.label} can't use reference photos, so ${character.value.name}'s images won't be sent. Pick a model that can.`
-    : null,
+// ---- Your own clothes and background photo: sent after the character's images -------------
+const refPhotos = computed<ReferenceIds>(() => ({ clothes: post.value?.clothesId ?? null, background: post.value?.backgroundId ?? null }));
+const keepRefs = (r: PhotoPost) => {
+  if (post.value?.id === r.id) post.value = { ...post.value, clothesId: r.clothesId, backgroundId: r.backgroundId };
+};
+async function saveRef(kind: ReferenceKind, jpeg: string) {
+  keepRefs((await api.setPostReference(post.value!.id, kind, jpeg)).post);
+  clearPick(kind);
+}
+const removeRef = async (kind: ReferenceKind) => keepRefs((await api.removePostReference(post.value!.id, kind)).post);
+const dropRef = (kind: ReferenceKind) => void removeRef(kind).catch((e) => (error.value = e instanceof Error ? e.message : String(e)));
+/** A photo and a pick do the same job, so the newer one replaces the other. */
+function clearPick(kind: ReferenceKind) {
+  if (kind === "background") place.value = environment.value = null;
+  else {
+    outfit.value = outfitColour.value = outfitOccasion.value = null;
+    outfitCustom.value = null;
+  }
+}
+watch([outfit, outfitCustom], ([o, c]) => {
+  if ((o || c) && refPhotos.value.clothes) dropRef("clothes");
+});
+watch(place, (p) => {
+  if (p && refPhotos.value.background) dropRef("background");
+});
+const refPlan = computed(() =>
+  referencePlan({ model: currentModel.value, name: character.value?.name, images: Math.min(character.value?.setIds.length ?? 0, STUDIO_LIMITS.references), photos: refPhotos.value }),
 );
 const noSet = computed(() =>
   character.value && !character.value.setIds.length ? `${character.value.name} has no reference set yet, so only the written look is used.` : null,
@@ -308,7 +330,7 @@ async function generate() {
   generating.value = true;
   error.value = null;
   const c = character.value;
-  const refs = refCount.value;
+  const refs = refPlan.value.total;
   genJob.start([
     refs
       ? `Painting ${c ? `${c.name} ` : ""}with ${currentModel.value.label} and ${refs} reference${refs > 1 ? "s" : ""}…`
@@ -637,7 +659,7 @@ const preview = computed(() => {
             v-model:default="defaultModel"
             v-model:aspect="aspect"
             kind="photo"
-            :needs-references="!!character?.setIds.length"
+            :needs-references="!!character?.setIds.length || !!refPhotos.clothes || !!refPhotos.background"
             :disabled="generating"
             :generate-label="`${images.length ? 'Generate another' : 'Generate'} with ${currentModel.label}`"
             :generating="generating"
@@ -682,6 +704,8 @@ const preview = computed(() => {
             </div>
           </div>
 
+          <ReferencePhotos :photos="refPhotos" :disabled="generating" :save="saveRef" :remove="removeRef" />
+
           <div class="flex min-w-0 flex-col gap-2">
             <span class="label mb-0">Style</span>
             <div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Style">
@@ -700,8 +724,8 @@ const preview = computed(() => {
             </div>
           </div>
           </div>
-          <p v-if="refWarning" role="status" class="flex gap-2 rounded-md bg-warn-soft px-3 py-2 text-small text-warn"><Icon name="alert" class="mt-0.5" /> {{ refWarning }}</p>
-          <p v-else-if="refPlan" class="text-cap text-fg-3">{{ refPlan }}</p>
+          <p v-if="refPlan.warning" role="status" class="flex gap-2 rounded-md bg-warn-soft px-3 py-2 text-small text-warn"><Icon name="alert" class="mt-0.5" /> {{ refPlan.warning }}</p>
+          <p v-else-if="refPlan.line" class="text-cap text-fg-3">{{ refPlan.line }}</p>
           <p v-else-if="noSet" class="text-cap text-fg-3">{{ noSet }}</p>
 
           <AiStatus

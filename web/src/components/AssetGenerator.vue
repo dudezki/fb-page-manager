@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { aiImageUrl, api, STUDIO_LIMITS, type AiImage, type Character, type PhotoStyle } from "../api";
 import { useAiJob } from "../composables/useAiJob";
 import { assetsApi } from "../lib/assetsApi";
 import { fileToJpegBase64, type Aspect } from "../lib/cropImage";
+import { referencePlan, type ReferenceIds, type ReferenceKind } from "../lib/referencePhotos";
 import { formatCost, modelById, useImageModelChoice } from "../lib/imageModels";
 import { useStopGeneration } from "../lib/stopGeneration";
 import AiStatus from "./AiStatus.vue";
@@ -12,12 +13,13 @@ import IconButton from "./IconButton.vue";
 import StarRating from "./StarRating.vue";
 import Icon from "./Icon.vue";
 import ModelPicker from "./ModelPicker.vue";
+import ReferencePhotos from "./ReferencePhotos.vue";
 import PresetPicker from "./PresetPicker.vue";
 import type { CustomOutfit } from "../lib/wardrobeApi";
 
 /**
  * Generate asset (Figma 31): New Post's image generator in the Assets drawer. Every image it makes, and every
- * upload, is saved to the library at once.
+ * upload, is saved to the library at once. Clothes and background photos stay out of it.
  */
 const props = defineProps<{ pageId: string; characters: Character[] }>();
 const emit = defineEmits<{ saved: [id: string]; busy: [busy: boolean]; post: [id: string]; motion: [id: string] }>();
@@ -47,14 +49,41 @@ const error = ref<string | null>(null);
 const usage = (i: AiImage) =>
   [modelById(i.model ?? "")?.label ?? i.model, i.refsUsed ? `${i.refsUsed} refs` : "", formatCost(i.costUsd)].filter(Boolean).join(" · ");
 
-// ---- Character images sent with the prompt -----------------------------------------------
-/** The character's images that go with the prompt; none when the model takes no reference images. */
-const refCount = computed(() => (currentModel.value.references && character.value ? Math.min(character.value.setIds.length, STUDIO_LIMITS.references) : 0));
-const refPlan = computed(() => (refCount.value ? `${refCount.value} image${refCount.value === 1 ? " goes" : "s go"} with your prompt: ${character.value!.name} (${refCount.value}).` : ""));
-const refWarning = computed(() =>
-  currentModel.value.id && !currentModel.value.references && character.value?.setIds.length
-    ? `${currentModel.value.label} can't use reference photos, so ${character.value.name}'s images won't be sent. Pick a model that can.`
-    : null,
+// ---- Your own clothes and background photo: this drawer's only, dropped when it closes ----
+const refPhotos = ref<ReferenceIds>({ clothes: null, background: null });
+async function saveRef(kind: ReferenceKind, jpeg: string) {
+  const { id } = await assetsApi.addReference(props.pageId, jpeg);
+  dropRef(kind);
+  refPhotos.value = { ...refPhotos.value, [kind]: id };
+  clearPick(kind);
+}
+/** The daily clean-up takes any that couldn't be dropped now. */
+function dropRef(kind: ReferenceKind) {
+  const id = refPhotos.value[kind];
+  refPhotos.value = { ...refPhotos.value, [kind]: null };
+  if (id) void assetsApi.dropReference(props.pageId, id).catch(() => {});
+}
+const removeRef = async (kind: ReferenceKind) => dropRef(kind);
+onBeforeUnmount(() => {
+  dropRef("clothes");
+  dropRef("background");
+});
+/** A photo and a pick do the same job, so the newer one replaces the other. */
+function clearPick(kind: ReferenceKind) {
+  if (kind === "background") place.value = environment.value = null;
+  else {
+    outfit.value = outfitColour.value = outfitOccasion.value = null;
+    outfitCustom.value = null;
+  }
+}
+watch([outfit, outfitCustom], ([o, c]) => {
+  if ((o || c) && refPhotos.value.clothes) dropRef("clothes");
+});
+watch(place, (p) => {
+  if (p && refPhotos.value.background) dropRef("background");
+});
+const refPlan = computed(() =>
+  referencePlan({ model: currentModel.value, name: character.value?.name, images: Math.min(character.value?.setIds.length ?? 0, STUDIO_LIMITS.references), photos: refPhotos.value }),
 );
 
 // ---- Preview (Figma 35): shaped like the aspect; Uploads' checkered tiles while painting ----
@@ -90,7 +119,7 @@ async function generate() {
   emit("busy", true);
   error.value = null;
   const c = character.value;
-  const sent = refCount.value;
+  const sent = refPlan.value.total;
   genJob.start([
     sent ? `Painting ${c ? `${c.name} ` : ""}with ${sent} reference${sent > 1 ? "s" : ""}…` : `Painting with ${currentModel.value.label}…`,
   ]);
@@ -114,6 +143,8 @@ async function generate() {
         environment: environment.value,
         model: imageModel.value || undefined,
         aspect: aspect.value,
+        clothesId: currentModel.value.references ? refPhotos.value.clothes : null,
+        backgroundId: currentModel.value.references ? refPhotos.value.background : null,
       },
       gen.begin(),
     );
@@ -185,7 +216,7 @@ async function upload(file: File | undefined) {
         v-model:default="defaultModel"
         v-model:aspect="aspect"
         kind="photo"
-        :needs-references="!!character?.setIds.length"
+        :needs-references="!!character?.setIds.length || !!refPhotos.clothes || !!refPhotos.background"
         :disabled="generating"
         :generate-label="`${made.length ? 'Generate another' : 'Generate'} with ${currentModel.label}`"
         :generating="generating"
@@ -232,6 +263,8 @@ async function upload(file: File | undefined) {
         </div>
       </div>
 
+      <ReferencePhotos :photos="refPhotos" :disabled="generating" :save="saveRef" :remove="removeRef" />
+
       <div class="flex flex-col gap-2">
         <span class="label mb-0">Style</span>
         <div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Style">
@@ -249,8 +282,8 @@ async function upload(file: File | undefined) {
           </button>
         </div>
       </div>
-      <p v-if="refWarning" role="status" class="flex gap-2 rounded-md bg-warn-soft px-3 py-2 text-small text-warn"><Icon name="alert" class="mt-0.5" /> {{ refWarning }}</p>
-      <p v-else-if="refPlan" class="text-cap text-fg-3">{{ refPlan }}</p>
+      <p v-if="refPlan.warning" role="status" class="flex gap-2 rounded-md bg-warn-soft px-3 py-2 text-small text-warn"><Icon name="alert" class="mt-0.5" /> {{ refPlan.warning }}</p>
+      <p v-else-if="refPlan.line" class="text-cap text-fg-3">{{ refPlan.line }}</p>
 
     </template>
 

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { one, q } from "../db.js";
 import { createDraft, getPhotoPost, MAX_PHOTOS, type PhotoPost } from "../studio/photoPosts.js";
-import { getCharacter, getImage, LIMITS, sceneOf, StudioError } from "../studio/studio.js";
+import { getCharacter, getImage, LIMITS, sceneOf, StudioError, uploadImage } from "../studio/studio.js";
 
 /**
  * Assets: every stored image of a Page in one library (post photos, character images, uploads).
@@ -148,7 +148,26 @@ export async function deleteAsset(id: string, pageId: string) {
   await q("UPDATE ai_images SET image = NULL, in_set = false WHERE id = $1", [id]);
 }
 
-/** Clean-up: clothes and background photos Generate asset used to take. No new ones are made. */
+// ---- Generate asset: clothes and background photos that belong to no post ----------------
+
+/** Stores a clothes or background photo for Generate asset. It is not listed in Assets and goes after a day. */
+export async function addLooseReference(pageId: string, userId: string, jpeg: Buffer) {
+  return (await uploadImage({ pageId, userId, purpose: "reference", characterId: null, jpeg })).id;
+}
+
+/** True when the photo is a loose reference of this Page that still has its bytes. */
+export async function looseReference(id: string | null | undefined, pageId: string) {
+  if (!id) return null;
+  const r = await one("SELECT 1 FROM ai_images WHERE id = $1 AND page_id = $2 AND purpose = 'reference' AND post_id IS NULL AND image IS NOT NULL", [id, pageId]);
+  if (!r) throw new StudioError("That clothes or background photo is gone. Add it again.", 404);
+  return id;
+}
+
+export async function dropLooseReference(id: string, pageId: string) {
+  await q("UPDATE ai_images SET image = NULL WHERE id = $1 AND page_id = $2 AND purpose = 'reference' AND post_id IS NULL", [id, pageId]);
+}
+
+/** Clean-up: loose reference photos are only needed while the drawer is open. */
 export async function dropOldLooseReferences() {
   const r = await q("UPDATE ai_images SET image = NULL WHERE purpose = 'reference' AND post_id IS NULL AND image IS NOT NULL AND created_at < now() - interval '1 day' RETURNING id");
   return r.length;

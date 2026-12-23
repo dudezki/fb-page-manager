@@ -64,9 +64,13 @@ export const assetsApi = {
       environment: string | null;
       model?: string;
       aspect: NonNullable<Artwork["aspect"]>;
+      clothesId: string | null;
+      backgroundId: string | null;
     },
     signal?: AbortSignal,
   ) => request<{ image: AiImage }>("POST", `${base(pageId)}/generate`, body, signal),
+  addReference: (pageId: string, jpeg: string) => request<{ id: string }>("POST", `${base(pageId)}/references`, { jpeg }),
+  dropReference: (pageId: string, id: string) => request<{ ok: true }>("DELETE", `${base(pageId)}/references/${enc(id)}`),
   remove: (pageId: string, id: string) => request<{ ok: true }>("DELETE", `${base(pageId)}/${enc(id)}`),
   newPost: (pageId: string, id: string) => request<{ post: PhotoPost }>("POST", `${base(pageId)}/${enc(id)}/new-post`, {}),
   /** Several images, in order, as one post. */

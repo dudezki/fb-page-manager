@@ -13,7 +13,7 @@ import { type MadeGroup, type PostSummary, summarize } from "./postSummary.js";
 import { assertKnown } from "./wardrobe.js";
 import { HairPickFields } from "./hairPrompt.js";
 import { CustomOutfit } from "./wardrobePrompt.js";
-import { friendly, getImage, imageBytes, LIMITS, postMessage, StudioError, STYLES } from "./studio.js";
+import { friendly, getImage, imageBytes, LIMITS, postMessage, StudioError, STYLES, uploadImage } from "./studio.js";
 
 /**
  * Photo posts. Each starts as a draft that the editor saves as you work (prompt, chosen image, caption…),
@@ -28,7 +28,7 @@ export interface PhotoPost {
   imageId: string | null;
   /** Every photo in the post, in order (up to MAX_PHOTOS). */
   imageIds: string[];
-  /** Clothes and background photos sent with older posts' prompts (images with purpose "reference"); no longer added or sent. */
+  /** Clothes and background photos sent with the prompt (images with purpose "reference"). */
   clothesId: string | null;
   backgroundId: string | null;
   prompt: string;
@@ -265,6 +265,47 @@ export async function clearDraft(post: PhotoPost) {
     [post.id],
   );
   return row(r!);
+}
+
+export type ReferenceKind = "clothes" | "background";
+const REF_COLUMN: Record<ReferenceKind, string> = { clothes: "clothes_id", background: "background_id" };
+
+/** Drops a reference photo's bytes once nothing points at it: images already made with it keep it, so their record stays whole. */
+async function releaseReference(id: string | null) {
+  if (!id) return;
+  await q(
+    `UPDATE ai_images SET image = NULL WHERE id = $1 AND purpose = 'reference'
+       AND NOT EXISTS (SELECT 1 FROM ai_images m WHERE $1 = ANY(m.ref_ids))
+       AND NOT EXISTS (SELECT 1 FROM photo_posts p WHERE p.clothes_id = $1 OR p.background_id = $1)`,
+    [id],
+  );
+}
+
+/** Attaches a clothes or background photo to a draft, replacing the one there. */
+export async function setReference(post: PhotoPost, kind: ReferenceKind, jpeg: Buffer, userId: string) {
+  if (post.status !== "draft") throw new StudioError("This post is already on Facebook and can't be changed here.", 409);
+  const image = await uploadImage({ pageId: post.pageId, userId, purpose: "reference", characterId: null, jpeg, postId: post.id });
+  const before = kind === "clothes" ? post.clothesId : post.backgroundId;
+  const r = await one<Record<string, unknown>>(
+    `UPDATE photo_posts SET ${REF_COLUMN[kind]} = $2, updated_at = now() WHERE id = $1 AND status = 'draft' RETURNING ${COLS}`,
+    [post.id, image.id],
+  );
+  if (!r) throw new StudioError("This post is already on Facebook and can't be changed here.", 409);
+  await releaseReference(before);
+  return row(r);
+}
+
+/** Takes a clothes or background photo off a draft. */
+export async function removeReference(post: PhotoPost, kind: ReferenceKind) {
+  if (post.status !== "draft") throw new StudioError("This post is already on Facebook and can't be changed here.", 409);
+  const before = kind === "clothes" ? post.clothesId : post.backgroundId;
+  const r = await one<Record<string, unknown>>(
+    `UPDATE photo_posts SET ${REF_COLUMN[kind]} = NULL, updated_at = now() WHERE id = $1 AND status = 'draft' RETURNING ${COLS}`,
+    [post.id],
+  );
+  if (!r) throw new StudioError("This post is already on Facebook and can't be changed here.", 409);
+  await releaseReference(before);
+  return row(r);
 }
 
 /** Deletes a draft and its images. Posted records stay: they are the list of what went out. */

@@ -32,7 +32,7 @@ import {
 import { photoPostStats } from "../studio/postStats.js";
 import { addAssetsToDraft } from "../assets/assets.js";
 import { ENVIRONMENT_IDS, ENVIRONMENTS, MOOD_IDS, MOOD_PRESETS, OUTFIT_COLOURS, PLACE_IDS, PLACE_PRESETS, SHOT_IDS as PHOTO_SHOT_IDS, SHOT_PRESETS } from "../studio/presets.js";
-import { MAX_PHOTOS, clearDraft, createDraft, deleteDraft, DraftFields, getPhotoPost, listPhotoPosts, postedMeta, publishDraft, cancelSchedule, scheduleDraft, settleScheduled, updateDraft } from "../studio/photoPosts.js";
+import { MAX_PHOTOS, clearDraft, createDraft, removeReference, setReference, deleteDraft, DraftFields, getPhotoPost, listPhotoPosts, postedMeta, publishDraft, cancelSchedule, scheduleDraft, settleScheduled, updateDraft } from "../studio/photoPosts.js";
 import { suggestSlots } from "../analytics/stats.js";
 import { forPlan } from "../spend/context.js";
 import { timezoneFor } from "../pageSettings.js";
@@ -328,10 +328,31 @@ export async function studioRoutes(app: FastifyInstance) {
       const stop = stopSignal(req, reply);
       // A photo for a week plan's idea counts towards what the plan cost.
       const image = await forPlan(post.planId, () =>
-        generatePostImage(post.pageId, user.id, { ...body, character, modelId, postId: post.id }, stop),
+        generatePostImage(post.pageId, user.id, { ...body, character, modelId, postId: post.id, extra: post }, stop),
       );
       // The newest image becomes the chosen one, saved with the draft.
       return { image, post: await updateDraft(post, { imageId: image.id }) };
+    }),
+  );
+
+  // Clothes and background photos: one of each per draft, sent after the character's images.
+  const RefKind = z.object({ id: z.uuid(), kind: z.enum(["clothes", "background"]) });
+  app.put(
+    "/api/photo-posts/:id/references/:kind",
+    UPLOAD,
+    route(async (req) => {
+      const { user, post } = await ownerPost(req);
+      const { kind } = parse(RefKind, req.params);
+      const body = parse(Jpeg.strict(), req.body);
+      return { post: await setReference(post, kind, Buffer.from(body.jpeg, "base64"), user.id) };
+    }),
+  );
+  app.delete(
+    "/api/photo-posts/:id/references/:kind",
+    route(async (req) => {
+      const { post } = await ownerPost(req);
+      const { kind } = parse(RefKind, req.params);
+      return { post: await removeReference(post, kind) };
     }),
   );
 
