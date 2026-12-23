@@ -23,7 +23,14 @@ const settings = ref<Settings | null>(null);
 const builtInInstruction = ref("");
 const loadError = ref<string | null>(null);
 const skeleton = useSkeleton(() => !settings.value && !loadError.value);
-const sections = [{ title: "Default AI" }, { title: "Time zone", fields: 1 }, { title: "AI budget", fields: 1 }, { title: "Motion videos", fields: 1 }, { title: "Default caption instruction", fields: 0, tall: true }];
+// Heights of the loaded sections at desktop width. Only Default AI varies: the Gateway picker is taller than a model box.
+const sections = computed(() => [
+  { title: "Default AI", note: 3, body: store.me?.app.aiProvider === "gateway" ? 184.25 : 168.25 },
+  { title: "Time zone", note: 1, body: 38 },
+  { title: "AI budget", note: 1, body: 51.25 },
+  { title: "Motion videos", note: 2, body: 38 },
+  { title: "Default caption instruction", note: 2, body: 335.5 },
+]);
 const WHEN_OVER = [
   { value: "pause", label: "Pause AI features" },
   { value: "warn", label: "Only warn me" },
