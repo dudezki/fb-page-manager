@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { aiImageUrl, api, type AiImage, type Character, type Page, type PhotoPost, type PostedMeta, type PostStats } from "../api";
 import Drawer from "./Drawer.vue";
+import FacebookCard from "./FacebookCard.vue";
 import Icon from "./Icon.vue";
 import ModelLogo from "./ModelLogo.vue";
 import ImagePeek from "./ImagePeek.vue";
@@ -163,11 +164,6 @@ const othersCost = computed(() => {
 
 /** The text Facebook got (caption plus hashtags); older posts fall back to the caption. */
 const text = computed(() => (props.posted?.message || props.post.caption).trim());
-const preview = computed(() => {
-  const short = text.value.length > 140 ? `${text.value.slice(0, 140).replace(/\s+\S*$/, "")}…` : text.value;
-  return { text: short, more: text.value.length > 140 };
-});
-
 /** One line of facts: said here once, not again under the prompt. */
 const facts = computed(() => {
   const out: { value: string; label: string }[] = [];
@@ -202,25 +198,12 @@ const imageLine = (i: AiImage) =>
     <!-- As people see it; after the facts on phones -->
     <aside aria-labelledby="pd-fb" class="min-w-0 max-lg:border-b max-lg:border-line max-lg:py-4 lg:col-start-2 lg:row-span-2 lg:row-start-1">
       <h2 id="pd-fb" class="mb-2 text-body font-semibold">On Facebook <span class="ml-1 text-cap font-normal text-fg-3">As people {{ scheduled ? "will " : "" }}see it</span></h2>
-      <div class="overflow-hidden rounded-lg border border-line bg-surface lg:sticky lg:top-6">
-        <div class="flex items-center gap-2.5 px-3.5 py-3">
-          <img v-if="page.pictureUrl" :src="page.pictureUrl" alt="" class="size-9 rounded-full object-cover" />
-          <span v-else class="size-9 rounded-full bg-raised" />
-          <span class="min-w-0">
-            <span class="block truncate text-small font-medium">{{ page.name }}</span>
-            <span class="block text-cap text-fg-3">{{ when(post.scheduledFor ?? post.postedAt ?? post.updatedAt) }} · Public</span>
-          </span>
-        </div>
-        <p v-if="preview.text" class="px-3.5 pb-3 text-small break-words whitespace-pre-line">
-          {{ preview.text }}<span v-if="preview.more" class="text-fg-3"> See more</span>
-        </p>
+      <FacebookCard :page="page" :time="when(post.scheduledFor ?? post.postedAt ?? post.updatedAt)" :text="text" :counts="counts" class="lg:sticky lg:top-6">
         <div class="grid place-items-center bg-black" :class="ASPECT_CLASS[chosen?.aspect ?? post.aspect]">
           <img v-if="chosen" :src="aiImageUrl(chosen.id)" :alt="scheduled ? 'Scheduled photo' : 'Posted photo'" class="size-full object-cover" />
           <span v-else class="px-6 text-center text-small text-fg-3">The image is no longer kept here.</span>
         </div>
-        <p v-if="counts.length" class="tnum border-b border-line px-3.5 py-2 text-cap text-fg-2">{{ counts.join(" · ") }}</p>
-        <div class="flex justify-between px-3.5 py-2.5 text-cap font-medium text-fg-3" aria-hidden="true"><span>Like</span><span>Comment</span><span>Share</span></div>
-      </div>
+      </FacebookCard>
       <div v-if="!scheduled" class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-cap" aria-live="polite">
         <template v-if="statsLoading && !stats"><span class="bone h-3 w-40" aria-hidden="true" /><span class="sr-only">Getting the numbers from Facebook…</span></template>
         <span v-else-if="statsError" class="text-bad">{{ statsError }}</span>
