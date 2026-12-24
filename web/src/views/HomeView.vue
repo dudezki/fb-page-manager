@@ -136,7 +136,7 @@ const confidenceLabel = { high: "High confidence", medium: "Medium confidence", 
     </p>
     <div class="mt-6 flex justify-center gap-2">
       <RouterLink v-if="store.isOwner" to="/settings" class="btn btn-primary">Connect a Page</RouterLink>
-      <RouterLink to="/batches" class="btn btn-secondary">Open uploads</RouterLink>
+      <RouterLink to="/content" class="btn btn-secondary">Open Content</RouterLink>
     </div>
   </section>
 
@@ -169,7 +169,7 @@ const confidenceLabel = { high: "High confidence", medium: "Medium confidence", 
         <!-- New batches notice -->
         <RouterLink
           v-if="store.isOwner && store.newBatches.length"
-          to="/batches"
+          to="/content"
           class="mb-6 flex items-center gap-3 rounded-lg border border-accent/30 bg-accent-soft px-4 py-3 hover:border-accent/60 max-md:mb-3 max-md:rounded-[14px]"
         >
           <Icon name="film" :size="18" class="text-accent" />

@@ -3,14 +3,14 @@ import { onBeforeUnmount, onMounted, ref } from "vue";
 import SkeletonRegion from "../SkeletonRegion.vue";
 import BoneLine from "./BoneLine.vue";
 
-/** Mirrors the Videos page: the masonry grid (same column count rule) or the list. */
+/** Mirrors the Published pane of Content: the masonry grid (same column count rule) or the list. */
 const props = defineProps<{ layout: "cards" | "list"; reels?: boolean }>();
 const el = ref<HTMLElement | null>(null);
 const cols = ref(3);
 let ro: ResizeObserver | undefined;
 onMounted(() => {
   if (!el.value) return;
-  // The same rule as fitCols in VideosView: phones always get two columns.
+  // The same rule as fitCols in PublishedPane: phones always get two columns.
   const fit = (w: number) => (cols.value = Math.max(w >= 300 ? 2 : 1, Math.min(5, Math.floor(w / 240))));
   fit(el.value.clientWidth);
   ro = new ResizeObserver((e) => e[0] && fit(e[0].contentRect.width));
@@ -26,7 +26,7 @@ const actions = ["Upload", "Take a frame", "Generate artwork"];
 
 <template>
   <SkeletonRegion :label="reels ? 'Loading Reels from Facebook…' : 'Loading videos from Facebook…'">
-    <div v-if="layout === 'list'" class="panel divide-y divide-line overflow-hidden">
+    <div v-if="layout === 'list'" class="divide-y divide-line border-y border-line">
       <div v-for="i in 6" :key="i" class="flex items-center gap-4 px-4 py-3 max-sm:flex-wrap">
         <span class="bone h-[81px] w-36 shrink-0 rounded-md" />
         <div class="min-w-0 flex-1">

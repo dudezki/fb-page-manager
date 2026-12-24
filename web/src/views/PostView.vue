@@ -250,7 +250,7 @@ onBeforeUnmount(() => {
 watch(
   () => store.selectedPage?.id,
   (id, before) => {
-    if (before && id && post.value && id !== post.value.pageId) void router.push({ name: "posts" });
+    if (before && id && post.value && id !== post.value.pageId) void router.push({ name: "batches", query: { type: "photos" } });
   },
 );
 
@@ -576,8 +576,8 @@ const preview = computed(() => {
 
 <template>
   <header class="mb-3.5 border-b border-line pb-3">
-    <RouterLink to="/posts" class="-ml-1 mb-1 inline-flex h-8 items-center gap-1 text-small text-fg-2 hover:text-fg max-md:h-11"
-      ><Icon name="chevron-left" :size="16" /> Posts</RouterLink
+    <RouterLink :to="{ name: 'batches', query: { type: 'photos' } }" class="-ml-1 mb-1 inline-flex h-8 items-center gap-1 text-small text-fg-2 hover:text-fg max-md:h-11"
+      ><Icon name="chevron-left" :size="16" /> Content</RouterLink
     >
     <div class="flex flex-wrap items-end gap-x-6 gap-y-3">
       <div class="min-w-[200px] flex-1">
