@@ -67,6 +67,7 @@ import { syncPage } from "../facebook/insights.js";
 import { ConnectError, connectToken, disconnectPage, getPage, listPages, setCaptionRules } from "../facebook/pages.js";
 import { continueUpload, facebookStatus, preflight, publish, PublishError } from "../facebook/publish.js";
 import { pinnedVideos, pinVideo, unpinVideo } from "../facebook/pinnedVideos.js";
+import { searchVideos } from "../facebook/videoSearch.js";
 import { listScheduledVideos, postScheduledNow } from "../facebook/scheduledVideos.js";
 import { ASPECTS, imageMime } from "../facebook/imageModels.js";
 import {
@@ -970,6 +971,16 @@ export async function apiRoutes(app: FastifyInstance) {
       const pageId = await ownedPage(req);
       const query = parse(z.object({ kind: z.enum(["video", "reel"]).default("video"), after: z.string().max(500).optional() }), req.query);
       return listPageVideos(pageId, query.kind, query.after);
+    }),
+  );
+
+  // One batch of older videos, searched by title and description. See facebook/videoSearch.ts.
+  app.get(
+    "/api/pages/:id/video-search",
+    route(async (req) => {
+      const pageId = await ownedPage(req);
+      const query = parse(z.object({ kind: z.enum(["video", "reel"]), q: z.string().trim().min(1).max(100), after: z.string().max(500).optional() }), req.query);
+      return searchVideos(pageId, query.kind, query.q, query.after);
     }),
   );
 

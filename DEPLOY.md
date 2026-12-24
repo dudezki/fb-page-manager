@@ -42,6 +42,7 @@ The **platform admin** is the first workspace's super admin (`users.is_platform_
 | Inbox: subscribe a Page to Meta webhooks | ✓ | – |
 | Choose which AI artwork models the picker offers (Settings → Artwork models) | ✓ | – (uses the models the owner chose) |
 | Play videos already on Facebook and change their thumbnails (Content › Published; a posted movie's own page plays it too; to take a frame, the video passes through the API in 4 MB pieces; playback loads from Facebook's media servers, the only outside source `media-src` allows) | ✓ | – |
+| Search Content: movies, photo and text posts, and the Page’s videos on Facebook (older ones are read from Facebook in batches) | ✓ | Only the movies they can see |
 | Pin a video or Reel to the top of Content › Published (shared by everyone who can open that tab; kept in this app, nothing changes on Facebook) | ✓ | – |
 | Thumbnail results (Content › Published): whether each thumbnail changed here brought more views, and put an earlier one back on Facebook. Each sync saves every listed video's running views; the replaced and new thumbnails are kept in the private bucket under `thumbnails/` | ✓ | – |
 | See Home stats and movies | All Pages | Assigned Pages only |

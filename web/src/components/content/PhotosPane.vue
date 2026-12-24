@@ -9,8 +9,10 @@ import PostHoverCard from "../PostHoverCard.vue";
 import { ago, usd, when } from "../../format";
 import { POST_STATUS, postIn, type ContentStatus } from "../../lib/content";
 import { modelById } from "../../lib/imageModels";
+import { postText } from "../../lib/search";
 import { useAppStore } from "../../stores/app";
 import EmptyState from "../EmptyState.vue";
+import MatchLine from "./MatchLine.vue";
 import NoPage from "../NoPage.vue";
 
 /**
@@ -19,8 +21,8 @@ import NoPage from "../NoPage.vue";
  * Three views of the same list, remembered on this device: a detailed List, a Grid of equal tiles, and Masonry
  * cards at each image's own shape. Model, image count and AI cost come from the images made for each post.
  */
-const props = defineProps<{ status: ContentStatus; posts: PhotoPostListItem[]; loaded: boolean }>();
-const emit = defineEmits<{ deleted: [id: string]; error: [message: string] }>();
+const props = defineProps<{ status: ContentStatus; posts: PhotoPostListItem[]; loaded: boolean; /** What the page is searched for. The posts are already narrowed to it. */ query: string }>();
+const emit = defineEmits<{ deleted: [id: string]; error: [message: string]; clear: [] }>();
 
 const store = useAppStore();
 const page = computed(() => store.selectedPage);
@@ -65,7 +67,7 @@ const DELETE_ON_TILE =
   "group/del absolute top-1 right-1 z-10 grid size-10 place-items-center rounded-full transition-opacity focus-visible:opacity-100 max-md:size-[44px] md:opacity-0 md:group-hover:opacity-100 [@media(hover:none)]:!opacity-100";
 
 /** The post's one line: the caption, else what the photo shows, else that it's empty. */
-const line = (p: PhotoPost) => (p.caption.trim() || p.prompt.trim() || "Empty draft").split("\n")[0];
+const line = (p: PhotoPost) => (p.caption.trim() || p.prompt.trim() || "Empty draft").split("\n")[0]!;
 const hasText = (p: PhotoPost) => Boolean(p.caption.trim() || p.prompt.trim());
 const modelLabel = (p: PhotoPostListItem) => (p.summary.model ? (modelById(p.summary.model)?.label ?? p.summary.model) : null);
 const provider = (p: PhotoPostListItem) => (p.summary.model ? (modelById(p.summary.model)?.provider ?? p.summary.model.split("/")[0] ?? "") : "");
@@ -149,6 +151,9 @@ const columns = computed(() => {
       <li v-for="i in 3" :key="i" class="flex items-center gap-3 py-2.5"><span class="bone size-10 rounded" /><span class="bone h-4 w-2/3 rounded" /></li>
     </ul>
 
+    <EmptyState v-else-if="!rows.length && query" graphic="no-match" :title="`No photos or text posts match “${query}”`">
+      <button type="button" class="btn btn-secondary max-md:h-[44px]" @click="emit('clear')">Clear search</button>
+    </EmptyState>
     <EmptyState v-else-if="!rows.length" graphic="images" :title="EMPTY[status].title" :text="EMPTY[status].text">
       <NewPostMenu v-if="status === 'todo'" class="btn btn-secondary max-md:h-11">New post</NewPostMenu>
     </EmptyState>
@@ -180,6 +185,7 @@ const columns = computed(() => {
                 :aria-label="describe(p)"
                 >{{ line(p) }}</RouterLink
               >
+              <MatchLine v-if="query" :query="query" :title="line(p)" :text="postText(p)" />
               <p class="truncate text-cap text-fg-3 md:hidden">
                 {{ [modelLabel(p) ?? (p.summary.uploaded ? "Uploaded" : null), cost(p), time(p)].filter(Boolean).join(" · ") }}
               </p>

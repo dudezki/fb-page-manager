@@ -140,6 +140,7 @@ const cases = (): Record<string, Case> => ({
   "POST /api/batches/:id/post-now": id("batch"),
   "POST /api/batches/:id/publish": id("batch", () => ({ mode: "now" })),
   "GET /api/pages/:id/videos": id("page"),
+  "GET /api/pages/:id/video-search": at((x) => `/api/pages/${x.page}/video-search?kind=reel&q=sample`),
   "GET /api/pages/:id/scheduled-videos": id("page"),
   "GET /api/pages/:id/pinned-videos": id("page"),
   "PUT /api/pages/:id/videos/:videoId/pin": at((x) => `/api/pages/${x.page}/videos/${x.video}/pin`, () => ({ kind: "reel" })),

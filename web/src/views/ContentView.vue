@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { RouterLink, useRoute, useRouter, type RouteLocationRaw } from "vue-router";
 import { api, type PhotoPostListItem } from "../api";
 import ContentList from "../components/content/ContentList.vue";
@@ -8,6 +8,7 @@ import PublishedPane from "../components/content/PublishedPane.vue";
 import ThumbnailResultsPane from "../components/content/ThumbnailResultsPane.vue";
 import Icon from "../components/Icon.vue";
 import { batchIn, postIn, type ContentStatus } from "../lib/content";
+import { matches, movieText, postText, wordsOf } from "../lib/search";
 import { useAppStore } from "../stores/app";
 import NoPage from "../components/NoPage.vue";
 
@@ -51,6 +52,39 @@ async function loadPosts() {
 watch(() => [page.value?.id, store.isOwner], loadPosts, { immediate: true });
 watch(() => route.fullPath, () => (error.value = null));
 
+// ---- Search (Figma 79), kept in the address --------------------------------------------------------------
+const inAddress = () => (typeof route.query.q === "string" ? route.query.q.slice(0, 100) : "");
+const search = ref(inAddress());
+const searchBox = ref<HTMLInputElement | null>(null);
+/** For links: the tabs and types keep the search. */
+const searchQuery = computed(() => (search.value.trim() ? { q: search.value.trim() } : {}));
+let addressTimer: ReturnType<typeof setTimeout> | undefined;
+function putInAddress() {
+  addressTimer = undefined;
+  const { q: _, ...rest } = route.query;
+  if (inAddress() !== search.value.trim()) void router.replace({ query: { ...rest, ...searchQuery.value } });
+}
+watch(search, () => {
+  clearTimeout(addressTimer);
+  addressTimer = setTimeout(putInAddress, 300);
+});
+// Back, or a link: unless something is being typed.
+watch(inAddress, (q) => {
+  if (!addressTimer && q !== search.value.trim()) search.value = q;
+});
+watch(
+  () => page.value?.id,
+  (_, before) => before && (search.value = ""),
+);
+onBeforeUnmount(() => clearTimeout(addressTimer));
+function clearSearch() {
+  search.value = "";
+  searchBox.value?.focus();
+}
+const words = computed(() => wordsOf(search.value));
+const foundPosts = computed(() => posts.value.filter((p) => matches(words.value, postText(p))));
+const foundMovies = computed(() => store.pageBatches.filter((b) => matches(words.value, b.title, movieText(b))));
+
 // ---- Type filter, kept in the address ----------------------------------------------------------------
 const FILTERS = computed(() =>
   fromFacebook.value
@@ -84,8 +118,9 @@ watch(
   },
   { flush: "post" },
 );
-const movies = (s: ContentStatus) => store.pageBatches.filter(batchIn(s)).length;
-const photos = (s: ContentStatus) => posts.value.filter(postIn(s)).length;
+/** While searching, the counts are of what matches. */
+const movies = (s: ContentStatus) => foundMovies.value.filter(batchIn(s)).length;
+const photos = (s: ContentStatus) => foundPosts.value.filter(postIn(s)).length;
 const ready = computed(() => store.batchesLoaded && postsLoaded.value);
 /** Facebook's own list has no total, so Published shows a count only where this app keeps the records. */
 function tabCount(s: ContentStatus): number | null {
@@ -99,16 +134,16 @@ function filterCount(key: string): number | null {
   return key === "movies" ? movies(status.value) : movies(status.value) + photos(status.value);
 }
 /** Nothing on this tab at all: the filter has nothing to filter, so it goes, and one empty state speaks for every type. */
-const bare = computed(() => ready.value && !fromFacebook.value && !filterCount("all"));
+const bare = computed(() => ready.value && !fromFacebook.value && !store.pageBatches.some(batchIn(status.value)) && !posts.value.some(postIn(status.value)));
 /** Facebook's own list says when Published has nothing; with no Page there is nothing to filter either. */
 const nothingPublished = ref(false);
 const showFilters = computed(() => !bare.value && !(fromFacebook.value && (!page.value || (type.value === "all" && nothingPublished.value))));
 const tabTo = (t: (typeof TABS)[number]): RouteLocationRaw => ({
   name: t.name,
   // Movies and Photos mean the same on To do and Scheduled; Published has its own filters.
-  query: t.status !== "published" && status.value !== "published" && type.value !== "all" && store.isOwner ? { type: type.value } : {},
+  query: { ...(t.status !== "published" && status.value !== "published" && type.value !== "all" && store.isOwner ? { type: type.value } : {}), ...searchQuery.value },
 });
-const filterTo = (key: string): RouteLocationRaw => ({ name: route.name as string, query: key === "all" ? {} : { type: key } });
+const filterTo = (key: string): RouteLocationRaw => ({ name: route.name as string, query: { ...(key === "all" ? {} : { type: key }), ...searchQuery.value } });
 
 // ---- Header -----------------------------------------------------------------------------------------
 /** New movies the super admin would miss here: they wait on other Pages. */
@@ -157,8 +192,9 @@ const removed = (id: string) => (posts.value = posts.value.filter((p) => p.id !=
   </nav>
 
   <!-- Filters on the left; the open list puts its view switch on the right (#content-tools). -->
-  <div v-if="store.isOwner" v-show="showFilters" class="flex min-h-[52px] items-center gap-3 py-2">
+  <div v-show="showFilters" class="flex min-h-[52px] items-center gap-3 py-2 max-md:flex-wrap max-md:gap-y-2">
     <nav
+      v-if="store.isOwner"
       ref="chips"
       aria-label="Content by type"
       class="flex min-w-0 flex-1 gap-2 max-md:-mx-4 max-md:overflow-x-auto max-md:px-4 max-md:[scrollbar-width:none]"
@@ -175,13 +211,32 @@ const removed = (id: string) => (posts.value = posts.value.filter((p) => p.id !=
         <span v-if="filterCount(f.key) !== null" class="tnum text-cap font-normal" :class="type === f.key ? 'text-fg-2' : 'text-fg-3'">{{ filterCount(f.key) }}</span>
       </RouterLink>
     </nav>
-    <div id="content-tools" class="flex shrink-0 items-center gap-2" />
+    <!-- Thumbnail results is a list of changes, not of posts. On phones the box has a line of its own. -->
+    <div v-if="type !== 'thumbnails'" role="search" class="relative ml-auto flex w-60 shrink-0 items-center max-md:order-last max-md:w-full">
+      <Icon name="search" :size="16" class="pointer-events-none absolute left-2.5 text-fg-3" />
+      <input
+        ref="searchBox"
+        v-model="search"
+        type="text"
+        enterkeyhint="search"
+        autocomplete="off"
+        maxlength="100"
+        placeholder="Search content"
+        aria-label="Search content"
+        class="field h-8 w-full px-8 max-md:h-[44px] max-md:pr-11 max-md:text-[16px]"
+        @keydown.esc="clearSearch"
+      />
+      <button v-if="search" type="button" class="absolute right-0 grid size-8 place-items-center rounded text-fg-2 hover:text-fg max-md:size-[44px]" aria-label="Clear search" @click="clearSearch">
+        <Icon name="x" :size="16" />
+      </button>
+    </div>
+    <div id="content-tools" class="flex shrink-0 items-center gap-2 empty:hidden" />
   </div>
 
   <!-- Movies can be uploaded before a Page is connected, so their list still shows. -->
   <NoPage v-if="!page && store.isOwner && (fromFacebook || type === 'photos')" />
-  <PhotosPane v-else-if="type === 'photos' && !bare" :key="`photos-${status}`" :status="status" :posts="posts" :loaded="postsLoaded" @deleted="removed" @error="error = $event" />
+  <PhotosPane v-else-if="type === 'photos' && !bare" :key="`photos-${status}`" :status="status" :posts="foundPosts" :loaded="postsLoaded" :query="search.trim()" @clear="clearSearch" @deleted="removed" @error="error = $event" />
   <ThumbnailResultsPane v-else-if="type === 'thumbnails'" />
-  <PublishedPane v-else-if="fromFacebook" :type="type as 'all' | 'videos' | 'reels'" :posts="posts" :posts-loaded="postsLoaded" @nothing="nothingPublished = $event" />
-  <ContentList v-else :status="status" :type="bare ? 'all' : (type as 'all' | 'movies')" :posts="posts" :posts-loaded="postsLoaded" @deleted="removed" @error="error = $event" />
+  <PublishedPane v-else-if="fromFacebook" :type="type as 'all' | 'videos' | 'reels'" :posts="posts" :posts-loaded="postsLoaded" :query="search" @nothing="nothingPublished = $event" @clear="clearSearch" />
+  <ContentList v-else :status="status" :type="bare ? 'all' : (type as 'all' | 'movies')" :posts="foundPosts" :posts-loaded="postsLoaded" :query="search.trim()" @clear="clearSearch" @deleted="removed" @error="error = $event" />
 </template>

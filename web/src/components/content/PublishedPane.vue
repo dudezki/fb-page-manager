@@ -26,6 +26,10 @@ import { blobBase64, canvasJpegBase64, drawCropped, loadImage, type Aspect } fro
 import { useAppStore } from "../../stores/app";
 import EmptyState from "../EmptyState.vue";
 import NoPage from "../NoPage.vue";
+import StatusBar from "../StatusBar.vue";
+import MatchLine from "./MatchLine.vue";
+import { useOlderVideos } from "../../composables/useOlderVideos";
+import { matches, postText, wordsOf } from "../../lib/search";
 
 /**
  * The Published tab of Content: every video and Reel on the selected Page, read live from Facebook (old ones
@@ -38,6 +42,8 @@ const props = defineProps<{
   /** The selected Page's photo posts made in this app, loaded by the host. Only "all" lists them. */
   posts: PhotoPostListItem[];
   postsLoaded: boolean;
+  /** What the host's search box says. */
+  query: string;
 }>();
 const store = useAppStore();
 const page = computed(() => store.selectedPage);
@@ -107,15 +113,56 @@ async function followCard(id: string) {
   (document.querySelector<HTMLElement>(`[data-video-focus="${CSS.escape(id)}"]`) ?? document.querySelector<HTMLElement>("[data-video-focus]"))?.focus();
 }
 
+// ---- Search (Figma 79): what is loaded, then older videos from Facebook. Its watchers are at the end, after the list ------------------------------------------
+const words = computed(() => wordsOf(props.query));
+const older = useOlderVideos({
+  pageId: () => page.value?.id,
+  kinds: () => kinds.value,
+  query: () => props.query,
+  ready: () => !freshLoading.value && (!all.value || props.postsLoaded),
+  start: () => next.value,
+  matched: () => items.value.length > 0,
+  known: (id) => [...videos.value, ...pinnedVideos.value, ...scheduled.value].some((v) => v.id === id),
+  onFound: (list, k) => {
+    for (let i = 0; i < list.length; i += 50) void loadStats(list.slice(i, i + 50), k);
+  },
+});
+const { on: searching, looking, more: hasOlder, failed: searchFailed, stopped: searchStopped } = older;
+/** The loaded videos, and while searching the older ones it found. */
+const pool = computed(() => {
+  if (!searching.value || !older.found.value.length) return videos.value;
+  const have = new Set(videos.value.map((v) => v.id));
+  return [...videos.value, ...older.found.value.filter((v) => !have.has(v.id))];
+});
+const checkedCount = computed(() => new Set([...videos.value.map((v) => v.id), ...older.checked.value]).size);
+const NOUN = { all: ["video or Reel", "videos and Reels"], videos: ["video", "videos"], reels: ["Reel", "Reels"] } as const;
+const nounFor = (n: number) => NOUN[props.type][n === 1 ? 0 : 1];
+const checkedText = computed(() => `${checkedCount.value.toLocaleString()} ${nounFor(checkedCount.value)}`);
+const backTo = (month: "long" | "short") => (older.back.value ? `, back to ${new Date(older.back.value).toLocaleDateString(undefined, { month, year: "numeric" })}` : "");
+const matchCount = computed(() => `${items.value.length.toLocaleString()} ${items.value.length === 1 ? "match" : "matches"}`);
+const searchText = computed(() => {
+  if (looking.value) return `Searching older ${NOUN[props.type][1]} · ${checkedCount.value.toLocaleString()} checked${backTo("long")}`;
+  // "All" only when Facebook gave the whole list.
+  const where = !hasOlder.value && !error.value ? `all ${checkedText.value}` : older.back.value ? `${checkedText.value}${backTo("long")}` : `the newest ${checkedText.value}`;
+  return `${matchCount.value} in ${where}${all.value ? ", and every photo and text post" : ""}`;
+});
+const searchTextShort = computed(() => (looking.value ? `${checkedCount.value.toLocaleString()} checked${backTo("short")}` : `${matchCount.value}${backTo("short")}`));
+const noMatch = computed(() => {
+  if (searchFailed.value) return { title: "The search stopped early", text: `${searchFailed.value} ${checkedText.value} checked.`, action: "Try again" };
+  if (searchStopped.value) return { title: "No match so far", text: `${checkedText.value} checked${backTo("long")}.`, action: "Keep searching" };
+  return { title: `No ${all.value ? "posts" : nounFor(2)} match “${props.query.trim()}”`, text: `All ${checkedText.value} on this Page${all.value ? ", and every photo and text post," : ""} were checked.`, action: null };
+});
+const searchOn = () => (looking.value ? older.stop() : void older.search());
+
 // ---- Scheduled movies: on top, soonest first, from this app's own records (Figma 71) ----------------
 const scheduled = ref<ScheduledVideo[]>([]);
 /** What the page lists: pinned, scheduled, then Facebook's order. Each video shows once, whichever of them has it. */
 const listed = computed<(PageVideo | ScheduledVideo)[]>(() => {
   const held = new Set(scheduled.value.map((v) => v.id));
-  const live = new Map([...pinnedVideos.value, ...videos.value].map((v) => [v.id, v]));
+  const live = new Map([...pinnedVideos.value, ...pool.value].map((v) => [v.id, v]));
   const top = pins.value.flatMap((p) => (held.has(p.videoId) ? [] : (live.get(p.videoId) ?? [])));
   for (const v of top) held.add(v.id);
-  return [...top, ...scheduled.value, ...videos.value.filter((v) => !held.has(v.id))];
+  return [...top, ...scheduled.value, ...pool.value.filter((v) => !held.has(v.id))];
 });
 const planned = (v: PageVideo) => ("scheduledFor" in v ? (v as ScheduledVideo) : null);
 
@@ -128,6 +175,7 @@ interface PhotoItem {
   at: string;
 }
 const time = (iso: string | null) => (iso ? Date.parse(iso) : NaN);
+const madeAt = (i: PageVideo | PhotoItem) => (i.kind === "photo" ? i.at : i.createdAt);
 /** Newest first; one without a date keeps its place at the end. */
 const newestFirst = (a: string | null, b: string | null) => (time(b) || 0) - (time(a) || 0);
 const photos = computed<PhotoItem[]>(() =>
@@ -142,9 +190,11 @@ const photos = computed<PhotoItem[]>(() =>
  * above it, and this way "Load more" only ever adds to the bottom.
  */
 const items = computed<(PageVideo | PhotoItem)[]>(() => {
-  if (!all.value) return listed.value;
+  const hit = (i: PageVideo | PhotoItem) => (i.kind === "photo" ? matches(words.value, postText(i.post)) : matches(words.value, i.title, i.description));
+  if (!all.value) return searching.value ? listed.value.filter(hit) : listed.value;
   const held = new Set(scheduled.value.map((v) => v.id));
-  const live = videos.value.filter((v) => !held.has(v.id));
+  const live = pool.value.filter((v) => !held.has(v.id));
+  if (searching.value) return [...scheduled.value, ...[...live, ...photos.value].sort((a, b) => newestFirst(madeAt(a), madeAt(b)))].filter(hit);
   const horizon = Math.max(0, ...kinds.value.filter((k) => next.value[k]).map((k) => oldest.value[k] ?? 0));
   const dated = [...live.map((v) => ({ at: v.createdAt, item: v as PageVideo | PhotoItem })), ...photos.value.map((p) => ({ at: p.at as string | null, item: p as PageVideo | PhotoItem }))];
   return [
@@ -155,7 +205,7 @@ const items = computed<(PageVideo | PhotoItem)[]>(() => {
       .map((d) => d.item),
   ];
 });
-const photoLabel = (p: PhotoPostListItem) => p.caption.trim().split("\n")[0]?.trim() || p.prompt.trim().split("\n")[0]?.trim() || "Photo";
+const photoLabel = (p: PhotoPostListItem) => p.caption.trim().split("\n")[0]?.trim() || p.prompt.trim().split("\n")[0]?.trim() || (p.kind === "text" ? "Text post" : "Photo");
 const PHOTO_SHAPE: Record<Aspect, string> = { "16:9": "aspect-video", "9:16": "aspect-[9/16]", "1:1": "aspect-square", "4:5": "aspect-[4/5]" };
 async function loadScheduled() {
   const pageId = page.value?.id;
@@ -328,7 +378,7 @@ const marks = computed(() => new Map(results.value?.changes.filter((c) => c.late
 const tip = computed(() => (results.value && bestKind(results.value.kinds)) || undefined);
 const resultFor = ref<ThumbnailChange | null>(null);
 function putBack(videoId: string, thumbnail: string | null) {
-  const v = [...videos.value, ...pinnedVideos.value].find((x) => x.id === videoId);
+  const v = [...pool.value, ...pinnedVideos.value].find((x) => x.id === videoId);
   if (v) updated(v, thumbnail);
 }
 const compactFmt = new Intl.NumberFormat(undefined, {
@@ -775,9 +825,27 @@ const draftLabel = (a: Artwork) =>
     .filter(Boolean)
     .join(", ");
 
+/** Placeholders only while nothing found so far is on the page. */
+const olderSkeleton = useSkeleton(() => looking.value && !items.value.length, 0);
+/** The button in use may go away with its state: the keyboard goes to the one that takes its place, or to the result. */
+watch([looking, searchFailed], async () => {
+  if (!document.activeElement?.matches("[data-search-on]")) return;
+  await nextTick();
+  (document.querySelector<HTMLElement>("[data-search-on]") ?? document.querySelector<HTMLElement>("[data-search-said]"))?.focus();
+});
+/** Read out once it settles, not on every letter or batch. */
+let sayTimer: ReturnType<typeof setTimeout> | undefined;
+watch(
+  () => (searching.value && !looking.value && !freshLoading.value ? (items.value.length ? searchText.value : noMatch.value.title) : ""),
+  (text) => {
+    clearTimeout(sayTimer);
+    if (text) sayTimer = setTimeout(() => (announce.value = text), 700);
+  },
+);
+onBeforeUnmount(() => clearTimeout(sayTimer));
 /** Nothing published at all. The host hides its filters then, so it is told. */
-const nothing = computed(() => props.type === "all" && props.postsLoaded && !loading.value && !error.value && !items.value.length);
-const emit = defineEmits<{ nothing: [is: boolean] }>();
+const nothing = computed(() => props.type === "all" && !searching.value && props.postsLoaded && !loading.value && !error.value && !items.value.length);
+const emit = defineEmits<{ nothing: [is: boolean]; clear: [] }>();
 watch(nothing, (is) => emit("nothing", is), { immediate: true });
 </script>
 
@@ -815,13 +883,15 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
         <!-- A posted photo: its picture, its first line and where it is. No player, counts or thumbnail tools. -->
         <div v-if="v.kind === 'photo'" class="flex items-center gap-4 px-4 py-3 transition-colors hoverable:focus-within:bg-raised hoverable:hover:bg-raised">
           <RouterLink :to="{ name: 'post', params: { id: v.post.id } }" tabindex="-1" aria-hidden="true" class="grid h-[81px] w-36 shrink-0 place-items-center overflow-hidden rounded-md bg-black">
-            <img v-if="v.post.imageId" :src="aiImageUrl(v.post.imageId)" alt="" class="size-full object-contain" loading="lazy" />
+            <span v-if="v.post.kind === 'text'" class="grid size-full place-items-center bg-raised text-fg-3"><Icon name="edit" :size="20" /></span>
+            <img v-else-if="v.post.imageId" :src="aiImageUrl(v.post.imageId)" alt="" class="size-full object-contain" loading="lazy" />
             <span v-else class="flex flex-col items-center gap-1 text-cap text-fg-3"><Icon name="image" /> No picture</span>
           </RouterLink>
           <div class="min-w-0 flex-1">
             <RouterLink :to="{ name: 'post', params: { id: v.post.id } }" class="block truncate text-body font-medium hover:underline">{{ photoLabel(v.post) }}</RouterLink>
+            <MatchLine v-if="searching" :query="query" :title="photoLabel(v.post)" :text="postText(v.post)" />
             <p class="tnum mt-0.5 text-cap text-fg-3">
-              Photo · {{ day(v.at) }}
+              {{ v.post.kind === "text" ? "Text" : "Photo" }} · {{ day(v.at) }}
               <a v-if="v.post.permalink" :href="v.post.permalink" target="_blank" rel="noopener noreferrer" class="ml-1 inline-flex items-center gap-0.5 hover:text-fg" aria-label="View on Facebook">
                 · Facebook <Icon name="arrow-up-right" :size="12" />
               </a>
@@ -844,6 +914,7 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
           <div class="min-w-0 flex-1">
             <RouterLink v-if="planned(v)" :to="{ name: 'batch', params: { id: planned(v)!.batchId } }" class="block truncate text-body font-medium hover:underline">{{ label(v) }}</RouterLink>
             <p v-else class="truncate text-body font-medium">{{ label(v) }}</p>
+            <MatchLine v-if="searching" :query="query" :title="label(v)" :text="v.description" />
             <p v-if="planned(v)" class="tnum mt-0.5 text-cap font-medium text-warn">Goes live {{ goesLive(planned(v)!) }}</p>
             <p class="tnum mt-0.5 text-cap text-fg-3">
               <template v-if="pinnedIds.has(v.id)"><Icon name="pin" :size="14" class="mr-1 inline-block align-[-2px] text-fg" /><span class="text-fg">Pinned</span> · </template
@@ -905,7 +976,8 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
         <!-- Edge to edge (Figma 74): the picture or video is the card, and its details lie over its foot. -->
         <article v-if="v.kind === 'photo'" role="listitem" class="panel relative overflow-hidden">
           <RouterLink :to="{ name: 'post', params: { id: v.post.id } }" tabindex="-1" aria-hidden="true" class="block bg-black" :class="PHOTO_SHAPE[v.post.aspect] ?? 'aspect-[4/5]'">
-            <img v-if="v.post.imageId" :src="aiImageUrl(v.post.imageId)" alt="" class="block size-full object-cover" loading="lazy" />
+            <span v-if="v.post.kind === 'text'" class="grid size-full place-items-center bg-raised text-fg-3"><Icon name="edit" :size="24" /></span>
+            <img v-else-if="v.post.imageId" :src="aiImageUrl(v.post.imageId)" alt="" class="block size-full object-cover" loading="lazy" />
             <span v-else class="flex size-full flex-col items-center justify-center gap-1 text-cap text-fg-3"><Icon name="image" /> No picture</span>
           </RouterLink>
           <div class="card-foot pointer-events-none absolute inset-x-0 bottom-0 px-3 pb-2.5 max-md:px-2.5">
@@ -913,7 +985,7 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
               <RouterLink :to="{ name: 'post', params: { id: v.post.id } }" class="pointer-events-auto hover:underline">{{ photoLabel(v.post) }}</RouterLink>
             </p>
             <p class="tnum mt-0.5 text-cap text-fg-2">
-              Photo · <span class="max-md:hidden">{{ day(v.at) }}</span><span class="md:hidden">{{ day(v.at, false) }}</span>
+              {{ v.post.kind === "text" ? "Text" : "Photo" }} · <span class="max-md:hidden">{{ day(v.at) }}</span><span class="md:hidden">{{ day(v.at, false) }}</span>
               <a v-if="v.post.permalink" :href="v.post.permalink" target="_blank" rel="noopener noreferrer" class="pointer-events-auto ml-1 inline-flex items-center gap-0.5 hover:text-fg" aria-label="View on Facebook">
                 · Facebook <Icon name="arrow-up-right" :size="12" />
               </a>
@@ -1045,6 +1117,14 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
       </div>
     </div>
 
+    <!-- Searching further back, or done with nothing found. -->
+    <VideosSkeleton v-else-if="olderSkeleton" :layout="layout" :reels="type === 'reels'" />
+    <template v-else-if="searching">
+      <EmptyState v-if="!looking && !error && !loading && (!all || postsLoaded)" graphic="no-match" :title="noMatch.title" :text="noMatch.text">
+        <button v-if="noMatch.action" type="button" class="btn btn-secondary max-md:h-[44px]" data-search-on @click="searchOn">{{ noMatch.action }}</button>
+        <button v-else type="button" class="btn btn-secondary max-md:h-[44px]" data-search-on @click="emit('clear')">Clear search</button>
+      </EmptyState>
+    </template>
     <!-- Under "All" the photos may still be on their way, so "nothing" waits for them. -->
     <template v-else-if="!error && !loading && (type !== 'all' || postsLoaded)">
       <EmptyState v-if="type === 'all'" graphic="movies" title="Nothing published yet" text="Movies, Reels and photos appear here once they’re live on this Page." />
@@ -1056,7 +1136,17 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
     <!-- Scheduled movies don't wait for Facebook's list: it loads below them. -->
     <VideosSkeleton v-if="skeleton && scheduled.length" class="mt-4" :layout="layout" :reels="type === 'reels'" />
 
-    <div v-if="hasMore" class="mt-4 text-center">
+    <StatusBar v-if="searching && !freshLoading && (looking || items.length)">
+      <span v-if="looking" class="spinner" aria-hidden="true" />
+      <p tabindex="-1" data-search-said class="tnum min-w-0 flex-1 truncate text-fg-2 outline-none" :class="{ 'text-bad': searchFailed }">
+        <template v-if="searchFailed">{{ searchFailed }}</template>
+        <template v-else><span class="max-md:hidden">{{ searchText }}</span><span class="md:hidden">{{ searchTextShort }}</span></template>
+      </p>
+      <button v-if="looking || hasOlder" type="button" class="-my-1 h-7 shrink-0 rounded-sm px-2 font-medium text-fg hover:bg-hover max-md:-my-2.5 max-md:-mr-2 max-md:h-[44px]" data-search-on @click="searchOn">
+        {{ looking ? "Stop" : searchFailed ? "Try again" : "Search older" }}
+      </button>
+    </StatusBar>
+    <div v-if="hasMore && !searching" class="mt-4 text-center">
       <button class="btn btn-secondary" :disabled="loading" @click="load(true)">
         {{ loading ? "Loading…" : "Load more" }}
       </button>

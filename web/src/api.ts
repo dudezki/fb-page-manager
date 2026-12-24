@@ -714,6 +714,14 @@ export const api = {
       undefined,
       signal,
     ),
+  /** Searches one batch of older videos, from where the list or the last batch ended. */
+  searchVideos: (pageId: string, kind: VideoKind, q: string, after: string, signal?: AbortSignal) =>
+    request<{ videos: PageVideo[]; checked: string[]; oldest: string | null; next: string | null }>(
+      "GET",
+      `/api/pages/${enc(pageId)}/video-search?kind=${kind}&q=${enc(q)}&after=${enc(after)}`,
+      undefined,
+      signal,
+    ),
   /** Pinned in this app, the last pinned first. Without a kind, only the pins of both lists, without their videos. */
   pinnedVideos: (pageId: string, kind?: VideoKind, signal?: AbortSignal) =>
     request<{ pins: { videoId: string; kind: VideoKind }[]; videos: PageVideo[] }>("GET", `/api/pages/${enc(pageId)}/pinned-videos${kind ? `?kind=${kind}` : ""}`, undefined, signal),
