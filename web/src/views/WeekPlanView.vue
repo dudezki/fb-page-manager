@@ -209,7 +209,7 @@ const bar = computed(() =>
   <header class="mb-5 flex min-h-9 items-center gap-3 max-md:mb-3 md:max-lg:flex-wrap">
     <h1 class="min-w-0 flex-1 md:max-lg:basis-full text-page font-semibold">{{ plan ? `Week of ${range("long")}` : "Week plan" }}</h1>
     <template v-if="drafts.length">
-      <RouterLink :to="{ name: 'posts' }" class="btn btn-secondary !h-9 shrink-0">Save as drafts</RouterLink>
+      <RouterLink :to="{ name: 'batches', query: { type: 'photos' } }" class="btn btn-secondary !h-9 shrink-0">Save as drafts</RouterLink>
       <button type="button" class="btn btn-primary tnum !h-9 max-md:hidden" :disabled="!!job" @click="act">{{ primary }}</button>
     </template>
   </header>

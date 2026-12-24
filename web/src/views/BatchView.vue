@@ -397,7 +397,7 @@ async function remove() {
   try {
     await api.deleteBatch(batch.value.id);
     store.removeBatch(batch.value.id);
-    await router.replace("/batches");
+    await router.replace("/content");
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e);
   }
@@ -412,13 +412,13 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
   <div v-if="notFound" class="py-16 text-center">
     <h1 class="text-page font-semibold">Movie not found</h1>
     <p class="mt-2 text-body text-fg-2">{{ error }}</p>
-    <RouterLink to="/batches" class="btn btn-secondary mt-6">Back to uploads</RouterLink>
+    <RouterLink to="/content" class="btn btn-secondary mt-6">Back to Content</RouterLink>
   </div>
 
   <template v-else-if="batch">
     <nav class="mb-3 text-small text-fg-3" aria-label="Breadcrumb">
-      <RouterLink to="/batches" class="inline-flex items-center gap-1 hover:text-fg max-md:-ml-1 max-md:h-11 max-md:text-body max-md:text-accent"
-        ><Icon name="chevron-left" :size="18" /> Uploads</RouterLink
+      <RouterLink to="/content" class="inline-flex items-center gap-1 hover:text-fg max-md:-ml-1 max-md:h-11 max-md:text-body max-md:text-accent"
+        ><Icon name="chevron-left" :size="18" /> Content</RouterLink
       >
     </nav>
     <!-- Phones: the status sits above a title that wraps instead of truncating. -->

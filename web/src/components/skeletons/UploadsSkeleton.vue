@@ -14,47 +14,30 @@ const rows = [
 </script>
 
 <template>
-  <SkeletonRegion label="Loading uploads…">
-    <!-- Desktop: the loaded table's own columns, header and row boxes. -->
-    <div class="panel overflow-x-auto max-md:hidden">
-      <table class="w-full min-w-[560px] table-fixed text-left">
-        <colgroup>
-          <col />
-          <col class="w-48" />
-          <col class="w-24" />
-          <col class="w-28" />
-          <col class="w-10" />
-        </colgroup>
-        <thead class="border-b border-line text-cap text-fg-3">
-          <tr>
-            <th class="px-4 py-2.5 font-medium">Movie</th>
-            <th class="px-3 py-2.5 font-medium">Files</th>
-            <th class="px-3 py-2.5"><BoneLine :line="16" class="w-12" /></th>
-            <th class="px-3 py-2.5 font-medium">Status</th>
-            <th class="px-4 py-2.5" />
-          </tr>
-        </thead>
-        <tbody class="divide-y divide-line">
-          <tr v-for="(r, i) in rows" :key="i">
-            <td class="px-4 py-3">
-              <div class="flex items-center gap-3">
-                <span class="bone h-12 shrink-0" :class="r.reel ? 'w-[27px]' : 'w-[85px]'" />
-                <div class="min-w-0 flex-1">
-                  <BoneLine :line="20" :class="r.w" />
-                  <BoneLine :line="16" class="w-24" />
-                </div>
+  <SkeletonRegion label="Loading content…">
+    <!-- Desktop: the loaded list's own columns, heading line and row heights (components/content/ContentList.vue). -->
+    <div class="overflow-x-auto max-md:hidden">
+      <div class="min-w-[820px]">
+        <div class="grid grid-cols-[minmax(0,1fr)_104px_184px_156px_104px_32px] items-center gap-x-4 border-b border-line py-2.5">
+          <BoneLine v-for="w in ['w-10', 'w-8', 'w-12', 'w-14', 'w-10']" :key="w" :line="16" :class="w" /><span />
+        </div>
+        <ul class="divide-y divide-line border-b border-line">
+          <li v-for="(r, i) in rows" :key="i" class="grid grid-cols-[minmax(0,1fr)_104px_184px_156px_104px_32px] items-center gap-x-4 py-3">
+            <div class="flex min-w-0 items-center gap-3">
+              <span class="bone h-12 shrink-0" :class="r.reel ? 'w-[27px]' : 'w-[85px]'" />
+              <div class="min-w-0 flex-1">
+                <BoneLine :line="20" :class="r.w" />
+                <BoneLine :line="16" class="w-24" />
               </div>
-            </td>
-            <td class="px-3 py-3">
-              <BoneLine :line="18" class="w-32 max-w-full" />
-              <BoneLine :line="16" class="w-24 max-w-full" />
-            </td>
-            <td class="px-3 py-3"><BoneLine :line="18" class="w-14 max-w-full" /></td>
-            <td class="px-3 py-3"><span class="bone h-[22px] w-16 rounded-full" /></td>
-            <td class="px-4 py-3" />
-          </tr>
-        </tbody>
-      </table>
+            </div>
+            <BoneLine :line="18" class="w-16 max-w-full" />
+            <BoneLine :line="18" class="w-28 max-w-full" />
+            <BoneLine :line="18" class="w-20 max-w-full" />
+            <span class="flex"><span class="bone h-[22px] w-16 rounded-full" /></span>
+            <span />
+          </li>
+        </ul>
+      </div>
     </div>
     <!-- Phones: stacked cards, like the loaded list. -->
     <div class="space-y-3 md:hidden">

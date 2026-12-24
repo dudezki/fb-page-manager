@@ -494,7 +494,7 @@ const steps = [
   <!-- Header actions live in the Upload header (see NewBatchView). -->
   <Teleport to="#upload-actions" defer>
     <div class="flex items-center gap-1.5">
-      <RouterLink to="/batches" class="btn btn-ghost">Cancel</RouterLink>
+      <RouterLink :to="{ name: 'batches' }" class="btn btn-ghost">Cancel</RouterLink>
       <button
         type="button"
         class="btn btn-primary"

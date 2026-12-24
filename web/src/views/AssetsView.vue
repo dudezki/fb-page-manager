@@ -368,7 +368,7 @@ function onKey(e: KeyboardEvent, a: Asset) {
           <button v-if="data.more" class="btn btn-ghost mt-4" :disabled="loading" @click="load(true)">{{ loading ? "Loading…" : "More…" }}</button>
         </template>
         <p v-else class="py-6 text-small text-fg-3">
-          {{ search.trim() ? `No images match “${search.trim()}”.` : filter === "all" ? "No images yet. Generate one, or make one in Posts or Characters." : "No images here." }}
+          {{ search.trim() ? `No images match “${search.trim()}”.` : filter === "all" ? "No images yet. Generate one, or make one in a post or in Characters." : "No images here." }}
         </p>
       </div>
 

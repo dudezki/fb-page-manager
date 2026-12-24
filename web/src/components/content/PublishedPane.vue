@@ -1,38 +1,53 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { api, artworkUrl, type Artwork, type Frame, type PageVideo, type ScheduledVideo, type VideoKind, type VideoStats } from "../api";
-import ArtDirectionFields from "../components/ArtDirectionFields.vue";
-import Drawer from "../components/Drawer.vue";
-import GeneratingTiles from "../components/GeneratingTiles.vue";
-import DraftHoverCard from "../components/DraftHoverCard.vue";
-import { useDraftHover } from "../lib/draftHover";
-import { useStopGeneration } from "../lib/stopGeneration";
-import ModelPicker from "../components/ModelPicker.vue";
-import StarRating from "../components/StarRating.vue";
-import { formatCost, modelById, useImageModelChoice } from "../lib/imageModels";
-import Icon, { type IconName } from "../components/Icon.vue";
-import SkeletonRegion from "../components/SkeletonRegion.vue";
-import ThumbnailMaker from "../components/ThumbnailMaker.vue";
-import Modal from "../components/Modal.vue";
-import VideoDialog from "../components/VideoDialog.vue";
-import VideoPlayer from "../components/VideoPlayer.vue";
-import VideosSkeleton from "../components/skeletons/VideosSkeleton.vue";
-import { useSkeleton } from "../composables/useSkeleton";
-import { duration } from "../format";
-import { blobBase64, canvasJpegBase64, drawCropped, loadImage, type Aspect } from "../lib/cropImage";
-import { useAppStore } from "../stores/app";
+import { aiImageUrl, api, artworkUrl, type Artwork, type Frame, type PageVideo, type PhotoPostListItem, type ScheduledVideo, type VideoKind, type VideoStats } from "../../api";
+import ArtDirectionFields from "../ArtDirectionFields.vue";
+import Drawer from "../Drawer.vue";
+import GeneratingTiles from "../GeneratingTiles.vue";
+import DraftHoverCard from "../DraftHoverCard.vue";
+import { useDraftHover } from "../../lib/draftHover";
+import { useStopGeneration } from "../../lib/stopGeneration";
+import ModelPicker from "../ModelPicker.vue";
+import StarRating from "../StarRating.vue";
+import { formatCost, modelById, useImageModelChoice } from "../../lib/imageModels";
+import Icon, { type IconName } from "../Icon.vue";
+import SkeletonRegion from "../SkeletonRegion.vue";
+import ThumbnailMaker from "../ThumbnailMaker.vue";
+import Modal from "../Modal.vue";
+import VideoDialog from "../VideoDialog.vue";
+import VideoPlayer from "../VideoPlayer.vue";
+import VideosSkeleton from "../skeletons/VideosSkeleton.vue";
+import { useSkeleton } from "../../composables/useSkeleton";
+import { duration } from "../../format";
+import { blobBase64, canvasJpegBase64, drawCropped, loadImage, type Aspect } from "../../lib/cropImage";
+import { useAppStore } from "../../stores/app";
 
 /**
- * Every video on the selected Page, one per row, read live from Facebook (old ones included).
- * Each row shows its thumbnail and can take a new one: a frame of the video or an uploaded image, with words
- * (the thumbnail maker, Figma 66), or AI artwork. Nothing changes on Facebook until "Use" is pressed.
+ * The Published tab of Content: every video and Reel on the selected Page, read live from Facebook (old ones
+ * included), and under "All" the photo posts made here as well. Each video shows its thumbnail and can take a new
+ * one: a frame of the video or an uploaded image, with words (the thumbnail maker, Figma 66), or AI artwork.
+ * Nothing changes on Facebook until "Use" is pressed. The host draws the heading, the tabs and the type chips.
  */
+const props = defineProps<{
+  type: "all" | "videos" | "reels";
+  /** The selected Page's photo posts made in this app, loaded by the host. Only "all" lists them. */
+  posts: PhotoPostListItem[];
+  postsLoaded: boolean;
+}>();
 const store = useAppStore();
 const page = computed(() => store.selectedPage);
 
-const kind = ref<VideoKind>("video");
+/** The kinds Facebook is asked for. Under "all" a video's own `kind` says what it is. */
+const kinds = computed<VideoKind[]>(() => (props.type === "all" ? ["video", "reel"] : [props.type === "reels" ? "reel" : "video"]));
+const all = computed(() => props.type === "all");
 const videos = ref<PageVideo[]>([]);
-const next = ref<string | null>(null);
+/** Where each kind's next page starts; a kind with no entry has nothing more. */
+const next = ref<Partial<Record<VideoKind, string>>>({});
+/** The oldest video each kind's list has reached. Kept per list, not per video: the Videos list has Reels in it too. */
+const oldest = ref<Partial<Record<VideoKind, number>>>({});
+const hasMore = computed(() => kinds.value.some((k) => next.value[k]));
+/** Counts up whenever the Page or the type changes, so a late answer for the previous list is dropped. */
+let listRun = 0;
 const loading = ref(false);
 /** A fresh list (new Page or Videos/Reels switch), not "Load more": the only case that shows the skeleton. */
 const freshLoading = ref(false);
@@ -46,15 +61,55 @@ const listed = computed<(PageVideo | ScheduledVideo)[]>(() => {
   return [...scheduled.value, ...videos.value.filter((v) => !held.has(v.id))];
 });
 const planned = (v: PageVideo) => ("scheduledFor" in v ? (v as ScheduledVideo) : null);
+
+// ---- "All": videos, Reels and posted photos in one list, newest first ---------------------------------
+/** A posted photo post as a list item. `kind` tells it from a video; `id` can't clash with Facebook's. */
+interface PhotoItem {
+  kind: "photo";
+  id: string;
+  post: PhotoPostListItem;
+  at: string;
+}
+const time = (iso: string | null) => (iso ? Date.parse(iso) : NaN);
+/** Newest first; one without a date keeps its place at the end. */
+const newestFirst = (a: string | null, b: string | null) => (time(b) || 0) - (time(a) || 0);
+const photos = computed<PhotoItem[]>(() =>
+  // Not while Facebook's list is still loading: photos would show alone, then move when the videos arrive.
+  all.value && props.postsLoaded && !freshLoading.value
+    ? props.posts.filter((p) => p.status === "posted").map((p) => ({ kind: "photo", id: `photo:${p.id}`, post: p, at: p.postedAt ?? p.updatedAt }))
+    : [],
+);
+/**
+ * Scheduled movies, then what's published. One kind keeps Facebook's order. "All" sorts by date and holds back
+ * anything older than the oldest video of a kind that has more pages: something not loaded yet may belong
+ * above it, and this way "Load more" only ever adds to the bottom.
+ */
+const items = computed<(PageVideo | PhotoItem)[]>(() => {
+  if (!all.value) return listed.value;
+  const held = new Set(scheduled.value.map((v) => v.id));
+  const live = videos.value.filter((v) => !held.has(v.id));
+  const horizon = Math.max(0, ...kinds.value.filter((k) => next.value[k]).map((k) => oldest.value[k] ?? 0));
+  const dated = [...live.map((v) => ({ at: v.createdAt, item: v as PageVideo | PhotoItem })), ...photos.value.map((p) => ({ at: p.at as string | null, item: p as PageVideo | PhotoItem }))];
+  return [
+    ...scheduled.value,
+    ...dated
+      .filter((d) => !horizon || !d.at || time(d.at) >= horizon)
+      .sort((a, b) => newestFirst(a.at, b.at))
+      .map((d) => d.item),
+  ];
+});
+const photoLabel = (p: PhotoPostListItem) => p.caption.trim().split("\n")[0]?.trim() || p.prompt.trim().split("\n")[0]?.trim() || "Photo";
+const PHOTO_SHAPE: Record<Aspect, string> = { "16:9": "aspect-video", "9:16": "aspect-[9/16]", "1:1": "aspect-square", "4:5": "aspect-[4/5]" };
 async function loadScheduled() {
   const pageId = page.value?.id;
-  const k = kind.value;
+  const mine = listRun;
   if (!pageId) return;
   try {
-    const r = await api.scheduledVideos(pageId, k);
-    if (page.value?.id === pageId && kind.value === k) scheduled.value = r.videos; // skip answers for a list no longer shown
+    // "video" has every scheduled movie, Reels included, so "all" asks for nothing more.
+    const r = await api.scheduledVideos(pageId, kinds.value[0]!);
+    if (mine === listRun) scheduled.value = r.videos; // skip answers for a list no longer shown
   } catch (e) {
-    if (page.value?.id === pageId && kind.value === k) error.value = e instanceof Error ? e.message : String(e);
+    if (mine === listRun) error.value = e instanceof Error ? e.message : String(e);
   }
 }
 const now = ref(Date.now());
@@ -108,7 +163,7 @@ async function postNow() {
 const playingId = ref<string | null>(null);
 const dialogFor = ref<PageVideo | null>(null);
 
-// Switching Pages (or Videos/Reels) quickly starts several loads; only the newest may change the list.
+// Switching Pages (or the type) quickly starts several loads; only the newest may change the list.
 let loadRun = 0;
 let loadAbort: AbortController | null = null;
 
@@ -124,15 +179,39 @@ async function load(more = false) {
     dialogFor.value = null;
   }
   error.value = null;
+  const pageId = page.value.id;
+  // "Load more" asks every kind that still has a page; a fresh list asks them all.
+  const asked = kinds.value.filter((k) => !more || next.value[k]);
+  const cursors = { ...next.value };
+  const answers = await Promise.allSettled(asked.map((k) => api.pageVideos(pageId, k, more ? cursors[k] : null, ctrl.signal)));
   try {
-    const r = await api.pageVideos(page.value.id, kind.value, more ? next.value : null, ctrl.signal);
     if (mine !== loadRun) return;
-    videos.value = more ? [...videos.value, ...r.videos] : r.videos;
-    next.value = r.next;
-    void loadStats(r.videos);
-  } catch (e) {
-    if (mine !== loadRun) return;
-    error.value = e instanceof Error ? e.message : String(e);
+    let merged = more ? [...videos.value] : [];
+    const after: Partial<Record<VideoKind, string>> = more ? cursors : {};
+    const reached: Partial<Record<VideoKind, number>> = more ? { ...oldest.value } : {};
+    answers.forEach((a, i) => {
+      const k = asked[i]!;
+      if (a.status === "rejected") {
+        // One kind failing doesn't hide the other; its cursor stays, so "Load more" asks again.
+        error.value = a.reason instanceof Error ? a.reason.message : String(a.reason);
+        return;
+      }
+      // Facebook's Videos list has the Reels in it too. Under "all" each shows once, as the Reel it is.
+      const got = new Map(a.value.videos.map((v) => [v.id, v]));
+      if (all.value) {
+        if (k === "reel") merged = merged.map((v) => got.get(v.id) ?? v);
+        for (const v of merged) got.delete(v.id);
+      }
+      merged = [...merged, ...got.values()];
+      const times = a.value.videos.map((v) => time(v.createdAt)).filter((t) => t > 0);
+      if (times.length) reached[k] = Math.min(...times);
+      if (a.value.next) after[k] = a.value.next;
+      else delete after[k];
+      void loadStats(a.value.videos, k);
+    });
+    videos.value = merged;
+    next.value = after;
+    oldest.value = reached;
   } finally {
     if (mine === loadRun) {
       loading.value = false;
@@ -143,14 +222,14 @@ async function load(more = false) {
 
 // ---- Views and reactions: fetched after the list so it never waits on them --------------------
 const stats = ref<Record<string, VideoStats>>({});
-async function loadStats(list: PageVideo[]) {
+async function loadStats(list: PageVideo[], k: VideoKind) {
   const pageId = page.value?.id;
-  const k = kind.value;
+  const mine = listRun;
   const ids = list.map((v) => v.id).filter((id) => /^\d+$/.test(id));
   if (!pageId || !ids.length) return;
   try {
     const r = await api.videoStats(pageId, k, ids);
-    if (page.value?.id === pageId && kind.value === k) stats.value = { ...stats.value, ...r.stats }; // skip answers for a list no longer shown
+    if (mine === listRun) stats.value = { ...stats.value, ...r.stats }; // skip answers for a list no longer shown
   } catch {
     // Counts are a nicety: without them the list still does its job, so it stays quiet.
   }
@@ -335,8 +414,9 @@ function facebookFrames() {
 }
 
 watch(
-  [() => page.value?.id, kind],
+  [() => page.value?.id, () => props.type],
   () => {
+    listRun++;
     close();
     making.value = null;
     makerOpen.value = false;
@@ -345,7 +425,7 @@ watch(
     refused.value = {};
     askOpen.value = false;
     stats.value = {};
-    next.value = null;
+    next.value = {};
     void load();
     void loadScheduled();
   },
@@ -499,8 +579,8 @@ watch(
   { flush: "post" },
 );
 const columns = computed(() => {
-  const out: PageVideo[][] = Array.from({ length: cols.value }, () => []);
-  listed.value.forEach((v, i) => out[i % cols.value]!.push(v));
+  const out: (PageVideo | PhotoItem)[][] = Array.from({ length: cols.value }, () => []);
+  items.value.forEach((v, i) => out[i % cols.value]!.push(v));
   return out;
 });
 
@@ -585,34 +665,13 @@ const draftLabel = (a: Artwork) =>
 </script>
 
 <template>
-  <header class="mb-5">
-    <h1 class="text-page font-semibold">Videos</h1>
-    <p class="mt-1 text-small text-fg-3">
-      Everything on {{ page?.name ?? "this Page" }}, newest first. Give any video a new thumbnail: take a frame, upload an image or generate artwork.
-    </p>
-  </header>
-
+  <div class="min-w-0">
   <p v-if="!page" class="rounded-md bg-raised px-4 py-6 text-center text-small text-fg-3">Connect a Page in Settings to see its videos.</p>
 
   <template v-else>
-    <div class="mb-4 flex items-end justify-between gap-3 border-b border-line">
-      <div role="tablist" aria-label="Video type" class="flex gap-1">
-        <button
-          v-for="t in [
-            { v: 'video', l: 'Videos' },
-            { v: 'reel', l: 'Reels' },
-          ] as const"
-          :key="t.v"
-          role="tab"
-          :aria-selected="kind === t.v"
-          class="-mb-px border-b-2 px-3 pb-2 text-small"
-          :class="kind === t.v ? 'border-accent text-fg' : 'border-transparent text-fg-3 hover:text-fg'"
-          @click="kind = t.v"
-        >
-          {{ t.l }}
-        </button>
-      </div>
-      <div role="group" aria-label="Layout" class="mb-1.5 flex rounded-md border border-line-strong p-0.5">
+    <!-- The host's filter row keeps a place for this at its right end. -->
+    <Teleport defer to="#content-tools">
+      <div role="group" aria-label="Layout" class="flex rounded-md border border-line-strong p-0.5">
         <button
           v-for="o in LAYOUTS"
           :key="o.v"
@@ -627,16 +686,33 @@ const draftLabel = (a: Artwork) =>
           <Icon :name="o.icon" />
         </button>
       </div>
-    </div>
+    </Teleport>
 
     <p v-if="error" role="alert" class="notice notice-bad mb-4">
       {{ error }}
     </p>
 
-    <VideosSkeleton v-if="skeleton && !scheduled.length" :layout="layout" :reels="kind === 'reel'" />
-    <ul v-else-if="listed.length && layout === 'list'" class="panel fade-in divide-y divide-line overflow-hidden">
-      <li v-for="v in listed" :key="v.id">
+    <VideosSkeleton v-if="skeleton && !scheduled.length" :layout="layout" :reels="type === 'reels'" />
+    <ul v-else-if="items.length && layout === 'list'" class="fade-in divide-y divide-line border-y border-line">
+      <li v-for="v in items" :key="v.id">
+        <!-- A posted photo: its picture, its first line and where it is. No player, counts or thumbnail tools. -->
+        <div v-if="v.kind === 'photo'" class="flex items-center gap-4 px-4 py-3 transition-colors hoverable:focus-within:bg-raised hoverable:hover:bg-raised">
+          <RouterLink :to="{ name: 'post', params: { id: v.post.id } }" tabindex="-1" aria-hidden="true" class="grid h-[81px] w-36 shrink-0 place-items-center overflow-hidden rounded-md bg-black">
+            <img v-if="v.post.imageId" :src="aiImageUrl(v.post.imageId)" alt="" class="size-full object-contain" loading="lazy" />
+            <span v-else class="flex flex-col items-center gap-1 text-cap text-fg-3"><Icon name="image" /> No picture</span>
+          </RouterLink>
+          <div class="min-w-0 flex-1">
+            <RouterLink :to="{ name: 'post', params: { id: v.post.id } }" class="block truncate text-body font-medium hover:underline">{{ photoLabel(v.post) }}</RouterLink>
+            <p class="tnum mt-0.5 text-cap text-fg-3">
+              Photo · {{ day(v.at) }}
+              <a v-if="v.post.permalink" :href="v.post.permalink" target="_blank" rel="noopener noreferrer" class="ml-1 inline-flex items-center gap-0.5 hover:text-fg" aria-label="View on Facebook">
+                · Facebook <Icon name="arrow-up-right" :size="12" />
+              </a>
+            </p>
+          </div>
+        </div>
         <div
+          v-else
           class="group relative flex items-center gap-4 px-4 py-3 transition-colors max-sm:flex-wrap hoverable:focus-within:bg-raised hoverable:hover:bg-raised"
           :class="open?.id === v.id && 'hoverable:bg-raised'"
         >
@@ -698,9 +774,27 @@ const draftLabel = (a: Artwork) =>
       </li>
     </ul>
 
-    <div v-else-if="listed.length" ref="gridEl" role="list" class="fade-in flex items-start gap-4 max-md:gap-2.5">
+    <div v-else-if="items.length" ref="gridEl" role="list" class="fade-in flex items-start gap-4 max-md:gap-2.5">
       <div v-for="(col, ci) in columns" :key="ci" role="presentation" class="flex min-w-0 flex-1 flex-col gap-4 max-md:gap-2.5">
-        <article v-for="v in col" :key="v.id" role="listitem" class="panel relative" :class="menuFor === v.id && 'z-10'">
+        <template v-for="v in col" :key="v.id">
+        <article v-if="v.kind === 'photo'" role="listitem" class="panel overflow-hidden">
+          <RouterLink :to="{ name: 'post', params: { id: v.post.id } }" tabindex="-1" aria-hidden="true" class="block bg-black">
+            <img v-if="v.post.imageId" :src="aiImageUrl(v.post.imageId)" alt="" class="block w-full object-cover" :class="PHOTO_SHAPE[v.post.aspect] ?? 'aspect-[4/5]'" loading="lazy" />
+            <span v-else class="flex aspect-[4/5] flex-col items-center justify-center gap-1 text-cap text-fg-3"><Icon name="image" /> No picture</span>
+          </RouterLink>
+          <div class="px-3 pt-2.5 pb-3">
+            <p class="line-clamp-3 text-body font-medium [overflow-wrap:anywhere]">
+              <RouterLink :to="{ name: 'post', params: { id: v.post.id } }" class="hover:underline">{{ photoLabel(v.post) }}</RouterLink>
+            </p>
+            <p class="tnum mt-1 text-cap text-fg-3">
+              Photo · {{ day(v.at) }}
+              <a v-if="v.post.permalink" :href="v.post.permalink" target="_blank" rel="noopener noreferrer" class="ml-1 inline-flex items-center gap-0.5 hover:text-fg" aria-label="View on Facebook">
+                · Facebook <Icon name="arrow-up-right" :size="12" />
+              </a>
+            </p>
+          </div>
+        </article>
+        <article v-else role="listitem" class="panel relative" :class="menuFor === v.id && 'z-10'">
           <div class="relative overflow-hidden rounded-t-[9px] bg-black">
             <img v-if="v.thumbnail" :src="v.thumbnail" alt="" class="block h-auto min-h-24 w-full object-cover" loading="lazy" />
             <span v-else class="flex aspect-video flex-col items-center justify-center gap-1 text-cap text-fg-3"><Icon name="image" /> No thumbnail</span>
@@ -791,15 +885,19 @@ const draftLabel = (a: Artwork) =>
             </Transition>
           </div>
         </article>
+        </template>
       </div>
     </div>
 
-    <p v-else-if="!error && !loading" class="py-12 text-center text-small text-fg-3">No {{ kind === "reel" ? "Reels" : "videos" }} on this Page yet.</p>
+    <!-- Under "All" the photos may still be on their way, so "nothing" waits for them. -->
+    <p v-else-if="!error && !loading && (type !== 'all' || postsLoaded)" class="py-12 text-center text-small text-fg-3">
+      {{ type === "all" ? "Nothing published on this Page yet." : `No ${type === "reels" ? "Reels" : "videos"} on this Page yet.` }}
+    </p>
 
     <!-- Scheduled movies don't wait for Facebook's list: it loads below them. -->
-    <VideosSkeleton v-if="skeleton && scheduled.length" class="mt-4" :layout="layout" :reels="kind === 'reel'" />
+    <VideosSkeleton v-if="skeleton && scheduled.length" class="mt-4" :layout="layout" :reels="type === 'reels'" />
 
-    <div v-if="next" class="mt-4 text-center">
+    <div v-if="hasMore" class="mt-4 text-center">
       <button class="btn btn-secondary" :disabled="loading" @click="load(true)">
         {{ loading ? "Loading…" : "Load more" }}
       </button>
@@ -1026,4 +1124,5 @@ const draftLabel = (a: Artwork) =>
       </div>
     </template>
   </Modal>
+  </div>
 </template>

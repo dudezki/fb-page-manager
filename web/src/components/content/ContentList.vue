@@ -1,0 +1,222 @@
+<script setup lang="ts">
+import { computed } from "vue";
+import { RouterLink } from "vue-router";
+import { aiImageUrl, api, mediaUrl, type Batch, type PhotoPostListItem } from "../../api";
+import Icon from "../Icon.vue";
+import ModelLogo from "../ModelLogo.vue";
+import StatusBadge from "../StatusBadge.vue";
+import UploadsSkeleton from "../skeletons/UploadsSkeleton.vue";
+import { useSkeleton } from "../../composables/useSkeleton";
+import { ago, bytes, duration, usd, when } from "../../format";
+import { batchIn, postIn, type ContentStatus, type ContentType } from "../../lib/content";
+import { modelById } from "../../lib/imageModels";
+import { useAppStore } from "../../stores/app";
+
+/**
+ * One tab of the Content page as a single list: the selected Page's movies and, unless only movies are asked for,
+ * its photo posts. The page draws the heading, tabs and filters and loads the photo posts; movies come from the store.
+ * Desktop is one line per item and the row is the link; phones get stacked cards.
+ */
+const props = defineProps<{ status: ContentStatus; type: ContentType; posts: PhotoPostListItem[]; postsLoaded: boolean }>();
+const emit = defineEmits<{ deleted: [id: string]; error: [message: string] }>();
+
+const store = useAppStore();
+const loading = computed(() => !store.batchesLoaded || (props.type === "all" && store.isOwner && !props.postsLoaded));
+const skeleton = useSkeleton(loading);
+
+type Row = { id: string; at: string } & ({ kind: "movie"; b: Batch } | { kind: "photo"; p: PhotoPostListItem });
+
+/** When a movie went live. Facebook's own time isn't stored: the scheduled time, else when it was handed over. */
+const liveAt = (b: Batch) => b.scheduledFor ?? b.submittedAt ?? b.updatedAt;
+
+const rows = computed<Row[]>(() => {
+  const s = props.status;
+  const movies = store.pageBatches
+    .filter(batchIn(s))
+    .map((b): Row => ({ kind: "movie", id: b.id, b, at: s === "todo" ? b.createdAt : s === "scheduled" ? (b.scheduledFor ?? "") : liveAt(b) }));
+  const photos =
+    props.type === "movies"
+      ? []
+      : props.posts
+          .filter(postIn(s))
+          .map((p): Row => ({ kind: "photo", id: p.id, p, at: s === "todo" ? p.updatedAt : s === "scheduled" ? (p.scheduledFor ?? "") : (p.postedAt ?? p.updatedAt) }));
+  // ISO times sort as text. Scheduled: soonest first; otherwise newest first.
+  return [...movies, ...photos].sort((a, b) => (s === "scheduled" ? a.at.localeCompare(b.at) : b.at.localeCompare(a.at)));
+});
+
+/** The time column's heading names what the time is; To do mixes uploads and edits. */
+const whenLabel = computed(() => {
+  if (props.status === "scheduled") return "Goes live";
+  if (props.status === "published") return "Posted";
+  const movies = rows.value.some((r) => r.kind === "movie");
+  const photos = rows.value.some((r) => r.kind === "photo");
+  return movies && photos ? "Uploaded or edited" : photos ? "Edited" : "Uploaded";
+});
+const time = (r: Row) => (props.status === "todo" ? ago(r.at) : when(r.at || null));
+
+// ---- Movies ----------------------------------------------------------------------------------------------------
+const thumbShape = (b: Batch) => (b.format === "reel" ? "w-[27px]" : "w-[85px]");
+const phoneThumb = (b: Batch) => (b.format === "reel" ? "h-24 w-[54px]" : "h-[54px] w-24");
+const hasVideo = (b: Batch) => Boolean(b.videoPath || b.videoRemovedAt);
+const needsFix = (b: Batch) => b.issues.some((i) => i.level === "error");
+const movieType = (b: Batch) => `${b.format === "reel" ? "Reel" : "Video"}${hasVideo(b) && b.durationSec !== null ? ` · ${duration(b.durationSec)}` : ""}`;
+/** The one line a phone card has room for: what blocks the movie, or else when it goes or went live. */
+function phoneNote(b: Batch): { text: string; cls: string; alert?: boolean } {
+  if (!hasVideo(b)) return { text: "Video not uploaded", cls: "text-bad", alert: true };
+  if (needsFix(b)) return { text: "Needs a fix", cls: "text-bad", alert: true };
+  if (!b.thumbPath && !b.videoRemovedAt) return { text: "No thumbnail", cls: "text-warn", alert: true };
+  if (props.status === "scheduled" || b.status === "scheduled") return { text: when(b.scheduledFor), cls: "text-fg-2" };
+  return { text: `${b.pageId ? "" : "No Page yet · "}${ago(b.createdAt)}`, cls: "text-fg-3" };
+}
+
+// ---- Photos ----------------------------------------------------------------------------------------------------
+/** The post's one line: the caption, else what the photo shows, else that it's empty. */
+const line = (p: PhotoPostListItem) => (p.caption.trim() || p.prompt.trim() || "Empty draft").split("\n")[0];
+const hasText = (p: PhotoPostListItem) => Boolean(p.caption.trim() || p.prompt.trim());
+const modelLabel = (p: PhotoPostListItem) => (p.summary.model ? (modelById(p.summary.model)?.label ?? p.summary.model) : null);
+const provider = (p: PhotoPostListItem) => (p.summary.model ? (modelById(p.summary.model)?.provider ?? p.summary.model.split("/")[0] ?? "") : "");
+const cost = (p: PhotoPostListItem) => (p.summary.costUsd === null ? null : usd(p.summary.costUsd));
+const photoTime = (p: PhotoPostListItem) => (p.status === "posted" ? when(p.postedAt) : p.status === "scheduled" ? when(p.scheduledFor) : `Edited ${ago(p.updatedAt)}`);
+const phoneLine = (p: PhotoPostListItem) => ["Photo", modelLabel(p) ?? (p.summary.uploaded ? "Uploaded" : null), cost(p), photoTime(p)].filter(Boolean).join(" · ");
+
+async function remove(p: PhotoPostListItem) {
+  if (!confirm("Delete this draft and its images? This can't be undone.")) return;
+  try {
+    await api.deleteDraft(p.id);
+    emit("deleted", p.id);
+  } catch (e) {
+    emit("error", e instanceof Error ? e.message : String(e));
+  }
+}
+
+/** Item, Type, Details, When, Status, row actions. UploadsSkeleton uses the same columns. */
+const COLS = "grid grid-cols-[minmax(0,1fr)_104px_184px_156px_104px_32px] items-center gap-x-4";
+/** Row actions sit above the row's link; on desktop they show on hover or keyboard focus. */
+const ACTION =
+  "relative z-10 grid size-8 place-items-center rounded text-fg-3 hover:bg-hover focus-visible:opacity-100 md:opacity-0 md:group-hover:opacity-100 [@media(hover:none)]:!opacity-100";
+</script>
+
+<template>
+  <UploadsSkeleton v-if="skeleton" />
+
+  <template v-else-if="!loading && rows.length">
+    <!-- Desktop: plain lines. The Item column takes what's left and long titles truncate instead of widening the page. -->
+    <div class="fade-in overflow-x-auto max-md:hidden">
+      <div class="min-w-[820px]">
+        <div :class="COLS" class="border-b border-line py-2.5 text-cap font-medium text-fg-3" aria-hidden="true">
+          <span>{{ type === "movies" ? "Movie" : "Item" }}</span><span>Type</span><span>Details</span><span>{{ whenLabel }}</span><span>Status</span><span />
+        </div>
+        <ul class="divide-y divide-line border-b border-line">
+          <li v-for="r in rows" :key="`${r.kind}-${r.id}`" :class="COLS" class="group relative py-3 hover:bg-raised/60">
+            <template v-if="r.kind === 'movie'">
+              <div class="flex min-w-0 items-center gap-3">
+                <!-- Shaped like the post itself, so a 16:9 video's thumbnail isn't cropped to a sliver. -->
+                <img v-if="r.b.thumbPath" :src="mediaUrl(r.b, 'thumbnail')" alt="" class="h-12 shrink-0 rounded-sm bg-black object-cover" :class="thumbShape(r.b)" loading="lazy" />
+                <span v-else class="grid h-12 shrink-0 place-items-center rounded-sm bg-raised text-fg-3" :class="thumbShape(r.b)"><Icon name="image" /></span>
+                <div class="min-w-0 flex-1">
+                  <!-- The row is the link; the stretched pseudo-element makes the whole row clickable. -->
+                  <RouterLink :to="{ name: 'batch', params: { id: r.b.id } }" class="block truncate text-body font-medium text-fg after:absolute after:inset-0" :title="r.b.title">{{ r.b.title }}</RouterLink>
+                  <p class="truncate text-cap text-fg-3">by {{ r.b.uploadedByName ?? "unknown" }}<template v-if="!r.b.pageId"> · No Page yet</template></p>
+                </div>
+              </div>
+              <span class="tnum truncate text-small text-fg-2">{{ movieType(r.b) }}</span>
+              <!-- Once Facebook has the video the app deletes its stored copy on purpose; that is the expected end state, not a missing file. -->
+              <p class="tnum truncate text-small text-fg-2" :title="r.b.videoRemovedAt ? `On Facebook. The stored copy was deleted ${when(r.b.videoRemovedAt)} to save storage.` : undefined">
+                <!-- What needs attention takes the place of the size, so the column never cuts it off. -->
+                <span v-if="!hasVideo(r.b)" class="text-bad">Video not uploaded</span>
+                <template v-else-if="r.b.videoRemovedAt">
+                  {{ bytes(r.b.videoBytes) }} · <span class="inline-flex items-center gap-1 text-ok"><Icon name="check" :size="12" /> On Facebook</span><span class="sr-only">; stored copy deleted to save storage</span>
+                </template>
+                <template v-else-if="needsFix(r.b) || !r.b.thumbPath">
+                  <span v-if="needsFix(r.b)" class="text-bad">Needs a fix</span><template v-if="needsFix(r.b) && !r.b.thumbPath"> · </template><span v-if="!r.b.thumbPath" class="text-warn">No thumbnail</span>
+                </template>
+                <template v-else>{{ bytes(r.b.videoBytes) }}</template>
+              </p>
+              <span class="tnum truncate text-small text-fg-2">{{ time(r) }}</span>
+              <span><StatusBadge :status="r.b.status" /></span>
+              <span />
+            </template>
+
+            <template v-else>
+              <div class="flex min-w-0 items-center gap-3">
+                <img v-if="r.p.imageId" :src="aiImageUrl(r.p.imageId)" alt="" loading="lazy" class="size-10 shrink-0 rounded bg-black object-cover" />
+                <span v-else class="grid size-10 shrink-0 place-items-center rounded bg-raised text-fg-3"><Icon name="image" :size="18" /></span>
+                <RouterLink
+                  :to="{ name: 'post', params: { id: r.p.id } }"
+                  class="block min-w-0 flex-1 truncate text-body after:absolute after:inset-0"
+                  :class="hasText(r.p) ? 'text-fg' : 'text-fg-3'"
+                  :title="line(r.p)"
+                  >{{ line(r.p) }}</RouterLink
+                >
+              </div>
+              <span class="truncate text-small text-fg-2">Photo</span>
+              <span class="flex min-w-0 items-center gap-2 text-small">
+                <template v-if="modelLabel(r.p)"><ModelLogo :provider="provider(r.p)" :size="18" /><span class="truncate text-fg-2">{{ modelLabel(r.p) }}</span></template>
+                <span v-else-if="r.p.summary.uploaded" class="text-fg-3">Uploaded</span>
+                <span v-if="cost(r.p)" class="tnum ml-auto font-medium text-fg"><span class="sr-only">AI cost </span>{{ cost(r.p) }}</span>
+              </span>
+              <span class="tnum truncate text-small text-fg-2">{{ time(r) }}</span>
+              <span />
+              <span class="flex justify-end">
+                <a v-if="r.p.status === 'posted' && r.p.permalink" :href="r.p.permalink" target="_blank" rel="noopener" :class="ACTION" class="hover:text-fg" :aria-label="`View on Facebook: ${line(r.p)}`" title="View on Facebook"
+                  ><Icon name="arrow-up-right" :size="16"
+                /></a>
+                <button v-else-if="r.p.status === 'draft'" type="button" :class="ACTION" class="hover:text-bad" :aria-label="`Delete draft: ${line(r.p)}`" title="Delete draft" @click="remove(r.p)">
+                  <Icon name="x" :size="16" />
+                </button>
+              </span>
+            </template>
+          </li>
+        </ul>
+      </div>
+    </div>
+
+    <!-- Phones: one stacked card per item; the whole card opens it. -->
+    <ul class="fade-in space-y-3 md:hidden">
+      <li v-for="r in rows" :key="`${r.kind}-${r.id}`">
+        <RouterLink v-if="r.kind === 'movie'" :to="{ name: 'batch', params: { id: r.b.id } }" class="panel flex items-center gap-3 p-3 active:bg-raised">
+          <img v-if="r.b.thumbPath" :src="mediaUrl(r.b, 'thumbnail')" alt="" class="shrink-0 rounded-lg bg-black object-cover" :class="phoneThumb(r.b)" loading="lazy" />
+          <span v-else class="grid shrink-0 place-items-center rounded-lg bg-raised text-fg-3" :class="phoneThumb(r.b)"><Icon name="image" :size="20" /></span>
+          <span class="min-w-0 flex-1 space-y-1">
+            <StatusBadge :status="r.b.status" />
+            <span class="line-clamp-2 block text-body font-semibold text-fg">{{ r.b.title }}</span>
+            <span class="tnum block truncate text-cap text-fg-3"
+              >{{ r.b.format === "reel" ? "Reel" : "Video" }}<template v-if="r.b.durationSec"> · {{ duration(r.b.durationSec) }}</template> · by {{ r.b.uploadedByName ?? "unknown" }}</span
+            >
+            <span class="tnum flex items-start gap-1.5 text-cap" :class="phoneNote(r.b).cls">
+              <Icon v-if="phoneNote(r.b).alert" name="alert" :size="14" class="mt-px" /> {{ phoneNote(r.b).text }}
+            </span>
+          </span>
+          <Icon name="chevron-right" :size="18" class="shrink-0 text-fg-3" />
+        </RouterLink>
+
+        <!-- A photo's card: the link stretches over the card, and a draft's delete button sits above it. -->
+        <div v-else class="panel relative flex min-h-[78px] items-center gap-3 p-3 active:bg-raised">
+          <img v-if="r.p.imageId" :src="aiImageUrl(r.p.imageId)" alt="" loading="lazy" class="size-[54px] shrink-0 rounded-lg bg-black object-cover" />
+          <span v-else class="grid size-[54px] shrink-0 place-items-center rounded-lg bg-raised text-fg-3"><Icon name="image" :size="20" /></span>
+          <span class="min-w-0 flex-1 space-y-1">
+            <RouterLink :to="{ name: 'post', params: { id: r.p.id } }" class="line-clamp-2 block text-body font-semibold after:absolute after:inset-0" :class="hasText(r.p) ? 'text-fg' : 'text-fg-3'">{{
+              line(r.p)
+            }}</RouterLink>
+            <span class="tnum block truncate text-cap text-fg-3">{{ phoneLine(r.p) }}</span>
+          </span>
+          <button
+            v-if="r.p.status === 'draft'"
+            type="button"
+            class="relative z-10 -mr-1.5 grid size-[44px] shrink-0 place-items-center rounded text-fg-3 active:text-bad"
+            :aria-label="`Delete draft: ${line(r.p)}`"
+            @click="remove(r.p)"
+          >
+            <Icon name="x" :size="18" />
+          </button>
+          <Icon v-else name="chevron-right" :size="18" class="shrink-0 text-fg-3" />
+        </div>
+      </li>
+    </ul>
+  </template>
+
+  <p v-else-if="!loading" class="fade-in py-6 text-small text-fg-3">
+    <template v-if="status === 'todo'">Nothing to do. <RouterLink :to="{ name: 'new-batch' }" class="font-medium text-accent hover:underline max-md:inline-flex max-md:min-h-[44px] max-md:items-center">Upload a movie</RouterLink></template>
+    <template v-else>{{ status === "scheduled" ? "Nothing scheduled." : "Nothing published yet." }}</template>
+  </p>
+</template>
