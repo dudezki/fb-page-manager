@@ -53,7 +53,7 @@ async function loadPosts() {
 // Two sources, not one that returns both in a new array: the app reloads its Pages every 20 seconds, and a new array
 // counts as a change each time, which emptied this list and moved every card.
 watch([() => page.value?.id, () => store.isOwner], loadPosts, { immediate: true });
-/** Back on this tab: what changed meanwhile, without emptying the list. */
+/** What changed meanwhile, without emptying the list. */
 async function updatePosts() {
   const id = page.value?.id;
   if (!id || !store.isOwner || !postsLoaded.value) return;
@@ -63,6 +63,11 @@ async function updatePosts() {
   if (r && posts.value === before && page.value?.id === id && JSON.stringify(r.posts) !== JSON.stringify(before)) posts.value = r.posts;
 }
 onBeforeUnmount(onBack(() => void updatePosts()));
+/** With each reload of the app's data (every 20 seconds): once a scheduled post's time has come, until it shows as posted. */
+watch(
+  () => store.pages,
+  () => posts.value.some((p) => p.status === "scheduled" && p.scheduledFor && Date.parse(p.scheduledFor) <= Date.now()) && void updatePosts(),
+);
 watch(() => route.fullPath, () => (error.value = null));
 
 // ---- Search (Figma 79), kept in the address --------------------------------------------------------------
