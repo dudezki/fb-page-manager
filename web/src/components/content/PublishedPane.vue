@@ -59,7 +59,10 @@ const freshLoading = ref(false);
 const skeleton = useSkeleton(freshLoading);
 const error = ref<string | null>(null);
 // ---- Pinned videos (Figma 78): first in Videos and in Reels, each with its own pins. "All" only marks them ------
-const pins = ref<{ videoId: string; kind: VideoKind }[]>([]);
+const saved = ref<{ videoId: string; kind: VideoKind }[]>([]);
+/** Being unpinned: out of sight, but kept in place until that is saved, so a failure changes no order. */
+const leaving = ref(new Set<string>());
+const pins = computed(() => saved.value.filter((p) => !leaving.value.has(p.videoId)));
 /** The pinned videos themselves: one may be older than the pages of the list loaded so far. */
 const pinnedVideos = ref<PageVideo[]>([]);
 const pinnedIds = computed(() => new Set(pins.value.map((p) => p.videoId)));
@@ -72,28 +75,30 @@ async function togglePin(v: PageVideo) {
   const mine = listRun;
   const was = pinnedIds.value.has(v.id);
   const kind = all.value ? v.kind : kinds.value[0]!;
-  const before = pins.value.flatMap((pin, at) => (pin.videoId === v.id ? [{ pin, at }] : []));
-  const without = () => pins.value.filter((p) => p.videoId !== v.id);
+  const drop = () => (saved.value = saved.value.filter((p) => p.videoId !== v.id));
   pinning.add(v.id);
   delete pinFailed.value[v.id];
   // Kept from the list, so it still has something to show when the list is loaded without it.
   if (!was && !pinnedVideos.value.some((x) => x.id === v.id)) pinnedVideos.value = [...pinnedVideos.value, v];
   if (!all.value) playingId.value = null; // the cards are dealt again, which would cut a playing video off
-  pins.value = was ? without() : [{ videoId: v.id, kind }, ...pins.value];
+  if (was) leaving.value.add(v.id);
+  else saved.value = [{ videoId: v.id, kind }, ...saved.value];
   void followCard(v.id);
   try {
     if (was) await api.unpinVideo(pageId, v.id, all.value ? undefined : kind);
     else await api.pinVideo(pageId, v.id, kind);
-    if (mine === listRun) announce.value = was ? `${label(v)} is unpinned` : `${label(v)} is pinned to the top`;
+    if (mine !== listRun) return;
+    if (was) drop();
+    announce.value = was ? `${label(v)} is unpinned` : `${label(v)} is pinned to the top`;
   } catch {
     if (mine !== listRun) return;
-    const back = without();
-    for (const { pin, at } of before) back.splice(at, 0, pin); // where it stood, not at the front
-    pins.value = back;
+    if (was) leaving.value.delete(v.id);
+    else drop();
     pinFailed.value[v.id] = was ? "Couldn’t unpin it. Try again." : "Couldn’t pin it. Try again.";
     void followCard(v.id);
   } finally {
     pinning.delete(v.id);
+    if (mine === listRun) leaving.value.delete(v.id);
   }
 }
 /** Keeps the keyboard, and the view, on a card that moved. An old one may have left the list: then the first card. */
@@ -266,7 +271,7 @@ async function load(more = false) {
       void loadStats(a.value.videos, k);
     });
     if (pinned?.status === "fulfilled") {
-      pins.value = pinned.value.pins;
+      saved.value = pinned.value.pins;
       pinnedVideos.value = pinned.value.videos;
       const listedIds = new Set(merged.map((v) => v.id));
       const older = pinned.value.videos.filter((v) => !listedIds.has(v.id));
@@ -506,7 +511,8 @@ watch(
     makerOpen.value = false;
     videos.value = [];
     scheduled.value = [];
-    pins.value = [];
+    saved.value = [];
+    leaving.value.clear();
     pinnedVideos.value = [];
     pinFailed.value = {};
     refused.value = {};
