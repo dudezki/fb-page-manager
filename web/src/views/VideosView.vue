@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { api, artworkUrl, type Artwork, type Frame, type PageVideo, type VideoKind, type VideoStats } from "../api";
+import { api, artworkUrl, type Artwork, type Frame, type PageVideo, type ScheduledVideo, type VideoKind, type VideoStats } from "../api";
 import ArtDirectionFields from "../components/ArtDirectionFields.vue";
 import Drawer from "../components/Drawer.vue";
 import GeneratingTiles from "../components/GeneratingTiles.vue";
@@ -13,6 +13,7 @@ import { formatCost, modelById, useImageModelChoice } from "../lib/imageModels";
 import Icon, { type IconName } from "../components/Icon.vue";
 import SkeletonRegion from "../components/SkeletonRegion.vue";
 import ThumbnailMaker from "../components/ThumbnailMaker.vue";
+import Modal from "../components/Modal.vue";
 import VideoDialog from "../components/VideoDialog.vue";
 import VideoPlayer from "../components/VideoPlayer.vue";
 import VideosSkeleton from "../components/skeletons/VideosSkeleton.vue";
@@ -37,6 +38,72 @@ const loading = ref(false);
 const freshLoading = ref(false);
 const skeleton = useSkeleton(freshLoading);
 const error = ref<string | null>(null);
+// ---- Scheduled movies: on top, soonest first, from this app's own records (Figma 71) ----------------
+const scheduled = ref<ScheduledVideo[]>([]);
+/** What the page lists. Facebook may already return a scheduled video itself, so each shows once. */
+const listed = computed<(PageVideo | ScheduledVideo)[]>(() => {
+  const held = new Set(scheduled.value.map((v) => v.id));
+  return [...scheduled.value, ...videos.value.filter((v) => !held.has(v.id))];
+});
+const planned = (v: PageVideo) => ("scheduledFor" in v ? (v as ScheduledVideo) : null);
+async function loadScheduled() {
+  const pageId = page.value?.id;
+  const k = kind.value;
+  if (!pageId) return;
+  try {
+    const r = await api.scheduledVideos(pageId, k);
+    if (page.value?.id === pageId && kind.value === k) scheduled.value = r.videos; // skip answers for a list no longer shown
+  } catch (e) {
+    if (page.value?.id === pageId && kind.value === k) error.value = e instanceof Error ? e.message : String(e);
+  }
+}
+const now = ref(Date.now());
+const clock = setInterval(() => {
+  now.value = Date.now();
+  // One just went live: it now belongs to Facebook's list.
+  if (!posting.value && scheduled.value.some((v) => Date.parse(v.scheduledFor) <= now.value)) {
+    scheduled.value = scheduled.value.filter((v) => Date.parse(v.scheduledFor) > now.value);
+    void load();
+  }
+}, 20_000);
+const goesLive = (v: ScheduledVideo, year = true) => {
+  const d = new Date(v.scheduledFor);
+  return `${d.toLocaleDateString(undefined, { month: "short", day: "numeric", ...(year && { year: "numeric" }) })} · ${d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`;
+};
+/** Not in the last minutes before its time, when Facebook may publish it at the same moment (the server checks too). */
+const canPostNow = (v: ScheduledVideo) => Date.parse(v.scheduledFor) - now.value > 3 * 60_000;
+/** The video the question is about (kept while the dialog closes), the one being posted, and why each was refused. */
+const asking = ref<ScheduledVideo | null>(null);
+const askOpen = ref(false);
+const posting = ref<string | null>(null);
+const refused = ref<Record<string, string>>({});
+const announce = ref("");
+function askPost(v: ScheduledVideo) {
+  asking.value = v;
+  askOpen.value = true;
+}
+async function postNow() {
+  const v = asking.value;
+  if (!v || posting.value) return;
+  askOpen.value = false;
+  posting.value = v.id;
+  delete refused.value[v.id];
+  announce.value = `Posting ${label(v)} to Facebook`;
+  try {
+    const { batch } = await api.postScheduledNow(v.batchId);
+    announce.value = `${label(v)} is posted`;
+    // Only if its list is still the one on screen.
+    if (!scheduled.value.some((x) => x.id === v.id)) return;
+    scheduled.value = scheduled.value.filter((x) => x.id !== v.id);
+    const { batchId: _, scheduledFor: __, ...video } = v;
+    if (!videos.value.some((x) => x.id === v.id)) videos.value = [{ ...video, createdAt: new Date().toISOString(), permalink: batch.fbPermalink }, ...videos.value];
+  } catch (e) {
+    refused.value[v.id] = e instanceof Error ? e.message : String(e);
+  } finally {
+    posting.value = null;
+  }
+}
+
 /** The one video playing in its card, and the one open in the list view's dialog. */
 const playingId = ref<string | null>(null);
 const dialogFor = ref<PageVideo | null>(null);
@@ -274,9 +341,13 @@ watch(
     making.value = null;
     makerOpen.value = false;
     videos.value = [];
+    scheduled.value = [];
+    refused.value = {};
+    askOpen.value = false;
     stats.value = {};
     next.value = null;
     void load();
+    void loadScheduled();
   },
   { immediate: true },
 );
@@ -353,7 +424,7 @@ watch(
   async () => {
     const a = chosenArtwork.value;
     const canvas = canvasEl.value;
-    const v = videos.value.find((x) => x.id === open.value?.id);
+    const v = listed.value.find((x) => x.id === open.value?.id);
     if (!a || !canvas || !v) return;
     if (!images.has(a.id)) images.set(a.id, loadImage(artworkUrl(a.id)));
     try {
@@ -429,7 +500,7 @@ watch(
 );
 const columns = computed(() => {
   const out: PageVideo[][] = Array.from({ length: cols.value }, () => []);
-  videos.value.forEach((v, i) => out[i % cols.value]!.push(v));
+  listed.value.forEach((v, i) => out[i % cols.value]!.push(v));
   return out;
 });
 
@@ -480,6 +551,7 @@ onMounted(() => document.addEventListener("mousedown", onOutside));
 onBeforeUnmount(() => {
   loadRun++;
   loadAbort?.abort();
+  clearInterval(clock);
   document.removeEventListener("mousedown", onOutside);
   gridObserver?.disconnect();
 });
@@ -562,8 +634,8 @@ const draftLabel = (a: Artwork) =>
     </p>
 
     <VideosSkeleton v-if="skeleton" :layout="layout" :reels="kind === 'reel'" />
-    <ul v-else-if="videos.length && layout === 'list'" class="panel fade-in divide-y divide-line overflow-hidden">
-      <li v-for="v in videos" :key="v.id">
+    <ul v-else-if="listed.length && layout === 'list'" class="panel fade-in divide-y divide-line overflow-hidden">
+      <li v-for="v in listed" :key="v.id">
         <div
           class="group relative flex items-center gap-4 px-4 py-3 transition-colors max-sm:flex-wrap hoverable:focus-within:bg-raised hoverable:hover:bg-raised"
           :class="open?.id === v.id && 'hoverable:bg-raised'"
@@ -577,7 +649,9 @@ const draftLabel = (a: Artwork) =>
           </div>
 
           <div class="min-w-0 flex-1">
-            <p class="truncate text-body font-medium">{{ label(v) }}</p>
+            <RouterLink v-if="planned(v)" :to="{ name: 'batch', params: { id: planned(v)!.batchId } }" class="block truncate text-body font-medium hover:underline">{{ label(v) }}</RouterLink>
+            <p v-else class="truncate text-body font-medium">{{ label(v) }}</p>
+            <p v-if="planned(v)" class="tnum mt-0.5 text-cap font-medium text-warn">Goes live {{ goesLive(planned(v)!) }}</p>
             <p class="tnum mt-0.5 text-cap text-fg-3">
               {{ v.kind === "reel" ? "Reel" : "Video" }}<template v-if="v.createdAt"> · {{ day(v.createdAt) }}</template
               ><template v-if="v.lengthSec"> · {{ duration(v.lengthSec) }}</template>
@@ -585,7 +659,8 @@ const draftLabel = (a: Artwork) =>
                 · Facebook <Icon name="arrow-up-right" :size="12" />
               </a>
             </p>
-            <p v-if="counts(v)" class="tnum mt-1.5 flex items-center gap-3 text-cap text-fg-2">
+            <p v-if="refused[v.id]" role="alert" class="mt-1 text-cap text-bad">{{ refused[v.id] }}</p>
+            <p v-if="counts(v) && !planned(v)" class="tnum mt-1.5 flex items-center gap-3 text-cap text-fg-2">
               <span v-for="c in counts(v)" :key="c.unit" class="inline-flex items-center gap-1" :title="`${c.value.toLocaleString()} ${c.unit}`">
                 <Icon :name="c.icon" :size="14" class="text-fg-3" />
                 {{ compact(c.value) }}<span class="sr-only"> {{ c.unit }}</span>
@@ -593,9 +668,18 @@ const draftLabel = (a: Artwork) =>
             </p>
           </div>
 
+          <div v-if="planned(v)" class="flex shrink-0 items-center gap-4 max-sm:w-full max-sm:justify-between">
+            <span class="scheduled-tag"><Icon name="clock" :size="14" /> Scheduled</span>
+            <span v-if="posting === v.id" class="flex h-8 shrink-0 items-center gap-2 text-small text-fg-2"><span class="spinner" aria-hidden="true" /> Posting to Facebook…</span>
+            <button v-else-if="canPostNow(planned(v)!)" type="button" class="btn btn-secondary h-8 shrink-0 text-small max-md:h-11" :disabled="!!posting" @click="askPost(planned(v)!)">
+              {{ refused[v.id] ? "Try again" : "Post now" }}
+            </button>
+          </div>
           <!-- With a mouse the actions lie over the row's right edge and wait for hover or keyboard focus, so titles get the full width.
-               Touch screens and narrow windows can't rely on hover, so there they stay in the row, always visible. -->
+               Touch screens and narrow windows can't rely on hover, so there they stay in the row, always visible.
+               A scheduled movie has Post now there instead; its thumbnail is changed from its card. -->
           <div
+            v-else
             class="flex shrink-0 flex-wrap justify-end gap-1.5 transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100 max-sm:w-full max-sm:shrink max-sm:justify-start hoverable:absolute hoverable:inset-y-0 hoverable:right-0 hoverable:flex-nowrap hoverable:items-center hoverable:bg-[linear-gradient(to_right,transparent,var(--color-raised)_2.5rem)] hoverable:pr-4 hoverable:pl-14 hoverable:opacity-0"
             :class="open?.id === v.id && 'opacity-100!'"
           >
@@ -614,7 +698,7 @@ const draftLabel = (a: Artwork) =>
       </li>
     </ul>
 
-    <div v-else-if="videos.length" ref="gridEl" role="list" class="fade-in flex items-start gap-4 max-md:gap-2.5">
+    <div v-else-if="listed.length" ref="gridEl" role="list" class="fade-in flex items-start gap-4 max-md:gap-2.5">
       <div v-for="(col, ci) in columns" :key="ci" role="presentation" class="flex min-w-0 flex-1 flex-col gap-4 max-md:gap-2.5">
         <article v-for="v in col" :key="v.id" role="listitem" class="panel relative" :class="menuFor === v.id && 'z-10'">
           <div class="relative overflow-hidden rounded-t-[9px] bg-black">
@@ -630,8 +714,9 @@ const draftLabel = (a: Artwork) =>
               @start="playingId = v.id"
             />
             <span v-if="done === v.id" class="absolute inset-x-0 bottom-0 bg-ok-soft/90 py-0.5 text-center text-cap text-ok" role="status">Updated</span>
+            <span v-if="planned(v)" class="scheduled-tag absolute top-2 left-2"><Icon name="clock" :size="14" /> Scheduled</span>
             <p
-              v-if="counts(v)"
+              v-else-if="counts(v)"
               class="tnum absolute top-2 left-2 flex h-8 max-w-[calc(100%-3.5rem)] items-center gap-2.5 rounded-md border border-line-strong bg-app/85 px-2 text-cap text-fg max-md:h-7 max-md:gap-2 max-md:px-1.5 max-md:max-w-[calc(100%-4rem)]"
             >
               <span v-for="c in counts(v)" :key="c.unit" class="inline-flex items-center gap-1" :title="`${c.value.toLocaleString()} ${c.unit}`">
@@ -642,7 +727,12 @@ const draftLabel = (a: Artwork) =>
 
           <div class="px-3 pt-2.5 pb-3">
             <p class="line-clamp-3 text-body font-medium [overflow-wrap:anywhere]">
-              {{ label(v) }}
+              <RouterLink v-if="planned(v)" :to="{ name: 'batch', params: { id: planned(v)!.batchId } }" class="hover:underline">{{ label(v) }}</RouterLink>
+              <template v-else>{{ label(v) }}</template>
+            </p>
+            <p v-if="planned(v)" class="tnum mt-1 text-cap font-medium text-warn">
+              <span class="max-md:hidden">Goes live {{ goesLive(planned(v)!) }}</span
+              ><span class="md:hidden"><span class="sr-only">Goes live </span>{{ goesLive(planned(v)!, false) }}</span>
             </p>
             <p class="tnum mt-1 text-cap text-fg-3">
               {{ v.kind === "reel" ? "Reel" : "Video" }}<template v-if="v.createdAt"> · {{ day(v.createdAt) }}</template
@@ -651,6 +741,14 @@ const draftLabel = (a: Artwork) =>
                 · Facebook <Icon name="arrow-up-right" :size="12" />
               </a>
             </p>
+          </div>
+
+          <div v-if="planned(v) && (posting === v.id || refused[v.id] || canPostNow(planned(v)!))" class="px-3 pb-3">
+            <p v-if="refused[v.id]" role="alert" class="mb-2 text-cap text-bad [overflow-wrap:anywhere]">{{ refused[v.id] }}</p>
+            <p v-if="posting === v.id" class="flex h-8 items-center justify-center gap-2 text-small text-fg-2 max-md:h-11"><span class="spinner" aria-hidden="true" /> Posting to Facebook…</p>
+            <button v-else-if="canPostNow(planned(v)!)" type="button" class="btn btn-secondary h-8 w-full text-small max-md:h-11" :disabled="!!posting" @click="askPost(planned(v)!)">
+              {{ refused[v.id] ? "Try again" : "Post now" }}
+            </button>
           </div>
 
           <div data-video-menu class="absolute top-2 right-2">
@@ -911,4 +1009,18 @@ const draftLabel = (a: Artwork) =>
       <button class="btn btn-ghost h-8 text-small" :disabled="busy === 'applying'" @click="close">Cancel</button>
     </template>
   </Drawer>
+
+  <p class="sr-only" role="status">{{ announce }}</p>
+  <Modal :open="askOpen" :title="asking ? `Post “${label(asking)}” now?` : ''" width="440px" @close="askOpen = false">
+    <template #default="{ titleId }">
+      <div v-if="asking" class="p-5">
+        <h2 :id="titleId" class="text-section font-semibold [overflow-wrap:anywhere]">Post “{{ label(asking) }}” now?</h2>
+        <p class="mt-2 text-small text-fg-2">It goes live on {{ page?.name ?? "this Page" }} right away instead of {{ goesLive(asking, false) }}.</p>
+        <div class="mt-5 flex justify-end gap-2 max-md:[&>button]:h-11 max-md:[&>button]:flex-1">
+          <button type="button" class="btn btn-secondary" data-autofocus @click="askOpen = false">Cancel</button>
+          <button type="button" class="btn btn-primary" @click="postNow">Post now</button>
+        </div>
+      </div>
+    </template>
+  </Modal>
 </template>

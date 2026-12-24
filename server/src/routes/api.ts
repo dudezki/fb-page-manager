@@ -66,6 +66,7 @@ import { config } from "../config.js";
 import { syncPage } from "../facebook/insights.js";
 import { ConnectError, connectToken, disconnectPage, getPage, listPages, setCaptionRules } from "../facebook/pages.js";
 import { continueUpload, facebookStatus, preflight, publish, PublishError } from "../facebook/publish.js";
+import { listScheduledVideos, postScheduledNow } from "../facebook/scheduledVideos.js";
 import { ASPECTS, imageMime } from "../facebook/imageModels.js";
 import {
   ImageModelListSchema,
@@ -771,6 +772,14 @@ export async function apiRoutes(app: FastifyInstance) {
     }),
   );
 
+  app.post(
+    "/api/batches/:id/post-now",
+    route(async (req) => {
+      requireOwner(req);
+      return { batch: outward(await postScheduledNow(parse(IdParam, req.params).id)) };
+    }),
+  );
+
   // Next round of a regular-video upload. Safe to call repeatedly; a lease stops overlapping rounds.
   // What Facebook says about a posted movie (processing, ready, failed). Anyone who can see the movie may ask.
   app.get(
@@ -945,6 +954,16 @@ export async function apiRoutes(app: FastifyInstance) {
       const pageId = await ownedPage(req);
       const query = parse(z.object({ kind: z.enum(["video", "reel"]).default("video"), after: z.string().max(500).optional() }), req.query);
       return listPageVideos(pageId, query.kind, query.after);
+    }),
+  );
+
+  // Movies Facebook holds until their time, from this app's records. Separate, so they show even when Facebook is slow.
+  app.get(
+    "/api/pages/:id/scheduled-videos",
+    route(async (req) => {
+      const pageId = await ownedPage(req);
+      const query = parse(z.object({ kind: z.enum(["video", "reel"]).default("video") }), req.query);
+      return { videos: await listScheduledVideos(pageId, query.kind) };
     }),
   );
 

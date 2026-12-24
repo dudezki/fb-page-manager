@@ -334,6 +334,11 @@ export interface PageVideo {
   /** Whether Facebook offered a file to play; null when it could not be asked. */
   playable: boolean | null;
 }
+/** A movie Facebook holds until its time. `id` is Facebook's; `batchId` is the movie's page here. */
+export interface ScheduledVideo extends PageVideo {
+  batchId: string;
+  scheduledFor: string;
+}
 export interface VideoStats {
   views: number | null;
   reactions: number | null;
@@ -639,6 +644,9 @@ export const api = {
   ) => request<{ text: string; provider: string }>("POST", "/api/ai/polish", body, signal),
   draftInstruction: (id: string, body: { settings: PageSettings; rules: string[]; withoutInsights?: boolean; feedback?: string; previous?: string }) =>
     request<InstructionDraft>("POST", `/api/pages/${enc(id)}/instruction-draft`, body),
+  scheduledVideos: (pageId: string, kind: VideoKind, signal?: AbortSignal) =>
+    request<{ videos: ScheduledVideo[] }>("GET", `/api/pages/${enc(pageId)}/scheduled-videos?kind=${kind}`, undefined, signal),
+  postScheduledNow: (batchId: string) => request<{ batch: Batch }>("POST", `/api/batches/${enc(batchId)}/post-now`, {}),
   pageVideos: (pageId: string, kind: VideoKind, after?: string | null, signal?: AbortSignal) =>
     request<{ videos: PageVideo[]; next: string | null }>(
       "GET",
