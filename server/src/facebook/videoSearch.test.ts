@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { dropTestDatabase } from "../testDatabase.js";
 
 const TEST_DB = process.env.TEST_DATABASE_URL;
 const own = new URL(TEST_DB ?? "postgres://nobody@127.0.0.1:1/none");
@@ -22,9 +23,7 @@ test("searches one batch of older videos and says where the next starts", { skip
   t.after(async () => {
     globalThis.fetch = realFetch;
     await db.pool.end();
-    // The pool's connections may still be closing; cutting them off would fail the test.
-    for (let i = 0; i < 50 && (await admin.query("SELECT 1 FROM pg_stat_activity WHERE datname = $1", [`vsearch_test_${process.pid}`])).rowCount; i++) await new Promise((r) => setTimeout(r, 20));
-    await admin.query(`DROP DATABASE vsearch_test_${process.pid} WITH (FORCE)`);
+    await dropTestDatabase(admin, `vsearch_test_${process.pid}`);
     await admin.end();
   });
   await db.ready();

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
+import { dropTestDatabase } from "./testDatabase.js";
 import type { FastifyInstance } from "fastify";
 import pg from "pg";
 
@@ -462,7 +463,7 @@ after(async () => {
   if (!TEST_DB) return;
   const admin = new pg.Client({ connectionString: TEST_DB });
   await admin.connect();
-  await admin.query(`DROP DATABASE ${NAME} WITH (FORCE)`);
+  await dropTestDatabase(admin, NAME);
   await admin.end();
 });
 

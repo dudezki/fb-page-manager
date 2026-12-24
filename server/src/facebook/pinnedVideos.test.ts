@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { dropTestDatabase } from "../testDatabase.js";
 
 const TEST_DB = process.env.TEST_DATABASE_URL;
 const own = new URL(TEST_DB ?? "postgres://nobody@127.0.0.1:1/none");
@@ -16,7 +17,7 @@ test("pins lead with the last one, per list, and skip videos Facebook no longer 
   t.after(async () => {
     globalThis.fetch = realFetch;
     await db.pool.end();
-    await admin.query(`DROP DATABASE pins_test_${process.pid} WITH (FORCE)`);
+    await dropTestDatabase(admin, `pins_test_${process.pid}`);
     await admin.end();
   });
   await db.ready();

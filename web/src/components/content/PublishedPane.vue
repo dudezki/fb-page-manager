@@ -64,6 +64,8 @@ const loading = ref(false);
 const freshLoading = ref(false);
 const skeleton = useSkeleton(freshLoading);
 const error = ref<string | null>(null);
+/** The error is about the next page of the list, so it is told at the bottom, where the person is. */
+const moreFailed = ref(false);
 // ---- Pinned videos (Figma 78): first in Videos and in Reels, each with its own pins. "All" only marks them ------
 const saved = ref<{ videoId: string; kind: VideoKind }[]>([]);
 /** Being unpinned: out of sight, but kept in place until that is saved, so a failure changes no order. */
@@ -286,6 +288,7 @@ async function load(more = false) {
     dialogFor.value = null;
   }
   error.value = null;
+  moreFailed.value = false;
   const pageId = page.value.id;
   // "Load more" asks every kind that still has a page; a fresh list asks them all.
   const asked = kinds.value.filter((k) => !more || next.value[k]);
@@ -327,6 +330,11 @@ async function load(more = false) {
       const older = pinned.value.videos.filter((v) => !listedIds.has(v.id));
       for (let i = 0; i < older.length; i += 50) void loadStats(older.slice(i, i + 50), kinds.value[0]!);
     } else if (pinned) error.value ??= pinned.reason instanceof Error ? pinned.reason.message : String(pinned.reason);
+    if (more) {
+      moreFailed.value = !!error.value;
+      const added = merged.length - videos.value.length;
+      if (added > 0) announce.value = `${added} more loaded`;
+    }
     videos.value = merged;
     next.value = after;
     oldest.value = reached;
@@ -337,6 +345,29 @@ async function load(more = false) {
     }
   }
 }
+
+// ---- The next page loads by itself when the end of the list comes near ------------------------------------------
+/** The row under the list. It is there, at one size, as long as there is more, so loading moves nothing. */
+const endRow = ref<HTMLElement | null>(null);
+/** Somewhat before the end, so scrolling rarely has to wait. */
+const AHEAD = 400;
+const nearEnd = () => !!endRow.value && endRow.value.getBoundingClientRect().top < window.innerHeight + AHEAD;
+/** After a failure only the person asks again, so a Facebook limit isn't made worse. */
+const loadNear = () => void (hasMore.value && !loading.value && !error.value && nearEnd() && load(true));
+let endSeen: IntersectionObserver | undefined;
+watch(
+  endRow,
+  (el) => {
+    endSeen?.disconnect();
+    if (!el) return;
+    endSeen = new IntersectionObserver((e) => e.at(-1)!.isIntersecting && loadNear(), { rootMargin: `0px 0px ${AHEAD}px 0px` });
+    endSeen.observe(el);
+  },
+  { flush: "post" },
+);
+// Still near the end once the new cards are drawn (a tall screen, or few cards): the observer won't speak again.
+watch(loading, (on) => !on && requestAnimationFrame(() => requestAnimationFrame(loadNear)), { flush: "post" });
+onBeforeUnmount(() => endSeen?.disconnect());
 
 // ---- Views and reactions: fetched after the list so it never waits on them --------------------
 const stats = ref<Record<string, VideoStats>>({});
@@ -873,7 +904,7 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
       </div>
     </Teleport>
 
-    <p v-if="error" role="alert" class="notice notice-bad mb-4">
+    <p v-if="error && !moreFailed" role="alert" class="notice notice-bad mb-4">
       {{ error }}
     </p>
 
@@ -1146,10 +1177,12 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
         {{ looking ? "Stop" : searchFailed ? "Try again" : "Search older" }}
       </button>
     </StatusBar>
-    <div v-if="hasMore && !searching" class="mt-4 text-center">
-      <button class="btn btn-secondary" :disabled="loading" @click="load(true)">
-        {{ loading ? "Loading…" : "Load more" }}
-      </button>
+    <div v-if="hasMore && !searching && !freshLoading" ref="endRow" class="mt-4 flex min-h-[44px] flex-wrap items-center justify-center gap-x-3 gap-y-2 text-small text-fg-2">
+      <template v-if="loading"><span class="spinner" aria-hidden="true" /> Loading more…</template>
+      <template v-else-if="error">
+        <p v-if="moreFailed" role="alert" class="text-bad">{{ error }}</p>
+        <button type="button" class="btn btn-secondary max-md:h-[44px]" @click="load(true)">{{ moreFailed ? "Try again" : "Load more" }}</button>
+      </template>
     </div>
   </template>
   <VideoDialog

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, test } from "node:test";
+import { dropTestDatabase } from "../testDatabase.js";
 import pg from "pg";
 
 /** Thumbnail results against a stand-in Facebook and storage. Needs TEST_DATABASE_URL (a throwaway local Postgres). */
@@ -84,7 +85,7 @@ after(async () => {
   if (!TEST_DB) return;
   const admin = new pg.Client({ connectionString: TEST_DB });
   await admin.connect();
-  await admin.query(`DROP DATABASE ${NAME} WITH (FORCE)`);
+  await dropTestDatabase(admin, NAME);
   await admin.end();
 });
 
