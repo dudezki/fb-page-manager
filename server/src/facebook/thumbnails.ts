@@ -11,7 +11,7 @@ import { resolveImageModel } from "./imageModelList.js";
 import { insightsFor, sum } from "./insights.js";
 import { getPageToken } from "./pages.js";
 import { playLink } from "./playLink.js";
-import { chosenThumbnail, THUMBNAILS, type RemoteThumbnail } from "./sharpThumbnail.js";
+import { chosenThumbnail, THUMBNAILS, thumbnailOf, type RemoteThumbnail } from "./sharpThumbnail.js";
 
 /**
  * Thumbnails for videos already on the Page: list them straight from Facebook (so old videos are
@@ -208,10 +208,9 @@ async function setPreferred(videoId: string, token: string, image: Blob, filenam
   } catch (e) {
     throw new ThumbError(friendly(e), 502);
   }
-  const after = await graphGet<Remote>(videoId, token, { fields: `picture,${THUMBNAILS}` }).catch(() => graphGet<Remote>(videoId, token, { fields: "picture" }).catch(() => null));
-  const picture = after?.picture ?? null;
+  const { picture, best } = await thumbnailOf(videoId, token);
   if (picture) await q("UPDATE posts SET thumbnail_url = $2 WHERE id = $1", [videoId, picture]);
-  return chosenThumbnail(after?.thumbnails)?.uri ?? picture;
+  return best;
 }
 
 /** Makes one of Facebook's own frames the thumbnail. The frame is looked up by id, never taken from the request as a URL. */

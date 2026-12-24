@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
-import { chosenThumbnail } from "./sharpThumbnail.js";
+
+const TEST_DB = process.env.TEST_DATABASE_URL;
+const own = new URL(TEST_DB ?? "postgres://nobody@127.0.0.1:1/none");
+own.pathname = `/sharp_test_${process.pid}`;
+// Settings are read when the modules load, so they come first.
+Object.assign(process.env, { VERCEL: "", DATABASE_URL: own.href, TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString("base64") });
+const { chosenThumbnail, thumbnailOf } = await import("./sharpThumbnail.js");
+const realFetch = globalThis.fetch;
+afterEach(() => void (globalThis.fetch = realFetch));
 
 const t = (uri: string, width: number, is_preferred = true) => ({ uri, width, height: width, is_preferred });
 
@@ -12,18 +20,25 @@ test("the chosen thumbnail at its largest; never another frame", () => {
   assert.equal(chosenThumbnail(undefined), null);
 });
 
-const TEST_DB = process.env.TEST_DATABASE_URL;
-const realFetch = globalThis.fetch;
-afterEach(() => void (globalThis.fetch = realFetch));
+test("one video keeps its preview when Facebook refuses the full-size list", async () => {
+  const ask = (refuse: (fields: string) => boolean) => {
+    globalThis.fetch = (async (url: unknown) => {
+      const fields = new URL(String(url)).searchParams.get("fields")!;
+      if (refuse(fields)) return Response.json({ error: { message: "no", code: 100 } }, { status: 400 });
+      return Response.json({ picture: "https://small", ...(fields.includes("thumbnails") && { thumbnails: { data: [t("https://big", 1080)] } }) });
+    }) as typeof fetch;
+    return thumbnailOf("1", "token");
+  };
+  assert.deepEqual(await ask(() => false), { picture: "https://small", best: "https://big" });
+  assert.deepEqual(await ask((f) => f.includes("thumbnails")), { picture: "https://small", best: "https://small" });
+  assert.deepEqual(await ask(() => true), { picture: null, best: null });
+});
 
 test("the list asks for less when Facebook refuses a field, and stops on other errors", { skip: !TEST_DB && "needs TEST_DATABASE_URL" }, async (t2) => {
   const { default: pg } = await import("pg");
-  const own = new URL(TEST_DB!);
-  own.pathname = `/sharp_test_${process.pid}`;
   const admin = new pg.Client({ connectionString: TEST_DB });
   await admin.connect();
   await admin.query(`CREATE DATABASE sharp_test_${process.pid}`);
-  Object.assign(process.env, { VERCEL: "", DATABASE_URL: own.href, TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString("base64") });
   const db = await import("../db.js");
   t2.after(async () => {
     await db.pool.end();
