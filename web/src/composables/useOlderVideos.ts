@@ -104,9 +104,16 @@ export function useOlderVideos(o: {
 
   watch(
     [() => wordsOf(o.query()).join(" "), o.ready],
-    () => {
-      reset();
-      if (!on.value || !o.ready()) return;
+    ([now, ready], [before, wasReady]) => {
+      // A longer search ("gold" to "golden") can only match less: what was found and how far it looked still hold,
+      // so the list stays as it is instead of starting over. Anything else is a new search.
+      const words = now.split(" ");
+      if (ready && wasReady && before && before.split(" ").every((w) => words.some((n) => n.includes(w)))) {
+        halt();
+        stopped.value = false;
+        failed.value = null;
+      } else reset();
+      if (!on.value || !ready) return;
       timer = setTimeout(() => {
         if (!o.matched() && more.value) void search();
       }, TYPING);
