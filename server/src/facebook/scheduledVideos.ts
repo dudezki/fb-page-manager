@@ -4,6 +4,7 @@ import { currentWorkspace } from "../workspace.js";
 import { GraphError, graphGet, graphPost } from "./graph.js";
 import { getPageToken } from "./pages.js";
 import { PublishError } from "./publish.js";
+import { chosenThumbnail, THUMBNAILS, type RemoteThumbnail } from "./sharpThumbnail.js";
 import type { PageVideo, VideoKind } from "./thumbnails.js";
 
 /**
@@ -46,7 +47,7 @@ export async function listScheduledVideos(pageId: string, kind: VideoKind): Prom
       thumbnail: r.thumb_path
         ? `/api/batches/${encodeURIComponent(r.id)}/thumbnail?v=${encodeURIComponent(r.updated_at.toISOString())}`
         : token
-          ? await graphGet<{ picture?: string }>(r.fb_video_id, token, { fields: "picture" }).then((p) => p.picture ?? null, () => null)
+          ? await graphGet<{ picture?: string; thumbnails?: { data?: RemoteThumbnail[] } }>(r.fb_video_id, token, { fields: `picture,${THUMBNAILS}` }).then((p) => chosenThumbnail(p.thumbnails)?.uri ?? p.picture ?? null, () => null)
           : null,
       playable: null,
     })),
