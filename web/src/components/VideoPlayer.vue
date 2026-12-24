@@ -17,9 +17,17 @@ import Icon from "./Icon.vue";
  * asks for Facebook's link (it expires, so it is never kept), then the same strip holds pause, the time, a scrubber,
  * sound and full screen. `current` says whether this is the page's one playing video: when it turns false the video
  * stops and the thumbnail is back. `compact` leaves only the play button, for small thumbnails.
+ *
+ * `cover` is the edge-to-edge card (Figma 74): the video fills its box instead of fitting inside it, and the strip
+ * carries the card's own details (slot `details`) and button (slot `action`) over a taller gradient. There the strip
+ * also fades while the pointer rests on the video, and `quiet` tells the card, so its labels can go with it.
+ * `about` replaces the length beside the play button; `playable` false leaves the details without a play button.
  */
-const props = defineProps<{ pageId: string; videoId: string; label: string; lengthSec: number | null; current: boolean; compact?: boolean; autoplay?: boolean }>();
-const emit = defineEmits<{ start: []; size: [width: number, height: number] }>();
+const props = withDefaults(
+  defineProps<{ pageId: string; videoId: string; label: string; lengthSec: number | null; current: boolean; compact?: boolean; autoplay?: boolean; cover?: boolean; about?: string; playable?: boolean }>(),
+  { playable: true, about: undefined },
+);
+const emit = defineEmits<{ start: []; size: [width: number, height: number]; quiet: [on: boolean] }>();
 
 type State = "idle" | "loading" | "playing" | "paused" | "failed";
 const state = ref<State>("idle");
@@ -113,6 +121,22 @@ function wake(stay = false) {
 }
 onBeforeUnmount(() => clearTimeout(nap));
 const shown = computed(() => state.value !== "playing" || awake.value);
+watch(shown, (on) => emit("quiet", !on));
+
+/** A tap that only brings the hidden controls back must not also pause the video or press what appears under it. */
+let tapWoke = false;
+function onEnter(e: PointerEvent) {
+  tapWoke = e.pointerType === "touch" && !shown.value;
+  wake(!props.cover);
+}
+function onTap(e: MouseEvent) {
+  if (!tapWoke) return;
+  tapWoke = false;
+  e.stopPropagation();
+  e.preventDefault();
+}
+/** On a covered card only keyboard focus holds the controls: a click leaves focus behind and would keep them up. */
+const onFocus = (e: FocusEvent) => wake(!props.cover || (e.target as HTMLElement).matches(":focus-visible"));
 const played = computed(() => (total.value ? Math.min(100, (time.value / total.value) * 100) : 0));
 </script>
 
@@ -122,10 +146,11 @@ const played = computed(() => (total.value ? Math.min(100, (time.value / total.v
     class="group/player absolute inset-0"
     :class="active ? '' : 'pointer-events-none'"
     @keydown="onKey"
-    @pointerenter="wake(true)"
-    @pointermove="wake(true)"
+    @pointerenter="onEnter"
+    @pointermove="wake(!cover)"
     @pointerleave="wake()"
-    @focusin="wake(true)"
+    @click.capture="onTap"
+    @focusin="onFocus"
     @focusout="wake()"
   >
     <video
@@ -135,7 +160,8 @@ const played = computed(() => (total.value ? Math.min(100, (time.value / total.v
       :muted="muted"
       playsinline
       preload="auto"
-      class="absolute inset-0 size-full bg-black object-contain"
+      class="absolute inset-0 size-full bg-black"
+      :class="cover ? 'object-cover [&:fullscreen]:object-contain' : 'object-contain'"
       :aria-label="label"
       @click="toggle"
       @playing="src && ((state = 'playing'), wake())"
@@ -150,52 +176,61 @@ const played = computed(() => (total.value ? Math.min(100, (time.value / total.v
     <!-- The strip: one line on wide thumbnails; on phones the scrubber and the time take their own line above 44px controls. -->
     <div
       v-if="!compact || active || state === 'failed'"
-      class="pointer-events-auto absolute inset-x-0 bottom-0 flex flex-wrap items-center gap-x-1 bg-linear-to-t from-black/80 to-transparent px-1.5 pt-4 pb-1 text-cap text-white transition-opacity duration-200 motion-reduce:transition-none"
-      :class="shown ? 'opacity-100' : 'opacity-0 focus-within:opacity-100'"
+      class="absolute inset-x-0 bottom-0 text-cap text-white transition-opacity duration-200 motion-reduce:transition-none"
+      :class="[
+        cover ? 'cover-strip px-3 pb-2.5 max-md:px-2.5' : 'pointer-events-auto bg-linear-to-t from-black/80 to-transparent px-1.5 pt-4 pb-1',
+        shown ? 'opacity-100' : cover ? 'opacity-0 has-focus-visible:opacity-100' : 'opacity-0 focus-within:opacity-100',
+      ]"
     >
-      <template v-if="active">
-        <input
-          type="range"
-          min="0"
-          :max="total || 0"
-          step="0.1"
-          :value="time"
-          class="scrub order-first mx-2 h-5 min-w-0 basis-[calc(100%-60px)] md:order-none md:mx-1 md:flex-1 md:basis-0"
-          :style="{ '--played': `${played}%` }"
-          aria-label="Position"
-          :aria-valuetext="`${duration(time)} of ${duration(total)}`"
-          @input="seek(Number(($event.target as HTMLInputElement).value))"
-        />
-        <button type="button" class="ctl -order-1" :aria-label="state === 'playing' ? 'Pause' : 'Play'" @click="toggle">
-          <Icon :name="state === 'playing' ? 'pause' : 'play'" :size="18" :class="state === 'playing' ? '' : 'fill-current'" />
-        </button>
-        <span class="tnum px-0.5 max-md:order-first max-md:w-[40px] max-md:text-right md:-order-1">{{ duration(Math.floor(time)) }}</span>
-        <span class="tnum px-0.5 text-white/80 max-md:hidden">{{ duration(total) }}</span>
-        <button type="button" class="ctl max-md:ml-auto" :aria-label="muted ? 'Turn sound on' : 'Turn sound off'" :aria-pressed="muted" @click="muted = !muted">
-          <Icon :name="muted ? 'volume-off' : 'volume'" :size="18" />
-        </button>
-        <button type="button" class="ctl" aria-label="Full screen" @click="fullScreen"><Icon name="maximize" :size="18" /></button>
-      </template>
-      <template v-else-if="state === 'failed'">
-        <span class="flex min-h-8 min-w-0 flex-1 items-center gap-1.5 px-1 max-md:min-h-[44px]" role="alert">
-          <Icon name="alert" :size="14" class="text-bad" /><span class="truncate">Couldn't play this video.</span>
-        </span>
-        <button type="button" class="h-8 shrink-0 px-2 font-medium underline underline-offset-2 max-md:h-[44px]" @click="start">Try again</button>
-      </template>
-      <template v-else>
-        <button
-          type="button"
-          class="ctl border border-white/25 bg-black/55"
-          :disabled="state === 'loading'"
-          :aria-label="state === 'loading' ? `Getting ${label}` : `Play ${label}`"
-          @click="start"
-        >
-          <span v-if="state === 'loading'" class="size-[18px] animate-spin rounded-full border-2 border-white/30 border-t-white motion-reduce:animate-none" />
-          <Icon v-else name="play" :size="18" class="fill-current" />
-        </button>
-        <span v-if="state === 'loading'" class="px-1" role="status">Getting the video…</span>
-        <span v-else-if="lengthSec" class="tnum px-1">{{ duration(lengthSec) }}</span>
-      </template>
+      <slot name="details" :active="active" />
+      <div v-if="playable || $slots.action" class="flex flex-wrap items-center gap-x-1" :class="cover && ['mt-2', shown && 'pointer-events-auto']">
+        <template v-if="active">
+          <input
+            type="range"
+            min="0"
+            :max="total || 0"
+            step="0.1"
+            :value="time"
+            class="scrub order-first mx-2 h-5 min-w-0 basis-[calc(100%-60px)] md:order-none md:mx-1 md:flex-1 md:basis-0"
+            :style="{ '--played': `${played}%` }"
+            aria-label="Position"
+            :aria-valuetext="`${duration(time)} of ${duration(total)}`"
+            @input="seek(Number(($event.target as HTMLInputElement).value))"
+          />
+          <button type="button" class="ctl -order-1" :aria-label="state === 'playing' ? 'Pause' : 'Play'" @click="toggle">
+            <Icon :name="state === 'playing' ? 'pause' : 'play'" :size="18" :class="state === 'playing' ? '' : 'fill-current'" />
+          </button>
+          <span class="tnum px-0.5 max-md:order-first max-md:w-[40px] max-md:text-right md:-order-1">{{ duration(Math.floor(time)) }}</span>
+          <span class="tnum px-0.5 text-white/80 max-md:hidden">{{ duration(total) }}</span>
+          <button type="button" class="ctl max-md:ml-auto" :aria-label="muted ? 'Turn sound on' : 'Turn sound off'" :aria-pressed="muted" @click="muted = !muted">
+            <Icon :name="muted ? 'volume-off' : 'volume'" :size="18" />
+          </button>
+          <button type="button" class="ctl" aria-label="Full screen" @click="fullScreen"><Icon name="maximize" :size="18" /></button>
+        </template>
+        <template v-else-if="state === 'failed'">
+          <span class="flex min-h-8 min-w-0 flex-1 items-center gap-1.5 px-1 max-md:min-h-[44px]" role="alert">
+            <Icon name="alert" :size="14" class="text-bad" /><span class="truncate">Couldn't play this video.</span>
+          </span>
+          <button type="button" class="h-8 shrink-0 px-2 font-medium underline underline-offset-2 max-md:h-[44px]" @click="start">Try again</button>
+        </template>
+        <template v-else>
+          <button
+            v-if="playable"
+            type="button"
+            class="ctl border border-white/25 bg-black/55"
+            :disabled="state === 'loading'"
+            :aria-label="state === 'loading' ? `Getting ${label}` : `Play ${label}`"
+            @click="start"
+          >
+            <span v-if="state === 'loading'" class="size-[18px] animate-spin rounded-full border-2 border-white/30 border-t-white motion-reduce:animate-none" />
+            <Icon v-else name="play" :size="18" class="fill-current" />
+          </button>
+          <span v-if="state === 'loading'" class="px-1" role="status">Getting the video…</span>
+          <span v-else-if="about" class="tnum px-1" :class="$slots.action && 'max-md:hidden'">{{ about }}</span>
+          <span v-else-if="lengthSec" class="tnum px-1">{{ duration(lengthSec) }}</span>
+          <slot name="action" />
+        </template>
+      </div>
     </div>
 
     <!-- Small thumbnails: the play button alone. -->
@@ -215,6 +250,16 @@ const played = computed(() => (total.value ? Math.min(100, (time.value / total.v
 @reference "../style.css";
 .ctl {
   @apply grid size-[32px] shrink-0 place-items-center rounded-full outline-offset-2 hover:bg-white/15 max-md:size-[44px];
+}
+/* Dark behind the words, then clear. The words start about a third of the way up, where it is already dark enough for them. */
+.cover-strip {
+  padding-top: var(--strip-top, 80px);
+  background: linear-gradient(to top, rgb(0 0 0 / 0.92), rgb(0 0 0 / 0.82) 40%, rgb(0 0 0 / 0.68) 65%, transparent);
+}
+@media (width < 48rem) {
+  .cover-strip {
+    padding-top: var(--strip-top, 56px);
+  }
 }
 .scrub {
   appearance: none;

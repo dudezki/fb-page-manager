@@ -642,13 +642,31 @@ const DRAWER_TITLE: Record<Mode, string> = {
   artwork: "Generate artwork",
 };
 
+// ---- The edge-to-edge card (Figma 74) ------------------------------------------------------------------
+/** The card whose video is playing with nothing over it: its labels and menu fade with the player's controls. */
+const quietId = ref<string | null>(null);
+/** Each thumbnail's own width / height. Facebook's list doesn't give a video's shape, so the picture says it. */
+const shapes = ref(new Map<string, number>());
+const onShape = (v: PageVideo, e: Event) => {
+  const { naturalWidth: w, naturalHeight: h } = e.target as HTMLImageElement;
+  if (w && h) shapes.value.set(v.id, w / h);
+};
+/** Low cards, where a second title line would reach the labels at the top. */
+const wide = computed(() => new Set([...shapes.value].filter(([, r]) => r > 1.2).map(([id]) => id)));
+/** Kind and length, beside the play button. */
+const about = (v: PageVideo) => [v.kind === "reel" ? "Reel" : "Video", v.lengthSec ? duration(v.lengthSec) : ""].filter(Boolean).join(" · ");
+const hasAction = (v: PageVideo) => {
+  const p = planned(v);
+  return !!p && (posting.value === v.id || canPostNow(p));
+};
+
 const label = (v: PageVideo) => v.title || v.description?.split("\n")[0] || "Untitled";
-const day = (iso: string | null) =>
+const day = (iso: string | null, year = true) =>
   iso
     ? new Date(iso).toLocaleDateString(undefined, {
         month: "short",
         day: "numeric",
-        year: "numeric",
+        ...(year && { year: "numeric" }),
       })
     : "";
 const draftHover = useDraftHover();
@@ -777,75 +795,92 @@ const draftLabel = (a: Artwork) =>
     <div v-else-if="items.length" ref="gridEl" role="list" class="fade-in flex items-start gap-4 max-md:gap-2.5">
       <div v-for="(col, ci) in columns" :key="ci" role="presentation" class="flex min-w-0 flex-1 flex-col gap-4 max-md:gap-2.5">
         <template v-for="v in col" :key="v.id">
-        <article v-if="v.kind === 'photo'" role="listitem" class="panel overflow-hidden">
-          <RouterLink :to="{ name: 'post', params: { id: v.post.id } }" tabindex="-1" aria-hidden="true" class="block bg-black">
-            <img v-if="v.post.imageId" :src="aiImageUrl(v.post.imageId)" alt="" class="block w-full object-cover" :class="PHOTO_SHAPE[v.post.aspect] ?? 'aspect-[4/5]'" loading="lazy" />
-            <span v-else class="flex aspect-[4/5] flex-col items-center justify-center gap-1 text-cap text-fg-3"><Icon name="image" /> No picture</span>
+        <!-- Edge to edge (Figma 74): the picture or video is the card, and its details lie over its foot. -->
+        <article v-if="v.kind === 'photo'" role="listitem" class="panel relative overflow-hidden">
+          <RouterLink :to="{ name: 'post', params: { id: v.post.id } }" tabindex="-1" aria-hidden="true" class="block bg-black" :class="PHOTO_SHAPE[v.post.aspect] ?? 'aspect-[4/5]'">
+            <img v-if="v.post.imageId" :src="aiImageUrl(v.post.imageId)" alt="" class="block size-full object-cover" loading="lazy" />
+            <span v-else class="flex size-full flex-col items-center justify-center gap-1 text-cap text-fg-3"><Icon name="image" /> No picture</span>
           </RouterLink>
-          <div class="px-3 pt-2.5 pb-3">
-            <p class="line-clamp-3 text-body font-medium [overflow-wrap:anywhere]">
-              <RouterLink :to="{ name: 'post', params: { id: v.post.id } }" class="hover:underline">{{ photoLabel(v.post) }}</RouterLink>
+          <div class="card-foot pointer-events-none absolute inset-x-0 bottom-0 px-3 pb-2.5 max-md:px-2.5">
+            <p class="line-clamp-2 text-body font-medium text-white [overflow-wrap:anywhere]">
+              <RouterLink :to="{ name: 'post', params: { id: v.post.id } }" class="pointer-events-auto hover:underline">{{ photoLabel(v.post) }}</RouterLink>
             </p>
-            <p class="tnum mt-1 text-cap text-fg-3">
-              Photo · {{ day(v.at) }}
-              <a v-if="v.post.permalink" :href="v.post.permalink" target="_blank" rel="noopener noreferrer" class="ml-1 inline-flex items-center gap-0.5 hover:text-fg" aria-label="View on Facebook">
+            <p class="tnum mt-0.5 text-cap text-fg-2">
+              Photo · <span class="max-md:hidden">{{ day(v.at) }}</span><span class="md:hidden">{{ day(v.at, false) }}</span>
+              <a v-if="v.post.permalink" :href="v.post.permalink" target="_blank" rel="noopener noreferrer" class="pointer-events-auto ml-1 inline-flex items-center gap-0.5 hover:text-fg" aria-label="View on Facebook">
                 · Facebook <Icon name="arrow-up-right" :size="12" />
               </a>
             </p>
           </div>
         </article>
         <article v-else role="listitem" class="panel relative" :class="menuFor === v.id && 'z-10'">
-          <div class="relative overflow-hidden rounded-t-[9px] bg-black">
-            <img v-if="v.thumbnail" :src="v.thumbnail" alt="" class="block h-auto min-h-24 w-full object-cover" loading="lazy" />
-            <span v-else class="flex aspect-video flex-col items-center justify-center gap-1 text-cap text-fg-3"><Icon name="image" /> No thumbnail</span>
+          <div
+            class="relative w-full overflow-hidden rounded-[9px] bg-black"
+            :class="[refused[v.id] ? 'min-h-72' : planned(v) ? 'min-h-[168px] max-md:min-h-[204px]' : 'min-h-[168px]']"
+            :style="{ aspectRatio: v.kind === 'reel' ? 9 / 16 : (shapes.get(v.id) ?? 16 / 9), '--strip-top': wide.has(v.id) ? '40px' : undefined }"
+          >
+            <!-- Out of flow: the card's shape and least height rule, and the picture fills them. -->
+            <img v-if="v.thumbnail" :src="v.thumbnail" alt="" class="absolute inset-0 size-full object-cover" loading="lazy" @load="onShape(v, $event)" />
+            <span v-else class="absolute inset-x-0 top-1/4 flex flex-col items-center gap-1 text-cap text-fg-3"><Icon name="image" /> No thumbnail</span>
             <VideoPlayer
-              v-if="page && v.playable !== false"
+              cover
               :page-id="page.id"
               :video-id="v.id"
               :label="label(v)"
               :length-sec="v.lengthSec"
+              :about="about(v)"
+              :playable="v.playable !== false"
               :current="playingId === v.id"
               @start="playingId = v.id"
-            />
-            <span v-if="done === v.id" class="absolute inset-x-0 bottom-0 bg-ok-soft/90 py-0.5 text-center text-cap text-ok" role="status">Updated</span>
-            <span v-if="planned(v)" class="scheduled-tag absolute top-2 left-2"><Icon name="clock" :size="14" /> Scheduled</span>
-            <p
-              v-else-if="counts(v)"
-              class="tnum absolute top-2 left-2 flex h-8 max-w-[calc(100%-3.5rem)] items-center gap-2.5 rounded-md border border-line-strong bg-app/85 px-2 text-cap text-fg max-md:h-7 max-md:gap-2 max-md:px-1.5 max-md:max-w-[calc(100%-4rem)]"
+              @quiet="(on) => (quietId = on ? v.id : quietId === v.id ? null : quietId)"
             >
-              <span v-for="c in counts(v)" :key="c.unit" class="inline-flex items-center gap-1" :title="`${c.value.toLocaleString()} ${c.unit}`">
-                <Icon :name="c.icon" :size="14" /> {{ compact(c.value) }}<span class="sr-only"> {{ c.unit }}</span>
-              </span>
-            </p>
+              <template #details="{ active }">
+                <p class="text-body font-medium [overflow-wrap:anywhere]" :class="wide.has(v.id) || active ? 'line-clamp-1' : 'line-clamp-2'">
+                  <RouterLink v-if="planned(v)" :to="{ name: 'batch', params: { id: planned(v)!.batchId } }" class="hover:underline" :class="quietId !== v.id && 'pointer-events-auto'">{{ label(v) }}</RouterLink>
+                  <template v-else>{{ label(v) }}</template>
+                </p>
+                <template v-if="!active">
+                  <p v-if="planned(v)" class="tnum mt-0.5 text-cap font-medium text-warn">
+                    <span class="max-md:hidden">Goes live {{ goesLive(planned(v)!) }}</span
+                    ><span class="md:hidden"><span class="sr-only">Goes live </span>{{ goesLive(planned(v)!, false) }}</span>
+                  </p>
+                  <p v-else-if="v.createdAt || v.permalink" class="tnum mt-0.5 text-cap text-fg-2">
+                    <span class="max-md:hidden">{{ day(v.createdAt) }}</span><span class="md:hidden">{{ day(v.createdAt, false) }}</span>
+                    {{ " " }}<a v-if="v.permalink" :href="v.permalink" target="_blank" rel="noopener noreferrer" class="pointer-events-auto inline-flex items-center gap-0.5 hover:text-fg">
+                      <template v-if="v.createdAt">· </template>Facebook <Icon name="arrow-up-right" :size="12" />
+                    </a>
+                  </p>
+                  <!-- Beside the play button there is no room for it on phones once Post now is there. -->
+                  <p v-if="v.playable === false" class="tnum mt-0.5 text-cap text-fg-2">{{ about(v) }}</p>
+                  <p v-else-if="hasAction(v)" class="tnum mt-0.5 text-cap text-fg-2 md:hidden">{{ about(v) }}</p>
+                  <p v-if="refused[v.id]" role="alert" class="mt-0.5 text-cap text-bad [overflow-wrap:anywhere]">{{ refused[v.id] }}</p>
+                  <p v-if="done === v.id" class="mt-0.5 text-cap text-ok" role="status">Thumbnail updated</p>
+                </template>
+              </template>
+              <template v-if="hasAction(v)" #action>
+                <p v-if="posting === v.id" class="ml-auto flex h-8 items-center gap-2 max-md:h-11" role="status">
+                  <span class="spinner" aria-hidden="true" /> Posting<span class="max-md:sr-only"> to Facebook</span>…
+                </p>
+                <button v-else type="button" class="btn btn-secondary ml-auto h-8 text-small max-md:h-11 max-md:flex-1" :disabled="!!posting" @click="askPost(planned(v)!)">
+                  {{ refused[v.id] ? "Try again" : "Post now" }}
+                </button>
+              </template>
+            </VideoPlayer>
+            <div class="pointer-events-none absolute top-2 left-2 max-w-[calc(100%-3.5rem)] transition-opacity duration-200 motion-reduce:transition-none max-md:max-w-[calc(100%-4rem)]" :class="quietId === v.id && 'opacity-0'">
+              <span v-if="planned(v)" class="scheduled-tag"><Icon name="clock" :size="14" /> Scheduled</span>
+              <p v-else-if="counts(v)" class="tnum flex h-8 items-center gap-2.5 rounded-md border border-line-strong bg-app/85 px-2 text-cap text-fg max-md:h-7 max-md:gap-2 max-md:px-1.5">
+                <span v-for="c in counts(v)" :key="c.unit" class="pointer-events-auto inline-flex items-center gap-1" :title="`${c.value.toLocaleString()} ${c.unit}`">
+                  <Icon :name="c.icon" :size="14" /> {{ compact(c.value) }}<span class="sr-only"> {{ c.unit }}</span>
+                </span>
+              </p>
+            </div>
           </div>
 
-          <div class="px-3 pt-2.5 pb-3">
-            <p class="line-clamp-3 text-body font-medium [overflow-wrap:anywhere]">
-              <RouterLink v-if="planned(v)" :to="{ name: 'batch', params: { id: planned(v)!.batchId } }" class="hover:underline">{{ label(v) }}</RouterLink>
-              <template v-else>{{ label(v) }}</template>
-            </p>
-            <p v-if="planned(v)" class="tnum mt-1 text-cap font-medium text-warn">
-              <span class="max-md:hidden">Goes live {{ goesLive(planned(v)!) }}</span
-              ><span class="md:hidden"><span class="sr-only">Goes live </span>{{ goesLive(planned(v)!, false) }}</span>
-            </p>
-            <p class="tnum mt-1 text-cap text-fg-3">
-              {{ v.kind === "reel" ? "Reel" : "Video" }}<template v-if="v.createdAt"> · {{ day(v.createdAt) }}</template
-              ><template v-if="v.lengthSec"> · {{ duration(v.lengthSec) }}</template>
-              <a v-if="v.permalink" :href="v.permalink" target="_blank" rel="noopener noreferrer" class="ml-1 inline-flex items-center gap-0.5 hover:text-fg">
-                · Facebook <Icon name="arrow-up-right" :size="12" />
-              </a>
-            </p>
-          </div>
-
-          <div v-if="planned(v) && (posting === v.id || refused[v.id] || canPostNow(planned(v)!))" class="px-3 pb-3">
-            <p v-if="refused[v.id]" role="alert" class="mb-2 text-cap text-bad [overflow-wrap:anywhere]">{{ refused[v.id] }}</p>
-            <p v-if="posting === v.id" class="flex h-8 items-center justify-center gap-2 text-small text-fg-2 max-md:h-11"><span class="spinner" aria-hidden="true" /> Posting to Facebook…</p>
-            <button v-else-if="canPostNow(planned(v)!)" type="button" class="btn btn-secondary h-8 w-full text-small max-md:h-11" :disabled="!!posting" @click="askPost(planned(v)!)">
-              {{ refused[v.id] ? "Try again" : "Post now" }}
-            </button>
-          </div>
-
-          <div data-video-menu class="absolute top-2 right-2">
+          <div
+            data-video-menu
+            class="absolute top-2 right-2 transition-opacity duration-200 motion-reduce:transition-none"
+            :class="quietId === v.id && menuFor !== v.id && 'opacity-0 hover:opacity-100 has-focus-visible:opacity-100'"
+          >
             <button
               type="button"
               class="grid size-8 place-items-center rounded-md border border-line-strong bg-app/85 text-fg transition-colors hover:bg-hover max-md:size-10"
@@ -1126,3 +1161,11 @@ const draftLabel = (a: Artwork) =>
   </Modal>
   </div>
 </template>
+
+<style scoped>
+/* The photo card's foot: the same gradient as the video card's (VideoPlayer, .cover-strip). */
+.card-foot {
+  padding-top: 56px;
+  background: linear-gradient(to top, rgb(0 0 0 / 0.92), rgb(0 0 0 / 0.82) 40%, rgb(0 0 0 / 0.68) 65%, transparent);
+}
+</style>
