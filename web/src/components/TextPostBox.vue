@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
 import { api, type AiRequestRef, type CaptionRefinement } from "../api";
 import { useAiJob } from "../composables/useAiJob";
 import AiStatus from "./AiStatus.vue";
@@ -10,11 +10,11 @@ import { textDiff } from "./pageData/textDiff";
 /**
  * A text post's writing box (concept 77 C): one box with a wand, like the Inbox reply box. The wand writes the post
  * from the Page's voice: say what it's about or pick a start. With text in the box it offers changes, and a rewrite
- * shows as a diff to Keep or Undo before it counts. Nothing is posted from here.
+ * shows as a diff and replaces the text only on Keep; until then the page cannot post. Nothing is posted from here.
  */
 const props = defineProps<{ pageId: string; pageName: string; maxLength: number; aiReady: boolean }>();
 const text = defineModel<string>({ required: true });
-const emit = defineEmits<{ hashtags: [string[]]; request: [AiRequestRef | null] }>();
+const emit = defineEmits<{ hashtags: [string[]]; request: [AiRequestRef | null]; reviewing: [boolean] }>();
 
 const uid = useId();
 interface Action {
@@ -113,6 +113,7 @@ onBeforeUnmount(() => {
   document.removeEventListener("pointerdown", onDocDown);
   document.removeEventListener("keydown", onShortcut);
   ctl?.abort();
+  if (review.value) emit("reviewing", false);
 });
 
 // ---- Running ----
@@ -145,8 +146,8 @@ async function run(a: Action) {
     emit("request", r.request);
     job.clear();
     if (rewrite) {
+      // The post keeps the person's own text until they keep the change.
       if (r.caption !== before) review.value = { before, after: r.caption, label: a.label };
-      text.value = r.caption;
     } else {
       text.value = r.caption;
       if (r.hashtags.length) emit("hashtags", r.hashtags);
@@ -163,14 +164,16 @@ async function run(a: Action) {
   }
 }
 const diff = computed(() => (review.value ? textDiff(review.value.before, review.value.after) : []));
+watch(review, (r) => emit("reviewing", !!r));
 async function keep() {
+  if (!review.value) return;
+  text.value = review.value.after;
   review.value = null;
   await nextTick();
   box.value?.focus();
 }
 async function undo() {
   if (!review.value) return;
-  text.value = review.value.before;
   review.value = null;
   await nextTick();
   box.value?.focus();

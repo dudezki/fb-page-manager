@@ -483,6 +483,8 @@ const hashtags = computed(() => postHashtags(tagsText.value, aiLabel.value));
 
 // ---- Post --------------------------------------------------------------------------------
 const posting = ref(false);
+/** An AI change to a text post waiting for Keep or Undo: nothing goes out until it's answered. */
+const textReviewing = ref(false);
 const ready = computed(() =>
   isText.value
     ? [{ label: "Post", ok: !!caption.value.trim() }]
@@ -491,7 +493,7 @@ const ready = computed(() =>
         { label: "Caption", ok: !!caption.value.trim() },
       ],
 );
-const canPost = computed(() => ready.value.every((r) => r.ok) && !posting.value && !generating.value && !!page.value?.connected && !isLocked.value);
+const canPost = computed(() => ready.value.every((r) => r.ok) && !posting.value && !generating.value && !textReviewing.value && !!page.value?.connected && !isLocked.value);
 
 async function publish() {
   const p = post.value;
@@ -928,6 +930,7 @@ const preview = computed(() => {
           :max-length="STUDIO_LIMITS.caption"
           :ai-ready="aiReady"
           @hashtags="(h) => (tagsText = h.join(' '))"
+          @reviewing="(v) => (textReviewing = v)"
           @request="(r) => (captionRequest = r && post ? { ...r, postId: post.id } : null)"
         />
         <label class="block">
