@@ -8,6 +8,7 @@ import PublishedPane from "../components/content/PublishedPane.vue";
 import ThumbnailResultsPane from "../components/content/ThumbnailResultsPane.vue";
 import Icon from "../components/Icon.vue";
 import { batchIn, postIn, type ContentStatus } from "../lib/content";
+import { onBack } from "../lib/attention";
 import { matches, movieText, postText, wordsOf } from "../lib/search";
 import { useAppStore } from "../stores/app";
 import NoPage from "../components/NoPage.vue";
@@ -49,7 +50,19 @@ async function loadPosts() {
     if (page.value?.id === id) postsLoaded.value = true;
   }
 }
-watch(() => [page.value?.id, store.isOwner], loadPosts, { immediate: true });
+// Two sources, not one that returns both in a new array: the app reloads its Pages every 20 seconds, and a new array
+// counts as a change each time, which emptied this list and moved every card.
+watch([() => page.value?.id, () => store.isOwner], loadPosts, { immediate: true });
+/** Back on this tab: what changed meanwhile, without emptying the list. */
+async function updatePosts() {
+  const id = page.value?.id;
+  if (!id || !store.isOwner || !postsLoaded.value) return;
+  const before = posts.value;
+  const r = await api.photoPosts(id).catch(() => null); // the list on screen still stands
+  // Not over a list that changed while waiting (another Page, or a post deleted here), nor when nothing is new.
+  if (r && posts.value === before && page.value?.id === id && JSON.stringify(r.posts) !== JSON.stringify(before)) posts.value = r.posts;
+}
+onBeforeUnmount(onBack(() => void updatePosts()));
 watch(() => route.fullPath, () => (error.value = null));
 
 // ---- Search (Figma 79), kept in the address --------------------------------------------------------------

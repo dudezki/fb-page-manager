@@ -222,8 +222,8 @@ async function loadScheduled() {
 const now = ref(Date.now());
 const clock = setInterval(() => {
   now.value = Date.now();
-  // One just went live: it now belongs to Facebook's list.
-  if (!posting.value && scheduled.value.some((v) => Date.parse(v.scheduledFor) <= now.value)) {
+  // One just went live: it now belongs to Facebook's list. A video being watched is not cut off for it.
+  if (!posting.value && !playingId.value && !dialogFor.value && scheduled.value.some((v) => Date.parse(v.scheduledFor) <= now.value)) {
     scheduled.value = scheduled.value.filter((v) => Date.parse(v.scheduledFor) > now.value);
     void load();
   }
