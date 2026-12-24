@@ -17,6 +17,7 @@ import { useLiveStore } from "./stores/live";
 import { useUploadsStore } from "./stores/uploads";
 import { num } from "./format";
 import type { Page } from "./api";
+import { isAway, onBack } from "./lib/attention";
 
 const store = useAppStore();
 const uploads = useUploadsStore();
@@ -87,7 +88,7 @@ watch(
     if (!on) return;
     const tick = async () => {
       // A tab nobody looks at asks for nothing, unless it is busy uploading.
-      if (document.hidden && !uploads.jobs.length) return;
+      if (isAway() && !uploads.running.length) return;
       await store.refresh();
       // Facebook uploads left mid-way (reload, or another tab) carry on from here.
       if (store.isOwner) uploads.resume(store.batches);
@@ -99,13 +100,10 @@ watch(
   },
   { immediate: true },
 );
-const onVisible = () => {
-  if (!document.hidden && signedIn.value) void store.refresh();
-};
-document.addEventListener("visibilitychange", onVisible);
+const stopOnBack = onBack(() => signedIn.value && void store.refresh());
 onUnmounted(() => {
   window.clearInterval(timer);
-  document.removeEventListener("visibilitychange", onVisible);
+  stopOnBack();
 });
 
 // ---- Live counts: comments and messages waiting, for every Page this person may use ------------

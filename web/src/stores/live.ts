@@ -2,6 +2,7 @@ import { defineStore } from "pinia";
 import { computed, ref, watch } from "vue";
 import { inboxApi, type PageCounts, type ThreadKind } from "../lib/inboxApi";
 import { useAppStore } from "./app";
+import { idle, isAway, onBack } from "../lib/attention";
 
 /**
  * Comments and messages waiting on every Page the person may use, kept current by one WebSocket per tab. Whenever that
@@ -49,6 +50,7 @@ export const useLiveStore = defineStore("live", () => {
   let retryTimer: number | undefined;
   let pollTimer: number | undefined;
   let hiddenTimer: number | undefined;
+  let stopOnBack: (() => void) | undefined;
 
   function heard() {
     heardAt = lastOk.value = Date.now();
@@ -94,7 +96,7 @@ export const useLiveStore = defineStore("live", () => {
   }
 
   function connect() {
-    if (!running || !allowed || ws || document.hidden) return;
+    if (!running || !allowed || ws || isAway()) return;
     const s = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/live`);
     ws = s;
     heardAt = Date.now();
@@ -115,7 +117,7 @@ export const useLiveStore = defineStore("live", () => {
     s.onclose = (e) => {
       if (ws !== s) return; // we closed it ourselves
       ws = null;
-      if (!running || document.hidden) return;
+      if (!running || isAway()) return;
       // Renewing is routine; anything else gets a fresh look now, which also notices an ended sign-in.
       if (e.code !== RENEW) void refresh();
       retryTimer = window.setTimeout(
@@ -129,7 +131,7 @@ export const useLiveStore = defineStore("live", () => {
   }
 
   function tick() {
-    if (document.hidden) return;
+    if (isAway()) return;
     if (ws && Date.now() - heardAt > SILENT_MS) drop();
     if (ws?.readyState !== WebSocket.OPEN) void refresh();
   }
@@ -137,8 +139,9 @@ export const useLiveStore = defineStore("live", () => {
   function onVisibility() {
     window.clearTimeout(hiddenTimer);
     if (document.hidden) hiddenTimer = window.setTimeout(drop, HIDDEN_MS);
-    else tick();
   }
+  // Untouched for 15 minutes: the connection closes at once, so the database can sleep.
+  watch(idle, (on) => on && running && drop());
   function onOnline() {
     drop();
     tries = 0;
@@ -152,6 +155,7 @@ export const useLiveStore = defineStore("live", () => {
     void refresh();
     pollTimer = window.setInterval(tick, POLL_MS);
     document.addEventListener("visibilitychange", onVisibility);
+    stopOnBack = onBack(tick);
     window.addEventListener("online", onOnline);
     window.addEventListener("offline", drop);
   }
@@ -166,6 +170,7 @@ export const useLiveStore = defineStore("live", () => {
     window.clearInterval(pollTimer);
     window.clearTimeout(hiddenTimer);
     document.removeEventListener("visibilitychange", onVisibility);
+    stopOnBack?.();
     window.removeEventListener("online", onOnline);
     window.removeEventListener("offline", drop);
     counts.value = {};

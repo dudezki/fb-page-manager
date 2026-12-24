@@ -4,6 +4,7 @@ import { automationApi, clockOrDay, describe, shortDay, type AssistantState, typ
 import { useRunPlayer } from "../../lib/runPlayer";
 import StateNote from "./StateNote.vue";
 import RunStage from "./RunStage.vue";
+import { isAway } from "../../lib/attention";
 
 /**
  * Watch live (Figma 57): the deployed workflow, moving as a customer's message goes through it. One message at a time:
@@ -30,7 +31,7 @@ let next: ReturnType<typeof setTimeout> | undefined;
 let gone = false;
 
 async function ask() {
-  if (!document.hidden) {
+  if (!isAway()) {
     try {
       const r = await automationApi.watch(pageId, { run: over ? undefined : run.value?.id, workflow: workflow.value?.id });
       if (gone) return;
