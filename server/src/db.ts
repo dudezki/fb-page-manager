@@ -16,6 +16,7 @@ import { thumbnailDefaultsMigration } from "./migrations/thumbnailDefaults.js";
 import { weekPlanMigration } from "./migrations/weekPlan.js";
 import { workspaceAiKeysMigration } from "./migrations/workspaceAiKeys.js";
 import { workspaceIsolationMigration } from "./migrations/workspaceIsolation.js";
+import { textPostsMigration } from "./migrations/textPosts.js";
 import { workspacesMigration } from "./migrations/workspaces.js";
 
 export const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 5, idleTimeoutMillis: 10_000, connectionTimeoutMillis: 10_000 });
@@ -443,8 +444,12 @@ export const migrations: string[] = [
   thumbnailDefaultsMigration,
   // Thumbnail results: daily views and thumbnail changes. See migrations/thumbnailResults.ts.
   thumbnailResultsMigration,
+  // Text posts, then pinned videos. Two versions went out with a different number 50: one had the text posts, the other
+  // the pins. Each is safe to run again, so either database gets the one it lacks. See migrations/textPosts.ts.
+  textPostsMigration,
   // Videos pinned to the top of Content › Published. See migrations/pinnedVideos.ts.
   pinnedVideosMigration,
+  textPostsMigration,
 ];
 
 let readyPromise: Promise<void> | null = null;
