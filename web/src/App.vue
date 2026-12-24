@@ -91,8 +91,9 @@ watch(
     window.clearInterval(timer);
     if (!on) return;
     const tick = async () => {
-      // A tab nobody looks at asks for nothing, unless it is busy uploading.
-      if (isAway() && !uploads.running.length) return;
+      // A tab nobody looks at asks for nothing more, unless it is busy uploading. The first load always runs: a tab
+      // opened in the background would otherwise stay on its placeholders.
+      if (store.batchesLoaded && isAway() && !uploads.running.length) return;
       await store.refresh();
       // Facebook uploads left mid-way (reload, or another tab) carry on from here.
       if (store.isOwner) uploads.resume(store.batches);

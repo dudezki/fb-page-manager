@@ -8,7 +8,9 @@ const IDLE_MS = 15 * 60_000;
 
 /** True after 15 minutes without a move, tap, scroll or key. */
 export const idle = ref(false);
-export const isAway = () => document.hidden || idle.value;
+/** Touched since the browser last called the tab hidden. Some browsers say so of a tab the person is looking at. */
+let inUse = false;
+export const isAway = () => idle.value || (document.hidden && !inUse);
 
 const callbacks = new Set<() => void>();
 /** Runs `fn` when the tab is shown again, or touched again after being idle. Returns the function that stops it. */
@@ -26,10 +28,13 @@ function check() {
 }
 function touched() {
   last = Date.now();
-  if (!idle.value) return;
-  idle.value = false;
-  check();
-  if (!document.hidden) back();
+  if (!isAway()) return;
+  inUse = true;
+  if (idle.value) {
+    idle.value = false;
+    check();
+  }
+  back();
 }
 
 let x = 0;
@@ -50,6 +55,7 @@ export function watchAttention() {
   window.addEventListener("pointermove", moved, quiet);
   for (const type of ["pointerdown", "keydown", "wheel", "touchstart"]) window.addEventListener(type, touched, quiet);
   document.addEventListener("visibilitychange", () => {
+    inUse = false;
     if (document.hidden) return;
     if (idle.value) touched();
     else {
