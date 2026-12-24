@@ -6,8 +6,10 @@ const muted = ref(false);
 </script>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, watch } from "vue";
+import { useRoute } from "vue-router";
 import { api } from "../api";
+import { usePlayerStore } from "../stores/player";
 import { duration } from "../format";
 import Icon from "./Icon.vue";
 
@@ -22,12 +24,34 @@ import Icon from "./Icon.vue";
  * carries the card's own details (slot `details`) and button (slot `action`) over a taller gradient. There the strip
  * also fades while the pointer rests on the video, and `quiet` tells the card, so its labels can go with it.
  * `about` replaces the length beside the play button; `playable` false leaves the details without a play button.
+ *
+ * The floating player (Figma 82): `float` lets this player hand its video to the floating player, which keeps it
+ * playing over every page. It happens by itself when the person leaves the page while the video plays, or with the
+ * Pop out button. `startAt` starts at that second; `floating` is the floating player's own copy; `bare` shows no
+ * controls at all (the phone's docked bar draws its own and drives this one through what it exposes).
  */
 const props = withDefaults(
-  defineProps<{ pageId: string; videoId: string; label: string; lengthSec: number | null; current: boolean; compact?: boolean; autoplay?: boolean; cover?: boolean; about?: string; playable?: boolean }>(),
-  { playable: true, about: undefined },
+  defineProps<{
+    pageId: string;
+    videoId: string;
+    label: string;
+    lengthSec: number | null;
+    current: boolean;
+    compact?: boolean;
+    autoplay?: boolean;
+    cover?: boolean;
+    about?: string;
+    playable?: boolean;
+    float?: { tall: boolean; thumbnail: string | null };
+    floating?: boolean;
+    startAt?: number;
+    bare?: boolean;
+  }>(),
+  { playable: true, about: undefined, float: undefined, startAt: 0 },
 );
-const emit = defineEmits<{ start: []; size: [width: number, height: number]; quiet: [on: boolean] }>();
+const emit = defineEmits<{ start: []; size: [width: number, height: number]; quiet: [on: boolean]; floated: [] }>();
+const player = usePlayerStore();
+const route = useRoute();
 
 type State = "idle" | "loading" | "playing" | "paused" | "failed";
 const state = ref<State>("idle");
@@ -38,9 +62,15 @@ const time = ref(0);
 const total = ref(props.lengthSec ?? 0);
 const active = computed(() => state.value === "playing" || state.value === "paused");
 let ctl: AbortController | null = null;
+/** The second to start from, and the page the video started on (leaving it floats the video). */
+let from = props.startAt;
+let origin = route.fullPath;
 
 async function start() {
   if (state.value === "loading") return;
+  // One video at a time: playing one here stops the floating player.
+  if (!props.floating) player.close();
+  origin = route.fullPath;
   emit("start");
   state.value = "loading";
   ctl?.abort();
@@ -50,6 +80,8 @@ async function start() {
     if (mine.signal.aborted) return;
     src.value = r.url;
     await nextTick();
+    if (from > 0 && video.value) video.value.currentTime = from;
+    from = 0;
     await video.value?.play();
   } catch {
     if (!mine.signal.aborted) fail();
@@ -76,8 +108,41 @@ watch(
   () => [props.pageId, props.videoId],
   () => reset(),
 );
-onBeforeUnmount(() => ctl?.abort());
+/** Hands the video to the floating player at the second it reached. */
+function popOut() {
+  if (!props.float) return;
+  player.float({
+    pageId: props.pageId,
+    videoId: props.videoId,
+    label: props.label,
+    lengthSec: props.lengthSec,
+    tall: props.float.tall,
+    thumbnail: props.float.thumbnail,
+    back: origin,
+    startAt: video.value?.currentTime ?? time.value,
+  });
+  reset();
+  emit("floated");
+}
+onBeforeUnmount(() => {
+  // Leaving the page while it plays: it carries on in the floating player. A dialog closing, or the list
+  // reloading on the same page, stops it as before.
+  if (props.float && state.value === "playing" && route.fullPath !== origin) popOut();
+  ctl?.abort();
+});
 if (props.autoplay) void start();
+// "Back to video": the card the floating player came from picks up where it was, whether it is still on screen
+// or shows once its list has loaded.
+function takeResume() {
+  const r = player.resume;
+  if (!props.float || !r || r.videoId !== props.videoId || !root.value) return;
+  player.resume = null;
+  from = r.startAt;
+  root.value.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  void start();
+}
+onMounted(takeResume);
+watch(() => player.resume, () => void nextTick(takeResume));
 
 function toggle() {
   const v = video.value;
@@ -138,6 +203,7 @@ function onTap(e: MouseEvent) {
 /** On a covered card only keyboard focus holds the controls: a click leaves focus behind and would keep them up. */
 const onFocus = (e: FocusEvent) => wake(!props.cover || (e.target as HTMLElement).matches(":focus-visible"));
 const played = computed(() => (total.value ? Math.min(100, (time.value / total.value) * 100) : 0));
+defineExpose({ toggle, fullScreen, seek, start, state, time, total, video });
 </script>
 
 <template>
@@ -160,10 +226,11 @@ const played = computed(() => (total.value ? Math.min(100, (time.value / total.v
       :muted="muted"
       playsinline
       preload="auto"
+      :disablepictureinpicture="!!float || floating"
       class="absolute inset-0 size-full bg-black"
       :class="cover ? 'object-cover [&:fullscreen]:object-contain' : 'object-contain'"
       :aria-label="label"
-      @click="toggle"
+      @click="bare || toggle()"
       @playing="src && ((state = 'playing'), wake())"
       @pause="state = active ? 'paused' : state"
       @ended="active && ((state = 'paused'), wake(true))"
@@ -175,7 +242,7 @@ const played = computed(() => (total.value ? Math.min(100, (time.value / total.v
 
     <!-- The strip: one line on wide thumbnails; on phones the scrubber and the time take their own line above 44px controls. -->
     <div
-      v-if="!compact || active || state === 'failed'"
+      v-if="!bare && (!compact || active || state === 'failed')"
       class="absolute inset-x-0 bottom-0 text-cap text-white transition-opacity duration-200 motion-reduce:transition-none"
       :class="[
         cover ? 'cover-strip px-3 pb-2.5 max-md:px-2.5' : 'pointer-events-auto bg-linear-to-t from-black/80 to-transparent px-1.5 pt-4 pb-1',
@@ -191,7 +258,8 @@ const played = computed(() => (total.value ? Math.min(100, (time.value / total.v
             :max="total || 0"
             step="0.1"
             :value="time"
-            class="scrub order-first mx-2 h-5 min-w-0 basis-[calc(100%-60px)] md:order-none md:mx-1 md:flex-1 md:basis-0"
+            class="scrub order-first h-5 min-w-0"
+            :class="floating ? 'mx-1 basis-full' : 'mx-2 basis-[calc(100%-60px)] md:order-none md:mx-1 md:flex-1 md:basis-0'"
             :style="{ '--played': `${played}%` }"
             aria-label="Position"
             :aria-valuetext="`${duration(time)} of ${duration(total)}`"
@@ -202,9 +270,10 @@ const played = computed(() => (total.value ? Math.min(100, (time.value / total.v
           </button>
           <span class="tnum px-0.5 max-md:order-first max-md:w-[40px] max-md:text-right md:-order-1">{{ duration(Math.floor(time)) }}</span>
           <span class="tnum px-0.5 text-white/80 max-md:hidden">{{ duration(total) }}</span>
-          <button type="button" class="ctl max-md:ml-auto" :aria-label="muted ? 'Turn sound on' : 'Turn sound off'" :aria-pressed="muted" @click="muted = !muted">
+          <button type="button" class="ctl max-md:ml-auto" :class="floating && 'ml-auto'" :aria-label="muted ? 'Turn sound on' : 'Turn sound off'" :aria-pressed="muted" @click="muted = !muted">
             <Icon :name="muted ? 'volume-off' : 'volume'" :size="18" />
           </button>
+          <button v-if="float && !floating" type="button" class="ctl" aria-label="Pop out: keep playing in a corner" title="Pop out" @click="popOut"><Icon name="pop-out" :size="18" /></button>
           <button type="button" class="ctl" aria-label="Full screen" @click="fullScreen"><Icon name="maximize" :size="18" /></button>
         </template>
         <template v-else-if="state === 'failed'">
@@ -225,7 +294,7 @@ const played = computed(() => (total.value ? Math.min(100, (time.value / total.v
             <span v-if="state === 'loading'" class="size-[18px] animate-spin rounded-full border-2 border-white/30 border-t-white motion-reduce:animate-none" />
             <Icon v-else name="play" :size="18" class="fill-current" />
           </button>
-          <span v-if="state === 'loading'" class="px-1" role="status">Getting the video…</span>
+          <span v-if="state === 'loading'" class="px-1" role="status">{{ floating && startAt > 1 ? `Picking up at ${duration(Math.floor(startAt))}…` : "Getting the video…" }}</span>
           <span v-else-if="about" class="tnum px-1" :class="$slots.action && 'max-md:hidden'">{{ about }}</span>
           <span v-else-if="lengthSec" class="tnum px-1">{{ duration(lengthSec) }}</span>
           <slot name="action" />
@@ -235,7 +304,7 @@ const played = computed(() => (total.value ? Math.min(100, (time.value / total.v
 
     <!-- Small thumbnails: the play button alone. -->
     <button
-      v-else
+      v-else-if="!bare"
       type="button"
       class="ctl pointer-events-auto absolute bottom-1.5 left-1.5 border border-white/25 bg-black/55 text-white"
       :aria-label="`Play ${label}`"

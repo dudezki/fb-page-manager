@@ -29,6 +29,7 @@ import NoPage from "../NoPage.vue";
 import StatusBar from "../StatusBar.vue";
 import MatchLine from "./MatchLine.vue";
 import { useOlderVideos } from "../../composables/useOlderVideos";
+import { usePlayerStore } from "../../stores/player";
 import { matches, postText, wordsOf } from "../../lib/search";
 
 /**
@@ -271,6 +272,12 @@ async function postNow() {
 /** The one video playing in its card, and the one open in the list view's dialog. */
 const playingId = ref<string | null>(null);
 const dialogFor = ref<PageVideo | null>(null);
+/** Where the dialog starts: the floating player's spot after "Back to video", else the beginning. */
+const dialogStart = ref(0);
+function openDialog(v: PageVideo, at = 0) {
+  dialogStart.value = at;
+  dialogFor.value = v;
+}
 
 // Switching Pages (or the type) quickly starts several loads; only the newest may change the list.
 let loadRun = 0;
@@ -697,6 +704,23 @@ const LAYOUTS: { v: Layout; l: string; icon: IconName }[] = [
   { v: "cards", l: "Cards", icon: "cards" },
 ];
 const layout = ref<Layout>(localStorage.getItem("videosLayout") === "list" ? "list" : "cards");
+
+// "Back to video" from the floating player: the cards take it back themselves; the list view has no player in
+// its rows, so it opens the dialog where the video left off. A video no longer in the list is let go.
+const player = usePlayerStore();
+watch(
+  [() => player.resume, items, layout, loading],
+  () => {
+    const r = player.resume;
+    if (!r || layout.value !== "list") return;
+    const v = items.value.find((i): i is PageVideo => i.kind !== "photo" && i.id === r.videoId);
+    if (v) {
+      player.resume = null;
+      openDialog(v, r.startAt);
+    } else if (!loading.value && items.value.length) player.resume = null;
+  },
+  { immediate: true },
+);
 watch(layout, (v) => {
   localStorage.setItem("videosLayout", v);
   closeMenu();
@@ -938,7 +962,7 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
           <div class="relative grid h-[81px] w-36 shrink-0 place-items-center overflow-hidden rounded-md bg-black">
             <img v-if="v.thumbnail" :src="v.thumbnail" alt="" class="size-full" :class="v.kind === 'reel' ? 'object-contain' : 'object-cover'" loading="lazy" />
             <span v-else class="flex flex-col items-center gap-1 text-cap text-fg-3"><Icon name="image" /> No thumbnail</span>
-            <VideoPlayer v-if="page && v.playable !== false" compact :page-id="page.id" :video-id="v.id" :label="label(v)" :length-sec="v.lengthSec" :current="false" @start="dialogFor = v" />
+            <VideoPlayer v-if="page && v.playable !== false" compact :page-id="page.id" :video-id="v.id" :label="label(v)" :length-sec="v.lengthSec" :current="false" @start="openDialog(v)" />
             <span v-if="done === v.id" class="absolute inset-x-0 bottom-0 bg-ok-soft/90 py-0.5 text-center text-cap text-ok" role="status">Updated</span>
           </div>
 
@@ -1041,6 +1065,7 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
               :about="about(v)"
               :playable="v.playable !== false"
               :current="playingId === v.id"
+              :float="{ tall: v.kind === 'reel', thumbnail: v.thumbnail }"
               @start="playingId = v.id"
               @quiet="(on) => (quietId = on ? v.id : quietId === v.id ? null : quietId)"
             >
@@ -1194,6 +1219,8 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
     :label="label(dialogFor)"
     :length-sec="dialogFor.lengthSec"
     :thumbnail="dialogFor.thumbnail"
+    :tall="dialogFor.kind === 'reel'"
+    :start-at="dialogStart"
     @close="dialogFor = null"
   />
 

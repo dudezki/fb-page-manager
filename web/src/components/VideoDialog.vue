@@ -8,7 +8,7 @@ import VideoPlayer from "./VideoPlayer.vue";
  * The browser's own dialog keeps focus inside and closes on Escape; a click on the backdrop closes it too.
  * On phones it sits at the bottom of the screen as a sheet.
  */
-defineProps<{ pageId: string; videoId: string; label: string; lengthSec: number | null; thumbnail: string | null }>();
+defineProps<{ pageId: string; videoId: string; label: string; lengthSec: number | null; thumbnail: string | null; tall?: boolean; startAt?: number }>();
 const emit = defineEmits<{ close: [] }>();
 const el = ref<HTMLDialogElement | null>(null);
 // The dialog takes the video's own shape, so nothing shows beside it: the thumbnail's shape until the video's is known
@@ -47,7 +47,7 @@ onMounted(() => el.value?.showModal());
         class="absolute inset-0 size-full object-cover"
         @load="shape(($event.target as HTMLImageElement).naturalWidth, ($event.target as HTMLImageElement).naturalHeight)"
       />
-      <VideoPlayer :page-id="pageId" :video-id="videoId" :label="label" :length-sec="lengthSec" current autoplay @size="(w, h) => shape(w, h, true)" />
+      <VideoPlayer :page-id="pageId" :video-id="videoId" :label="label" :length-sec="lengthSec" :start-at="startAt ?? 0" current autoplay :float="tall === undefined ? undefined : { tall, thumbnail }" @size="(w, h) => shape(w, h, true)" @floated="el?.close()" />
     </div>
   </dialog>
 </template>

@@ -12,10 +12,12 @@ import NewPostMenu from "./components/NewPostMenu.vue";
 import InboxCounts from "./components/InboxCounts.vue";
 import SkeletonRegion from "./components/SkeletonRegion.vue";
 import UploadRing from "./components/UploadRing.vue";
+import FloatingPlayer from "./components/FloatingPlayer.vue";
 import { useSkeleton } from "./composables/useSkeleton";
 import { useAppStore } from "./stores/app";
 import { useLiveStore } from "./stores/live";
 import { useUploadsStore } from "./stores/uploads";
+import { usePlayerStore } from "./stores/player";
 import { num } from "./format";
 import type { Page } from "./api";
 import { isAway, onBack } from "./lib/attention";
@@ -23,6 +25,7 @@ import { isAway, onBack } from "./lib/attention";
 const store = useAppStore();
 const uploads = useUploadsStore();
 const live = useLiveStore();
+const player = usePlayerStore();
 const route = useRoute();
 const router = useRouter();
 const pickerOpen = ref(false);
@@ -152,6 +155,7 @@ watch([() => route.fullPath, signedIn], () => (lostPage.value = null));
 async function signOut() {
   await api.logout().catch(() => {});
   uploads.reset();
+  player.reset();
   live.stop();
   store.reset();
   await router.push({ name: "login" });
@@ -502,6 +506,7 @@ function choose(id: string) {
         <div :class="{ 'max-md:hidden': desktopOnly }"><RouterView /></div>
       </main>
       <UploadRing />
+      <FloatingPlayer :above-tabs="showTabs" />
     </div>
   </div>
 </template>
