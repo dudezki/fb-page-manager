@@ -71,16 +71,17 @@ test("only a clear answer from Facebook counts", () => {
   assert.deepEqual([said("published"), said("PUBLISHED"), said("scheduled"), said("draft"), said("new"), said(), heldState({})], ["published", "published", "scheduled", "scheduled", "unknown", "unknown", "unknown"]);
 });
 
-test("lists what is still to come, soonest first, by kind", { skip }, async () => {
+test("lists what is still to come, soonest first; Videos has the Reels too", { skip }, async () => {
   await movie("m1", { minutes: 90 });
   await movie("m2", { minutes: 30, thumb: null });
   await movie("m3", { minutes: -5 });
   await movie("m4", { status: "published" });
   await movie("m5", { format: "reel" });
   const videos = await here(() => listScheduledVideos(PAGE, "video"));
-  assert.deepEqual(videos.map((v) => [v.batchId, v.id]), [["m2", "92"], ["m1", "91"]]);
+  assert.deepEqual(videos.map((v) => [v.batchId, v.id]), [["m2", "92"], ["m5", "95"], ["m1", "91"]]);
+  assert.deepEqual(videos.map((v) => v.kind), ["video", "reel", "video"]);
   assert.equal(videos[0]!.thumbnail, "https://x.fbcdn.net/p.jpg");
-  assert.match(videos[1]!.thumbnail!, /^\/api\/batches\/m1\/thumbnail\?v=/);
+  assert.match(videos[2]!.thumbnail!, /^\/api\/batches\/m1\/thumbnail\?v=/);
   assert.deepEqual((await here(() => listScheduledVideos(PAGE, "reel"))).map((v) => v.batchId), ["m5"]);
 });
 
