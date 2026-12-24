@@ -175,7 +175,8 @@ const removed = (id: string) => (posts.value = posts.value.filter((p) => p.id !=
     <div id="content-tools" class="flex shrink-0 items-center gap-2" />
   </div>
 
-  <p v-if="!page && store.isOwner" class="py-6 text-small text-fg-3">
+  <!-- Movies can be uploaded before a Page is connected, so their list still shows. -->
+  <p v-if="!page && store.isOwner && (fromFacebook || type === 'photos')" class="py-6 text-small text-fg-3">
     <RouterLink :to="{ name: 'settings-connect' }" class="font-medium text-accent hover:underline">Connect a Page</RouterLink> to see its content.
   </p>
   <PhotosPane v-else-if="type === 'photos'" :key="`photos-${status}`" :status="status" :posts="posts" :loaded="postsLoaded" @deleted="removed" @error="error = $event" />
