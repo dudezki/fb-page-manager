@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, shallowRef, useId, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useId, watch } from "vue";
 import type { PostFormat } from "../api";
 import { canvasJpeg, fileToCanvas } from "../lib/cropImage";
 import {
@@ -8,11 +8,13 @@ import {
   FONT_IDS,
   FONTS,
   fontCss,
+  isKnown,
   loadFont,
   MAX_LINE,
   newDesign,
   outputSize,
   readyFonts,
+  sameDesign,
   splitTitle,
   STYLE_IDS,
   STYLES,
@@ -23,6 +25,7 @@ import {
   type StyleId,
 } from "../lib/coverText";
 import { openVideo, UnreadableVideo, type OpenVideo } from "../lib/videoFrames";
+import { useAppStore } from "../stores/app";
 import CoverSample from "./thumbnail/CoverSample.vue";
 import PicturePanel from "./thumbnail/PicturePanel.vue";
 import Drawer from "./Drawer.vue";
@@ -31,6 +34,7 @@ import Icon from "./Icon.vue";
 /**
  * Makes a thumbnail in the browser (Figma 66): a frame of the video or an image, with up to two lines of words.
  * Style, font, setup and alignment are tabs of one lookup. Hands back one JPEG; the page decides where it goes.
+ * The text setup starts from the person's default for the Page, if they saved one (Figma 75).
  * Everything stays as it was left while the page is open, so it can be opened again to change.
  */
 const props = defineProps<{
@@ -39,6 +43,8 @@ const props = defineProps<{
   videoSize: { width: number | null; height: number | null };
   format: PostFormat;
   title: string;
+  /** Whose default text setup to start from and save to. */
+  page?: { id: string; name: string } | null;
   saving?: boolean;
   error?: string | null;
   subtitle?: string;
@@ -230,7 +236,46 @@ function lastStyle(): StyleId {
   const s = localStorage.getItem(LAST_STYLE) as StyleId | null;
   return s && STYLE_IDS.includes(s) ? s : "headline";
 }
-const design = ref<Design>(newDesign(lastStyle()));
+
+/** This person's defaults: the Page's own, or else the one they saved last on another Page. */
+const store = useAppStore();
+const defaults = computed(() => (store.me?.thumbnailDefaults ?? []).filter((d) => isKnown(d.design)));
+const pageDefault = computed(() => defaults.value.find((d) => d.pageId === props.page?.id)?.design ?? null);
+const startDesign = (): Design => pageDefault.value ?? defaults.value[0]?.design ?? newDesign(lastStyle());
+let started = startDesign();
+const design = ref<Design>(started);
+let used = false; // a thumbnail was made with this design, so it stays for editing
+// Another Page chosen, or a default saved elsewhere: follow it until someone changes something here.
+watch([() => props.page?.id, defaults], () => {
+  if (used || !sameDesign(design.value, started)) return;
+  design.value = started = startDesign();
+  if (open.value) void withFont(design.value.font, () => undefined);
+});
+
+const isDefault = computed(() => !!pageDefault.value && sameDesign(design.value, pageDefault.value));
+const defaultState = ref<"idle" | "saving" | "failed">("idle");
+const statusLine = ref<HTMLElement | null>(null);
+watch([design, () => props.page?.id], () => defaultState.value === "failed" && (defaultState.value = "idle"));
+async function saveDefault() {
+  if (!props.page || defaultState.value === "saving") return;
+  defaultState.value = "saving";
+  try {
+    await store.saveThumbnailDefault(props.page.id, { ...design.value });
+    defaultState.value = "idle";
+    await keepFocus();
+  } catch {
+    defaultState.value = "failed";
+  }
+}
+function backToDefault() {
+  const d = pageDefault.value;
+  if (d) void withFont(d.font, () => ((design.value = d), void keepFocus()));
+}
+/** The pressed button is gone: keep the keyboard's place in the drawer. */
+async function keepFocus() {
+  await nextTick();
+  if (open.value && document.activeElement === document.body) statusLine.value?.focus();
+}
 const fontError = ref<{ font: FontId; retry: () => void } | null>(null);
 
 /** Switches only once the font is here, so the words are never drawn in the wrong one. */
@@ -352,6 +397,7 @@ async function use() {
     drawCover(c, width, height, picture.value, words.value, design.value, reel.value);
     const jpeg = await canvasJpeg(c);
     localStorage.setItem(LAST_STYLE, design.value.style);
+    used = true;
     emit("use", jpeg, source.value);
   } catch (e) {
     pictureError.value = e instanceof Error ? e.message : String(e);
@@ -398,6 +444,7 @@ defineExpose({
   /** Forgets the image. */
   clear() {
     imagePic.value = null;
+    used = false;
     source.value = "frame";
     pictureError.value = null;
   },
@@ -560,8 +607,27 @@ defineExpose({
     </template>
 
     <template #footer>
-      <div class="flex w-full items-center gap-3">
-        <span class="min-w-0 flex-1 truncate text-small text-fg-2 max-md:hidden">{{ summary }}</span>
+      <div class="flex w-full items-center gap-x-5 max-md:flex-wrap">
+        <p ref="statusLine" tabindex="-1" role="status" class="min-w-0 flex-1 truncate text-small text-fg-2 outline-none max-md:basis-full max-md:leading-[44px]" :class="{ 'max-md:hidden': !(hasWords && isDefault) }">
+          <span class="max-md:hidden">{{ summary }}<template v-if="hasWords && isDefault"> · </template></span>
+          <template v-if="hasWords && isDefault">Your default for {{ page?.name }}</template>
+        </p>
+        <!-- On phones this row keeps its height, so the button under it never moves. -->
+        <div v-if="page && !(hasWords && isDefault)" class="flex shrink-0 items-center gap-x-5 text-small max-md:min-h-[44px] max-md:w-full max-md:justify-between">
+          <template v-if="hasWords">
+            <span v-if="defaultState === 'failed'" role="alert" class="result-bad">Your default wasn't saved.</span>
+            <button v-else-if="pageDefault && defaultState !== 'saving'" type="button" class="font-medium text-accent hover:underline max-md:min-h-[44px]" @click="backToDefault">Back to my default</button>
+            <button
+              type="button"
+              class="font-medium max-md:min-h-[44px]"
+              :class="defaultState === 'saving' ? 'cursor-default text-fg-2' : 'text-accent hover:underline'"
+              :aria-disabled="defaultState === 'saving'"
+              @click="saveDefault"
+            >
+              {{ defaultState === "saving" ? "Saving…" : defaultState === "failed" ? "Try again" : "Save as default" }}
+            </button>
+          </template>
+        </div>
         <button type="button" class="btn btn-primary max-md:h-[48px] max-md:flex-1" :disabled="!canUse" @click="use">{{ saving ? (savingLabel ?? "Saving…") : (useLabel ?? "Use as thumbnail") }}</button>
       </div>
     </template>

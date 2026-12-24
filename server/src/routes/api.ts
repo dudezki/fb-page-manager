@@ -108,6 +108,7 @@ import { getPageSettings, PageSettingsFormSchema, PageSettingsSchema, savePageSe
 import { defaultSystemInstruction, getSettings, saveSettings, SettingsSchema } from "../settings.js";
 import { StudioError } from "../studio/studio.js";
 import { WardrobeError } from "../studio/wardrobe.js";
+import { saveThumbnailDefault, ThumbnailDesignSchema, thumbnailDefaults } from "../thumbnailDefaults.js";
 
 const IdParam = z.object({ id: z.string().min(1).max(120) });
 const UserIdParam = z.object({ id: z.uuid() });
@@ -332,10 +333,12 @@ export async function apiRoutes(app: FastifyInstance) {
     "/api/me",
     route(async (req) => {
       const user = requireUser(req);
-      const [settings, keys] = await Promise.all([getSettings(), aiKeys()]);
+      const [settings, keys, usage, defaults] = await Promise.all([getSettings(), aiKeys(), usageToday(user.id), thumbnailDefaults(user)]);
       return {
         user,
-        usage: await usageToday(user.id),
+        usage,
+        /** Their own starting text setup for thumbnails, per Page, the latest saved first. */
+        thumbnailDefaults: defaults,
         app: {
           graphVersion: config.facebook.graphVersion,
           aiProvider: settings.aiProvider,
@@ -349,6 +352,18 @@ export async function apiRoutes(app: FastifyInstance) {
           storageConfigured: storageReady(),
         },
       };
+    }),
+  );
+
+  // Their own only: another person's default for the same Page is never read or changed.
+  app.put(
+    "/api/pages/:id/thumbnail-default",
+    route(async (req) => {
+      const user = requireUser(req);
+      const p = parse(IdParam, req.params);
+      requirePage(user, p.id);
+      await saveThumbnailDefault(user.id, p.id, parse(ThumbnailDesignSchema, req.body));
+      return { ok: true };
     }),
   );
 

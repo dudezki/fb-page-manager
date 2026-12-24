@@ -125,6 +125,11 @@ export interface Design {
   dy: number;
 }
 
+/** A saved design may name a style or font that has since been removed. */
+export const isKnown = (d: Design) => d.style in STYLES && d.font in FONTS;
+export const sameDesign = (a: Design, b: Design) =>
+  (["style", "font", "size", "second", "opacity", "shade", "col", "row", "dx", "dy"] as const).every((k) => a[k] === b[k]) && a.colors.every((c, i) => c.toLowerCase() === b.colors[i]!.toLowerCase());
+
 export function styleSettings(style: StyleId): Pick<Design, "style" | "font" | "colors" | "second"> {
   const s = STYLES[style];
   return { style, font: s.font, colors: [...s.colors], second: s.second };

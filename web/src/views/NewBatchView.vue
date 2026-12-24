@@ -699,6 +699,7 @@ async function submit() {
     :video-size="meta"
     :format="format"
     :title="title"
+    :page="store.pages.find((p) => p.id === pageId)"
     @use="useMade"
   />
 </template>
