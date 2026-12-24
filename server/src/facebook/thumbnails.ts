@@ -11,6 +11,7 @@ import { resolveImageModel } from "./imageModelList.js";
 import { insightsFor, sum } from "./insights.js";
 import { getPageToken } from "./pages.js";
 import { playLink } from "./playLink.js";
+import { chosenThumbnail, THUMBNAILS, thumbnailOf, type RemoteThumbnail } from "./sharpThumbnail.js";
 
 /**
  * Thumbnails for videos already on the Page: list them straight from Facebook (so old videos are
@@ -55,6 +56,7 @@ interface Remote {
   permalink_url?: string;
   picture?: string;
   source?: string;
+  thumbnails?: { data?: RemoteThumbnail[] };
 }
 
 const toVideo = (r: Remote, kind: VideoKind, asked = false): PageVideo => ({
@@ -66,7 +68,7 @@ const toVideo = (r: Remote, kind: VideoKind, asked = false): PageVideo => ({
   createdAt: r.created_time ?? null,
   lengthSec: r.length ?? null,
   permalink: r.permalink_url ? (r.permalink_url.startsWith("http") ? r.permalink_url : `https://www.facebook.com${r.permalink_url}`) : null,
-  thumbnail: r.picture ?? null,
+  thumbnail: chosenThumbnail(r.thumbnails)?.uri ?? r.picture ?? null,
 });
 
 async function tokenFor(pageId: string) {
@@ -82,28 +84,24 @@ export async function listPageVideos(pageId: string, kind: VideoKind, after?: st
   const token = await tokenFor(pageId);
   const edge = kind === "reel" ? `${pageId}/video_reels` : `${pageId}/videos`;
   type ListRes = { data: Remote[]; paging?: { cursors?: { after?: string }; next?: string } };
-  let res: ListRes;
-  // The play link is only read to know whether a video can be played; the link itself is asked for again on play,
-  // because it expires. If the edge refuses the field, the list still loads and every video offers play.
-  let asked = false;
-  try {
-    res = await graphGet<ListRes>(edge, token, { fields: `${FIELDS},source`, limit: PAGE_SIZE, after });
-    asked = true;
-  } catch (e) {
-    // Some edges reject a field list: first without the play link, then ids only, reading each item's details.
-    if (!(e instanceof GraphError) || e.code !== 100) throw new ThumbError(friendly(e), 502);
+  // Some edges reject a field list, so each try asks for less: the full-size thumbnails, then the play link, then only
+  // the basics, then ids alone. The play link is only read to know whether a video can be played; it is asked for again
+  // on play, because it expires. When it could not be asked, every video offers play.
+  const tries = [`${FIELDS},source,${THUMBNAILS}`, `${FIELDS},source`, FIELDS, undefined];
+  for (const [i, fields] of tries.entries()) {
     try {
-      res = await graphGet<ListRes>(edge, token, { fields: FIELDS, limit: PAGE_SIZE, after }).catch((e1) => {
-        if (e1 instanceof GraphError && e1.code === 100) return graphGet<ListRes>(edge, token, { limit: PAGE_SIZE, after }).then((r) => ({ ...r, ids: true }));
-        throw e1;
-      });
-      if (!("ids" in res)) return { videos: res.data.map((r) => toVideo(r, kind)), next: res.paging?.next ? (res.paging.cursors?.after ?? null) : null };
-      res.data = await Promise.all(res.data.map((d) => graphGet<Remote>(d.id, token, { fields: FIELDS }).catch(() => d)));
-    } catch (e2) {
-      throw new ThumbError(friendly(e2), 502);
+      const res = await graphGet<ListRes>(edge, token, { fields, limit: PAGE_SIZE, after });
+      if (!fields) res.data = await Promise.all(res.data.map((d) => graphGet<Remote>(d.id, token, { fields: FIELDS }).catch(() => d)));
+      const sharp = res.data.filter((r) => chosenThumbnail(r.thumbnails)).length;
+      console.info(`video-list ${kind}: ${sharp} of ${res.data.length} with a full-size thumbnail, try ${i + 1}`); // no ids: just enough to spot a refusal
+      return { videos: res.data.map((r) => toVideo(r, kind, i < 2)), next: res.paging?.next ? (res.paging.cursors?.after ?? null) : null };
+    } catch (e) {
+      // 100 is a refused field; 1 is what Facebook answers when a list is too much to put together, so only the first try gets it.
+      const askLess = e instanceof GraphError && (e.code === 100 || (i === 0 && e.code === 1));
+      if (!askLess || i === tries.length - 1) throw new ThumbError(friendly(e), 502);
     }
   }
-  return { videos: res.data.map((r) => toVideo(r, kind, asked)), next: res.paging?.next ? (res.paging.cursors?.after ?? null) : null };
+  throw new ThumbError("Facebook didn't return the videos. Try again.", 502);
 }
 
 export interface VideoStats {
@@ -210,10 +208,9 @@ async function setPreferred(videoId: string, token: string, image: Blob, filenam
   } catch (e) {
     throw new ThumbError(friendly(e), 502);
   }
-  const after = await graphGet<Remote>(videoId, token, { fields: "picture" }).catch(() => null);
-  const picture = after?.picture ?? null;
+  const { picture, best } = await thumbnailOf(videoId, token);
   if (picture) await q("UPDATE posts SET thumbnail_url = $2 WHERE id = $1", [videoId, picture]);
-  return picture;
+  return best;
 }
 
 /** Makes one of Facebook's own frames the thumbnail. The frame is looked up by id, never taken from the request as a URL. */
