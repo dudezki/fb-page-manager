@@ -7,7 +7,7 @@ import { useAppStore } from "../stores/app";
 /** A calendar entry as a link to its own page. Contributors can't open photo posts here: a posted one opens on Facebook, a scheduled one is plain text. */
 const props = defineProps<{ item: CalendarItem }>();
 const store = useAppStore();
-const to = computed(() => (props.item.kind === "movie" ? `/batches/${encodeURIComponent(props.item.id)}` : store.isOwner ? `/posts/${props.item.id}` : null));
+const to = computed(() => (props.item.kind === "movie" ? `/content/movies/${encodeURIComponent(props.item.id)}` : store.isOwner ? `/content/posts/${props.item.id}` : null));
 </script>
 
 <template>

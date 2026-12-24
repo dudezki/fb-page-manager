@@ -1,6 +1,9 @@
 import { request } from "../api";
 
-/** Client for Page data (/page-data): profile texts, AI suggestions, content plan and the signals behind them. */
+/**
+ * Client for a Page's own data: profile texts, AI suggestions, content plan and the signals behind them. Home's
+ * Content plan and Audience tabs and the Profile section of the Page's settings show it (composables/usePageData.ts).
+ */
 
 export type PageDataField = "bio" | "persona" | "audience";
 

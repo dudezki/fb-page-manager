@@ -1,36 +1,30 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { useRouter } from "vue-router";
-import { aiImageUrl, api, type PhotoPost, type PhotoPostListItem } from "../api";
-import Icon, { type IconName } from "../components/Icon.vue";
-import StatusBar from "../components/StatusBar.vue";
-import ModelLogo from "../components/ModelLogo.vue";
-import PostHoverCard from "../components/PostHoverCard.vue";
-import { ago, usd, when } from "../format";
-import { modelById } from "../lib/imageModels";
-import { useAppStore } from "../stores/app";
+import { aiImageUrl, api, type PhotoPost, type PhotoPostListItem } from "../../api";
+import Icon, { type IconName } from "../Icon.vue";
+import StatusBar from "../StatusBar.vue";
+import ModelLogo from "../ModelLogo.vue";
+import PostHoverCard from "../PostHoverCard.vue";
+import { ago, usd, when } from "../../format";
+import { POST_STATUS, postIn, type ContentStatus } from "../../lib/content";
+import { modelById } from "../../lib/imageModels";
+import { useAppStore } from "../../stores/app";
 
 /**
- * Photo posts made in this app for the selected Page: drafts (saved as you work), scheduled, and already on Facebook.
+ * The Content page with only photos showing: the selected Page's photo posts for one tab (drafts, scheduled, or
+ * already on Facebook). The page loads the posts and draws the heading, tabs and filters; this draws the list.
  * Three views of the same list, remembered on this device: a detailed List, a Grid of equal tiles, and Masonry
  * cards at each image's own shape. Model, image count and AI cost come from the images made for each post.
  */
+const props = defineProps<{ status: ContentStatus; posts: PhotoPostListItem[]; loaded: boolean }>();
+const emit = defineEmits<{ deleted: [id: string]; error: [message: string] }>();
+
 const store = useAppStore();
-const router = useRouter();
 const page = computed(() => store.selectedPage);
 
-const posts = ref<PhotoPostListItem[]>([]);
-const loaded = ref(false);
-const error = ref<string | null>(null);
-const tab = ref<PhotoPost["status"]>("draft");
-/** Scheduled only shows while something is scheduled. */
-const tabs = computed(() => [
-  { key: "draft" as const, label: "Drafts" },
-  ...(count("scheduled") ? [{ key: "scheduled" as const, label: "Scheduled" }] : []),
-  { key: "posted" as const, label: "Posted" },
-]);
-const count = (k: PhotoPost["status"]) => posts.value.filter((p) => p.status === k).length;
-const rows = computed(() => posts.value.filter((p) => p.status === tab.value));
+/** The photo-post status this tab lists. */
+const tab = computed(() => POST_STATUS[props.status]);
+const rows = computed(() => props.posts.filter(postIn(props.status)));
 
 // ---- View: List, Grid or Masonry, remembered on this device -----------------------------------------------
 type View = "list" | "grid" | "masonry";
@@ -46,45 +40,14 @@ watch(view, (v) => {
   hover.value = null;
 });
 
-async function load() {
-  const p = page.value;
-  if (!p) return;
-  loaded.value = false;
-  error.value = null;
-  try {
-    posts.value = (await api.photoPosts(p.id)).posts;
-    // Open on what's there: drafts first, then scheduled, then posted.
-    if (!count(tab.value)) tab.value = (["draft", "scheduled", "posted"] as const).find((k) => count(k)) ?? "draft";
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
-  } finally {
-    loaded.value = true;
-  }
-}
-watch(() => page.value?.id, load, { immediate: true });
-
-const creating = ref(false);
-async function newPost() {
-  if (!page.value || creating.value) return;
-  creating.value = true;
-  try {
-    const { post } = await api.createDraft(page.value.id);
-    await router.push({ name: "post", params: { id: post.id } });
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
-  } finally {
-    creating.value = false;
-  }
-}
-
 async function remove(p: PhotoPost) {
   if (!confirm("Delete this draft and its images? This can't be undone.")) return;
   try {
     await api.deleteDraft(p.id);
     hover.value = null;
-    posts.value = posts.value.filter((x) => x.id !== p.id);
+    emit("deleted", p.id);
   } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
+    emit("error", e instanceof Error ? e.message : String(e));
   }
 }
 
@@ -151,53 +114,34 @@ const columns = computed(() => {
 </script>
 
 <template>
-  <header class="mb-4 flex flex-wrap items-end gap-3 md:mb-5">
-    <h1 class="flex-1 text-page font-semibold">Posts</h1>
-    <button class="btn btn-primary max-md:h-11" :disabled="!page || creating" @click="newPost"><Icon name="square-plus" /> {{ creating ? "Starting…" : "New post" }}</button>
-  </header>
+  <!-- The view toggle sits in the page's filter row. -->
+  <Teleport defer to="#content-tools">
+    <div role="group" aria-label="View" class="flex rounded-md border border-line-strong p-0.5">
+      <button
+        v-for="o in VIEWS"
+        :key="o.v"
+        type="button"
+        class="grid h-7 w-8 place-items-center rounded-sm transition-colors max-md:h-9 max-md:w-11"
+        :class="view === o.v ? 'bg-hover text-fg' : 'text-fg-3 hover:text-fg'"
+        :aria-pressed="view === o.v"
+        :aria-label="`${o.l} view`"
+        :title="`${o.l} view`"
+        @click="view = o.v"
+      >
+        <Icon :name="o.icon" />
+      </button>
+    </div>
+  </Teleport>
 
   <p v-if="!page" class="text-small text-fg-3">Connect a Page in Settings first.</p>
-  <p v-if="error" role="alert" class="notice notice-bad mb-4">{{ error }}</p>
 
-  <template v-if="page">
-    <div class="mb-2 flex items-center gap-3 border-b border-line">
-      <div role="tablist" aria-label="Post status" class="flex flex-1 gap-1">
-        <button
-          v-for="t in tabs"
-          :key="t.key"
-          role="tab"
-          :aria-selected="tab === t.key"
-          class="-mb-px flex h-9 items-center gap-1.5 border-b-2 px-3 text-small max-md:h-11"
-          :class="tab === t.key ? 'border-accent font-medium text-fg' : 'border-transparent text-fg-2 hover:text-fg'"
-          @click="tab = t.key"
-        >
-          {{ t.label }}
-          <span v-if="loaded" class="tnum text-cap text-fg-3">{{ count(t.key) }}</span>
-        </button>
-      </div>
-      <div role="group" aria-label="View" class="mb-1.5 flex rounded-md border border-line-strong p-0.5">
-        <button
-          v-for="o in VIEWS"
-          :key="o.v"
-          type="button"
-          class="grid h-7 w-8 place-items-center rounded-sm transition-colors max-md:h-9 max-md:w-11"
-          :class="view === o.v ? 'bg-hover text-fg' : 'text-fg-3 hover:text-fg'"
-          :aria-pressed="view === o.v"
-          :aria-label="`${o.l} view`"
-          :title="`${o.l} view`"
-          @click="view = o.v"
-        >
-          <Icon :name="o.icon" />
-        </button>
-      </div>
-    </div>
-
+  <template v-else>
     <ul v-if="!loaded" class="divide-y divide-line" aria-hidden="true">
       <li v-for="i in 3" :key="i" class="flex items-center gap-3 py-2.5"><span class="bone size-10 rounded" /><span class="bone h-4 w-2/3 rounded" /></li>
     </ul>
 
     <p v-else-if="!rows.length" class="py-6 text-small text-fg-3">
-      {{ tab === "draft" ? "No drafts. Start one with New post." : `Nothing posted to ${page.name} from here yet.` }}
+      {{ { todo: "No drafts. Start one with New post.", scheduled: "No scheduled photos.", published: `Nothing posted to ${page.name} from here yet.` }[status] }}
     </p>
 
     <!-- List: one line per post; on phones the details fold into a second line. -->

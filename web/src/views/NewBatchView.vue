@@ -216,7 +216,7 @@ async function submit() {
   try {
     await uploads.uploadMovie(batch, video.value, meta.value, thumb.value);
     if (router.currentRoute.value.name === "new-batch") {
-      if (batch.pageId) store.selectPage(batch.pageId); // Uploads lists the current Page only: go where the movie is
+      if (batch.pageId) store.selectPage(batch.pageId); // Content lists the current Page only: go where the movie is
       await router.replace({ name: "batch", params: { id: batch.id } });
     }
   } catch (e) {
@@ -233,9 +233,9 @@ async function submit() {
     <div class="flex flex-wrap items-end gap-x-6 gap-y-3 pb-4">
       <div class="min-w-[240px] flex-1">
         <RouterLink
-          to="/batches"
+          to="/content"
           class="-ml-1 mb-1 inline-flex h-11 items-center gap-1 text-body text-accent md:hidden"
-          ><Icon name="chevron-left" :size="18" /> Uploads</RouterLink
+          ><Icon name="chevron-left" :size="18" /> Content</RouterLink
         >
         <h1 class="text-page font-semibold">Upload a movie</h1>
         <div
@@ -334,7 +334,7 @@ async function submit() {
       </div>
       <div v-else class="ml-auto flex flex-col items-end gap-1.5 max-md:hidden">
         <div class="flex items-center gap-1.5">
-          <RouterLink to="/batches" class="btn btn-ghost">Cancel</RouterLink>
+          <RouterLink to="/content" class="btn btn-ghost">Cancel</RouterLink>
           <button
             type="submit"
             form="upload-form"

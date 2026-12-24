@@ -494,7 +494,7 @@ const steps = [
   <!-- Header actions live in the Upload header (see NewBatchView). -->
   <Teleport to="#upload-actions" defer>
     <div class="flex items-center gap-1.5">
-      <RouterLink to="/batches" class="btn btn-ghost">Cancel</RouterLink>
+      <RouterLink :to="{ name: 'batches' }" class="btn btn-ghost">Cancel</RouterLink>
       <button
         type="button"
         class="btn btn-primary"
@@ -646,7 +646,7 @@ const steps = [
               class="mt-3 text-small text-warn"
             >
               None of this character's pictures can go to Kling: it takes JPEG or
-              PNG. Add a picture on the Characters page.
+              PNG. Add a picture in Assets, under Characters.
             </p>
             <div
               v-else

@@ -35,40 +35,32 @@ const signedIn = computed(() => !route.meta.public && !!store.me);
 const nav = computed(() => {
   const items: { to: string; label: string; icon: IconName }[] = [
     { to: "/", label: "Home", icon: "home" },
-    { to: "/batches", label: "Uploads", icon: "film" },
-    { to: "/inbox", label: "Inbox", icon: "inbox" },
+    { to: "/content", label: "Content", icon: "film" },
   ];
+  // Uploads, Posts and Videos are Content; Characters, Page data, People and AI spend live inside Assets, Home and Settings (Figma 72).
+  items.push({ to: "/calendar", label: "Calendar", icon: "calendar" }, { to: "/inbox", label: "Inbox", icon: "inbox" });
   if (store.isOwner)
     items.push(
       { to: "/automation", label: "Automation", icon: "bolt" },
-      { to: "/posts", label: "Posts", icon: "square-plus" },
-      { to: "/calendar", label: "Calendar", icon: "calendar" },
       { to: "/assets", label: "Assets", icon: "image" },
-      { to: "/page-data", label: "Page data", icon: "chart" },
-      { to: "/characters", label: "Characters", icon: "user" },
-      { to: "/videos", label: "Videos", icon: "image" },
-      { to: "/ai-spend", label: "AI spend", icon: "coins" },
-      { to: "/users", label: "People", icon: "users" },
       { to: "/settings", label: "Settings", icon: "settings" },
     );
-  else items.push({ to: "/calendar", label: "Calendar", icon: "calendar" });
   return items;
 });
 /** Phones (under 768px): bottom tabs. Detail screens hide them; they have their own sticky action bar. */
 const tabs = computed(() => {
   const items: { to: string; label: string; icon: IconName; primary?: boolean }[] = [
     { to: "/", label: "Home", icon: "home" },
-    { to: "/batches", label: "Uploads", icon: "film" },
-    { to: "/batches/new", label: "Upload", icon: "upload", primary: true },
+    { to: "/content", label: "Content", icon: "film" },
+    { to: "/content/upload", label: "Upload", icon: "upload", primary: true },
     { to: "/inbox", label: "Inbox", icon: "inbox" },
+    { to: "/calendar", label: "Calendar", icon: "calendar" },
   ];
-  if (store.isOwner) items.push({ to: "/posts", label: "Posts", icon: "square-plus" }, { to: "/videos", label: "Videos", icon: "image" });
-  else items.push({ to: "/calendar", label: "Calendar", icon: "calendar" });
   return items;
 });
 const showTabs = computed(() => route.name !== "batch" && route.name !== "new-batch" && route.name !== "post" && route.name !== "inbox-thread");
 /** Settings, People and Characters are desktop tools; phones get a short note instead. */
-const desktopOnly = computed(() => typeof route.name === "string" && (route.name === "users" || route.name === "characters" || route.name === "assets" || route.name === "page-data" || route.name.startsWith("settings")));
+const desktopOnly = computed(() => typeof route.name === "string" && (route.name === "users" || route.name === "characters" || route.name === "assets" || route.name === "page-data" || route.name === "audience" || route.name.startsWith("settings")));
 /** Screens that fill the main area and set their own insets. */
 const edgeToEdge = computed(() => typeof route.name === "string" && (route.name.startsWith("inbox") || route.name.startsWith("automation")));
 const sheetOpen = ref(false);
@@ -80,7 +72,9 @@ function chooseFromSheet(id: string) {
   store.selectPage(id);
   sheetOpen.value = false;
 }
-const isActive = (to: string) => route.path === to || (to !== "/" && route.path.startsWith(to) && route.path !== "/batches/new");
+/** Home also owns its Content plan and Audience tabs, which have addresses of their own. */
+const isActive = (to: string) =>
+  route.path === to || (to === "/" ? route.name === "page-data" || route.name === "audience" : route.path.startsWith(to) && route.name !== "new-batch");
 const accountName = computed(() => store.me?.user.name || store.me?.user.email || "");
 const pageLabel = computed(() => store.selectedPage?.name ?? (!store.batchesLoaded ? "Loading" : store.isOwner ? "No Page connected" : "No Page assigned"));
 
@@ -310,7 +304,7 @@ function choose(id: string) {
         <Icon name="refresh" :size="14" /> Reconnecting. Counts from {{ live.staleSince }}
       </p>
 
-      <RouterLink to="/batches/new" class="btn btn-primary mt-4 mb-4 w-full justify-center"><Icon name="upload" /> Upload a movie</RouterLink>
+      <RouterLink :to="{ name: 'new-batch' }" class="btn btn-primary mt-4 mb-4 w-full justify-center"><Icon name="upload" /> Upload a movie</RouterLink>
 
       <nav aria-label="Main" class="flex flex-col gap-0.5">
         <RouterLink
@@ -325,7 +319,7 @@ function choose(id: string) {
           <Icon :name="item.icon" :size="18" />
           <span class="flex-1">{{ item.label }}</span>
           <span
-            v-if="store.isOwner && item.to === '/batches' && store.newBatches.length"
+            v-if="store.isOwner && item.to === '/content' && store.newBatches.length"
             class="count"
             :aria-label="`${store.newBatches.length} new`"
             >{{ store.newBatches.length }}</span
@@ -424,7 +418,7 @@ function choose(id: string) {
             >
               <Icon :name="t.icon" :size="22" />
               <span
-                v-if="store.isOwner && t.to === '/batches' && store.newBatches.length"
+                v-if="store.isOwner && t.to === '/content' && store.newBatches.length"
                 class="count absolute -top-1 right-0.5"
                 :aria-label="`${store.newBatches.length} new`"
                 >{{ store.newBatches.length }}</span
@@ -474,7 +468,7 @@ function choose(id: string) {
         <RouterLink v-if="store.isOwner" to="/automation" class="mt-3 flex min-h-12 items-center gap-2.5 rounded-xl bg-surface px-3 text-body text-fg active:bg-hover">
           <Icon name="bolt" :size="18" class="text-fg-3" /> Automation
         </RouterLink>
-        <RouterLink v-if="store.isOwner" to="/ai-spend" class="mt-3 flex min-h-12 items-center gap-2.5 rounded-xl bg-surface px-3 text-body text-fg active:bg-hover">
+        <RouterLink v-if="store.isOwner" :to="{ name: 'ai-spend' }" class="mt-3 flex min-h-12 items-center gap-2.5 rounded-xl bg-surface px-3 text-body text-fg active:bg-hover">
           <Icon name="coins" :size="18" class="text-fg-3" /> AI spend
         </RouterLink>
         <p v-if="store.isOwner" class="mt-3 flex items-center gap-2.5 rounded-xl bg-surface px-3 py-2.5 text-small text-fg-2">

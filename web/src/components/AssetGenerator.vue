@@ -255,7 +255,7 @@ async function upload(file: File | undefined) {
             <span v-if="c.setIds.length" class="tnum text-cap font-normal text-fg-3">{{ c.setIds.length }}</span>
           </button>
           <RouterLink
-            to="/characters"
+            :to="{ name: 'characters' }"
             class="flex h-9 items-center gap-1.5 rounded-full border border-dashed border-line px-3 text-small font-medium text-fg-2 hover:text-fg max-md:h-11"
           >
             {{ characters.length ? "Manage characters" : "Create a character" }}

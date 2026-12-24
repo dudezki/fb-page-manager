@@ -15,16 +15,26 @@ const router = createRouter({
     { path: "/request-access", name: "request-access", component: () => import("./views/LoginView.vue"), meta: { title: "Request access", public: true } },
     { path: "/set-password", name: "set-password", component: () => import("./views/SetPasswordView.vue"), meta: { title: "Set your password", public: true } },
     { path: "/", name: "home", component: () => import("./views/HomeView.vue"), meta: { title: "Home" } },
-    { path: "/batches", name: "batches", component: () => import("./views/BatchesView.vue"), meta: { title: "Uploads" } },
-    { path: "/batches/new", name: "new-batch", component: () => import("./views/NewBatchView.vue"), meta: { title: "Upload a movie" } },
-    { path: "/batches/:id", name: "batch", component: () => import("./views/BatchView.vue"), props: true, meta: { title: "Movie" } },
-    { path: "/posts", name: "posts", component: () => import("./views/PostsView.vue"), meta: { title: "Posts", owner: true } },
-    { path: "/posts/:id", name: "post", component: () => import("./views/PostView.vue"), props: true, meta: { title: "Post", owner: true } },
+    // Uploads, Posts and Videos are one page, Content (Figma 72). Route names are kept; the old addresses redirect below.
+    { path: "/content", name: "batches", component: () => import("./views/ContentView.vue"), meta: { title: "Content" } },
+    { path: "/content/scheduled", name: "content-scheduled", component: () => import("./views/ContentView.vue"), meta: { title: "Content" } },
+    { path: "/content/published", name: "videos", component: () => import("./views/ContentView.vue"), meta: { title: "Content" } },
+    { path: "/content/upload", name: "new-batch", component: () => import("./views/NewBatchView.vue"), meta: { title: "Upload a movie" } },
+    { path: "/content/movies/:id", name: "batch", component: () => import("./views/BatchView.vue"), props: true, meta: { title: "Movie" } },
+    { path: "/content/posts/:id", name: "post", component: () => import("./views/PostView.vue"), props: true, meta: { title: "Post", owner: true } },
+    { path: "/batches", redirect: (to) => ({ name: "batches", query: to.query, hash: to.hash }) },
+    { path: "/batches/new", redirect: (to) => ({ name: "new-batch", query: to.query, hash: to.hash }) },
+    { path: "/batches/:id", redirect: (to) => ({ name: "batch", params: to.params, query: to.query, hash: to.hash }) },
+    { path: "/posts", redirect: (to) => ({ name: "batches", query: { ...to.query, type: "photos" }, hash: to.hash }) },
+    { path: "/posts/:id", redirect: (to) => ({ name: "post", params: to.params, query: to.query, hash: to.hash }) },
+    { path: "/videos", redirect: (to) => ({ name: "videos", query: to.query, hash: to.hash }) },
     { path: "/calendar", name: "calendar", component: () => import("./views/CalendarView.vue"), meta: { title: "Calendar" } },
     { path: "/calendar/week/:id", name: "week-plan", component: () => import("./views/WeekPlanView.vue"), props: true, meta: { title: "Week plan", owner: true } },
-    { path: "/post", redirect: "/posts" }, // the first link to this page
-    { path: "/characters", name: "characters", component: () => import("./views/CharactersView.vue"), meta: { title: "Characters", owner: true } },
+    { path: "/post", redirect: { name: "batches", query: { type: "photos" } } }, // the first link to this page
+    // Characters is a tab of Assets (Figma 72 D); the route keeps its name so links to it still work.
     { path: "/assets", name: "assets", component: () => import("./views/AssetsView.vue"), meta: { title: "Assets", owner: true } },
+    { path: "/assets/characters", name: "characters", component: () => import("./views/AssetsView.vue"), meta: { title: "Characters", owner: true } },
+    { path: "/characters", redirect: (to) => ({ name: "characters", query: to.query, hash: to.hash }) },
     { path: "/inbox", name: "inbox", component: () => import("./views/InboxView.vue"), meta: { title: "Inbox" } },
     { path: "/inbox/:threadId", name: "inbox-thread", component: () => import("./views/InboxView.vue"), props: true, meta: { title: "Inbox" } },
     // Contributors get a line saying whose job it is, not a silent redirect (Figma 51), so no `owner` here.
@@ -32,10 +42,15 @@ const router = createRouter({
     { path: "/automation/:pageId", name: "automation-page", component: () => import("./views/AutomationPageView.vue"), props: true, meta: { title: "Automation" } },
     { path: "/automation/:pageId/activity", name: "automation-activity", component: () => import("./views/AutomationPageView.vue"), props: true, meta: { title: "Automation activity" } },
     { path: "/automation/:pageId/activity/:runId", name: "automation-run", component: () => import("./views/AutomationPageView.vue"), props: true, meta: { title: "Automation activity" } },
-    { path: "/page-data", name: "page-data", component: () => import("./views/PageDataView.vue"), meta: { title: "Page data", owner: true } },
-    { path: "/videos", name: "videos", component: () => import("./views/VideosView.vue"), meta: { title: "Videos", owner: true } },
-    { path: "/ai-spend", name: "ai-spend", component: () => import("./views/SpendView.vue"), meta: { title: "AI spend", owner: true } },
-    { path: "/users", name: "users", component: () => import("./views/UsersView.vue"), meta: { title: "People", owner: true } },
+    // Page data's plan and audience are tabs of Home (Figma 72 E); its profile is in the Page's settings.
+    { path: "/plan", name: "page-data", component: () => import("./views/HomeView.vue"), meta: { title: "Content plan", owner: true } },
+    { path: "/audience", name: "audience", component: () => import("./views/HomeView.vue"), meta: { title: "Audience", owner: true } },
+    { path: "/page-data", redirect: (to) => ({ name: "page-data", query: to.query, hash: to.hash }) },
+    // People and AI spend are panes of Settings (Figma 72 F). The old addresses redirect below.
+    { path: "/settings/people", name: "users", component: () => import("./views/SettingsView.vue"), meta: { title: "People", owner: true } },
+    { path: "/settings/ai-spend", name: "ai-spend", component: () => import("./views/SettingsView.vue"), meta: { title: "AI spend and budget", owner: true } },
+    { path: "/ai-spend", redirect: (to) => ({ name: "ai-spend", query: to.query, hash: to.hash }) },
+    { path: "/users", redirect: (to) => ({ name: "users", query: to.query, hash: to.hash }) },
     { path: "/settings", name: "settings", component: () => import("./views/SettingsView.vue"), meta: { title: "Settings", owner: true } },
     {
       path: "/settings/connect",
@@ -82,6 +97,8 @@ router.beforeEach(async (to) => {
   if (to.meta.owner && !store.isOwner) return { name: "home" };
   // Connecting a Page used to be a section of the defaults; keep old links working.
   if (to.name === "settings" && to.hash === "#connect") return { name: "settings-connect" };
+  // The AI budget moved from the defaults to the spend pane.
+  if (to.name === "settings" && to.hash === "#ai-budget") return { name: "ai-spend", hash: "#ai-budget" };
   return true;
 });
 

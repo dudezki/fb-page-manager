@@ -5,17 +5,23 @@ import Icon from "../components/Icon.vue";
 import ArtworkModelsPane from "../components/settings/ArtworkModelsPane.vue";
 import ConnectPagePane from "../components/settings/ConnectPagePane.vue";
 import PageSettingsPane from "../components/settings/PageSettingsPane.vue";
+import PeoplePane from "../components/settings/PeoplePane.vue";
+import SpendPane from "../components/settings/SpendPane.vue";
 import WardrobePane from "../components/settings/WardrobePane.vue";
 import WorkspaceSettingsPane from "../components/settings/WorkspaceSettingsPane.vue";
 import { useAppStore } from "../stores/app";
 
 // /settings shows the workspace defaults; /settings/connect connects a Page; /settings/artwork-models the artwork picker's models;
-// /settings/wardrobe the outfits and clothing pieces; /settings/pages/:pageId one Page.
+// /settings/wardrobe the outfits and clothing pieces; /settings/people who can sign in; /settings/ai-spend the AI spend
+// and its budget; /settings/pages/:pageId one Page.
 const props = defineProps<{ pageId?: string }>();
 const route = useRoute();
 const artwork = computed(() => route.name === "settings-artwork");
 const wardrobe = computed(() => route.name === "settings-wardrobe");
 const connecting = computed(() => route.name === "settings-connect");
+const people = computed(() => route.name === "users");
+const spend = computed(() => route.name === "ai-spend");
+const defaults = computed(() => route.name === "settings");
 const store = useAppStore();
 const page = computed(() => (props.pageId ? (store.pages.find((p) => p.id === props.pageId) ?? null) : null));
 const initials = (name: string) =>
@@ -30,7 +36,8 @@ const rowState = (active: boolean) => (active ? "bg-raised text-fg" : "text-fg-2
 </script>
 
 <template>
-  <header class="mb-7">
+  <!-- Phones get AI spend alone: it is the one settings pane made for them, so the heading and the list step aside. -->
+  <header class="mb-7" :class="{ 'max-md:sr-only': spend }">
     <h1 class="text-page font-semibold">Settings</h1>
     <p class="mt-1 max-w-[80ch] text-small text-fg-3">
       Each Page keeps its own persona, instruction and rules. Workspace defaults apply wherever a Page has not set its own.
@@ -38,7 +45,7 @@ const rowState = (active: boolean) => (active ? "bg-raised text-fg" : "text-fg-2
   </header>
 
   <div class="gap-10 md:grid md:grid-cols-[220px_minmax(0,1fr)]">
-    <nav class="mb-8 space-y-5 md:mb-0" aria-label="Settings">
+    <nav class="mb-8 space-y-5 md:mb-0" :class="{ 'max-md:hidden': spend }" aria-label="Settings">
       <div>
         <h2 class="px-2 pb-1.5 text-cap font-medium text-fg-3">Pages</h2>
         <ul class="space-y-0.5">
@@ -68,8 +75,8 @@ const rowState = (active: boolean) => (active ? "bg-raised text-fg" : "text-fg-2
           <li>
             <RouterLink
               :to="{ name: 'settings' }"
-              :class="[row, rowState(!pageId && !artwork && !wardrobe && !connecting)]"
-              :aria-current="!pageId && !artwork && !wardrobe && !connecting ? 'page' : undefined"
+              :class="[row, rowState(defaults)]"
+              :aria-current="defaults ? 'page' : undefined"
               ><Icon name="settings" class="mx-0.5" /> Defaults</RouterLink
             >
           </li>
@@ -83,11 +90,21 @@ const rowState = (active: boolean) => (active ? "bg-raised text-fg" : "text-fg-2
               ><Icon name="hanger" class="mx-0.5" /> Wardrobe</RouterLink
             >
           </li>
+          <li>
+            <RouterLink :to="{ name: 'users' }" :class="[row, rowState(people)]" :aria-current="people ? 'page' : undefined"
+              ><Icon name="users" class="mx-0.5" /> People</RouterLink
+            >
+          </li>
+          <li>
+            <RouterLink :to="{ name: 'ai-spend' }" :class="[row, rowState(spend)]" :aria-current="spend ? 'page' : undefined"
+              ><Icon name="coins" class="mx-0.5" /> AI spend and budget</RouterLink
+            >
+          </li>
         </ul>
       </div>
     </nav>
 
-    <div class="min-w-0" :class="{ 'max-w-[868px]': !wardrobe }">
+    <div class="min-w-0" :class="{ 'max-w-[868px]': !wardrobe && !spend }">
       <PageSettingsPane v-if="page" :key="page.id" :page="page" />
       <div v-else-if="pageId" class="text-small text-fg-2">
         <p v-if="store.pages.length">This Page isn't connected here. Pick a Page from the list.</p>
@@ -96,6 +113,8 @@ const rowState = (active: boolean) => (active ? "bg-raised text-fg" : "text-fg-2
       <ConnectPagePane v-else-if="connecting" />
       <ArtworkModelsPane v-else-if="artwork" />
       <WardrobePane v-else-if="wardrobe" />
+      <PeoplePane v-else-if="people" />
+      <SpendPane v-else-if="spend" />
       <WorkspaceSettingsPane v-else />
     </div>
   </div>

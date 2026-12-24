@@ -1,14 +1,18 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
-import { onBeforeRouteLeave, onBeforeRouteUpdate } from "vue-router";
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute } from "vue-router";
 import { api, type Page, type PageSettings, type Settings } from "../../api";
 import { ago } from "../../format";
 import { providerName, useAiModels } from "../../lib/aiModels";
 import { aiOwner } from "../../lib/aiLock";
 import { useAppStore } from "../../stores/app";
+import AiStatus from "../AiStatus.vue";
 import AiTextBox from "../AiTextBox.vue";
 import Icon from "../Icon.vue";
+import SuggestionBlock from "../pageData/SuggestionBlock.vue";
+import BoneLine from "../skeletons/BoneLine.vue";
 import SectionsSkeleton from "../skeletons/SectionsSkeleton.vue";
+import { usePageData } from "../../composables/usePageData";
 import { useSkeleton } from "../../composables/useSkeleton";
 import ChoiceCards from "./ChoiceCards.vue";
 import InstructionField from "./InstructionField.vue";
@@ -19,7 +23,7 @@ import TextModelPicker from "./TextModelPicker.vue";
 import MessengerWebhook from "./MessengerWebhook.vue";
 import SavedReplies from "./SavedReplies.vue";
 
-/** Everything that belongs to one Page: persona and role, caption instruction, rules, model and time zone. */
+/** Everything that belongs to one Page: its profile, persona and role, caption instruction, rules, model and time zone. */
 const props = defineProps<{ page: Page }>();
 
 /** The Page ID and its webhook URL, each copyable: both are pasted into the Page's Meta app. */
@@ -36,6 +40,7 @@ async function copyRow(row: { label: string; value: string }) {
   copiedTimer = setTimeout(() => (copiedRow.value = null), 1500);
 }
 const store = useAppStore();
+const route = useRoute();
 const { ollama, gateway, gatewayLoading, loadGateway } = useAiModels();
 /** The workspace's Gateway model, used here while this Page has picked Gateway but no model. */
 const defaultGatewayModel = computed(() => workspace.value?.gatewayModel || null);
@@ -67,6 +72,8 @@ const s = ref<PageSettings | null>(null);
 // Heights of the loaded sections at desktop width, for a Page on the workspace instruction with no saved replies and
 // no AI Gateway key of its own.
 const pageSections = [
+  // Not measured in a browser: the Bio and Category rows and the line under them (89.5 + 45.5 + 16, and two 16px gaps).
+  { title: "Profile", note: 1, body: 183 },
   { title: "Persona and role", note: 2, body: 394.25 },
   { title: "Caption instruction", note: 2, body: 280.25 },
   { title: "Rules for this Page", note: 1, body: 181.25 },
@@ -124,6 +131,12 @@ onMounted(async () => {
     savedJson.value = snapshot();
   } catch (e) {
     loadError.value = e instanceof Error ? e.message : String(e);
+    return;
+  }
+  // A link to a section (#profile) arrives before the sections exist, so the router found nothing to scroll to.
+  if (route.hash) {
+    await nextTick();
+    document.getElementById(route.hash.slice(1))?.scrollIntoView();
   }
 });
 
@@ -169,6 +182,42 @@ async function save() {
     saveBusy.value = false;
   }
 }
+
+// ---- Profile ----
+// What Facebook holds for the Page (the Bio is edited here and saved there by hand), and the AI's suggestions for the
+// Bio and the Persona. "Suggest from insights" is the request Home's Content plan and Audience tabs make too: it also
+// writes an Audience suggestion and a new plan, which wait on Home.
+const {
+  data: profile,
+  loading: profileLoading,
+  error: profileError,
+  load: loadProfile,
+  bio,
+  bioSaving,
+  bioError,
+  bioSaved,
+  bioChanged,
+  saveBio,
+  suggestionFor,
+  busySuggestion,
+  useSuggestion,
+  dismissSuggestion,
+  suggestJob,
+  suggest,
+  stopSuggest,
+  readsNote,
+} = usePageData(() => (props.page.connected ? props.page.id : null));
+const plural = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`;
+const suggestFromInsights = () =>
+  suggest((suggestions) => {
+    const here = suggestions.filter((x) => x.field !== "audience").length;
+    return `${here ? plural(here, "suggestion") : "No changes suggested"} · Content plan updated on Home`;
+  });
+const audienceSuggestions = computed(() => profile.value?.suggestions.filter((x) => x.field === "audience").length ?? 0);
+const contact = computed(() => {
+  const p = profile.value?.profile;
+  return p ? [...p.emails, p.phone, p.website].filter((x): x is string => !!x) : [];
+});
 
 // ---- Connection ----
 const pageBusy = ref(false);
@@ -253,8 +302,103 @@ onBeforeUnmount(() => window.removeEventListener("beforeunload", beforeUnload));
     <SectionsSkeleton v-else-if="skeleton" class="mt-8" label="Loading this Page's settings…" :sections="pageSections" />
 
     <form v-else-if="s" class="fade-in mt-8 space-y-8" @submit.prevent="save">
+      <section class="border-t border-line pt-8" aria-labelledby="profile">
+        <div class="flex flex-wrap items-start gap-x-4 gap-y-3">
+          <div class="min-w-[240px] flex-1">
+            <h2 id="profile" class="scroll-mt-4 text-section font-semibold">Profile</h2>
+            <p class="mt-1 max-w-[68ch] text-small text-fg-3">What people see on the Page on Facebook.</p>
+          </div>
+          <!-- The AI's activity sits beside its button, in the heading's row, so the fields don't move. -->
+          <div v-if="profile && aiReady" class="flex min-w-0 items-center gap-3">
+            <AiStatus
+              v-if="suggestJob.state.value"
+              :state="suggestJob.state.value"
+              :steps="suggestJob.steps.value"
+              :label="suggestJob.label.value"
+              :started-at="suggestJob.startedAt.value"
+              @retry="suggestFromInsights"
+            />
+            <button v-if="suggestJob.state.value !== 'working'" type="button" class="btn btn-ai shrink-0" :title="readsNote" @click="suggestFromInsights">
+              <Icon name="sparkles" /> Suggest from insights
+            </button>
+            <button v-else type="button" class="btn shrink-0 bg-bad text-app" @click="stopSuggest">Stop</button>
+          </div>
+        </div>
+
+        <p v-if="!page.connected" class="mt-4 text-small text-fg-3">{{ page.name }} has no token, so its profile can't be read.</p>
+        <p v-if="profileError" role="alert" class="mt-4 text-small text-bad">
+          {{ profileError }}
+          <button v-if="!profile" type="button" class="underline underline-offset-2 hover:text-fg" @click="loadProfile">Try again</button>
+        </p>
+
+        <!-- Loading: the Bio and Category rows and the line under them, each the size of the loaded one. -->
+        <div v-if="profileLoading" class="mt-4 flex max-w-[640px] flex-col gap-4" aria-hidden="true">
+          <div><BoneLine :line="19.5" class="mb-1.5 w-10" /><span class="bone block h-[64px] rounded-md" /></div>
+          <div><BoneLine :line="19.5" class="mb-1.5 w-36" /><BoneLine :line="20" class="w-40" /></div>
+          <BoneLine :line="16" class="w-56" />
+        </div>
+
+        <div v-else-if="profile" class="mt-4 flex flex-col gap-4">
+          <div>
+            <div class="mb-1.5 flex items-baseline gap-3">
+              <label for="profile-bio" class="label mb-0 flex-1">Bio</label>
+              <span class="text-cap text-fg-3">Shown on Facebook</span>
+            </div>
+            <template v-if="profile.profile">
+              <textarea id="profile-bio" v-model="bio" class="field min-h-[64px] resize-y" :maxlength="profile.limits.bio" rows="2" />
+              <div v-if="bioChanged || bioError || bioSaved" class="mt-2 flex flex-wrap items-center gap-3">
+                <button v-if="bioChanged" type="button" class="btn btn-secondary" :disabled="bioSaving" @click="saveBio">
+                  {{ bioSaving ? "Saving…" : "Save to Facebook" }}
+                </button>
+                <span v-if="bioChanged && !bioError" class="text-cap text-fg-3">Not on Facebook until you save.</span>
+                <span v-if="bioSaved" role="status" class="flex items-center gap-1 text-cap text-ok"><Icon name="check" :size="13" /> Saved to Facebook</span>
+                <span v-if="bioError" role="alert" class="text-cap text-bad">{{ bioError }}</span>
+              </div>
+              <SuggestionBlock
+                v-if="suggestionFor('bio')"
+                :suggestion="suggestionFor('bio')!"
+                :current="bio"
+                :busy="busySuggestion === suggestionFor('bio')!.id"
+                @use="useSuggestion(suggestionFor('bio')!)"
+                @dismiss="dismissSuggestion(suggestionFor('bio')!)"
+              />
+            </template>
+            <p v-else class="text-small text-bad">{{ profile.profileError }}</p>
+          </div>
+
+          <div v-if="profile.profile?.category">
+            <div class="mb-1.5 flex items-baseline gap-3">
+              <span class="label mb-0 flex-1">Category on Facebook</span>
+              <a :href="profile.profile.link" target="_blank" rel="noopener" class="text-cap text-fg-3 hover:text-fg">Change in Facebook</a>
+            </div>
+            <p class="text-body">{{ profile.profile.category }}</p>
+          </div>
+
+          <div v-if="contact.length && profile.profile">
+            <div class="mb-1.5 flex items-baseline gap-3">
+              <span class="label mb-0 flex-1">Contact</span>
+              <a :href="profile.profile.link" target="_blank" rel="noopener" class="text-cap text-fg-3 hover:text-fg">Change in Facebook</a>
+            </div>
+            <p class="text-body break-words">{{ contact.join(" · ") }}</p>
+          </div>
+
+          <p class="text-cap text-fg-3">
+            <template v-if="profile.readAt">Last read from Facebook {{ ago(profile.readAt) }} · </template>
+            <template v-else>Facebook profile not read · </template>
+            <button type="button" class="underline underline-offset-2 hover:text-fg" @click="loadProfile">{{ profile.readAt ? "Refresh" : "Try again" }}</button>
+            <template v-if="audienceSuggestions">
+              ·
+              <!-- Home shows the Page picked in the sidebar, so pick this one on the way. -->
+              <RouterLink :to="{ name: 'audience' }" class="underline underline-offset-2 hover:text-fg" @click="store.selectPage(page.id)">
+                {{ plural(audienceSuggestions, "audience suggestion") }} on Home
+              </RouterLink>
+            </template>
+          </p>
+        </div>
+      </section>
+
       <section class="border-t border-line pt-8" aria-labelledby="persona-h">
-        <h2 id="persona-h" class="text-section font-semibold">Persona and role</h2>
+        <h2 id="persona-h" class="scroll-mt-4 text-section font-semibold">Persona and role</h2>
         <p class="mt-1 max-w-[68ch] text-small text-fg-3">
           Who this Page is and how the AI writes for it. Used in every caption for this Page and read when the AI drafts the instruction.
         </p>
@@ -277,6 +421,15 @@ onBeforeUnmount(() => window.removeEventListener("beforeunload", beforeUnload));
           <span class="label">Persona</span>
           <textarea v-model="s.persona" rows="3" maxlength="2000" class="field" placeholder="Who is speaking, their personality and what they care about" />
         </label>
+        <!-- From the Profile's "Suggest from insights". Using it fills the box above; Save Page settings keeps it. -->
+        <SuggestionBlock
+          v-if="suggestionFor('persona')"
+          :suggestion="suggestionFor('persona')!"
+          :current="s.persona"
+          :busy="busySuggestion === suggestionFor('persona')!.id"
+          @use="useSuggestion(suggestionFor('persona')!, (text) => s && (s.persona = text))"
+          @dismiss="dismissSuggestion(suggestionFor('persona')!)"
+        />
         <div class="mt-4">
           <span class="label" aria-hidden="true">AI role</span>
           <ChoiceCards v-model="s.aiRole" :name="`role-${page.id}`" legend="AI role" :options="roles" />
