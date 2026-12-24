@@ -4,6 +4,7 @@ import { isWaiting, type InboxThread, type ThreadKind } from "../../lib/inboxApi
 import Avatar from "../Avatar.vue";
 import Icon from "../Icon.vue";
 import { listTime, postTitle } from "./time";
+import EmptyState from "../EmptyState.vue";
 
 /** The conversation list: filter chips, then one row per thread. The row is the link. */
 const props = defineProps<{ threads: InboxThread[]; kind: ThreadKind; selectedId: string | null; loading: boolean; now: number; waiting?: boolean }>();
@@ -45,10 +46,8 @@ const rows = computed(() => {
   if (f === "hidden") return ts.filter((t) => t.hidden);
   return ts;
 });
-const emptyLine = computed(() => {
-  if (props.threads.length === 0) return props.kind === "message" ? "No messages yet." : "No comments yet.";
-  return { all: "Nothing here.", unread: "Nothing waiting.", needs: "Every chat has a reply.", unanswered: "Every comment has a reply.", hidden: "No hidden comments." }[filter.value];
-});
+/** The filter found nothing. An Inbox with nothing in it at all is the page's own empty state, not this list's. */
+const caughtUp = computed(() => ({ all: "", unread: "Nothing waiting", needs: "Every chat has a reply", unanswered: "Every comment has a reply", hidden: "" })[filter.value]);
 
 const windowClosed = (t: InboxThread) => t.kind === "message" && t.needsReply && (!t.lastFanAt || props.now - Date.parse(t.lastFanAt) > 7 * 24 * 3600_000);
 const name = (t: InboxThread) => t.personName || (t.kind === "message" ? "Messenger user" : "Facebook user");
@@ -110,6 +109,11 @@ const name = (t: InboxThread) => t.personName || (t.kind === "message" ? "Messen
       </li>
     </ul>
 
-    <p v-else class="border-t border-line px-4 py-6 text-small text-fg-3">{{ emptyLine }}</p>
+    <div v-else class="flex min-h-0 flex-1 flex-col justify-center border-t border-line">
+      <EmptyState v-if="caughtUp" small graphic="done" :title="caughtUp" :text="`New ${kind === 'message' ? 'messages' : 'comments'} appear here as they arrive.`" />
+      <EmptyState v-else-if="filter === 'hidden'" small graphic="no-match" title="No hidden comments">
+        <button type="button" class="btn btn-secondary max-md:h-11" @click="pick('all')">Show all</button>
+      </EmptyState>
+    </div>
   </div>
 </template>

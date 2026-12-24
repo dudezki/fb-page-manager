@@ -16,6 +16,8 @@ import { ago, duration, num, pct, when } from "../format";
 import AiKeyNotice from "../components/AiKeyNotice.vue";
 import { useAiReady } from "../lib/aiReady";
 import { useAppStore } from "../stores/app";
+import EmptyState from "../components/EmptyState.vue";
+import NoPage from "../components/NoPage.vue";
 
 const store = useAppStore();
 const route = useRoute();
@@ -124,21 +126,10 @@ const confidenceLabel = { high: "High confidence", medium: "Medium confidence", 
 
 <template>
   <!-- No Page connected -->
-  <section v-if="store.batchesLoaded && !store.selectedPage && store.me" class="mx-auto max-w-[560px] py-16 text-center">
-    <span class="mx-auto mb-4 grid size-11 place-items-center rounded-lg bg-warn-soft text-warn"><Icon name="link" :size="20" /></span>
-    <h1 class="text-page font-semibold">{{ store.isOwner ? "Facebook is not connected" : "No Page assigned yet" }}</h1>
-    <p class="mx-auto mt-2 max-w-[46ch] text-body text-fg-2">
-      {{
-        store.isOwner
-          ? "Paste a Page access token in Settings to see stats and publish. Uploads and AI captions already work without it."
-          : "Ask the Page owner to add you to a Page. You'll see its stats here and can upload movies for it."
-      }}
-    </p>
-    <div class="mt-6 flex justify-center gap-2">
-      <RouterLink v-if="store.isOwner" to="/settings" class="btn btn-primary">Connect a Page</RouterLink>
-      <RouterLink to="/content" class="btn btn-secondary">Open Content</RouterLink>
-    </div>
-  </section>
+  <template v-if="store.batchesLoaded && !store.selectedPage && store.me">
+    <h1 class="text-page font-semibold">Home</h1>
+    <NoPage />
+  </template>
 
   <template v-else-if="skeleton || data">
     <!-- The heading stays above every tab; the Overview's skeleton brings the tab row with it. -->
@@ -149,7 +140,8 @@ const confidenceLabel = { high: "High confidence", medium: "Medium confidence", 
           <h1 class="text-page font-semibold text-balance">{{ data.page.name }}</h1>
           <p class="mt-1 text-small text-fg-3">
             <template v-if="syncBusy">Syncing with Facebook…</template>
-            <template v-else>Synced {{ ago(data.page.lastSyncedAt) }} · {{ data.postCount }} posts in the last 90 days</template>
+            <template v-else-if="data.page.lastSyncedAt || data.postCount">Synced {{ ago(data.page.lastSyncedAt) }} · {{ data.postCount }} posts in the last 90 days</template>
+            <template v-else>Not synced yet</template>
           </p>
         </div>
         <button v-if="store.isOwner && data.page.connected" class="btn btn-secondary max-md:w-11 max-md:px-0" :disabled="syncBusy" @click="sync">
@@ -181,6 +173,12 @@ const confidenceLabel = { high: "High confidence", medium: "Medium confidence", 
           <Icon name="chevron-right" class="text-accent" />
         </RouterLink>
 
+        <!-- Never synced: one empty state in place of a page of dashes. -->
+        <EmptyState v-if="!data.page.lastSyncedAt && !data.postCount" graphic="numbers" title="No numbers yet" text="Followers, reach and views appear after the first sync.">
+          <button v-if="store.isOwner && data.page.connected" type="button" class="btn btn-secondary max-md:h-11" :disabled="syncBusy" @click="sync">{{ syncBusy ? "Syncing…" : "Sync now" }}</button>
+        </EmptyState>
+
+        <template v-else>
         <!-- Stat band -->
         <section
           aria-label="Page stats"
@@ -264,7 +262,7 @@ const confidenceLabel = { high: "High confidence", medium: "Medium confidence", 
                 >
               </div>
             </div>
-            <p v-else class="py-10 text-center text-small text-fg-3">No daily data yet. Sync to fetch it.</p>
+            <EmptyState v-else small graphic="numbers" title="No daily numbers yet" text="They arrive with the next sync." />
             <div v-if="bars.length" class="tnum mt-2 flex justify-between text-cap text-fg-3">
               <span>{{ bars[0]?.day.slice(5) }}</span><span>{{ bars.at(-1)?.day.slice(5) }}</span>
             </div>
@@ -313,6 +311,7 @@ const confidenceLabel = { high: "High confidence", medium: "Medium confidence", 
             <PostList :posts="data.latestPosts ?? []" empty="No posts yet. Sync to fetch them." />
           </section>
         </div>
+        </template>
       </template>
     </div>
 

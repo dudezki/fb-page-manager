@@ -1,8 +1,11 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { RouterLink } from "vue-router";
+import { RouterLink, type RouteLocationRaw } from "vue-router";
 import { aiImageUrl, api, mediaUrl, type Batch, type PhotoPostListItem } from "../../api";
+import type { EmptyGraphicName } from "../EmptyGraphic.vue";
+import EmptyState from "../EmptyState.vue";
 import Icon from "../Icon.vue";
+import NoPage from "../NoPage.vue";
 import ModelLogo from "../ModelLogo.vue";
 import StatusBadge from "../StatusBadge.vue";
 import UploadsSkeleton from "../skeletons/UploadsSkeleton.vue";
@@ -94,6 +97,48 @@ const COLS = "grid grid-cols-[minmax(0,1fr)_104px_184px_156px_104px_32px] items-
 /** Row actions sit above the row's link; on desktop they show on hover or keyboard focus. */
 const ACTION =
   "relative z-10 grid size-8 place-items-center rounded text-fg-3 hover:bg-hover focus-visible:opacity-100 md:opacity-0 md:group-hover:opacity-100 [@media(hover:none)]:!opacity-100";
+
+// ---- Nothing to list (Figma 76) --------------------------------------------------------------------------------
+type Empty = { graphic: EmptyGraphicName; title: string; text?: string; action?: string; to?: RouteLocationRaw };
+const empty = computed<Empty>(() => {
+  const s = props.status;
+  // Only movies are asked for, and there are photo posts: the filter hides them.
+  if (store.isOwner && props.type === "movies") {
+    return {
+      graphic: "no-match",
+      title: { todo: "No movies to do", scheduled: "No movies scheduled", published: "No movies published" }[s],
+      action: "Show all",
+      to: { name: s === "scheduled" ? "content-scheduled" : "batches" },
+    };
+  }
+  const total = (x: ContentStatus) => store.pageBatches.filter(batchIn(x)).length + (store.isOwner ? props.posts.filter(postIn(x)).length : 0);
+  if (s === "scheduled") {
+    const what = store.isOwner ? "Give a movie or photo post a time and it waits here until it goes live." : "Movies wait here once they have a time, until they go live.";
+    return { graphic: "calendar", title: "Nothing scheduled", text: what, action: "Open calendar", to: { name: "calendar" } };
+  }
+  if (s === "published") return { graphic: "movies", title: "Nothing published yet", text: "Movies appear here once they’re live on this Page." };
+
+  const next = store.isOwner ? "New uploads and drafts show up here." : "New uploads show up here.";
+  const planned = total("scheduled");
+  if (planned) {
+    const noun = store.isOwner ? "post" : "movie";
+    return {
+      graphic: "done",
+      title: "You’re all caught up",
+      text: `${planned} ${planned === 1 ? `${noun} is` : `${noun}s are`} scheduled. ${next}`,
+      action: "See scheduled",
+      to: { name: "content-scheduled" },
+    };
+  }
+  const upload = { action: "Upload a movie", to: { name: "new-batch" } };
+  if (total("published")) return { graphic: "done", title: "You’re all caught up", text: next, ...upload };
+  return {
+    graphic: "movies",
+    title: "Nothing to do yet",
+    text: store.isOwner ? "Uploads and drafts wait here until you schedule or post them." : "Your uploads wait here until the super admin posts them.",
+    ...upload,
+  };
+});
 </script>
 
 <template>
@@ -215,8 +260,10 @@ const ACTION =
     </ul>
   </template>
 
-  <p v-else-if="!loading" class="fade-in py-6 text-small text-fg-3">
-    <template v-if="status === 'todo'">Nothing to do. <RouterLink :to="{ name: 'new-batch' }" class="font-medium text-accent hover:underline max-md:inline-flex max-md:min-h-[44px] max-md:items-center">Upload a movie</RouterLink></template>
-    <template v-else>{{ status === "scheduled" ? "Nothing scheduled." : "Nothing published yet." }}</template>
-  </p>
+  <template v-else-if="!loading">
+    <NoPage v-if="!store.selectedPage" />
+    <EmptyState v-else :graphic="empty.graphic" :title="empty.title" :text="empty.text">
+      <RouterLink v-if="empty.to" :to="empty.to" class="btn btn-secondary max-md:h-11">{{ empty.action }}</RouterLink>
+    </EmptyState>
+  </template>
 </template>

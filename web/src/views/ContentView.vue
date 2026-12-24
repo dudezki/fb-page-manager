@@ -8,6 +8,7 @@ import PublishedPane from "../components/content/PublishedPane.vue";
 import Icon from "../components/Icon.vue";
 import { batchIn, postIn, type ContentStatus } from "../lib/content";
 import { useAppStore } from "../stores/app";
+import NoPage from "../components/NoPage.vue";
 
 /**
  * Everything made for the selected Page in one place (Figma 72): movies and photo posts by where they stand
@@ -83,6 +84,11 @@ function filterCount(key: string): number | null {
   if (fromFacebook.value) return null;
   return key === "movies" ? movies(status.value) : movies(status.value) + photos(status.value);
 }
+/** Nothing on this tab at all: the filter has nothing to filter, so it goes, and one empty state speaks for every type. */
+const bare = computed(() => ready.value && !fromFacebook.value && !filterCount("all"));
+/** Facebook's own list says when Published has nothing; with no Page there is nothing to filter either. */
+const nothingPublished = ref(false);
+const showFilters = computed(() => !bare.value && !(fromFacebook.value && (!page.value || (type.value === "all" && nothingPublished.value))));
 const tabTo = (t: (typeof TABS)[number]): RouteLocationRaw => ({
   name: t.name,
   // Movies and Photos mean the same on To do and Scheduled; Published has its own filters.
@@ -155,7 +161,7 @@ const removed = (id: string) => (posts.value = posts.value.filter((p) => p.id !=
   </nav>
 
   <!-- Filters on the left; the open list puts its view switch on the right (#content-tools). -->
-  <div v-if="store.isOwner" class="flex min-h-[52px] items-center gap-3 py-2">
+  <div v-if="store.isOwner" v-show="showFilters" class="flex min-h-[52px] items-center gap-3 py-2">
     <nav
       aria-label="Content by type"
       class="flex min-w-0 flex-1 gap-2 max-md:-mx-4 max-md:overflow-x-auto max-md:px-4 max-md:[scrollbar-width:none]"
@@ -176,10 +182,8 @@ const removed = (id: string) => (posts.value = posts.value.filter((p) => p.id !=
   </div>
 
   <!-- Movies can be uploaded before a Page is connected, so their list still shows. -->
-  <p v-if="!page && store.isOwner && (fromFacebook || type === 'photos')" class="py-6 text-small text-fg-3">
-    <RouterLink :to="{ name: 'settings-connect' }" class="font-medium text-accent hover:underline">Connect a Page</RouterLink> to see its content.
-  </p>
-  <PhotosPane v-else-if="type === 'photos'" :key="`photos-${status}`" :status="status" :posts="posts" :loaded="postsLoaded" @deleted="removed" @error="error = $event" />
-  <PublishedPane v-else-if="fromFacebook" :type="type as 'all' | 'videos' | 'reels'" :posts="posts" :posts-loaded="postsLoaded" />
-  <ContentList v-else :status="status" :type="type as 'all' | 'movies'" :posts="posts" :posts-loaded="postsLoaded" @deleted="removed" @error="error = $event" />
+  <NoPage v-if="!page && store.isOwner && (fromFacebook || type === 'photos')" />
+  <PhotosPane v-else-if="type === 'photos' && !bare" :key="`photos-${status}`" :status="status" :posts="posts" :loaded="postsLoaded" @deleted="removed" @error="error = $event" @new-post="newPost" />
+  <PublishedPane v-else-if="fromFacebook" :type="type as 'all' | 'videos' | 'reels'" :posts="posts" :posts-loaded="postsLoaded" @nothing="nothingPublished = $event" />
+  <ContentList v-else :status="status" :type="bare ? 'all' : (type as 'all' | 'movies')" :posts="posts" :posts-loaded="postsLoaded" @deleted="removed" @error="error = $event" />
 </template>

@@ -15,6 +15,7 @@ import { IMAGE_MODELS, modelById, useImageModelChoice } from "../lib/imageModels
 import { useStopGeneration } from "../lib/stopGeneration";
 import { about, planModel, weekLabel, weekPlanApi, type PlanPost, type WeekPlan } from "../lib/weekPlanApi";
 import { useAppStore } from "../stores/app";
+import EmptyState from "../components/EmptyState.vue";
 
 /**
  * A planned week (Figma 40 C, D, E): each row is a draft with its time, photo setup and caption. Photos are made one after
@@ -226,9 +227,9 @@ const bar = computed(() =>
   </div>
 
   <template v-else-if="plan">
-    <p v-if="!posts.length" class="border-y border-line py-6 text-small text-fg-2">
-      No ideas left in this week. <RouterLink :to="{ name: 'calendar' }" class="font-medium text-accent hover:underline">Open calendar</RouterLink>
-    </p>
+    <EmptyState v-if="!posts.length" graphic="ideas" title="No ideas left in this week">
+      <RouterLink :to="{ name: 'calendar' }" class="btn btn-secondary max-md:h-11">Open calendar</RouterLink>
+    </EmptyState>
     <ul v-else class="border-t border-line" aria-label="Ideas">
       <li
         v-for="p in posts"

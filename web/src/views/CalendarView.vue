@@ -17,6 +17,8 @@ import { calendarApi, type CalendarItem } from "../lib/calendarApi";
 import { addDays, addMonths, clock, dayKey, daysFrom, monthGrid, parseDay, sameTimeOn, startOfMonth, startOfWeek } from "../lib/calendarDays";
 import { useHoverCard } from "../lib/hoverCard";
 import { useAppStore } from "../stores/app";
+import EmptyState from "../components/EmptyState.vue";
+import NoPage from "../components/NoPage.vue";
 
 /**
  * Everything going out on the selected Page: movies and photo posts by day (Figma 39). Month or week on larger
@@ -291,7 +293,8 @@ const phoneMonth = computed({
     </template>
   </header>
 
-  <p v-if="!page" class="border-y border-line py-6 text-small text-fg-3">{{ store.batchesLoaded ? "Connect a Page to see its calendar." : "Loading…" }}</p>
+  <p v-if="!page && !store.batchesLoaded" class="border-y border-line py-6 text-small text-fg-3">Loading…</p>
+  <NoPage v-else-if="!page" />
   <p v-else-if="error" role="alert" class="flex items-center gap-3 border-y border-line py-6 text-small text-fg-2">
     Couldn't load the calendar.
     <button type="button" class="font-medium text-accent hover:underline max-md:min-h-[44px]" @click="load()">Try again</button>
@@ -335,7 +338,8 @@ const phoneMonth = computed({
           </li>
         </ul>
       </section>
-      <p v-if="!listDays.length" class="py-6 text-small text-fg-3">Nothing planned from {{ listTitle(anchor) === "Today" ? "today" : listTitle(anchor) }} to the end of {{ monthName(anchor, false) }}.</p>
+      <!-- No button: New post is in the bar below. -->
+      <EmptyState v-if="!listDays.length" graphic="calendar" :title="`Nothing${stripDays.some((d) => on(d).length) ? ' more' : ''} planned in ${monthName(anchor, false)}`" text="Give a movie or post a time and it appears on its day." />
     </template>
     <div v-if="store.isOwner" class="h-[72px]" aria-hidden="true" />
   </template>
