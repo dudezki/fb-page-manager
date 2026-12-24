@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import { RouterLink, useRoute, useRouter, type RouteLocationRaw } from "vue-router";
 import { api, type PhotoPostListItem } from "../api";
 import ContentList from "../components/content/ContentList.vue";
 import PhotosPane from "../components/content/PhotosPane.vue";
 import PublishedPane from "../components/content/PublishedPane.vue";
+import ThumbnailResultsPane from "../components/content/ThumbnailResultsPane.vue";
 import Icon from "../components/Icon.vue";
 import { batchIn, postIn, type ContentStatus } from "../lib/content";
 import { useAppStore } from "../stores/app";
@@ -58,6 +59,7 @@ const FILTERS = computed(() =>
         { key: "videos", label: "Videos" },
         { key: "reels", label: "Reels" },
         { key: "photos", label: "Photos" },
+        { key: "thumbnails", label: "Thumbnail results" },
       ]
     : [
         { key: "all", label: "All" },
@@ -70,6 +72,18 @@ const type = computed(() => {
   const q = route.query.type;
   return typeof q === "string" && FILTERS.value.some((f) => f.key === q) ? q : "all";
 });
+/** The filters scroll sideways on phones: keep the one in use in view, also when opened from a link. */
+const chips = ref<HTMLElement | null>(null);
+watch(
+  [type, chips],
+  async () => {
+    await nextTick();
+    const row = chips.value;
+    const chip = row?.querySelector<HTMLElement>("[aria-current]");
+    if (row && chip) row.scrollLeft = chip.offsetLeft - row.offsetLeft - (row.clientWidth - chip.offsetWidth) / 2;
+  },
+  { flush: "post" },
+);
 const movies = (s: ContentStatus) => store.pageBatches.filter(batchIn(s)).length;
 const photos = (s: ContentStatus) => posts.value.filter(postIn(s)).length;
 const ready = computed(() => store.batchesLoaded && postsLoaded.value);
@@ -163,6 +177,7 @@ const removed = (id: string) => (posts.value = posts.value.filter((p) => p.id !=
   <!-- Filters on the left; the open list puts its view switch on the right (#content-tools). -->
   <div v-if="store.isOwner" v-show="showFilters" class="flex min-h-[52px] items-center gap-3 py-2">
     <nav
+      ref="chips"
       aria-label="Content by type"
       class="flex min-w-0 flex-1 gap-2 max-md:-mx-4 max-md:overflow-x-auto max-md:px-4 max-md:[scrollbar-width:none]"
     >
@@ -184,6 +199,7 @@ const removed = (id: string) => (posts.value = posts.value.filter((p) => p.id !=
   <!-- Movies can be uploaded before a Page is connected, so their list still shows. -->
   <NoPage v-if="!page && store.isOwner && (fromFacebook || type === 'photos')" />
   <PhotosPane v-else-if="type === 'photos' && !bare" :key="`photos-${status}`" :status="status" :posts="posts" :loaded="postsLoaded" @deleted="removed" @error="error = $event" @new-post="newPost" />
+  <ThumbnailResultsPane v-else-if="type === 'thumbnails'" />
   <PublishedPane v-else-if="fromFacebook" :type="type as 'all' | 'videos' | 'reels'" :posts="posts" :posts-loaded="postsLoaded" @nothing="nothingPublished = $event" />
   <ContentList v-else :status="status" :type="bare ? 'all' : (type as 'all' | 'movies')" :posts="posts" :posts-loaded="postsLoaded" @deleted="removed" @error="error = $event" />
 </template>

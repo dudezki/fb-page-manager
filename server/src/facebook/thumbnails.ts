@@ -11,6 +11,7 @@ import { resolveImageModel } from "./imageModelList.js";
 import { insightsFor, sum } from "./insights.js";
 import { getPageToken } from "./pages.js";
 import { playLink } from "./playLink.js";
+import { beforeChange, changePicture, type ChangeNote } from "./thumbnailResults.js";
 import { chosenThumbnail, THUMBNAILS, thumbnailOf, type RemoteThumbnail } from "./sharpThumbnail.js";
 
 /**
@@ -197,9 +198,10 @@ export async function listFrames(pageId: string, videoId: string): Promise<Frame
   }
 }
 
-/** Uploads an image as the video's preferred thumbnail, then returns Facebook's new picture URL. */
-async function setPreferred(videoId: string, token: string, image: Blob, filename: string) {
+/** Uploads an image as the video's preferred thumbnail, notes the change for its result, then returns Facebook's new picture URL. */
+async function setPreferred(pageId: string, videoId: string, token: string, image: Blob, filename: string, note: ChangeNote) {
   if (image.size > 10 * 1024 ** 2) throw new ThumbError("Facebook takes thumbnails up to 10 MB; this image is larger.");
+  const changed = await beforeChange(pageId, videoId, token);
   const form = new FormData();
   form.set("source", image, filename);
   form.set("is_preferred", "true");
@@ -208,13 +210,13 @@ async function setPreferred(videoId: string, token: string, image: Blob, filenam
   } catch (e) {
     throw new ThumbError(friendly(e), 502);
   }
-  const { picture, best } = await thumbnailOf(videoId, token);
+  const [{ picture, best }] = await Promise.all([thumbnailOf(videoId, token), changed(image, note)]);
   if (picture) await q("UPDATE posts SET thumbnail_url = $2 WHERE id = $1", [videoId, picture]);
   return best;
 }
 
 /** Makes one of Facebook's own frames the thumbnail. The frame is looked up by id, never taken from the request as a URL. */
-export async function applyFrame(pageId: string, videoId: string, frameId: string) {
+export async function applyFrame(pageId: string, videoId: string, frameId: string, userId: string) {
   const token = await tokenFor(pageId);
   const frames = await listFrames(pageId, videoId);
   const frame = frames.find((f) => f.id === frameId);
@@ -222,7 +224,7 @@ export async function applyFrame(pageId: string, videoId: string, frameId: strin
   const res = await fetch(frame.uri, { signal: AbortSignal.timeout(30_000) });
   if (!res.ok) throw new ThumbError("Couldn't download that frame from Facebook. Try another.", 502);
   const img = await res.blob();
-  return { thumbnail: await setPreferred(videoId, token, img, "frame.jpg") };
+  return { thumbnail: await setPreferred(pageId, videoId, token, img, "frame.jpg", { kind: "frame", userId }) };
 }
 
 // ---- AI artwork -------------------------------------------------------------------------
@@ -461,7 +463,7 @@ export const isJpeg = (b: Buffer) => b.length > 4 && b[0] === 0xff && b[1] === 0
  * Sends an approved artwork to Facebook as the video's thumbnail. `titled` is the same artwork with the
  * title drawn on it in the browser; without it the plain artwork is used.
  */
-export async function applyArtwork(id: string, titled?: Buffer) {
+export async function applyArtwork(id: string, userId: string, titled?: Buffer) {
   const a = await getArtwork(id);
   if (!a || !a.videoId) throw new ThumbError("Artwork not found.", 404); // movie drafts are applied on the movie page
   if (titled && (!isJpeg(titled) || titled.length > TITLED_MAX_BYTES)) throw new ThumbError("The titled image is not a valid JPEG under 3 MB.");
@@ -470,17 +472,27 @@ export async function applyArtwork(id: string, titled?: Buffer) {
   await videoOnPage(a.pageId, videoId, token);
   const bytes = titled ?? (await artworkImage(id));
   if (!bytes) throw new ThumbError("This draft's image was cleaned up. Generate a new one.", 410);
-  const thumbnail = await setPreferred(videoId, token, new Blob([new Uint8Array(bytes)], { type: imageMime(bytes) ?? "image/jpeg" }), imageMime(bytes) === "image/png" ? "artwork.png" : "artwork.jpg");
+  const thumbnail = await setPreferred(a.pageId, videoId, token, new Blob([new Uint8Array(bytes)], { type: imageMime(bytes) ?? "image/jpeg" }), imageMime(bytes) === "image/png" ? "artwork.png" : "artwork.jpg", { kind: "artwork", userId, artworkId: id });
   await q("UPDATE video_artwork SET applied_at = now() WHERE id = $1", [id]);
   return { thumbnail };
 }
 
-/** Sets an image the owner uploaded (cropped and titled in the browser, sent as JPEG) as the video's thumbnail. */
-export async function applyUploaded(pageId: string, videoId: string, jpeg: Buffer) {
+/** Sets an uploaded image or a frame of the video (cropped and titled in the browser, sent as JPEG) as the video's thumbnail. */
+export async function applyUploaded(pageId: string, videoId: string, jpeg: Buffer, kind: "upload" | "frame" | "frame_text", userId: string) {
   if (!isJpeg(jpeg) || jpeg.length > TITLED_MAX_BYTES) throw new ThumbError("The image is not a valid JPEG under 3 MB.");
   const token = await tokenFor(pageId);
   await videoOnPage(pageId, videoId, token);
-  return { thumbnail: await setPreferred(videoId, token, new Blob([new Uint8Array(jpeg)], { type: "image/jpeg" }), "upload.jpg") };
+  return { thumbnail: await setPreferred(pageId, videoId, token, new Blob([new Uint8Array(jpeg)], { type: "image/jpeg" }), "upload.jpg", { kind, userId }) };
+}
+
+/** Puts back the thumbnail that a change replaced, from the copy kept then. */
+export async function putBackThumbnail(changeId: string, userId: string) {
+  const kept = await changePicture(changeId, "before");
+  const type = kept && imageMime(kept.image);
+  if (!kept || !type) throw new ThumbError("That thumbnail wasn't kept.", 404);
+  const token = await tokenFor(kept.pageId);
+  await videoOnPage(kept.pageId, kept.videoId, token);
+  return { thumbnail: await setPreferred(kept.pageId, kept.videoId, token, new Blob([new Uint8Array(kept.image)], { type }), `earlier.${type.split("/")[1]}`, { kind: "earlier", userId }) };
 }
 
 /** Sets (1-5) or clears (null) the owner's star rating on a draft. */

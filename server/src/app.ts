@@ -20,6 +20,7 @@ import { pageDataRoutes } from "./routes/pageData.js";
 import { calendarRoutes } from "./routes/calendar.js";
 import { spendRoutes } from "./routes/spend.js";
 import { studioRoutes } from "./routes/studio.js";
+import { thumbnailResultRoutes } from "./routes/thumbnailResults.js";
 import { wardrobeRoutes } from "./routes/wardrobe.js";
 import { weekPlanRoutes } from "./routes/weekPlan.js";
 import { FIRST_WORKSPACE } from "./migrations/workspaces.js";
@@ -134,6 +135,7 @@ export async function buildApp(onRoute?: (r: { method: string; url: string }) =>
   await app.register(spendRoutes);
   await app.register(calendarRoutes);
   await app.register(weekPlanRoutes);
+  await app.register(thumbnailResultRoutes);
   app.setNotFoundHandler((_req, reply) => reply.code(404).send({ error: "Not found." }));
   return app;
 }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { aiImageUrl, api, artworkUrl, type Artwork, type Frame, type PageVideo, type PhotoPostListItem, type ScheduledVideo, type VideoKind, type VideoStats } from "../../api";
+import { aiImageUrl, api, artworkUrl, type Artwork, type Frame, type PageVideo, type PhotoPostListItem, type ScheduledVideo, type ThumbnailChange, type ThumbnailResults, type VideoKind, type VideoStats } from "../../api";
 import ArtDirectionFields from "../ArtDirectionFields.vue";
 import Drawer from "../Drawer.vue";
 import GeneratingTiles from "../GeneratingTiles.vue";
@@ -16,6 +16,9 @@ import ThumbnailMaker from "../ThumbnailMaker.vue";
 import Modal from "../Modal.vue";
 import VideoDialog from "../VideoDialog.vue";
 import VideoPlayer from "../VideoPlayer.vue";
+import ThumbnailMark from "./ThumbnailMark.vue";
+import ThumbnailResultDrawer from "./ThumbnailResultDrawer.vue";
+import { bestKind, hasMark } from "../../lib/thumbnailResults";
 import VideosSkeleton from "../skeletons/VideosSkeleton.vue";
 import { useSkeleton } from "../../composables/useSkeleton";
 import { duration } from "../../format";
@@ -245,6 +248,26 @@ const counts = (v: PageVideo) => {
     { icon: "heart" as const, value: s.reactions, unit: "reactions" },
   ].filter((c): c is { icon: "eye" | "heart"; value: number; unit: string } => c.value !== null);
 };
+// ---- Thumbnail results (Figma 73): a mark beside the views of videos whose newest thumbnail has one ------------
+const results = ref<ThumbnailResults | null>(null);
+async function loadResults() {
+  const id = page.value?.id;
+  if (!id) return;
+  try {
+    const r = await api.thumbnailResults(id);
+    if (page.value?.id === id) results.value = r;
+  } catch {
+    // The list does its job without them; the Thumbnail results filter says when they can't be loaded.
+  }
+}
+watch(() => page.value?.id, () => ((results.value = null), void loadResults()), { immediate: true });
+const marks = computed(() => new Map(results.value?.changes.filter((c) => c.latest && hasMark(c)).map((c) => [c.videoId, c])));
+const tip = computed(() => (results.value && bestKind(results.value.kinds)) || undefined);
+const resultFor = ref<ThumbnailChange | null>(null);
+function putBack(videoId: string, thumbnail: string | null) {
+  const v = videos.value.find((x) => x.id === videoId);
+  if (v) updated(v, thumbnail);
+}
 const compactFmt = new Intl.NumberFormat(undefined, {
   notation: "compact",
   maximumFractionDigits: 1,
@@ -332,6 +355,7 @@ async function generate(v: PageVideo) {
 function updated(v: PageVideo, thumbnail: string | null) {
   v.thumbnail = thumbnail ?? v.thumbnail;
   done.value = v.id;
+  void loadResults(); // the old mark no longer speaks for this thumbnail
   setTimeout(() => done.value === v.id && (done.value = null), 6000);
 }
 
@@ -395,13 +419,13 @@ const makerTitle = computed(() => {
   const t = making.value ? making.value.title || making.value.description?.split("\n")[0] || "" : "";
   return t.length <= 48 ? t : "";
 });
-async function saveMade(jpeg: Blob) {
+async function saveMade(jpeg: Blob, source: "frame" | "upload", worded: boolean) {
   const v = making.value;
   if (!v || !page.value) return;
   makerSaving.value = true;
   makerError.value = null;
   try {
-    const r = await api.useImage(page.value.id, v.id, await blobBase64(jpeg));
+    const r = await api.useImage(page.value.id, v.id, await blobBase64(jpeg), source === "upload" ? "upload" : worded ? "frame_text" : "frame");
     updated(v, r.thumbnail);
     makerOpen.value = false;
   } catch (e) {
@@ -761,11 +785,15 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
               </a>
             </p>
             <p v-if="refused[v.id]" role="alert" class="mt-1 text-cap text-bad">{{ refused[v.id] }}</p>
-            <p v-if="counts(v) && !planned(v)" class="tnum mt-1.5 flex items-center gap-3 text-cap text-fg-2">
-              <span v-for="c in counts(v)" :key="c.unit" class="inline-flex items-center gap-1" :title="`${c.value.toLocaleString()} ${c.unit}`">
-                <Icon :name="c.icon" :size="14" class="text-fg-3" />
-                {{ compact(c.value) }}<span class="sr-only"> {{ c.unit }}</span>
-              </span>
+            <p v-if="(counts(v) || marks.has(v.id)) && !planned(v)" class="tnum mt-1.5 flex items-center gap-3 text-cap text-fg-2">
+              <template v-for="c in counts(v) ?? []" :key="c.unit">
+                <span class="inline-flex items-center gap-1" :title="`${c.value.toLocaleString()} ${c.unit}`">
+                  <Icon :name="c.icon" :size="14" class="text-fg-3" />
+                  {{ compact(c.value) }}<span class="sr-only"> {{ c.unit }}</span>
+                </span>
+                <ThumbnailMark v-if="c.icon === 'eye' && marks.has(v.id)" class="-ml-1.5" :change="marks.get(v.id)!" @open="resultFor = marks.get(v.id)!" />
+              </template>
+              <ThumbnailMark v-if="marks.has(v.id) && !counts(v)?.some((c) => c.icon === 'eye')" :change="marks.get(v.id)!" @open="resultFor = marks.get(v.id)!" />
             </p>
           </div>
 
@@ -853,9 +881,10 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
                   </p>
                   <p v-else-if="v.createdAt || v.permalink" class="tnum mt-0.5 text-cap text-fg-2">
                     <span class="max-md:hidden">{{ day(v.createdAt) }}</span><span class="md:hidden">{{ day(v.createdAt, false) }}</span>
-                    {{ " " }}<a v-if="v.permalink" :href="v.permalink" target="_blank" rel="noopener noreferrer" class="pointer-events-auto inline-flex items-center gap-0.5 hover:text-fg">
+                    {{ " " }}<a v-if="v.permalink" :href="v.permalink" target="_blank" rel="noopener noreferrer" class="pointer-events-auto mr-1.5 inline-flex items-center gap-0.5 hover:text-fg">
                       <template v-if="v.createdAt">· </template>Facebook <Icon name="arrow-up-right" :size="12" />
                     </a>
+                    <ThumbnailMark v-if="marks.has(v.id)" :class="quietId !== v.id && 'pointer-events-auto'" :change="marks.get(v.id)!" @open="resultFor = marks.get(v.id)!" />
                   </p>
                   <!-- Beside the play button there is no room for it on phones once Post now is there. -->
                   <p v-if="v.playable === false" class="tnum mt-0.5 text-cap text-fg-2">{{ about(v) }}</p>
@@ -973,6 +1002,7 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
     :page="page"
     :subtitle="label(making)"
     :note="making.kind === 'reel' ? REEL_NOTE : undefined"
+    :tip="tip"
     :saving="makerSaving"
     :error="makerError"
     use-label="Use on Facebook"
@@ -993,6 +1023,7 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
       <p v-if="panelError" role="alert" class="notice notice-bad mb-3">
         {{ panelError }}
       </p>
+      <p v-if="tip" class="mb-3 text-small text-fg-2">{{ tip }}</p>
       <p v-if="shown.video.kind === 'reel'" class="mb-3 text-cap text-fg-3">
         {{ REEL_NOTE }}
       </p>
@@ -1156,6 +1187,8 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
       <button class="btn btn-ghost h-8 text-small" :disabled="busy === 'applying'" @click="close">Cancel</button>
     </template>
   </Drawer>
+
+  <ThumbnailResultDrawer :change="resultFor" @close="resultFor = null" @put-back="putBack" />
 
   <p class="sr-only" role="status">{{ announce }}</p>
   <Modal :open="askOpen" :title="asking ? `Post “${label(asking)}” now?` : ''" width="440px" @close="askOpen = false">

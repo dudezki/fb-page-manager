@@ -1,6 +1,7 @@
 import { q } from "../db.js";
 import { GraphError, graphGet, graphList } from "./graph.js";
 import { settleScheduled } from "../studio/photoPosts.js";
+import { saveVideoViews, settleResults } from "./thumbnailResults.js";
 import { getPage, getPageToken, PAGE_PICTURE_FIELD } from "./pages.js";
 
 /**
@@ -223,6 +224,13 @@ async function syncPosts(pageId: string, token: string, problems: string[]) {
      WHERE status = 'scheduled' AND fb_video_id IN (SELECT id FROM posts WHERE page_id = $1) AND scheduled_for <= now()`,
     [pageId],
   );
+  try {
+    await saveVideoViews(pageId, token, startedAt);
+    await settleResults(pageId);
+  } catch (e) {
+    if (fatal(e)) throw e;
+    problems.push(`Thumbnail results: ${msg(e)}`);
+  }
   if (listsLoaded && items.length) await reconcileRemoved(pageId, token, startedAt);
   return items.length;
 }
