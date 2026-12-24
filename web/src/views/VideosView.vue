@@ -633,7 +633,7 @@ const draftLabel = (a: Artwork) =>
       {{ error }}
     </p>
 
-    <VideosSkeleton v-if="skeleton" :layout="layout" :reels="kind === 'reel'" />
+    <VideosSkeleton v-if="skeleton && !scheduled.length" :layout="layout" :reels="kind === 'reel'" />
     <ul v-else-if="listed.length && layout === 'list'" class="panel fade-in divide-y divide-line overflow-hidden">
       <li v-for="v in listed" :key="v.id">
         <div
@@ -795,6 +795,9 @@ const draftLabel = (a: Artwork) =>
     </div>
 
     <p v-else-if="!error && !loading" class="py-12 text-center text-small text-fg-3">No {{ kind === "reel" ? "Reels" : "videos" }} on this Page yet.</p>
+
+    <!-- Scheduled movies don't wait for Facebook's list: it loads below them. -->
+    <VideosSkeleton v-if="skeleton && scheduled.length" class="mt-4" :layout="layout" :reels="kind === 'reel'" />
 
     <div v-if="next" class="mt-4 text-center">
       <button class="btn btn-secondary" :disabled="loading" @click="load(true)">

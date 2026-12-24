@@ -73,9 +73,10 @@ export async function postScheduledNow(batchId: string): Promise<Batch> {
   const token = await getPageToken(b.pageId);
   if (!token) throw new PublishError("This Page has no token yet. Connect it in Settings.", 409);
 
-  // One request at a time: a second press while the first is running would post twice.
+  // One request at a time: a second press while the first is running would post twice. The claim outlasts the longest
+  // a request can run (300 s on Vercel), however slowly Facebook answers; a finished one gives it back below.
   const claimed = await one(
-    `UPDATE batches SET upload_lease_until = now() + interval '2 minutes'
+    `UPDATE batches SET upload_lease_until = now() + interval '6 minutes'
      WHERE id = $1 AND workspace_id = $2 AND status = 'scheduled' AND (upload_lease_until IS NULL OR upload_lease_until < now()) RETURNING id`,
     [batchId, currentWorkspace()],
   );
