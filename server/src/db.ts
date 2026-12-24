@@ -8,6 +8,7 @@ import { chatStyleMigration, inboxAttachmentsMigration, inboxLiveMigration, inbo
 import { motionMigration } from "./migrations/motion.js";
 import { pageDataMigration } from "./migrations/pageData.js";
 import { spendDurationMigration, spendMigration, spendTokensMigration, textRatingMigration } from "./migrations/spend.js";
+import { thumbnailResultsMigration } from "./migrations/thumbnailResults.js";
 import { wardrobeMigration } from "./migrations/wardrobe.js";
 import { postAutomationMigration } from "./migrations/postAutomation.js";
 import { thumbnailDefaultsMigration } from "./migrations/thumbnailDefaults.js";
@@ -439,6 +440,8 @@ export const migrations: string[] = [
   workspaceAiKeysMigration,
   // Each person's starting text setup for a Page's thumbnails. See migrations/thumbnailDefaults.ts.
   thumbnailDefaultsMigration,
+  // Thumbnail results: daily views and thumbnail changes. See migrations/thumbnailResults.ts.
+  thumbnailResultsMigration,
 ];
 
 let readyPromise: Promise<void> | null = null;
