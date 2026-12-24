@@ -158,11 +158,11 @@ test("the catalog on a real database", { skip: !TEST_DB }, async (t) => {
 
   await t.test("hairstyles: listed, kept on a draft, refused when unknown, cleared", async () => {
     const { body } = await call("GET", "/api/wardrobe");
-    assert.ok(body.hair.length >= 35 && body.hairColours.length === 10 && body.hairBangs.length === 5);
+    assert.ok(body.hair.length >= 35 && body.hairColours.length === 24 && body.hairBangs.length === 5);
     assert.equal(body.hair[0].image, "/presets/hair/long-waves.jpg");
     const id = await draft();
-    const a = (await call("PATCH", `/api/photo-posts/${id}`, { hair: "space-buns", hairColour: "copper", hairBangs: "wispy" })).body.post;
-    assert.deepEqual([a.hair, a.hairColour, a.hairBangs], ["space-buns", "copper", "wispy"]);
+    const a = (await call("PATCH", `/api/photo-posts/${id}`, { hair: "space-buns", hairColour: "pastel-blue", hairBangs: "wispy" })).body.post;
+    assert.deepEqual([a.hair, a.hairColour, a.hairBangs], ["space-buns", "pastel-blue", "wispy"]);
     assert.equal((await call("PATCH", `/api/photo-posts/${id}`, { caption: "hi" })).body.post.hair, "space-buns");
     assert.equal((await call("PATCH", `/api/photo-posts/${id}`, { hair: "nope" })).status, 400);
     assert.equal((await call("PATCH", `/api/photo-posts/${id}`, { hairColour: "nope" })).status, 400);
