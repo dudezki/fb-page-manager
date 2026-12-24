@@ -32,7 +32,7 @@ export class ThumbError extends Error {
 
 const ARTWORK_PER_DAY = 20; // per Page, across all image models; the super admin is exempt
 const PAGE_SIZE = 25;
-const FIELDS = "id,title,description,created_time,length,permalink_url,picture";
+export const FIELDS = "id,title,description,created_time,length,permalink_url,picture";
 
 export type VideoKind = "video" | "reel";
 export interface PageVideo {
@@ -48,7 +48,7 @@ export interface PageVideo {
   playable: boolean | null;
 }
 
-interface Remote {
+export interface Remote {
   id: string;
   title?: string;
   description?: string;
@@ -60,7 +60,7 @@ interface Remote {
   thumbnails?: { data?: RemoteThumbnail[] };
 }
 
-const toVideo = (r: Remote, kind: VideoKind, asked = false): PageVideo => ({
+export const toVideo = (r: Remote, kind: VideoKind, asked = false): PageVideo => ({
   playable: asked ? playLink(r.source) !== null : null,
   id: r.id,
   kind,
@@ -72,13 +72,13 @@ const toVideo = (r: Remote, kind: VideoKind, asked = false): PageVideo => ({
   thumbnail: chosenThumbnail(r.thumbnails)?.uri ?? r.picture ?? null,
 });
 
-async function tokenFor(pageId: string) {
+export async function tokenFor(pageId: string) {
   const token = await getPageToken(pageId);
   if (!token) throw new ThumbError("This Page has no token yet. Connect it in Settings.", 409);
   return token;
 }
 
-const friendly = (e: unknown) => (e instanceof GraphError ? e.friendly : e instanceof Error ? e.message : String(e));
+export const friendly = (e: unknown) => (e instanceof GraphError ? e.friendly : e instanceof Error ? e.message : String(e));
 
 /** One page of the Page's videos or Reels, newest first, with a cursor for the next page. */
 export async function listPageVideos(pageId: string, kind: VideoKind, after?: string) {
@@ -150,7 +150,7 @@ export async function videoStats(pageId: string, kind: VideoKind, ids: string[])
 }
 
 /** Confirms the video belongs to this Page before anything is read or changed. */
-async function videoOnPage(pageId: string, videoId: string, token: string): Promise<Remote> {
+export async function videoOnPage(pageId: string, videoId: string, token: string): Promise<Remote> {
   try {
     const v = await graphGet<Remote & { from?: { id: string } }>(videoId, token, { fields: `${FIELDS},from` });
     if (v.from?.id && v.from.id !== pageId) throw new ThumbError("That video belongs to a different Page.", 404);
