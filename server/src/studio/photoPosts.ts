@@ -24,6 +24,8 @@ export interface PhotoPost {
   id: string;
   pageId: string;
   status: "draft" | "scheduled" | "posted";
+  /** "text" goes out as a status update: the caption only, no photo. */
+  kind: "photo" | "text";
   characterId: string | null;
   /** The cover: the first of imageIds. */
   imageId: string | null;
@@ -66,13 +68,14 @@ export interface PhotoPost {
   plannedFor: string | null;
 }
 
-const COLS = `id, page_id, status, character_id, image_id, image_ids, clothes_id, background_id, prompt, style, shot, mood, outfit, outfit_colour, outfit_custom, outfit_occasion, hair, hair_colour, hair_bangs, place, environment, model, aspect, notes, caption, tags_text, ai_label,
+const COLS = `id, page_id, status, kind, character_id, image_id, image_ids, clothes_id, background_id, prompt, style, shot, mood, outfit, outfit_colour, outfit_custom, outfit_occasion, hair, hair_colour, hair_bangs, place, environment, model, aspect, notes, caption, tags_text, ai_label,
   permalink, created_at, updated_at, posted_at, scheduled_for, plan_id, idea_title, planned_for`;
 const iso = (d: unknown) => (d ? (d as Date).toISOString() : null);
 const row = (r: Record<string, unknown>): PhotoPost => ({
   id: r.id as string,
   pageId: r.page_id as string,
   status: r.status as PhotoPost["status"],
+  kind: r.kind === "text" ? "text" : "photo",
   characterId: (r.character_id as string | null) ?? null,
   imageId: (r.image_id as string | null) ?? null,
   imageIds: (r.image_ids as string[] | null) ?? [],
@@ -159,17 +162,18 @@ export async function postedMeta(id: string) {
   return r ? { message: r.message ?? "", byName: r.by_name || null } : null;
 }
 
-export async function createDraft(pageId: string, userId: string) {
+export async function createDraft(pageId: string, userId: string, kind: PhotoPost["kind"] = "photo") {
   await assertDraftRoom(pageId);
   const r = await one<Record<string, unknown>>(
-    `INSERT INTO photo_posts (id, page_id, status, created_by) VALUES ($1, $2, 'draft', $3) RETURNING ${COLS}`,
-    [randomUUID(), pageId, userId],
+    `INSERT INTO photo_posts (id, page_id, status, created_by, kind) VALUES ($1, $2, 'draft', $3, $4) RETURNING ${COLS}`,
+    [randomUUID(), pageId, userId, kind],
   );
   return row(r!);
 }
 
 export const DraftFields = z
   .object({
+    kind: z.enum(["photo", "text"]),
     characterId: z.uuid().nullable(),
     imageId: z.uuid().nullable(),
     imageIds: z.array(z.uuid()).max(MAX_PHOTOS),
@@ -196,6 +200,7 @@ export const DraftFields = z
 export type DraftPatch = z.infer<typeof DraftFields>;
 
 const COLUMN: Record<keyof DraftPatch, string> = {
+  kind: "kind",
   characterId: "character_id",
   imageId: "image_id",
   imageIds: "image_ids",
@@ -337,12 +342,13 @@ const photoForm = (p: { bytes: Buffer; mime: string }) => {
 async function readyToSend(post: PhotoPost, hashtags: string[]) {
   if (post.status !== "draft") throw new StudioError(post.status === "scheduled" ? "This post is already scheduled." : "This post is already on Facebook.", 409);
   if (post.imageIds.length > MAX_PHOTOS) throw new StudioError(`A post holds up to ${MAX_PHOTOS} photos.`);
-  if (!post.imageIds.length && !post.imageId) throw new StudioError("Choose an image first.");
-  if (!post.caption.trim()) throw new StudioError("Write a caption first.");
+  if (post.kind === "photo" && !post.imageIds.length && !post.imageId) throw new StudioError("Choose an image first.");
+  if (!post.caption.trim()) throw new StudioError(post.kind === "text" ? "Write the post first." : "Write a caption first.");
   return { photos: await photosOf(post), token: await tokenFor(post.pageId), message: postMessage(post.caption, hashtags) };
 }
 async function photosOf(post: PhotoPost) {
-  const photos = [];
+  const photos: Awaited<ReturnType<typeof sendable>>[] = [];
+  if (post.kind === "text") return photos; // a text post sends no photo, even if the draft once had one
   for (const id of post.imageIds.length ? post.imageIds : post.imageId ? [post.imageId] : []) photos.push(await sendable(post, id));
   return photos;
 }
@@ -389,7 +395,10 @@ const backToDraft = (id: string) =>
 
 const fullLink = (u?: string) => (u ? (u.startsWith("http") ? u : `https://www.facebook.com${u}`) : null);
 
-/** Posts the draft's photos with its caption to the Page's feed, now. One photo goes to /photos, several as one /feed post. */
+/**
+ * Posts the draft to the Page's feed, now. One photo goes to /photos, several as one /feed post, and a text post (no
+ * photos) as a plain /feed status update.
+ */
 export async function publishDraft(post: PhotoPost, hashtags: string[]) {
   const { photos, token, message } = await readyToSend(post, hashtags);
 
@@ -530,7 +539,7 @@ export async function reschedulePost(post: PhotoPost, at: Date) {
   if (s.scheduled_for.getTime() - Date.now() < MOVE_CUTOFF_MS) throw new StudioError("This post is about to go out, so it can't be moved.", 409);
   const token = await tokenFor(s.page_id);
   const photos = await photosOf(post);
-  if (!photos.length) throw new StudioError("This post's photos are gone, so it can't be moved.", 410);
+  if (!photos.length && post.kind === "photo") throw new StudioError("This post's photos are gone, so it can't be moved.", 410);
   const message = (await postedMeta(post.id))?.message ?? "";
 
   let copy: string;

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import NewPostMenu from "../NewPostMenu.vue";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { aiImageUrl, api, type PhotoPost, type PhotoPostListItem } from "../../api";
 import Icon, { type IconName } from "../Icon.vue";
@@ -19,7 +20,7 @@ import NoPage from "../NoPage.vue";
  * cards at each image's own shape. Model, image count and AI cost come from the images made for each post.
  */
 const props = defineProps<{ status: ContentStatus; posts: PhotoPostListItem[]; loaded: boolean }>();
-const emit = defineEmits<{ deleted: [id: string]; error: [message: string]; newPost: [] }>();
+const emit = defineEmits<{ deleted: [id: string]; error: [message: string] }>();
 
 const store = useAppStore();
 const page = computed(() => store.selectedPage);
@@ -149,7 +150,7 @@ const columns = computed(() => {
     </ul>
 
     <EmptyState v-else-if="!rows.length" graphic="images" :title="EMPTY[status].title" :text="EMPTY[status].text">
-      <button v-if="status === 'todo'" type="button" class="btn btn-secondary max-md:h-11" @click="emit('newPost')">New post</button>
+      <NewPostMenu v-if="status === 'todo'" class="btn btn-secondary max-md:h-11">New post</NewPostMenu>
     </EmptyState>
 
     <!-- List: one line per post; on phones the details fold into a second line. -->
@@ -168,8 +169,8 @@ const columns = computed(() => {
           class="group relative grid items-center gap-x-4 py-2.5 hover:bg-raised/60 max-md:grid-cols-[minmax(0,1fr)_auto] max-md:gap-x-2 md:grid-cols-[minmax(0,1fr)_110px_150px_56px_72px_88px_156px_32px]"
         >
           <div class="flex min-w-0 items-center gap-3">
-            <img v-if="p.imageId" :src="aiImageUrl(p.imageId)" alt="" loading="lazy" class="size-10 shrink-0 rounded bg-black object-cover" />
-            <span v-else class="grid size-10 shrink-0 place-items-center rounded bg-raised text-fg-3"><Icon name="image" :size="18" /></span>
+            <img v-if="p.imageId && p.kind !== 'text'" :src="aiImageUrl(p.imageId)" alt="" loading="lazy" class="size-10 shrink-0 rounded bg-black object-cover" />
+            <span v-else class="grid size-10 shrink-0 place-items-center rounded bg-raised text-fg-3"><Icon :name="p.kind === 'text' ? 'edit' : 'image'" :size="18" /></span>
             <div class="min-w-0 flex-1">
               <!-- The row is the link; the stretched pseudo-element makes the whole row clickable. -->
               <RouterLink
@@ -230,13 +231,13 @@ const columns = computed(() => {
           @blur="hide"
         >
           <img
-            v-if="p.imageId"
+            v-if="p.imageId && p.kind !== 'text'"
             :src="aiImageUrl(p.imageId)"
             alt=""
             loading="lazy"
             class="aspect-[4/5] w-full rounded-md bg-black object-cover ring-accent transition-shadow group-hover:ring-2"
           />
-          <span v-else class="grid aspect-[4/5] w-full place-items-center rounded-md bg-raised text-fg-3 ring-accent group-hover:ring-2"><Icon name="image" :size="24" /></span>
+          <span v-else class="grid aspect-[4/5] w-full place-items-center rounded-md bg-raised text-fg-3 ring-accent group-hover:ring-2"><span class="flex flex-col items-center gap-1"><Icon :name="p.kind === 'text' ? 'edit' : 'image'" :size="24" /><span v-if="p.kind === 'text'" class="text-cap">Text</span></span></span>
           <p class="mt-2 truncate text-small" :class="hasText(p) ? 'text-fg' : 'text-fg-3'">{{ line(p) }}</p>
           <p class="mt-0.5 flex items-center gap-1.5 text-cap">
             <ModelLogo v-if="modelLabel(p)" :provider="provider(p)" :size="16" />
@@ -264,14 +265,14 @@ const columns = computed(() => {
             @blur="hide"
           >
             <img
-              v-if="p.imageId"
+              v-if="p.imageId && p.kind !== 'text'"
               :src="aiImageUrl(p.imageId)"
               alt=""
               loading="lazy"
               class="w-full bg-black object-cover"
               :style="{ aspectRatio: p.aspect.replace(':', ' / ') }"
             />
-            <span v-else class="grid w-full place-items-center bg-raised text-fg-3" :style="{ aspectRatio: p.aspect.replace(':', ' / ') }"><Icon name="image" :size="24" /></span>
+            <span v-else class="grid w-full place-items-center bg-raised text-fg-3" :style="{ aspectRatio: p.aspect.replace(':', ' / ') }"><span class="flex flex-col items-center gap-1"><Icon :name="p.kind === 'text' ? 'edit' : 'image'" :size="24" /><span v-if="p.kind === 'text'" class="text-cap">Text</span></span></span>
             <div class="space-y-1.5 px-3 pt-2.5 pb-3">
               <p class="line-clamp-3 text-small max-sm:line-clamp-2" :class="hasText(p) ? 'text-fg' : 'text-fg-3'">{{ line(p) }}</p>
               <p class="flex items-center gap-1.5 text-cap">

@@ -18,6 +18,8 @@ import AiLabelSwitch from "../components/AiLabelSwitch.vue";
 import { useReorder } from "../composables/useReorder";
 import { assetsApi, type Asset } from "../lib/assetsApi";
 import CaptionTools from "../components/CaptionTools.vue";
+import NewPostMenu from "../components/NewPostMenu.vue";
+import TextPostBox from "../components/TextPostBox.vue";
 import { styledInHook } from "../lib/fancyText";
 import { postHashtags } from "../lib/hashtags";
 import StarRating from "../components/StarRating.vue";
@@ -60,6 +62,9 @@ const page = computed(() => (post.value ? (store.pages.find((p) => p.id === post
 // ---- Fields ------------------------------------------------------------------------------
 const characters = ref<Character[]>([]);
 const characterId = ref<string | null>(null);
+/** A text post (concept 77) has no photo half; "Add a photo" turns it into a photo post and keeps the text. */
+const kind = ref<"photo" | "text">("photo");
+const isText = computed(() => kind.value === "text");
 const character = computed(() => characters.value.find((c) => c.id === characterId.value) ?? null);
 const images = ref<AiImage[]>([]);
 /** The post's photos, in order (Figma 34 B). The first is the cover; one photo posts as before. */
@@ -111,6 +116,7 @@ const captionEl = ref<HTMLTextAreaElement | null>(null);
 // ---- Load and auto-save ------------------------------------------------------------------
 /** What the draft holds right now, as the server stores it. */
 const snapshot = computed<DraftPatch>(() => ({
+  kind: kind.value,
   characterId: characterId.value,
   imageId: chosenIds.value[0] ?? null,
   imageIds: chosenIds.value,
@@ -143,6 +149,7 @@ let saving: Promise<void> | null = null;
 function fill(p: PhotoPost) {
   hydrating = true;
   post.value = p;
+  kind.value = p.kind;
   characterId.value = p.characterId;
   chosenIds.value = p.imageIds.length ? [...p.imageIds] : p.imageId ? [p.imageId] : [];
   prompt.value = p.prompt;
@@ -253,17 +260,6 @@ watch(
     if (before && id && post.value && id !== post.value.pageId) void router.push({ name: "batches", query: { type: "photos" } });
   },
 );
-
-async function newPost() {
-  if (!post.value) return;
-  await save();
-  try {
-    const { post: fresh } = await api.createDraft(post.value.pageId);
-    await router.push({ name: "post", params: { id: fresh.id } });
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
-  }
-}
 
 async function clearAll() {
   if (!post.value) return;
@@ -487,11 +483,17 @@ const hashtags = computed(() => postHashtags(tagsText.value, aiLabel.value));
 
 // ---- Post --------------------------------------------------------------------------------
 const posting = ref(false);
-const ready = computed(() => [
-  { label: "Image", ok: photos.value.length > 0 },
-  { label: "Caption", ok: !!caption.value.trim() },
-]);
-const canPost = computed(() => ready.value.every((r) => r.ok) && !posting.value && !generating.value && !!page.value?.connected && !isLocked.value);
+/** An AI change to a text post waiting for Keep or Undo: nothing goes out until it's answered. */
+const textReviewing = ref(false);
+const ready = computed(() =>
+  isText.value
+    ? [{ label: "Post", ok: !!caption.value.trim() }]
+    : [
+        { label: "Image", ok: photos.value.length > 0 },
+        { label: "Caption", ok: !!caption.value.trim() },
+      ],
+);
+const canPost = computed(() => ready.value.every((r) => r.ok) && !posting.value && !generating.value && !textReviewing.value && !!page.value?.connected && !isLocked.value);
 
 async function publish() {
   const p = post.value;
@@ -581,7 +583,7 @@ const preview = computed(() => {
     >
     <div class="flex flex-wrap items-end gap-x-6 gap-y-3">
       <div class="min-w-[200px] flex-1">
-        <h1 class="text-page font-semibold" :class="{ 'line-clamp-2 break-words': isLocked }">{{ isLocked ? postedTitle : "Draft" }}</h1>
+        <h1 class="text-page font-semibold" :class="{ 'line-clamp-2 break-words': isLocked }">{{ isLocked ? postedTitle : isText ? "Text post" : "Draft" }}</h1>
         <p v-if="isScheduled && post" class="mt-1 text-small text-fg-2">
           Scheduled on Facebook for <span class="tnum font-medium text-fg">{{ when(post.scheduledFor) }}</span><template v-if="page"> · {{ page.name }}</template>
           <span v-if="overdue" class="block text-warn">That time has passed and Facebook hasn't confirmed it is live. Open this post again in a few minutes.</span>
@@ -599,13 +601,14 @@ const preview = computed(() => {
       </div>
       <div v-if="isLocked && post" class="flex flex-wrap items-center gap-3">
         <a v-if="post.permalink && !gone" :href="post.permalink" target="_blank" rel="noopener" class="btn btn-secondary max-md:hidden">View on Facebook <Icon name="arrow-up-right" /></a>
-        <button class="btn btn-ghost" @click="newPost">New post</button>
+        <NewPostMenu class="btn btn-ghost">New post</NewPostMenu>
         <button v-if="isScheduled" class="btn btn-secondary" :disabled="cancelling" @click="cancelSchedule">{{ cancelling ? "Cancelling…" : "Cancel schedule and edit" }}</button>
       </div>
       <div v-else-if="post" class="flex flex-col items-end gap-1.5">
         <div class="flex flex-wrap items-center gap-2">
           <button class="btn btn-ghost" :disabled="generating || posting" @click="clearAll">Clear draft</button>
-          <button class="btn btn-ghost" :disabled="posting" @click="newPost">New post</button>
+          <button v-if="isText" class="btn btn-ghost" :disabled="posting" @click="kind = 'photo'"><Icon name="image" /> Add a photo</button>
+          <NewPostMenu class="btn btn-ghost" :disabled="posting">New post</NewPostMenu>
           <button class="btn btn-secondary max-md:hidden" :disabled="!canPost" @click="scheduleOpen = true">Schedule post</button>
           <button class="btn btn-primary max-md:hidden" :disabled="!canPost" @click="publish">{{ posting ? "Posting…" : `Post to ${page?.name ?? "Page"}` }}</button>
         </div>
@@ -641,6 +644,7 @@ const preview = computed(() => {
     <ImagePeek>
     <div class="flex min-w-0 flex-col gap-4">
       <!-- Image -->
+      <template v-if="!isText">
       <section aria-labelledby="image-h" class="flex flex-col gap-3">
         <div class="flex items-center justify-between gap-3">
           <h2 id="image-h" class="flex-1 text-section font-semibold">Image</h2>
@@ -913,9 +917,33 @@ const preview = computed(() => {
       </section>
 
       <hr class="border-line" />
+      </template>
+
+      <!-- Text post: the post itself, written with the wand -->
+      <section v-if="isText" aria-labelledby="text-h" class="flex flex-col gap-3">
+        <h2 id="text-h" class="text-section font-semibold">Post</h2>
+        <AiKeyNotice v-if="!aiReady" to="write posts with AI" />
+        <TextPostBox
+          v-model="caption"
+          :page-id="page.id"
+          :page-name="page.name"
+          :max-length="STUDIO_LIMITS.caption"
+          :ai-ready="aiReady"
+          @hashtags="(h) => (tagsText = h.join(' '))"
+          @reviewing="(v) => (textReviewing = v)"
+          @request="(r) => (captionRequest = r && post ? { ...r, postId: post.id } : null)"
+        />
+        <label class="block">
+          <span class="label">Hashtags</span>
+          <input v-model="tagsText" class="field" placeholder="#coffee #lisbon" />
+        </label>
+        <p v-if="styledInHook(caption)" class="text-cap text-warn">
+          Styled letters in the first 125 characters aren't found by Facebook search. Keep names and search words plain there.
+        </p>
+      </section>
 
       <!-- Caption -->
-      <section aria-labelledby="caption-h" class="flex flex-col gap-3">
+      <section v-else aria-labelledby="caption-h" class="flex flex-col gap-3">
         <div class="flex items-center justify-between gap-3">
           <h2 id="caption-h" class="flex-1 text-section font-semibold">Caption</h2>
           <AiStatus
@@ -977,6 +1005,7 @@ const preview = computed(() => {
         <p v-if="preview.text" class="px-3.5 pb-3 text-small whitespace-pre-line">
           {{ preview.text }}<span v-if="preview.more" class="text-fg-3"> See more</span>
         </p>
+        <template v-if="!isText">
         <div v-if="photos.length > 1" class="grid aspect-[4/5] gap-0.5 bg-black" :class="layout.grid">
           <div v-for="(img, i) in photos.slice(0, layout.shown)" :key="img.id" class="relative min-h-0 overflow-hidden" :class="layout.cell(i)">
             <img :src="aiImageUrl(img.id)" :alt="`Photo ${i + 1}`" class="size-full object-cover" />
@@ -991,6 +1020,8 @@ const preview = computed(() => {
           <img v-if="chosen" :src="aiImageUrl(chosen.id)" alt="Chosen photo" class="size-full object-cover" />
           <span v-else class="px-6 text-center text-small text-fg-3">Your photo shows here.</span>
         </div>
+        </template>
+        <p v-else-if="!preview.text" class="px-3.5 pb-3 text-small text-fg-3">Your post shows here.</p>
         <div class="flex justify-between px-3.5 py-2.5 text-cap font-medium text-fg-3" aria-hidden="true"><span>Like</span><span>Comment</span><span>Share</span></div>
       </div>
     </aside>

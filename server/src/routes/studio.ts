@@ -25,7 +25,7 @@ import {
   SHOTS,
   STYLES,
   uploadImage,
-  writePhotoCaption,
+  captionPrompt, writePhotoCaption,
   type Shot,
   type Style,
 } from "../studio/studio.js";
@@ -246,7 +246,8 @@ export async function studioRoutes(app: FastifyInstance) {
     "/api/pages/:id/photo-posts",
     route(async (req) => {
       const { user, pageId } = await ownerPage(req);
-      return { post: await createDraft(pageId, user.id) };
+      const { kind } = parse(z.object({ kind: z.enum(["photo", "text"]).optional() }).strict(), req.body ?? {});
+      return { post: await createDraft(pageId, user.id, kind) };
     }),
   );
 
@@ -378,15 +379,23 @@ export async function studioRoutes(app: FastifyInstance) {
             characterId: z.uuid().nullable().optional(),
             scene: z.string().trim().max(LIMITS.prompt),
             notes: z.string().trim().max(LIMITS.notes).optional(),
-            refinement: z.enum(["shorter", "stronger_hook"]).optional(),
+            refinement: z.enum(["shorter", "stronger_hook", "warmer", "in_voice", "fix_spelling", "custom"]).optional(),
             current: z.string().max(LIMITS.caption).optional(),
+            textOnly: z.boolean().optional(),
+            /** "Show prompt": return the instructions instead of writing. No AI call. */
+            preview: z.boolean().optional(),
           })
           .strict(),
         req.body,
       );
       if (body.refinement && !body.current?.trim()) throw new HttpError(400, "Write a caption first.");
       const character = await characterOnPage(pageId, body.characterId);
-      return writePhotoCaption(pageId, { character, scene: body.scene, notes: body.notes, refinement: body.refinement, current: body.current }, stopSignal(req, reply));
+      const input = { character, scene: body.scene, notes: body.notes, refinement: body.refinement, current: body.current, textOnly: body.textOnly };
+      if (body.preview) {
+        const { system, prompt } = await captionPrompt(pageId, input);
+        return { system, prompt };
+      }
+      return writePhotoCaption(pageId, input, stopSignal(req, reply));
     }),
   );
 

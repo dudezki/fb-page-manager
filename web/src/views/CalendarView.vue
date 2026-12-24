@@ -7,6 +7,7 @@ import CalendarItemLink from "../components/CalendarItemLink.vue";
 import Drawer from "../components/Drawer.vue";
 import Dropdown from "../components/Dropdown.vue";
 import Icon from "../components/Icon.vue";
+import NewPostMenu from "../components/NewPostMenu.vue";
 import StatusBar from "../components/StatusBar.vue";
 import IconButton from "../components/IconButton.vue";
 import PlanWeekDrawer from "../components/PlanWeekDrawer.vue";
@@ -137,21 +138,11 @@ watch([items, view, () => route.query.date], peek.close); // the entry under the
 
 // ---- New post on a day ----
 const canAdd = (d: Date) => store.isOwner && !isPast(d) && !tooFar(d);
-const creating = ref(false);
-/** Starts a draft; with a day, its Schedule drawer opens on that day's best free time. */
-async function newPost(d?: Date) {
-  if (!page.value || creating.value) return;
-  creating.value = true;
-  try {
-    const { post } = await api.createDraft(page.value.id);
-    const evening = d ? new Date(d.getFullYear(), d.getMonth(), d.getDate(), 20) : null;
-    const at = d ? (bestOn.value.get(dayKey(d)) ?? (canSchedule(evening!) ? evening!.toISOString() : undefined)) : undefined;
-    await router.push({ name: "post", params: { id: post.id }, query: at ? { at } : {} });
-  } catch (e) {
-    notice.value = { text: e instanceof Error ? e.message : String(e), bad: true };
-  } finally {
-    creating.value = false;
-  }
+/** A day's best free time, or 8 PM when it's free, for a draft started on that day; its Schedule drawer opens on it. */
+function atFor(d?: Date) {
+  if (!d) return undefined;
+  const evening = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 20);
+  return bestOn.value.get(dayKey(d)) ?? (canSchedule(evening) ? evening.toISOString() : undefined);
 }
 
 const planning = ref(false);
@@ -287,7 +278,6 @@ const phoneMonth = computed({
         </button>
       </div>
       <template v-if="store.isOwner">
-        <button type="button" class="btn btn-secondary !h-9" :disabled="!page || creating" @click="newPost()">New post</button>
         <button type="button" class="btn btn-primary !h-9" :disabled="!page" @click="planning = true">Plan a week</button>
       </template>
     </template>
@@ -415,16 +405,14 @@ const phoneMonth = computed({
             More… {{ on(d).length - 2 }}
           </button>
 
-          <button
+          <NewPostMenu
             v-if="loaded && !on(d).length && canAdd(d) && !dragged && !leftFrom(d)"
-            type="button"
-            class="absolute inset-0 flex items-start px-2.5 pt-7 text-left text-cap font-medium text-accent opacity-0 outline-offset-[-2px] hover:bg-surface hover:opacity-100 focus-visible:opacity-100"
-            :disabled="creating"
+            :at="atFor(d)"
+            class="absolute inset-0 flex items-start px-2.5 pt-7 text-left text-cap font-medium text-accent opacity-0 outline-offset-[-2px] hover:bg-surface hover:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100"
             :aria-label="`New post on ${dayTitle(d)}`"
-            @click="newPost(d)"
           >
             <span>+ New post<span v-if="bestOn.get(dayKey(d))" class="tnum block font-normal text-fg-2">Best time {{ clock(bestOn.get(dayKey(d))!) }}</span></span>
-          </button>
+          </NewPostMenu>
         </li>
       </ul>
     </div>
@@ -437,7 +425,7 @@ const phoneMonth = computed({
     <button v-if="notice?.bad" type="button" class="shrink-0 hover:text-fg max-md:grid max-md:size-[44px] max-md:place-items-center" aria-label="Dismiss" @click="notice = null"><Icon name="x" /></button>
   </StatusBar>
   <div v-if="isPhone && store.isOwner && page" class="fixed inset-x-0 bottom-[calc(61px+env(safe-area-inset-bottom))] z-20 flex gap-2 border-t border-line bg-sidebar px-4 py-3">
-    <button type="button" class="btn btn-secondary min-w-0 flex-1" :disabled="creating" @click="newPost(canAdd(anchor) ? anchor : undefined)">{{ canAdd(anchor) && !isToday(anchor) ? `Post on ${listTitle(anchor)}` : "New post" }}</button>
+    <NewPostMenu class="btn btn-secondary min-w-0 flex-1" :at="atFor(canAdd(anchor) ? anchor : undefined)">{{ canAdd(anchor) && !isToday(anchor) ? `Post on ${listTitle(anchor)}` : "New post" }}</NewPostMenu>
     <button type="button" class="btn btn-primary min-w-0 flex-1" @click="planning = true">Plan a week</button>
   </div>
 
@@ -458,7 +446,7 @@ const phoneMonth = computed({
       </li>
     </ul>
     <template v-if="openDay && canAdd(openDay)" #footer>
-      <button type="button" class="btn btn-secondary max-md:w-full" :disabled="creating" @click="newPost(openDay!)">New post on this day</button>
+      <NewPostMenu class="btn btn-secondary max-md:w-full" :at="atFor(openDay)">New post on this day</NewPostMenu>
     </template>
   </Drawer>
   <PlanWeekDrawer v-if="page && store.isOwner" :open="planning" :page-id="page.id" :day="anchor" @close="planning = false" />

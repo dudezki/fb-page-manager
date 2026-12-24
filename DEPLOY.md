@@ -27,7 +27,7 @@ The **platform admin** is the first workspace's super admin (`users.is_platform_
 | Movie thumbnails: upload an image or take a frame, add text to it (each person can save a default text setup per Page, for themselves only), generate AI artwork | ✓ (no limits) | Own movies on assigned Pages; AI artwork shares the Page's 20-a-day cap |
 | Characters (Assets › Characters; AI personas per Page): create, draft with AI, build each one's reference set | ✓ | – |
 | Rate an AI caption (1 to 5 stars, averaged per text model) | ✓ | Captions they asked for |
-| Photo posts (Post): generate or upload the photo, write the caption with AI, post now | ✓ | – |
+| Photo and text posts (New post › Photo or Text): generate or upload the photo, or post text only; write it with AI, post now or schedule | ✓ | – |
 | Motion videos (Upload → Motion): move a character with Kling motion control, save the result as an upload; set the monthly limit in Settings | ✓ | – |
 | Assets: the Page's image library (generate or upload an image, delete, start a post from an image, add one to a character's set) | ✓ | – |
 | Wardrobe: dress a photo from the catalog, pick its hairstyle and save outfits as presets; add, edit, archive and photograph its pieces and hairstyles (Settings → Wardrobe; the built-in ones: platform admin only) | ✓ | – |

@@ -124,20 +124,6 @@ function openNew(pageId: string) {
   store.selectPage(pageId);
   void router.push({ name: "batches" }); // where new movies are listed
 }
-const creating = ref(false);
-async function newPost() {
-  if (!page.value || creating.value) return;
-  creating.value = true;
-  error.value = null;
-  try {
-    const { post } = await api.createDraft(page.value.id);
-    await router.push({ name: "post", params: { id: post.id } });
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
-  } finally {
-    creating.value = false;
-  }
-}
 const removed = (id: string) => (posts.value = posts.value.filter((p) => p.id !== id));
 </script>
 
@@ -152,10 +138,6 @@ const removed = (id: string) => (posts.value = posts.value.filter((p) => p.id !=
         </button>
       </p>
     </div>
-    <button v-if="store.isOwner" type="button" class="btn btn-secondary max-md:h-[44px]" :disabled="!page || creating" @click="newPost">
-      <Icon name="square-plus" /> {{ creating ? "Starting…" : "New post" }}
-    </button>
-    <RouterLink :to="{ name: 'new-batch' }" class="btn btn-primary max-md:hidden"><Icon name="upload" /> Upload a movie</RouterLink>
   </header>
 
   <p v-if="error" role="alert" class="notice notice-bad mb-4">{{ error }}</p>
@@ -198,7 +180,7 @@ const removed = (id: string) => (posts.value = posts.value.filter((p) => p.id !=
 
   <!-- Movies can be uploaded before a Page is connected, so their list still shows. -->
   <NoPage v-if="!page && store.isOwner && (fromFacebook || type === 'photos')" />
-  <PhotosPane v-else-if="type === 'photos' && !bare" :key="`photos-${status}`" :status="status" :posts="posts" :loaded="postsLoaded" @deleted="removed" @error="error = $event" @new-post="newPost" />
+  <PhotosPane v-else-if="type === 'photos' && !bare" :key="`photos-${status}`" :status="status" :posts="posts" :loaded="postsLoaded" @deleted="removed" @error="error = $event" />
   <ThumbnailResultsPane v-else-if="type === 'thumbnails'" />
   <PublishedPane v-else-if="fromFacebook" :type="type as 'all' | 'videos' | 'reels'" :posts="posts" :posts-loaded="postsLoaded" @nothing="nothingPublished = $event" />
   <ContentList v-else :status="status" :type="bare ? 'all' : (type as 'all' | 'movies')" :posts="posts" :posts-loaded="postsLoaded" @deleted="removed" @error="error = $event" />

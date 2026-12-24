@@ -562,10 +562,14 @@ export interface AiImage {
 export const aiImageUrl = (id: string) => `/api/ai-images/${enc(id)}/image`;
 
 /** A photo post: a draft that saves as you work, or one already on Facebook. */
+export type CaptionRefinement = "shorter" | "stronger_hook" | "warmer" | "in_voice" | "fix_spelling" | "custom";
+
 export interface PhotoPost {
   id: string;
   pageId: string;
   status: "draft" | "scheduled" | "posted";
+  /** "text": a status update with no photo. */
+  kind: "photo" | "text";
   characterId: string | null;
   imageId: string | null;
   /** Every photo in the post, in order; the first is the cover. */
@@ -780,7 +784,7 @@ export const api = {
     request<{ image: AiImage; character: Character | null }>("PATCH", `/api/ai-images/${enc(id)}`, patch),
   deleteAiImage: (id: string) => request<{ ok: true; character: Character | null }>("DELETE", `/api/ai-images/${enc(id)}`),
   photoPosts: (pageId: string) => request<{ posts: PhotoPostListItem[] }>("GET", `/api/pages/${enc(pageId)}/photo-posts`),
-  createDraft: (pageId: string) => request<{ post: PhotoPost }>("POST", `/api/pages/${enc(pageId)}/photo-posts`, {}),
+  createDraft: (pageId: string, kind: "photo" | "text" = "photo") => request<{ post: PhotoPost }>("POST", `/api/pages/${enc(pageId)}/photo-posts`, { kind }),
   photoPostStats: (id: string) => request<{ stats: PostStats }>("GET", `/api/photo-posts/${enc(id)}/stats`),
   photoPost: (id: string) => request<{ post: PhotoPost; images: AiImage[]; posted: PostedMeta | null }>("GET", `/api/photo-posts/${enc(id)}`),
   saveDraft: (id: string, patch: DraftPatch) => request<{ post: PhotoPost }>("PATCH", `/api/photo-posts/${enc(id)}`, patch),
@@ -798,9 +802,12 @@ export const api = {
   uploadPostImage: (id: string, jpeg: string) => request<{ image: AiImage; post: PhotoPost }>("POST", `/api/photo-posts/${enc(id)}/uploads`, { jpeg }),
   postCaption: (
     pageId: string,
-    body: { characterId: string | null; scene: string; notes?: string; refinement?: "shorter" | "stronger_hook"; current?: string },
+    body: { characterId: string | null; scene: string; notes?: string; refinement?: CaptionRefinement; current?: string; textOnly?: boolean },
     signal?: AbortSignal,
   ) => request<{ caption: string; hashtags: string[]; provider: string; request: AiRequestRef | null }>("POST", `/api/pages/${enc(pageId)}/post-caption`, body, signal),
+  /** "Show prompt" for a caption: the instructions it would be written from. No AI call. */
+  postCaptionPrompt: (pageId: string, body: { characterId: string | null; scene: string; notes?: string; refinement?: CaptionRefinement; current?: string; textOnly?: boolean }) =>
+    request<{ system: string; prompt: string }>("POST", `/api/pages/${enc(pageId)}/post-caption`, { ...body, preview: true }),
   publishPost: (id: string, hashtags: string[]) => request<{ post: PhotoPost }>("POST", `/api/photo-posts/${enc(id)}/publish`, { hashtags }),
   photoPostSlots: (id: string) => request<Slots>("GET", `/api/photo-posts/${enc(id)}/slots`),
   schedulePost: (id: string, hashtags: string[], scheduledFor: string) =>

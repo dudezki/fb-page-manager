@@ -8,6 +8,7 @@ import BudgetBanner from "./components/BudgetBanner.vue";
 import CountBadge from "./components/CountBadge.vue";
 import Drawer from "./components/Drawer.vue";
 import Icon, { type IconName } from "./components/Icon.vue";
+import NewPostMenu from "./components/NewPostMenu.vue";
 import InboxCounts from "./components/InboxCounts.vue";
 import SkeletonRegion from "./components/SkeletonRegion.vue";
 import UploadRing from "./components/UploadRing.vue";
@@ -53,7 +54,7 @@ const tabs = computed(() => {
   const items: { to: string; label: string; icon: IconName; primary?: boolean }[] = [
     { to: "/", label: "Home", icon: "home" },
     { to: "/content", label: "Content", icon: "film" },
-    { to: "/content/upload", label: "Upload", icon: "upload", primary: true },
+    { to: "/content/upload", label: "New post", icon: "plus", primary: true },
     { to: "/inbox", label: "Inbox", icon: "inbox" },
     { to: "/calendar", label: "Calendar", icon: "calendar" },
   ];
@@ -302,7 +303,7 @@ function choose(id: string) {
         <Icon name="refresh" :size="14" /> Reconnecting. Counts from {{ live.staleSince }}
       </p>
 
-      <RouterLink :to="{ name: 'new-batch' }" class="btn btn-primary mt-4 mb-4 w-full justify-center"><Icon name="upload" /> Upload a movie</RouterLink>
+      <NewPostMenu class="btn btn-primary mt-4 mb-4 w-full justify-center"><Icon name="plus" /> New post</NewPostMenu>
 
       <nav aria-label="Main" class="flex flex-col gap-0.5">
         <RouterLink
@@ -402,9 +403,16 @@ function choose(id: string) {
         class="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-sidebar/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden"
       >
         <div class="mx-auto flex h-[60px] max-w-[560px] items-stretch px-2">
+          <template v-for="t in tabs" :key="t.to">
+          <NewPostMenu
+            v-if="t.primary"
+            class="flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 text-[11px] leading-4 font-medium text-accent"
+          >
+            <span class="relative grid h-8 w-[52px] place-items-center rounded-2xl bg-accent text-accent-on"><Icon :name="t.icon" :size="22" /></span>
+            {{ t.label }}
+          </NewPostMenu>
           <RouterLink
-            v-for="t in tabs"
-            :key="t.to"
+            v-else
             :to="t.to"
             :aria-current="isActive(t.to) ? 'page' : undefined"
             class="flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 text-[11px] leading-4"
@@ -424,6 +432,7 @@ function choose(id: string) {
             </span>
             {{ t.label }}
           </RouterLink>
+          </template>
         </div>
       </nav>
       <Drawer :open="sheetOpen" title="Pages and account" @close="sheetOpen = false">
