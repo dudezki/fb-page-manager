@@ -3,8 +3,10 @@ import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch, watchEffec
 import { api, type ImagePreset, type ImagePresets } from "../api";
 import { useHairDraft } from "../composables/useHairDraft";
 import { useOutfitDraft } from "../composables/useOutfitDraft";
-import { hatOver, itemIcon, listNames, loadWardrobe, spareClip, useWardrobe } from "../lib/wardrobe";
-import type { CustomOutfit, HairPick, OutfitPick } from "../lib/wardrobeApi";
+import { OWN_NOUN, useOwnPreset } from "../composables/useOwnPreset";
+import type { OwnKind } from "../lib/ownPresetsApi";
+import { hatOver, itemIcon, keepEntry, listNames, loadWardrobe, spareClip, useWardrobe } from "../lib/wardrobe";
+import type { CustomOutfit, HairPick, OutfitPick, WardrobeHair, WardrobeOutfit } from "../lib/wardrobeApi";
 import Drawer from "./Drawer.vue";
 import Icon, { type IconName } from "./Icon.vue";
 import HairBrowser from "./wardrobe/HairBrowser.vue";
@@ -13,12 +15,16 @@ import HairPanel from "./wardrobe/HairPanel.vue";
 import OutfitBrowser from "./wardrobe/OutfitBrowser.vue";
 import OutfitNotice from "./wardrobe/OutfitNotice.vue";
 import OutfitPanel from "./wardrobe/OutfitPanel.vue";
+import OwnActions from "./wardrobe/OwnActions.vue";
+import OwnPresetPanel from "./wardrobe/OwnPresetPanel.vue";
+import UploadTile from "./wardrobe/UploadTile.vue";
 
 /**
  * Shot, mood, outfit, hairstyle and place for a post photo (Figma 32, 36, 37, 43 and 44): one row shows the picks and opens a drawer
  * listing every preset as a card with a sample image; hovering or focusing a card shows the exact line it adds to the
  * prompt. Places are grouped and take a time of day or weather. Outfits, whole or built
- * from pieces, and hairstyles come from the wardrobe catalog (components/wardrobe). Sample images: web/public/presets/<shot|mood|place>/<id>.jpg.
+ * from pieces, and hairstyles come from the wardrobe catalog (components/wardrobe). Every tab also takes your own photo,
+ * which the AI turns into an entry like the others (Figma 81). Sample images: web/public/presets/<shot|mood|place>/<id>.jpg.
  */
 const shot = defineModel<string | null>("shot", { required: true });
 const mood = defineModel<string | null>("mood", { required: true });
@@ -33,8 +39,8 @@ const environment = defineModel<string | null>("environment", { required: true }
 const hair = defineModel<string | null>("hair", { required: true });
 const hairColour = defineModel<string | null>("hairColour", { required: true });
 const hairBangs = defineModel<string | null>("hairBangs", { required: true });
-/** `person`: the character's name. `photosSkipped`: they have reference photos, but the image model can't take any. */
-const props = defineProps<{ disabled?: boolean; person?: string | null; photosSkipped?: boolean }>();
+/** `person`: the character's name. `photosSkipped`: they have reference photos, but the image model can't take any. `pageId`: whose text model reads your photos. */
+const props = defineProps<{ pageId: string | null; disabled?: boolean; person?: string | null; photosSkipped?: boolean }>();
 
 const KINDS = ["shot", "mood", "outfit", "hair", "place"] as const;
 type Kind = (typeof KINDS)[number];
@@ -60,9 +66,9 @@ void load();
 const { catalog, items, outfits, hairs } = useWardrobe();
 watch([outfit, custom, hair], (picks) => picks.some(Boolean) && void loadWardrobe(), { immediate: true });
 
-const sample = (kind: Listed, id: string) => `/presets/${kind}/${id}.jpg`;
 const listOf = (kind: Listed): ImagePreset[] => cache.value?.[`${kind}s`] ?? [];
 const find = (kind: Listed, id: string | null) => (id ? (listOf(kind).find((p) => p.id === id) ?? null) : null);
+const sample = (kind: Listed, id: string) => find(kind, id)?.image ?? (id.startsWith("own-") ? null : `/presets/${kind}/${id}.jpg`);
 const colourOf = (id: string | null) => cache.value?.colours.find((c) => c.id === id) ?? null;
 const environmentOf = (id: string | null) => cache.value?.environments.find((e) => e.id === id) ?? null;
 /** Studio backdrops have no time or weather. */
@@ -132,12 +138,63 @@ const pickEnvironment = ref<string | null>(null);
 const hairDraft = useHairDraft(() => !!props.person);
 const { style: hairOn } = hairDraft;
 const draft = useOutfitDraft(() => ({ ...hairDraft.result.value, character: !!props.person }));
+// ---- Your own photos ----
+const own = useOwnPreset(
+  () => props.pageId,
+  (kind, entry, what) => {
+    const gone = what === "removed";
+    if (kind === "outfit") {
+      keepEntry("outfits", entry as WardrobeOutfit);
+      if (what === "added") {
+        draft.clear();
+        draft.mode.value = "preset";
+        draft.pickOutfit(entry.id);
+      } else if (gone) draft.clear();
+      else void draft.loadPreview();
+    } else if (kind === "hair") {
+      keepEntry("hair", entry as WardrobeHair);
+      if (what === "added") hairDraft.hair.value = entry.id;
+      else if (gone) hairDraft.clear();
+      else void hairDraft.loadPreview();
+    } else {
+      const list = listOf(kind);
+      const preset = entry as ImagePreset;
+      cache.value = { ...cache.value!, [`${kind}s`]: what === "added" ? [preset, ...list] : list.map((p) => (p.id === preset.id ? preset : p)) };
+      if (what !== "changed") pick.value = { ...pick.value, [kind]: gone ? null : preset.id };
+    }
+    if (what !== "changed") ownScreen.value = false;
+  },
+);
+const { job: ownJob, error: ownError } = own;
+/** Your own shot, mood or place that is picked: it can be changed or removed. */
+const ownPick = computed(() => {
+  if (tab.value === "outfit" || tab.value === "hair") return null;
+  const p = find(tab.value, pick.value[tab.value]);
+  return p?.own ? p : null;
+});
+function editOwn() {
+  if (tab.value === "outfit") {
+    const o = outfits.value.get(draft.outfit.value ?? "");
+    if (o) own.edit("outfit", { ...o, prompt: o.prompt ?? "" });
+  } else if (tab.value === "hair") {
+    if (hairOn.value) own.edit("hair", hairOn.value);
+  } else if (ownPick.value) own.edit(tab.value, { id: ownPick.value.id, name: ownPick.value.label, prompt: ownPick.value.line, image: ownPick.value.image ?? null });
+}
+function removeOwn() {
+  const e = tab.value === "outfit" ? outfits.value.get(draft.outfit.value ?? "") : tab.value === "hair" ? hairOn.value : ownPick.value && { id: ownPick.value.id, name: ownPick.value.label };
+  if (e) void own.remove(tab.value, e.id, e.name);
+}
+/** The photo suits another tab: read it for that one. */
+function moveOwn(kind: OwnKind) {
+  tab.value = kind;
+  void own.read(kind);
+}
+
 const { mode, custom: pieces, naming, name, saving, saveError } = draft;
 /** The group filter, kept per tab. */
 const groupBy = ref<Partial<Record<Listed, string | null>>>({});
 /** The preset list on show; the outfit and hair tabs have their own. */
 const listed = computed<Listed>(() => (tab.value === "outfit" || tab.value === "hair" ? "shot" : tab.value));
-const group = computed(() => groupBy.value[listed.value] ?? null);
 /** What is typed in the search box, kept per tab until the drawer opens again. */
 const queryBy = ref<Record<Listed, string>>({ shot: "", mood: "", place: "" });
 /** Lower case without accents, so "cafe" finds "Café window". */
@@ -152,6 +209,11 @@ onBeforeUnmount(() => wideQuery.removeEventListener("change", onWide));
 const ownScreen = ref(false);
 const onOutfit = computed(() => tab.value === "outfit" && !wide.value && ownScreen.value);
 const onHair = computed(() => tab.value === "hair" && !wide.value && ownScreen.value);
+const onJob = computed(() => !!ownJob.value && !wide.value);
+const onOwnPick = computed(() => !!ownPick.value && !wide.value && ownScreen.value);
+/** The second column: always there for outfits and hair, otherwise only for something of yours. */
+const jobHere = computed(() => ownJob.value?.kind === tab.value);
+const side = computed(() => wide.value && (jobHere.value || !!ownPick.value || ((tab.value === "outfit" || tab.value === "hair") && !!catalog.value)));
 watchEffect(() => (draft.watching.value = open.value && tab.value === "outfit" && !!catalog.value));
 watchEffect(() => (hairDraft.watching.value = open.value && tab.value === "hair" && !!catalog.value));
 
@@ -184,21 +246,25 @@ function openDrawer(start: Kind = "shot") {
   queryBy.value = { shot: "", mood: "", place: "" };
   naming.value = false;
   ownScreen.value = false;
+  ownError.value = null;
   tab.value = start;
   open.value = true;
   void load();
   void loadWardrobe();
 }
-/** Escape and the back button leave the outfit or hairstyle screen first. */
+/** Escape and the back button leave a screen inside the drawer first. */
 function close() {
+  const wasOnJob = onJob.value;
+  if (!own.leave()) return;
   if (naming.value) naming.value = false;
-  else if (onOutfit.value || onHair.value) ownScreen.value = false;
-  else open.value = false;
+  else if (onOutfit.value || onHair.value || onOwnPick.value) ownScreen.value = false;
+  else if (!wasOnJob) open.value = false;
 }
 function toggle(kind: Listed, id: string) {
   pick.value = { ...pick.value, [kind]: pick.value[kind] === id ? null : id };
 }
 function apply() {
+  if (!own.leave()) return;
   for (const k of LISTED) models[k].value = pick.value[k];
   const o = draft.result.value;
   outfit.value = o.outfit;
@@ -213,6 +279,7 @@ function apply() {
   open.value = false;
 }
 function none() {
+  if (!own.leave()) return;
   for (const k of LISTED) models[k].value = null;
   outfit.value = colour.value = custom.value = occasion.value = hair.value = hairColour.value = hairBangs.value = environment.value = null;
   open.value = false;
@@ -221,19 +288,29 @@ const barTitle = computed(() => {
   if (mode.value === "custom") return pieces.value.pieces.length ? `Your outfit · ${pieces.value.pieces.length}` : null;
   return outfits.value.get(draft.outfit.value ?? "")?.name ?? null;
 });
-const groups = computed(() => [...new Set(listOf(listed.value).flatMap((p) => p.group ?? []))]);
+const YOURS = "Yours";
+const offered = computed(() => listOf(listed.value).filter((p) => !p.archived));
+const groupOf = (p: ImagePreset) => (p.own ? YOURS : p.group);
+/** Headings, for places only. */
+const headings = computed(() => [...new Set(listOf(listed.value).flatMap((p) => p.group ?? []))]);
+const chips = computed(() => [...(offered.value.some((p) => p.own) ? [YOURS] : []), ...headings.value]);
+/** The group picked, unless it is gone: "Yours" goes with the last of yours. */
+const group = computed(() => chips.value.find((c) => c === groupBy.value[listed.value]) ?? null);
 /** The cards that match the search: places under their headings (or just one group), shots and moods as one untitled list. */
 const sections = computed(() => {
   const words = plain(queryBy.value[listed.value]).split(/\s+/).filter(Boolean);
-  const found = listOf(listed.value).filter((p) => {
-    const text = plain([p.label, p.blurb, p.group, p.line].join(" "));
+  const found = offered.value.filter((p) => {
+    const text = plain([p.label, p.blurb, groupOf(p), p.line].join(" "));
     return words.every((w) => text.includes(w));
   });
-  const all = groups.value.length
-    ? groups.value.filter((g) => !group.value || g === group.value).map((g) => ({ title: g, items: found.filter((p) => p.group === g) }))
-    : [{ title: "", items: found }];
+  const all =
+    headings.value.length || group.value
+      ? chips.value.filter((g) => !group.value || g === group.value).map((g) => ({ title: g, items: found.filter((p) => groupOf(p) === g) }))
+      : [{ title: "", items: found }];
   return all.filter((s) => s.items.length);
 });
+/** The upload tile leads the first section, not search results or a group it wouldn't land in. */
+const uploadAt = computed(() => (!queryBy.value[listed.value].trim() && (!group.value || group.value === YOURS) ? sections.value[0]?.title : null));
 function clearFilters() {
   queryBy.value = { ...queryBy.value, [listed.value]: "" };
   groupBy.value = { ...groupBy.value, [listed.value]: null };
@@ -286,16 +363,24 @@ const hideBroken = (e: Event) => ((e.target as HTMLImageElement).style.visibilit
       <button type="button" class="font-medium text-accent hover:underline max-md:min-h-[44px]" :disabled="disabled" @click="removeHat">Remove the hat</button>
     </p>
 
-    <Drawer :open="open" wide :title="onHair ? (hairOn?.name ?? 'Hairstyle') : onOutfit ? (mode === 'custom' ? 'Your outfit' : (barTitle ?? 'Outfit')) : 'Photo setup'" @close="close">
-      <template v-if="onOutfit" #lead>
-        <button type="button" class="btn btn-ghost -ml-3 size-[44px] p-0" aria-label="Back to the wardrobe" @click="ownScreen = false"><Icon name="chevron-left" /></button>
+    <Drawer :open="open" wide :title="onJob ? `${ownJob!.id ? 'Edit' : 'New'} ${OWN_NOUN[ownJob!.kind]}` : onOwnPick ? ownPick!.label : onHair ? (hairOn?.name ?? 'Hairstyle') : onOutfit ? (mode === 'custom' ? 'Your outfit' : (barTitle ?? 'Outfit')) : 'Photo setup'" @close="close">
+      <template v-if="(onOutfit || onOwnPick) && !onJob" #lead>
+        <button type="button" class="btn btn-ghost -ml-3 size-[44px] p-0" :aria-label="onOutfit ? 'Back to the wardrobe' : `Back to ${tab}s`" @click="ownScreen = false"><Icon name="chevron-left" /></button>
       </template>
-      <template v-if="onOutfit || onHair" #action>
+      <template v-if="(onOutfit || onHair) && !onJob" #action>
         <button v-if="onHair" type="button" class="min-h-[44px] min-w-[44px] text-small font-medium text-accent hover:underline" @click="clearHair">Clear</button>
         <button v-else-if="barTitle" type="button" class="min-h-[44px] min-w-[44px] text-small font-medium text-accent hover:underline" @click="draft.clear()">Clear</button>
       </template>
-      <OutfitPanel v-if="onOutfit" :draft="draft" :colours="cache?.colours ?? []" sheet />
-      <HairPanel v-else-if="onHair" :draft="hairDraft" :notes="hairNotes" :own="ownHair" sheet />
+      <OwnPresetPanel v-if="onJob" :draft="own" sheet @move="moveOwn" />
+      <template v-else>
+      <p v-if="ownError" role="alert" class="notice notice-bad mb-4">{{ ownError }}</p>
+      <OutfitPanel v-if="onOutfit" :draft="draft" :colours="cache?.colours ?? []" sheet @edit="editOwn" @remove="removeOwn" />
+      <HairPanel v-else-if="onHair" :draft="hairDraft" :notes="hairNotes" :own="ownHair" sheet @edit="editOwn" @remove="removeOwn" />
+      <div v-else-if="onOwnPick" class="space-y-4">
+        <img :src="ownPick!.image" alt="" class="aspect-[4/5] w-[120px] rounded-md bg-black object-cover" @error="hideBroken" />
+        <p class="text-small text-fg-2">{{ ownPick!.line }}</p>
+        <OwnActions v-if="!ownPick!.archived" @edit="editOwn" @remove="removeOwn" />
+      </div>
       <template v-else>
       <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div class="flex rounded-md bg-hover/40 p-0.5 max-md:w-full" role="tablist" aria-label="Preset type">
@@ -316,8 +401,8 @@ const hideBroken = (e: Event) => ((e.target as HTMLImageElement).style.visibilit
         <button v-else type="button" class="text-small font-medium text-accent hover:underline max-md:min-h-[44px]" :class="{ 'max-md:hidden': tab === 'outfit' }" @click="none">None: write it yourself</button>
       </div>
 
-      <OutfitBrowser v-if="tab === 'outfit'" :draft="draft" />
-      <HairBrowser v-else-if="tab === 'hair'" :draft="hairDraft" />
+      <OutfitBrowser v-if="tab === 'outfit'" :draft="draft" @upload="own.start('outfit', $event)" />
+      <HairBrowser v-else-if="tab === 'hair'" :draft="hairDraft" @upload="own.start('hair', $event)" />
       <template v-else>
       <label class="relative mb-4 block">
         <span class="sr-only">Search {{ listed }}s</span>
@@ -325,9 +410,9 @@ const hideBroken = (e: Event) => ((e.target as HTMLImageElement).style.visibilit
         <input v-model="queryBy[listed]" type="search" class="field h-9 pl-9 max-md:h-[44px] max-md:text-[16px]" :placeholder="`Search ${listed}s`" />
       </label>
 
-      <div v-if="groups.length" class="mb-4 flex flex-wrap gap-2 max-md:-mx-4 max-md:flex-nowrap max-md:overflow-x-auto max-md:px-4 max-md:[scrollbar-width:none]" role="group" aria-label="Place type">
+      <div v-if="chips.length" class="mb-4 flex flex-wrap gap-2 max-md:-mx-4 max-md:flex-nowrap max-md:overflow-x-auto max-md:px-4 max-md:[scrollbar-width:none]" role="group" :aria-label="`${listed[0]!.toUpperCase()}${listed.slice(1)} type`">
         <button
-          v-for="g in [null, ...groups]"
+          v-for="g in [null, ...chips]"
           :key="g ?? 'all'"
           type="button"
           :aria-pressed="group === g"
@@ -350,7 +435,8 @@ const hideBroken = (e: Event) => ((e.target as HTMLImageElement).style.visibilit
       <div v-else role="radiogroup" :aria-label="`${tab[0]!.toUpperCase()}${tab.slice(1)}`" class="flex flex-col gap-6">
       <section v-for="s in sections" :key="`${tab}-${s.title}`" :aria-label="s.title || undefined">
       <h3 v-if="s.title && !group" class="mb-2.5 text-small font-semibold">{{ s.title }}</h3>
-      <div class="grid grid-cols-2 gap-x-4 gap-y-5 sm:grid-cols-4 lg:grid-cols-7">
+      <div class="grid grid-cols-2 gap-x-4 gap-y-5 sm:grid-cols-4" :class="side ? 'lg:grid-cols-5' : 'lg:grid-cols-7'">
+        <UploadTile v-if="uploadAt === s.title" @file="own.start(listed, $event)" />
         <button
           v-for="p in s.items"
           :key="p.id"
@@ -358,14 +444,14 @@ const hideBroken = (e: Event) => ((e.target as HTMLImageElement).style.visibilit
           role="radio"
           :aria-checked="pick[listed] === p.id"
           :aria-description="`Adds to the prompt: ${p.line}`"
-          class="group/card min-w-0 text-left outline-none"
+          class="group/card min-w-0 self-start text-left outline-none"
           @click="toggle(listed, p.id)"
         >
           <span
             class="relative block aspect-[4/5] overflow-hidden rounded-md border-2 bg-raised group-focus-visible/card:shadow-[0_0_0_2px_var(--color-accent)]"
             :class="pick[listed] === p.id ? 'border-accent' : 'border-transparent'"
           >
-            <img :src="sample(listed, p.id)" alt="" loading="lazy" class="size-full object-cover" @error="hideBroken" />
+            <img :src="sample(listed, p.id) ?? undefined" alt="" loading="lazy" class="size-full object-cover" @error="hideBroken" />
             <!-- Tooltip: inside the card so the drawer never clips it -->
             <span
               class="pointer-events-none absolute inset-x-1 bottom-1 rounded bg-app/70 px-2 py-1.5 text-[11px] leading-snug text-fg opacity-0 backdrop-blur-[2px] transition-opacity duration-150 group-hover/card:opacity-100 group-focus-visible/card:opacity-100 motion-reduce:transition-none max-md:hidden"
@@ -385,15 +471,25 @@ const hideBroken = (e: Event) => ((e.target as HTMLImageElement).style.visibilit
       </div>
       </template>
       </template>
-
-      <template v-if="(tab === 'outfit' || tab === 'hair') && wide && catalog" #side>
-        <HairPanel v-if="tab === 'hair'" :draft="hairDraft" :notes="hairNotes" :own="ownHair" />
-        <OutfitPanel v-else :draft="draft" :colours="cache?.colours ?? []" />
       </template>
 
-      <template #footer>
+      <template v-if="side" #side>
+        <OwnPresetPanel v-if="jobHere" :draft="own" @move="moveOwn" />
+        <HairPanel v-else-if="tab === 'hair'" :draft="hairDraft" :notes="hairNotes" :own="ownHair" @edit="editOwn" @remove="removeOwn" />
+        <OutfitPanel v-else-if="tab === 'outfit'" :draft="draft" :colours="cache?.colours ?? []" @edit="editOwn" @remove="removeOwn" />
+        <div v-else-if="ownPick" class="pb-5">
+          <header class="flex min-h-[52px] items-center border-b border-line px-5"><h3 class="truncate text-section font-semibold">{{ ownPick.label }}</h3></header>
+          <div class="space-y-3.5 px-5 pt-4">
+            <p v-if="ownPick.archived" class="text-small text-fg-2">Removed from the list. This draft still uses it.</p>
+            <p class="text-small text-fg-2">{{ ownPick.line }}</p>
+            <OwnActions v-if="!ownPick.archived" @edit="editOwn" @remove="removeOwn" />
+          </div>
+        </div>
+      </template>
+
+      <template v-if="!onJob" #footer>
         <div class="flex w-full flex-col gap-2">
-          <p v-if="pickedLine" class="text-cap text-fg-2 md:hidden">
+          <p v-if="pickedLine && !onOwnPick" class="text-cap text-fg-2 md:hidden">
             <span class="block font-semibold text-fg-3">Adds to the prompt</span>{{ pickedLine }}
           </p>
           <div v-if="tab === 'place' && hasWeather(pick.place)" class="flex flex-col gap-2 pb-1">
@@ -431,8 +527,8 @@ const hideBroken = (e: Event) => ((e.target as HTMLImageElement).style.visibilit
             <button v-if="mode === 'custom' && pieces.pieces.length" type="button" class="btn btn-secondary flex-1" @click="draft.askName()">Save as preset</button>
             <button type="button" class="btn btn-primary flex-1" @click="apply">Use these</button>
           </div>
-          <div v-else-if="onHair" class="flex gap-2.5">
-            <button type="button" class="btn btn-secondary flex-1" @click="ownScreen = false">Back to styles</button>
+          <div v-else-if="onHair || onOwnPick" class="flex gap-2.5">
+            <button type="button" class="btn btn-secondary flex-1" @click="ownScreen = false">Back to {{ onHair ? "styles" : `${tab}s` }}</button>
             <button type="button" class="btn btn-primary flex-1" @click="apply">Use these</button>
           </div>
           <div v-else class="flex items-center gap-2.5">
@@ -451,6 +547,13 @@ const hideBroken = (e: Event) => ((e.target as HTMLImageElement).style.visibilit
               <span class="min-w-0 flex-1">
                 <span class="block truncate text-body font-medium">{{ hairOn.name }}</span>
                 <span class="block text-cap text-fg-3">Colour, bangs, prompt</span>
+              </span>
+              <Icon name="chevron-down" :size="14" class="rotate-180 text-fg-3" />
+            </button>
+            <button v-else-if="ownPick && !wide" type="button" class="flex min-h-[44px] min-w-0 flex-1 items-center gap-3 pr-1.5 text-left" @click="ownScreen = true">
+              <span class="min-w-0 flex-1">
+                <span class="block truncate text-body font-medium">{{ ownPick.label }}</span>
+                <span class="block text-cap text-fg-3">Prompt, edit, remove</span>
               </span>
               <Icon name="chevron-down" :size="14" class="rotate-180 text-fg-3" />
             </button>

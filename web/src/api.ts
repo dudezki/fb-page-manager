@@ -652,6 +652,10 @@ export interface ImagePreset {
   /** Places: the heading it's listed under. */
   group?: string;
   line: string;
+  /** Made from your own photo: it has its own picture. Removed ones are only shown where they are still used. */
+  own?: true;
+  image?: string;
+  archived?: boolean;
 }
 export interface OutfitColour {
   id: string;

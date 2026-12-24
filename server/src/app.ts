@@ -21,6 +21,7 @@ import { calendarRoutes } from "./routes/calendar.js";
 import { spendRoutes } from "./routes/spend.js";
 import { studioRoutes } from "./routes/studio.js";
 import { thumbnailResultRoutes } from "./routes/thumbnailResults.js";
+import { ownPresetRoutes } from "./routes/ownPresets.js";
 import { wardrobeRoutes } from "./routes/wardrobe.js";
 import { weekPlanRoutes } from "./routes/weekPlan.js";
 import { FIRST_WORKSPACE } from "./migrations/workspaces.js";
@@ -127,6 +128,7 @@ export async function buildApp(onRoute?: (r: { method: string; url: string }) =>
   await app.register(apiRoutes);
   await app.register(studioRoutes);
   await app.register(wardrobeRoutes);
+  await app.register(ownPresetRoutes);
   await app.register(assetRoutes);
   await app.register(pageDataRoutes);
   await app.register(inboxRoutes);

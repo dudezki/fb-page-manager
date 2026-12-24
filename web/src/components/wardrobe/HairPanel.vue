@@ -5,10 +5,12 @@ import { useWardrobe } from "../../lib/wardrobe";
 import Dropdown from "../Dropdown.vue";
 import Icon from "../Icon.vue";
 import ColourDots from "./ColourDots.vue";
+import OwnActions from "./OwnActions.vue";
 import HairNotes, { type HairNote } from "./HairNotes.vue";
 
 /** The picked hairstyle, its colour and bangs, and the exact text it adds (Figma 44 A, F). `sheet`: its own screen on a phone. */
 const props = defineProps<{ draft: HairDraft; notes: HairNote[]; own: string; sheet?: boolean }>();
+defineEmits<{ edit: []; remove: [] }>();
 const { style, colour, bangs, preview, previewError, previewing } = props.draft;
 const { catalog } = useWardrobe();
 const bangsOptions = computed(() => [{ value: "", label: "As in the style" }, ...(catalog.value?.hairBangs.map((b) => ({ value: b.id, label: b.label })) ?? [])]);
@@ -51,6 +53,7 @@ const bangsPick = computed({ get: () => bangs.value ?? "", set: (v: string) => (
             <span v-for="w in ['w-full', 'w-11/12', 'w-2/3']" :key="w" class="bone block h-2.5 rounded" :class="w" />
           </template>
         </div>
+        <OwnActions v-if="style.own && !style.archived" class="mt-3" @edit="$emit('edit')" @remove="$emit('remove')" />
       </section>
     </div>
   </div>

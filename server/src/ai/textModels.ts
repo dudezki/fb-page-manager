@@ -64,12 +64,19 @@ export function toTextModel(m: Record<string, unknown>): TextModel | null {
   };
 }
 
+const takesPhotos = (m: Record<string, unknown>) => {
+  const input = (m.modalities as { input?: unknown } | undefined)?.input;
+  return (Array.isArray(input) && input.includes("image")) || (Array.isArray(m.tags) && m.tags.includes("vision"));
+};
+
 const rank = (m: TextModel) => (m.recommended ? RECOMMENDED.indexOf(m.id) : RECOMMENDED.length);
 
 export interface TextModelList {
   models: TextModel[];
   /** Ids the Gateway still offers but the picker leaves out, so a saved one isn't called gone. */
   others: string[];
+  /** Whether each model takes photos, by id. */
+  sees: Map<string, boolean>;
 }
 let cache: { at: number; list: TextModelList } | null = null;
 let inflight: Promise<TextModelList | null> | null = null;
@@ -90,7 +97,7 @@ export async function textModels(): Promise<TextModelList | null> {
         .sort((a, b) => rank(a) - rank(b));
       if (!models.length) return cache?.list ?? null;
       const listed = new Set(models.map((m) => m.id));
-      const list = { models, others: data.map((m) => String(m.id)).filter((id) => !listed.has(id)) };
+      const list = { models, others: data.map((m) => String(m.id)).filter((id) => !listed.has(id)), sees: new Map(data.map((m) => [String(m.id), takesPhotos(m)])) };
       cache = { at: Date.now(), list };
       return list;
     } catch {

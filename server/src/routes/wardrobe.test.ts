@@ -112,8 +112,8 @@ test("the catalog on a real database", { skip: !TEST_DB }, async (t) => {
     const r = await call("POST", `/api/photo-posts/${id}/images`, { prompt: "at a café", style: "phone", aspect: "4:5", model: "x", outfitCustom: { pieces: [{ id: "slip-dress" }, { id: "baby-tee" }], layered: false } });
     assert.equal(r.status, 400);
     assert.match(r.body.error, /Layer on purpose/);
-    // Only this request's window and feature: other test files write to the same ledger.
-    const paid = await one<{ n: number }>("SELECT count(*)::int AS n FROM ai_spend WHERE feature = 'photo' AND created_at >= $1", [since]);
+    // Only this file's Page, window and feature: other test files write to the same ledger.
+    const paid = await one<{ n: number }>("SELECT count(*)::int AS n FROM ai_spend WHERE feature = 'photo' AND page_id = 'p1' AND created_at >= $1", [since]);
     assert.equal(paid!.n, 0);
   });
 

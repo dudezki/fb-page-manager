@@ -8,9 +8,11 @@ import Dropdown from "../Dropdown.vue";
 import Icon from "../Icon.vue";
 import ColourDots from "./ColourDots.vue";
 import OutfitNotice from "./OutfitNotice.vue";
+import OwnActions from "./OwnActions.vue";
 
 /** The outfit being put together and the exact text it adds to the prompt (Figma 43 A, E, H). `sheet`: its own screen on a phone. */
 const props = defineProps<{ draft: OutfitDraft; colours: OutfitColour[]; sheet?: boolean }>();
+defineEmits<{ edit: []; remove: [] }>();
 const { mode, outfit, colour, presetOccasion, custom, customOccasion, openPiece, preview, previewError, previewing } = props.draft;
 const { catalog, items, outfits, attributes } = useWardrobe();
 
@@ -170,6 +172,7 @@ const link = "shrink-0 text-small font-medium text-accent hover:underline max-md
             <span v-for="w in ['w-full', 'w-11/12', 'w-2/3']" :key="w" class="bone block h-2.5 rounded" :class="w" />
           </template>
         </div>
+        <OwnActions v-if="mode === 'preset' && whole?.own && !whole.archived" class="mt-3" @edit="$emit('edit')" @remove="$emit('remove')" />
       </section>
     </template>
   </div>

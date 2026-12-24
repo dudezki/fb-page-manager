@@ -33,6 +33,7 @@ import { photoPostStats } from "../studio/postStats.js";
 import { addAssetsToDraft } from "../assets/assets.js";
 import { ENVIRONMENT_IDS, ENVIRONMENTS, MOOD_IDS, MOOD_PRESETS, OUTFIT_COLOURS, PLACE_IDS, PLACE_PRESETS, SHOT_IDS as PHOTO_SHOT_IDS, SHOT_PRESETS } from "../studio/presets.js";
 import { MAX_PHOTOS, clearDraft, createDraft, removeReference, setReference, deleteDraft, DraftFields, getPhotoPost, listPhotoPosts, postedMeta, publishDraft, cancelSchedule, scheduleDraft, settleScheduled, updateDraft } from "../studio/photoPosts.js";
+import { listOwnPresets, presetId } from "../studio/ownPresets.js";
 import { suggestSlots } from "../analytics/stats.js";
 import { forPlan } from "../spend/context.js";
 import { timezoneFor } from "../pageSettings.js";
@@ -108,7 +109,14 @@ export async function studioRoutes(app: FastifyInstance) {
     "/api/image-presets",
     route(async (req) => {
       requireOwner(req);
-      return { shots: SHOT_PRESETS, moods: MOOD_PRESETS, colours: OUTFIT_COLOURS, places: PLACE_PRESETS, environments: ENVIRONMENTS.map(({ id, label }) => ({ id, label })) };
+      const own = await listOwnPresets();
+      return {
+        shots: [...own.shot, ...SHOT_PRESETS],
+        moods: [...own.mood, ...MOOD_PRESETS],
+        colours: OUTFIT_COLOURS,
+        places: [...own.place, ...PLACE_PRESETS],
+        environments: ENVIRONMENTS.map(({ id, label }) => ({ id, label })),
+      };
     }),
   );
 
@@ -311,11 +319,11 @@ export async function studioRoutes(app: FastifyInstance) {
             characterId: z.uuid().nullable().optional(),
             prompt: z.string().trim().max(LIMITS.prompt),
             style: z.enum(STYLE_IDS),
-            shot: z.enum(PHOTO_SHOT_IDS).nullable().optional(),
-            mood: z.enum(MOOD_IDS).nullable().optional(),
+            shot: presetId(PHOTO_SHOT_IDS).nullable().optional(),
+            mood: presetId(MOOD_IDS).nullable().optional(),
             ...OutfitPickFields,
             ...HairPickFields,
-            place: z.enum(PLACE_IDS).nullable().optional(),
+            place: presetId(PLACE_IDS).nullable().optional(),
             environment: z.enum(ENVIRONMENT_IDS).nullable().optional(),
             model: ModelId,
             aspect: z.enum(ASPECTS),

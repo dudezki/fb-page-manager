@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { presetId, sceneLines } from "./ownPresets.js";
 import { ENVIRONMENT_IDS, MOOD_IDS, OUTFIT_COLOUR_IDS, PLACE_IDS, SHOT_IDS } from "./presets.js";
 
 /** Photos in one post. Facebook sets no documented limit for attached photos; 10 keeps posts readable. */
@@ -179,14 +180,14 @@ export const DraftFields = z
     imageIds: z.array(z.uuid()).max(MAX_PHOTOS),
     prompt: z.string().max(LIMITS.prompt),
     style: z.enum(Object.keys(STYLES) as [keyof typeof STYLES, ...(keyof typeof STYLES)[]]),
-    shot: z.enum(SHOT_IDS).nullable(),
-    mood: z.enum(MOOD_IDS).nullable(),
+    shot: presetId(SHOT_IDS).nullable(),
+    mood: presetId(MOOD_IDS).nullable(),
     outfit: z.string().min(1).max(80).nullable(),
     outfitColour: z.enum(OUTFIT_COLOUR_IDS).nullable(),
     outfitCustom: CustomOutfit.nullable(),
     outfitOccasion: z.string().min(1).max(80).nullable(),
     ...HairPickFields,
-    place: z.enum(PLACE_IDS).nullable(),
+    place: presetId(PLACE_IDS).nullable(),
     environment: z.enum(ENVIRONMENT_IDS).nullable(),
     model: z.string().max(200).nullable(),
     aspect: z.enum(["16:9", "9:16", "1:1", "4:5"]),
@@ -249,6 +250,8 @@ export async function updateDraft(post: PhotoPost, patch: DraftPatch) {
     outfitOccasion: patch.outfitOccasion !== post.outfitOccasion ? patch.outfitOccasion : null,
     outfitCustom: patch.outfitCustom,
   });
+  // Refuses a shot, mood or place that isn't there, so a draft can only store what can be shown again.
+  await sceneLines({ shot: patch.shot, mood: patch.mood, place: patch.place });
   const keys = (Object.keys(patch) as (keyof DraftPatch)[]).filter((k) => patch[k] !== undefined);
   if (!keys.length) return post;
   const sets = keys.map((k, i) => `${COLUMN[k]} = $${i + 2}`);
@@ -260,10 +263,18 @@ export async function updateDraft(post: PhotoPost, patch: DraftPatch) {
   return row(r);
 }
 
+/** Drops a draft's images. A clothes or background photo that a photo elsewhere was made with stays, so that photo's setup can be used again. */
+const dropImages = (postId: string) =>
+  q(
+    `UPDATE ai_images r SET image = NULL WHERE r.post_id = $1
+       AND NOT (r.purpose = 'reference' AND EXISTS (SELECT 1 FROM ai_images m WHERE r.id = ANY(m.ref_ids) AND m.image IS NOT NULL AND m.post_id IS DISTINCT FROM r.post_id))`,
+    [postId],
+  );
+
 /** Empties a draft: its fields go back to blank, it leaves its week plan, and its images are deleted (ratings are kept for model averages). */
 export async function clearDraft(post: PhotoPost) {
   if (post.status !== "draft") throw new StudioError("This post is already on Facebook.", 409);
-  await q("UPDATE ai_images SET image = NULL WHERE post_id = $1", [post.id]);
+  await dropImages(post.id);
   const r = await one<Record<string, unknown>>(
     `UPDATE photo_posts SET character_id = NULL, image_id = NULL, image_ids = '{}', clothes_id = NULL, background_id = NULL, prompt = '', style = 'phone', shot = NULL, mood = NULL, outfit = NULL, outfit_colour = NULL, outfit_custom = NULL, outfit_occasion = NULL, hair = NULL, hair_colour = NULL, hair_bangs = NULL, place = NULL, environment = NULL, notes = '', caption = '',
        tags_text = '', ai_label = true, plan_id = NULL, idea_title = NULL, planned_for = NULL, updated_at = now()
@@ -317,7 +328,7 @@ export async function removeReference(post: PhotoPost, kind: ReferenceKind) {
 /** Deletes a draft and its images. Posted records stay: they are the list of what went out. */
 export async function deleteDraft(post: PhotoPost) {
   if (post.status !== "draft") throw new StudioError("Posts already on Facebook stay in the list.", 409);
-  await q("UPDATE ai_images SET image = NULL WHERE post_id = $1", [post.id]);
+  await dropImages(post.id);
   await q("DELETE FROM photo_posts WHERE id = $1 AND status = 'draft'", [post.id]);
 }
 

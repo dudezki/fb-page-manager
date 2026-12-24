@@ -8,6 +8,7 @@ import { chatStyleMigration, inboxAttachmentsMigration, inboxLiveMigration, inbo
 import { motionMigration } from "./migrations/motion.js";
 import { pageDataMigration } from "./migrations/pageData.js";
 import { spendDurationMigration, spendMigration, spendTokensMigration, textRatingMigration } from "./migrations/spend.js";
+import { photoSetupMigration } from "./migrations/photoSetup.js";
 import { pinnedVideosMigration } from "./migrations/pinnedVideos.js";
 import { thumbnailResultsMigration } from "./migrations/thumbnailResults.js";
 import { wardrobeMigration } from "./migrations/wardrobe.js";
@@ -450,6 +451,8 @@ export const migrations: string[] = [
   // Videos pinned to the top of Content › Published. See migrations/pinnedVideos.ts.
   pinnedVideosMigration,
   textPostsMigration,
+  // What was picked for each photo, and presets made from your own photos. See migrations/photoSetup.ts.
+  photoSetupMigration,
 ];
 
 let readyPromise: Promise<void> | null = null;

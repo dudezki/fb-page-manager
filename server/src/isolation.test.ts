@@ -71,6 +71,7 @@ const idsOf = (letter: "a" | "b") => {
     request: id(21),
     photo: id(22),
     change: id(23),
+    preset: `own-${id(24)}`,
     video: "123456789",
   };
 };
@@ -179,6 +180,10 @@ const cases = (): Record<string, Case> => ({
   "PATCH /api/users/:id": id("helper", (x) => ({ name: "changed", uploadsPerDay: 1, pageIds: [x.page] })),
   "POST /api/users/:id/resend": id("helper"),
   "GET /api/image-presets": own_(),
+  "POST /api/own-presets/read": own_((x) => ({ kind: "outfit", jpeg: JPEG, pageId: x.page })),
+  "POST /api/own-presets": own_(() => ({ kind: "shot", name: "Shot", prompt: "a wide shot", jpeg: JPEG })),
+  "PATCH /api/own-presets/:kind/:id": at((x) => `/api/own-presets/shot/${x.preset}`, () => ({ name: "changed" })),
+  "GET /api/own-presets/:id/image": id("preset"),
   "GET /api/pages/:id/characters": id("page"),
   "POST /api/pages/:id/characters": id("page", () => ({ name: "New", look: "", voice: "" })),
   "POST /api/pages/:id/characters/draft": id("page", () => ({ brief: "a cheerful baker" })),
@@ -222,6 +227,7 @@ const cases = (): Record<string, Case> => ({
   "GET /api/pages/:id/assets": id("page"),
   "POST /api/pages/:id/assets": id("page", () => ({ jpeg: JPEG })),
   "POST /api/pages/:id/assets/generate": id("page", (x) => ({ prompt: "on a beach", style: "phone", aspect: "4:5", characterId: x.character, clothesId: x.clothes })),
+  "GET /api/pages/:id/assets/:assetId/setup": at((x) => `/api/pages/${x.page}/assets/${x.photo}/setup`),
   "POST /api/pages/:id/assets/references": id("page", () => ({ jpeg: JPEG })),
   "POST /api/pages/:id/assets/:assetId/new-post": at((x) => `/api/pages/${x.page}/assets/${x.image}/new-post`),
   "POST /api/pages/:id/assets/new-post": id("page", (x) => ({ assetIds: [x.image] })),
@@ -406,6 +412,7 @@ async function fill(x: Ids) {
     `Model ${s}`, x.page, x.owner, `gen-${s}`, x.workspace, x === A ? "2025-01-15" : new Date(),
   ]);
   await q("INSERT INTO wardrobe_outfits (id, kind, name, group_name, custom, sort, workspace_id, image, image_at) VALUES ($1, 'saved', $2, 'Saved', $3, 1, $4, $5, now())", [x.outfit, `Outfit ${s}`, JSON.stringify({ pieces: [{ id: "baby-tee" }], layered: false }), x.workspace, png]);
+  await q("INSERT INTO photo_presets (id, workspace_id, kind, name, prompt, image) VALUES ($1, $2, 'shot', $3, 'a wide shot', $4)", [x.preset, x.workspace, `Preset ${s}`, png]);
   await q("INSERT INTO access_requests (id, email, name) VALUES ($1, $2, $3)", [x.request, `asks-${x.letter.repeat(8)}@isolation.test`, `Asks ${s}`]);
 }
 
@@ -508,6 +515,10 @@ test("A's things can't be used from inside B either", { skip }, async () => {
     ["PATCH", `/api/photo-posts/${B.post}`, { outfit: A.outfit }],
     ["POST", `/api/photo-posts/${B.post}/images`, { prompt: "on a beach", style: "phone", aspect: "4:5", characterId: A.character }],
     ["POST", `/api/photo-posts/${B.post}/images`, { prompt: "on a beach", style: "phone", aspect: "4:5", outfit: A.outfit }],
+    ["PATCH", `/api/photo-posts/${B.post}`, { shot: A.preset }],
+    ["POST", `/api/photo-posts/${B.post}/images`, { prompt: "on a beach", style: "phone", aspect: "4:5", shot: A.preset }],
+    ["POST", `/api/pages/${B.page}/assets/generate`, { prompt: "on a beach", style: "phone", aspect: "4:5", shot: A.preset }],
+    ["GET", `/api/pages/${B.page}/assets/${A.photo}/setup`],
     ["POST", `/api/photo-posts/${B.post}/assets`, { assetIds: [A.image] }],
     ["POST", `/api/pages/${B.page}/post-caption`, { scene: "on a beach", characterId: A.character }],
     ["POST", `/api/pages/${B.page}/assets/generate`, { prompt: "on a beach", style: "phone", aspect: "4:5", characterId: A.character }],

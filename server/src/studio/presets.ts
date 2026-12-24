@@ -135,6 +135,9 @@ export const ENVIRONMENT_IDS = ENVIRONMENTS.map((e) => e.id) as [string, ...stri
 export function placeLine(id: string | null | undefined, environment?: string | null) {
   const p = PLACE_PRESETS.find((x) => x.id === id);
   if (!p) return null;
-  const e = p.group === "Studio" ? undefined : ENVIRONMENTS.find((x) => x.id === environment)?.words;
-  return `${p.line}${e ? ` Time and weather: ${e} (indoors, seen through the windows), over any light or weather the mood names.` : ""} The photo is set here, unless the scene says otherwise.`;
+  return settingLine(p.line, p.group === "Studio" ? undefined : ENVIRONMENTS.find((x) => x.id === environment)?.words);
+}
+/** A place's own words with the time and weather, given in words. */
+export function settingLine(line: string, e?: string) {
+  return `${line}${e ? ` Time and weather: ${e} (indoors, seen through the windows), over any light or weather the mood names.` : ""} The photo is set here, unless the scene says otherwise.`;
 }

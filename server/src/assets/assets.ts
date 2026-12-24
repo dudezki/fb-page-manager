@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { one, q } from "../db.js";
 import { createDraft, getPhotoPost, MAX_PHOTOS, type PhotoPost } from "../studio/photoPosts.js";
+import { type PhotoSetup, reuseSetup } from "../studio/setup.js";
 import { getCharacter, getImage, LIMITS, sceneOf, StudioError, uploadImage } from "../studio/studio.js";
 
 /**
@@ -150,35 +151,47 @@ export async function deleteAsset(id: string, pageId: string) {
 
 // ---- Generate asset: clothes and background photos that belong to no post ----------------
 
-/** Stores a clothes or background photo for Generate asset. It is not listed in Assets and goes after a day. */
+/** Stores a clothes or background photo for Generate asset. It is not listed in Assets, and goes after a day unless a photo was made with it. */
 export async function addLooseReference(pageId: string, userId: string, jpeg: Buffer) {
   return (await uploadImage({ pageId, userId, purpose: "reference", characterId: null, jpeg })).id;
 }
 
-/** True when the photo is a loose reference of this Page that still has its bytes. */
+/** The id when it is a clothes or background photo of this Page that still has its bytes: one just added, or one an earlier photo was made with. */
 export async function looseReference(id: string | null | undefined, pageId: string) {
   if (!id) return null;
-  const r = await one("SELECT 1 FROM ai_images WHERE id = $1 AND page_id = $2 AND purpose = 'reference' AND post_id IS NULL AND image IS NOT NULL", [id, pageId]);
+  const r = await one("SELECT 1 FROM ai_images WHERE id = $1 AND page_id = $2 AND purpose = 'reference' AND image IS NOT NULL", [id, pageId]);
   if (!r) throw new StudioError("That clothes or background photo is gone. Add it again.", 404);
   return id;
 }
 
+/** Nothing needs reference photo `r` any more: no photo still here was made with it, and no post has it attached. */
+const UNUSED = `NOT EXISTS (SELECT 1 FROM ai_images m WHERE r.id = ANY(m.ref_ids) AND m.image IS NOT NULL)
+  AND NOT EXISTS (SELECT 1 FROM photo_posts p WHERE r.id IN (p.clothes_id, p.background_id))`;
+
 export async function dropLooseReference(id: string, pageId: string) {
-  await q("UPDATE ai_images SET image = NULL WHERE id = $1 AND page_id = $2 AND purpose = 'reference' AND post_id IS NULL", [id, pageId]);
+  await q(`UPDATE ai_images r SET image = NULL WHERE r.id = $1 AND r.page_id = $2 AND r.purpose = 'reference' AND r.post_id IS NULL AND ${UNUSED}`, [id, pageId]);
 }
 
-/** Clean-up: loose reference photos are only needed while the drawer is open. */
+/** Clean-up: a clothes or background photo is kept for as long as a photo made with it, so its setup can be used again. */
 export async function dropOldLooseReferences() {
-  const r = await q("UPDATE ai_images SET image = NULL WHERE purpose = 'reference' AND post_id IS NULL AND image IS NOT NULL AND created_at < now() - interval '1 day' RETURNING id");
+  const r = await q(`UPDATE ai_images r SET image = NULL WHERE r.purpose = 'reference' AND r.image IS NOT NULL AND r.created_at < now() - interval '1 day' AND ${UNUSED} RETURNING r.id`);
   return r.length;
+}
+
+/** What a photo was made with. Uploads and character images have no setup. */
+export async function assetSetup(id: string, pageId: string) {
+  const img = await assetImage(id, pageId);
+  if (img.purpose !== "post" || img.source !== "ai") throw new StudioError("Only photos made here have a setup to use again.", 409);
+  const r = await one<{ setup: PhotoSetup | null }>("SELECT setup FROM ai_images WHERE id = $1", [id]);
+  return reuseSetup(img, r?.setup ?? null);
 }
 
 /** Copies the image row (bytes included) with new ownership; the original keeps its place, and a post's copy points back to it. */
 async function copyImage(id: string, o: { purpose: "post" | "character"; characterId: string | null; postId: string | null; inSet: boolean; userId: string }) {
   const newId = randomUUID();
   const r = await one<{ id: string }>(
-    `INSERT INTO ai_images (id, page_id, character_id, purpose, source, image, prompt, model, aspect, refs_used, tokens_in, tokens_out, cost_usd, in_set, created_by, post_id, copied_from)
-     SELECT $2, page_id, $3, $4, source, image, prompt, model, aspect, refs_used, NULL, NULL, NULL, $5, $6, $7::uuid, CASE WHEN $7::uuid IS NOT NULL THEN id END
+    `INSERT INTO ai_images (id, page_id, character_id, purpose, source, image, prompt, model, aspect, refs_used, tokens_in, tokens_out, cost_usd, in_set, created_by, post_id, copied_from, ref_ids, setup)
+     SELECT $2, page_id, $3, $4, source, image, prompt, model, aspect, refs_used, NULL, NULL, NULL, $5, $6, $7::uuid, CASE WHEN $7::uuid IS NOT NULL THEN id END, ref_ids, setup
      FROM ai_images WHERE id = $1 AND image IS NOT NULL RETURNING id`,
     [id, newId, o.characterId, o.purpose, o.inSet, o.userId, o.postId],
   );

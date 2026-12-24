@@ -6,6 +6,7 @@ import { getSettings } from "../settings.js";
 import { replyCost } from "../spend/cost.js";
 import { assertBudget, recordSpend } from "../spend/spend.js";
 import { gatewayToken as signIn } from "./gatewayKey.js";
+import { textModels } from "./textModels.js";
 import { OLLAMA_CLOUD, workspaceKey, type AiProviderId } from "./workspaceKeys.js";
 import { mayUsePlatformKeys } from "../workspace.js";
 
@@ -18,9 +19,16 @@ export class AiError extends Error {
   }
 }
 
+export interface SentImage {
+  bytes: Buffer;
+  mime: "image/jpeg" | "image/png" | "image/webp";
+}
+
 export interface JsonRequest<T extends z.ZodType> {
   system: string;
   prompt: string;
+  /** A photo to look at with the prompt. Check seesImages first. */
+  image?: SentImage;
   schema: T;
   effort?: "low" | "medium" | "high";
   /** Aborts the model call, e.g. when the person presses Stop. */
@@ -43,6 +51,8 @@ export const timeoutOr = (ms: number, signal?: AbortSignal) => (signal ? AbortSi
 export interface AiProvider {
   id: AiProviderId;
   label: string;
+  /** Whether the model can look at photos; null when that can't be found out. */
+  seesImages(): Promise<boolean | null>;
   generateJson<T extends z.ZodType>(req: JsonRequest<T>): Promise<z.infer<T>>;
 }
 
@@ -59,6 +69,12 @@ async function claude(): Promise<{ client: Anthropic; own: boolean }> {
   return { client: anthropicClient, own: false };
 }
 
+interface OllamaMessage {
+  role: string;
+  content: string;
+  /** Base64, without a data: prefix. */
+  images?: string[];
+}
 interface OllamaServer {
   url: string;
   key: string | undefined;
@@ -81,6 +97,7 @@ interface Job {
 const anthropicProvider = (model: string, job: Job): AiProvider => ({
   id: "anthropic",
   label: `Claude, Anthropic API (${model})`,
+  seesImages: async () => true,
   async generateJson(req) {
     const { client, own } = await claude();
     await assertBudget();
@@ -93,7 +110,12 @@ const anthropicProvider = (model: string, job: Job): AiProvider => ({
         ...fallback,
         output_config: { effort: req.effort ?? "medium", format: zodOutputFormat(req.schema) },
         system: req.system,
-        messages: [{ role: "user", content: req.prompt }],
+        messages: [
+          {
+            role: "user",
+            content: req.image ? [{ type: "image", source: { type: "base64", media_type: req.image.mime, data: req.image.bytes.toString("base64") } }, { type: "text", text: req.prompt }] : req.prompt,
+          },
+        ],
       }, { signal: req.signal });
       // Anthropic reports tokens, not a price, so these are listed as requests without a cost.
       const id = await recordSpend({ feature: "text", ...job, model, tokensIn: response.usage.input_tokens, tokensOut: response.usage.output_tokens, costUsd: null });
@@ -126,6 +148,17 @@ const anthropicProvider = (model: string, job: Job): AiProvider => ({
 const ollamaProvider = (model: string): AiProvider => ({
   id: "ollama",
   label: `Ollama (${model || "no model set"})`,
+  async seesImages() {
+    const server = await ollamaServer();
+    if (!server || !model) return null;
+    try {
+      const res = await fetch(`${server.url}/api/show`, { method: "POST", headers: ollamaHeaders(server), body: JSON.stringify({ model }), signal: AbortSignal.timeout(5000) });
+      const { capabilities } = (await res.json()) as { capabilities?: string[] };
+      return res.ok && Array.isArray(capabilities) ? capabilities.includes("vision") : null;
+    } catch {
+      return null;
+    }
+  },
   async generateJson(req) {
     const server = await ollamaServer();
     if (!server) throw noKey("Ollama Cloud");
@@ -133,9 +166,9 @@ const ollamaProvider = (model: string): AiProvider => ({
     const jsonSchema = z.toJSONSchema(req.schema);
     // Some cloud models ignore `format`, so the schema is also spelled out in the instructions.
     const system = `${req.system}\n\nReply with one JSON object only, no prose and no code fences, matching this JSON Schema:\n${JSON.stringify(jsonSchema)}`;
-    const messages: { role: string; content: string }[] = [
+    const messages: OllamaMessage[] = [
       { role: "system", content: system },
-      { role: "user", content: req.prompt },
+      { role: "user", content: req.prompt, ...(req.image ? { images: [req.image.bytes.toString("base64")] } : {}) },
     ];
     let lastProblem = "";
     for (let attempt = 1; attempt <= 2; attempt++) {
@@ -154,6 +187,11 @@ const ollamaProvider = (model: string): AiProvider => ({
   },
 });
 
+/** A message as the Gateway's OpenAI-style endpoint takes it: text, or text with a photo. */
+interface GatewayMessage {
+  role: string;
+  content: string | ({ type: "text"; text: string } | { type: "image_url"; image_url: { url: string } })[];
+}
 const GATEWAY_URL = "https://ai-gateway.vercel.sh/v1";
 
 /** The Gateway accepts the Page's own key, the workspace's, an app-wide key, or the short-lived token every Vercel deployment gets for itself. */
@@ -167,15 +205,19 @@ async function gatewayToken(pageId?: string | null): Promise<string> {
 const gatewayProvider = (model: string, job: Job): AiProvider => ({
   id: "gateway",
   label: `Vercel AI Gateway (${model || "no model set"})`,
+  seesImages: async () => (await textModels())?.sees.get(model) ?? null,
   async generateJson(req) {
     if (!model) throw new AiError("No AI Gateway model is set. Choose one in Settings.", 400);
     await assertBudget();
     const jsonSchema = z.toJSONSchema(req.schema);
     // Not every model behind the Gateway honours response_format, so the schema is also spelled out.
     const system = `${req.system}\n\nReply with one JSON object only, no prose and no code fences, matching this JSON Schema:\n${JSON.stringify(jsonSchema)}`;
-    const messages: { role: string; content: string }[] = [
+    const messages: GatewayMessage[] = [
       { role: "system", content: system },
-      { role: "user", content: req.prompt },
+      {
+        role: "user",
+        content: req.image ? [{ type: "text", text: req.prompt }, { type: "image_url", image_url: { url: `data:${req.image.mime};base64,${req.image.bytes.toString("base64")}` } }] : req.prompt,
+      },
     ];
     let structured = true;
     let lastProblem = "";
@@ -202,7 +244,7 @@ const gatewayProvider = (model: string, job: Job): AiProvider => ({
   },
 });
 
-async function gatewayChat(model: string, messages: { role: string; content: string }[], jsonSchema: unknown | null, stop: AbortSignal | undefined, job: Job, told: Pick<JsonRequest<z.ZodType>, "onCost" | "onRequest">): Promise<string> {
+async function gatewayChat(model: string, messages: GatewayMessage[], jsonSchema: unknown | null, stop: AbortSignal | undefined, job: Job, told: Pick<JsonRequest<z.ZodType>, "onCost" | "onRequest">): Promise<string> {
   const token = await gatewayToken(job.pageId);
   const sent = Date.now();
   let res: Response;
@@ -237,7 +279,7 @@ async function gatewayChat(model: string, messages: { role: string; content: str
   return data.choices?.[0]?.message?.content ?? "";
 }
 
-async function ollamaChat(server: OllamaServer, model: string, format: unknown, messages: { role: string; content: string }[], stop?: AbortSignal): Promise<string> {
+async function ollamaChat(server: OllamaServer, model: string, format: unknown, messages: OllamaMessage[], stop?: AbortSignal): Promise<string> {
   let res: Response;
   try {
     res = await fetch(`${server.url}/api/chat`, {

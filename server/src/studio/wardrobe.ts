@@ -53,6 +53,8 @@ export interface WardrobeOutfit {
   occasions: string[];
   image: string | null;
   archived: boolean;
+  /** Made from the workspace's own photo (ownPresets.ts). */
+  own: boolean;
 }
 export interface WardrobeAttribute {
   id: string;
@@ -73,7 +75,14 @@ export interface WardrobeHair {
   canChange: string[];
   image: string | null;
   archived: boolean;
+  /** Made from the workspace's own photo (ownPresets.ts). */
+  own: boolean;
 }
+
+/** Where outfits and hairstyles made from the workspace's own photos are listed. No other entry can use it. */
+export const OWN_GROUP = "Yours";
+export const OWN_ID = /^own-[0-9a-f-]{36}$/;
+const NOT_OWN = "“Yours” is for what you add from a photo.";
 
 type Row = Record<string, unknown>;
 const imageUrl = (type: Pictured, r: Row) => (r.image_at ? `/api/wardrobe/${type}/${encodeURIComponent(r.id as string)}/image?v=${(r.image_at as Date).getTime()}` : null);
@@ -106,6 +115,7 @@ const outfitRow = (r: Row): WardrobeOutfit => ({
   occasions: r.occasions as string[],
   image: imageUrl("outfits", r) ?? (r.sample as string | null) ?? null,
   archived: !!r.archived_at,
+  own: OWN_ID.test(r.id as string),
 });
 const ATTRIBUTE_COLS = "id, kind, label, words, categories, excludes, archived_at";
 const attributeRow = (r: Row): WardrobeAttribute => ({
@@ -127,6 +137,7 @@ const hairRow = (r: Row): WardrobeHair => ({
   canChange: r.can_change as string[],
   image: imageUrl("hair", r) ?? (r.sample as string | null) ?? null,
   archived: !!r.archived_at,
+  own: OWN_ID.test(r.id as string),
 });
 
 /** What the open workspace may see: the built-in catalog and its own. */
@@ -226,9 +237,16 @@ export async function assertKnown(pick: OutfitPick & HairPick) {
   }
 }
 
+const WORN = " The person wears exactly this";
+/** A saved outfit's words as they start in a prompt, before its occasion: to recognise it in an older photo. Empty when it can't be written any more. */
+export async function savedLine(custom: CustomOutfit) {
+  const cat = await promptCatalog(custom);
+  return outfitProblem(custom, cat) ? "" : customOutfitLine(custom, null, cat).split(" Details in brackets")[0]!.split(WORN)[0]!;
+}
+
 // ---- Saved outfits -------------------------------------------------------------------------
 
-const Name = z.string().trim().min(1).max(60).regex(/^[^\r\n]*$/, "Keep the name on one line.");
+export const Name = z.string().trim().min(1).max(60).regex(/^[^\r\n]*$/, "Keep the name on one line.");
 export const SaveOutfit = z.object({ name: Name, custom: CustomOutfit, occasion: z.string().max(80).nullable(), replace: z.boolean().optional() }).strict();
 
 /** Keeps a custom outfit under a name, for every Page. A name already used answers 409 unless `replace` is set. */
@@ -259,7 +277,7 @@ export async function saveOutfit(o: z.infer<typeof SaveOutfit>, userId: string) 
 
 // ---- Editing the catalog -------------------------------------------------------------------
 
-const Words = z.string().trim().min(3).max(400).regex(/^[^\r\n]*$/, "Keep the wording on one line.");
+export const Words = z.string().trim().min(3).max(400).regex(/^[^\r\n]*$/, "Keep the wording on one line.");
 const Tags = z
   .array(z.string().trim().toLowerCase().min(1).max(40).regex(/^[^\r\n,]*$/))
   .max(30)
@@ -358,7 +376,28 @@ export async function updateItem(id: string, patch: z.infer<typeof ItemPatch>, a
   return itemRow(await update("items", id, patch, ITEM_COLS, admin));
 }
 
+/** An outfit or hairstyle read from the workspace's own photo, picture included. Colour (and bangs) stay the person's to change. */
+export async function addOwnWardrobe(kind: "outfit" | "hair", f: { id: string; name: string; prompt: string; image: Buffer }, userId: string) {
+  const values = [f.id, f.name, OWN_GROUP, f.prompt, f.image, currentWorkspace()];
+  if (kind === "outfit")
+    return outfitRow(
+      (await one<Row>(
+        `INSERT INTO wardrobe_outfits (id, kind, name, group_name, prompt, image, image_at, sort, workspace_id, created_by)
+         VALUES ($1,'outfit',$2,$3,$4,$5,now(),${nextSort("outfits")},$6,$7) RETURNING ${OUTFIT_COLS}`,
+        [...values, userId],
+      ))!,
+    );
+  return hairRow(
+    (await one<Row>(
+      `INSERT INTO wardrobe_hair (id, name, group_name, prompt, can_change, image, image_at, sort, workspace_id)
+       VALUES ($1,$2,$3,$4,'{colour,bangs}',$5,now(),${nextSort("hair")},$6) RETURNING ${HAIR_COLS}`,
+      values,
+    ))!,
+  );
+}
+
 export async function createOutfit(f: z.infer<typeof OutfitFields>) {
+  if (f.group === OWN_GROUP) throw new WardrobeError(NOT_OWN);
   await checkRefs(f);
   const r = await one<Row>(
     `INSERT INTO wardrobe_outfits (id, kind, name, group_name, prompt, tags, occasions, sort)
@@ -369,9 +408,10 @@ export async function createOutfit(f: z.infer<typeof OutfitFields>) {
 }
 export async function updateOutfit(id: string, patch: z.infer<typeof OutfitPatch>, admin: boolean) {
   await checkRefs(patch);
-  const now = await one<{ kind: string }>(`SELECT kind FROM wardrobe_outfits WHERE id = $1 AND ${editable("$2", admin)}`, [id, currentWorkspace()]);
+  const now = await one<{ kind: string; group_name: string }>(`SELECT kind, group_name FROM wardrobe_outfits WHERE id = $1 AND ${editable("$2", admin)}`, [id, currentWorkspace()]);
   if (!now) throw new WardrobeError("That isn't in the wardrobe any more.", 404);
   if (now.kind === "saved" && (patch.prompt !== undefined || patch.group !== undefined)) throw new WardrobeError("A saved outfit is made of pieces. Change it in Photo setup and save it again.");
+  if (patch.group !== undefined && (patch.group === OWN_GROUP) !== (now.group_name === OWN_GROUP)) throw new WardrobeError(NOT_OWN);
   // Pieces are tagged with aesthetics by id, so an aesthetic stays one.
   if (patch.group !== undefined && now.kind !== "saved" && (patch.group === "Aesthetics") !== (now.kind === "aesthetic")) throw new WardrobeError("An aesthetic stays under Aesthetics, and other outfits stay out of it.");
   return outfitRow(await update("outfits", id, patch, OUTFIT_COLS, admin));
@@ -393,7 +433,10 @@ export async function createHair(f: z.infer<typeof HairFields>) {
   );
   return hairRow(r!);
 }
-export const updateHair = async (id: string, patch: z.infer<typeof HairPatch>, admin: boolean) => hairRow(await update("hair", id, patch, HAIR_COLS, admin));
+export async function updateHair(id: string, patch: z.infer<typeof HairPatch>, admin: boolean) {
+  if (patch.group !== undefined && OWN_ID.test(id)) throw new WardrobeError(NOT_OWN);
+  return hairRow(await update("hair", id, patch, HAIR_COLS, admin));
+}
 
 // ---- Thumbnails ----------------------------------------------------------------------------
 

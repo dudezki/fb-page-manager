@@ -29,8 +29,9 @@ The **platform admin** is the first workspace's super admin (`users.is_platform_
 | Rate an AI caption (1 to 5 stars, averaged per text model) | ✓ | Captions they asked for |
 | Photo and text posts (New post › Photo or Text): generate or upload the photo, or post text only; write it with AI, post now or schedule | ✓ | – |
 | Motion videos (Upload → Motion): move a character with Kling motion control, save the result as an upload; set the monthly limit in Settings | ✓ | – |
-| Assets: the Page's image library (generate or upload an image, delete, start a post from an image, add one to a character's set) | ✓ | – |
+| Assets: the Page's image library (generate or upload an image, delete, start a post from an image, add one to a character's set, reuse a photo's setup) | ✓ | – |
 | Wardrobe: dress a photo from the catalog, pick its hairstyle and save outfits as presets; add, edit, archive and photograph its pieces and hairstyles (Settings → Wardrobe; the built-in ones: platform admin only) | ✓ | – |
+| Photo setup: add your own shots, moods, outfits, hairstyles and places from a photo the AI reads (paid, counts to the AI budget), edit and remove them | ✓ | – |
 | Page data: Bio (saved to Facebook) and persona in Settings › the Page; content ideas and audience notes on Home's Content plan and Audience tabs; AI suggestions for each | ✓ | – |
 | Inbox: read Messenger chats and Page comments, AI reply drafts, send replies, hide or like comments, notes on people, "Read the chat" (AI fills the Chat psychology bars and suggests notes), use saved replies | ✓ | Assigned Pages only; each sent reply records who sent it; AI drafts and readings count toward the daily AI limit |
 | Live comment and message counts (icons under the Page, totals in the Page switcher) | All Pages | Assigned Pages only; other Pages are never sent |

@@ -687,7 +687,7 @@ const preview = computed(() => {
             @generate="generate"
             @stop="gen.stop()"
           />
-          <PresetPicker v-model:shot="shot" v-model:mood="mood" v-model:outfit="outfit" v-model:colour="outfitColour" v-model:custom="outfitCustom" v-model:occasion="outfitOccasion" v-model:hair="hair" v-model:hair-colour="hairColour" v-model:hair-bangs="hairBangs" :person="character?.name" :photos-skipped="!!character?.setIds.length && !!currentModel.id && !currentModel.references" v-model:place="place" v-model:environment="environment" :disabled="generating" />
+          <PresetPicker :page-id="post?.pageId ?? null" v-model:shot="shot" v-model:mood="mood" v-model:outfit="outfit" v-model:colour="outfitColour" v-model:custom="outfitCustom" v-model:occasion="outfitOccasion" v-model:hair="hair" v-model:hair-colour="hairColour" v-model:hair-bangs="hairBangs" :person="character?.name" :photos-skipped="!!character?.setIds.length && !!currentModel.id && !currentModel.references" v-model:place="place" v-model:environment="environment" :disabled="generating" />
           <label class="block">
             <span class="label">{{ shot ? "Add details" : "Describe the photo" }}<span v-if="shot" class="font-normal text-fg-3"> (optional)</span></span>
             <textarea

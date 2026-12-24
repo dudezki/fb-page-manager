@@ -44,6 +44,8 @@ export interface WardrobeOutfit {
   occasions: string[];
   image: string | null;
   archived: boolean;
+  /** Made from your own photo in Photo setup. */
+  own: boolean;
 }
 export interface WardrobeAttribute {
   id: string;
@@ -65,6 +67,8 @@ export interface WardrobeHair {
   canChange: ("colour" | "bangs")[];
   image: string | null;
   archived: boolean;
+  /** Made from your own photo in Photo setup. */
+  own: boolean;
 }
 export interface Wardrobe {
   categories: { id: string; label: string }[];
@@ -100,7 +104,7 @@ export interface LookPreview {
 
 export type ItemFields = Omit<WardrobeItem, "id" | "image" | "archived">;
 export type OutfitFields = Pick<WardrobeOutfit, "name" | "group" | "tags" | "occasions"> & { prompt: string };
-export type HairFields = Omit<WardrobeHair, "id" | "image" | "archived">;
+export type HairFields = Omit<WardrobeHair, "id" | "image" | "archived" | "own">;
 export type AttributeFields = Omit<WardrobeAttribute, "id" | "archived">;
 type Patch<T> = Partial<T & { archived: boolean }>;
 export type Pictured = "items" | "outfits" | "hair";

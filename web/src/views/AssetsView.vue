@@ -9,7 +9,7 @@ import Icon from "../components/Icon.vue";
 import StatusBar from "../components/StatusBar.vue";
 import IconButton from "../components/IconButton.vue";
 import { bytes, usd, when } from "../format";
-import { assetsApi, type Asset, type AssetFilter, type AssetList } from "../lib/assetsApi";
+import { assetsApi, type Asset, type AssetFilter, type AssetList, type ReuseStart } from "../lib/assetsApi";
 import { formatCost, modelById } from "../lib/imageModels";
 import { useAppStore } from "../stores/app";
 import EmptyState from "../components/EmptyState.vue";
@@ -56,6 +56,7 @@ const picks = ref<string[]>([]);
 const note = ref<string | null>(null);
 const generatorOpen = ref(false);
 const generatorBusy = ref(false);
+const reusing = ref<ReuseStart | null>(null);
 
 let ctl: AbortController | null = null;
 async function load(append = false) {
@@ -161,6 +162,20 @@ const useInPost = (a: Asset) =>
     const { post } = await assetsApi.newPost(page.value!.id, a.id);
     await router.push({ name: "post", params: { id: post.id } });
   });
+/** Only photos made by AI for posts have a setup; character images are made another way. */
+const reusable = (a: Asset) => a.source === "ai" && a.purpose === "post";
+const reuse = (a: Asset) =>
+  act("reuse", async () => {
+    const pageId = page.value!.id;
+    const r = await assetsApi.setup(pageId, a.id);
+    if (page.value?.id !== pageId) return;
+    reusing.value = { ...r, original: a };
+    generatorOpen.value = true;
+  });
+function openGenerator() {
+  reusing.value = null;
+  generatorOpen.value = true;
+}
 const addToSet = (a: Asset, c: Character) =>
   act(`set:${c.id}`, async () => {
     const { character } = await assetsApi.addToSet(page.value!.id, a.id, c.id);
@@ -275,7 +290,7 @@ const noImages = computed(() => !!data.value && !data.value.counts.all && !searc
       <button v-if="page && !noImages" class="btn btn-ghost" :aria-pressed="selecting" @click="selecting ? stopSelecting() : startSelecting()">
         {{ selecting ? "Done selecting" : "Select" }}
       </button>
-      <button class="btn btn-primary" :disabled="!page" @click="generatorOpen = true"><Icon name="sparkles" /> Generate asset</button>
+      <button class="btn btn-primary" :disabled="!page" @click="openGenerator"><Icon name="sparkles" /> Generate asset</button>
     </template>
   </header>
 
@@ -373,7 +388,7 @@ const noImages = computed(() => !!data.value && !data.value.counts.all && !searc
           <button v-if="data.more" class="btn btn-ghost mt-4" :disabled="loading" @click="load(true)">{{ loading ? "Loading…" : "More…" }}</button>
         </template>
         <EmptyState v-else-if="noImages" graphic="images" title="No images yet" text="Images made here, in posts or in Characters are kept here.">
-          <button type="button" class="btn btn-secondary max-md:h-11" @click="generatorOpen = true">Generate asset</button>
+          <button type="button" class="btn btn-secondary max-md:h-11" @click="openGenerator">Generate asset</button>
         </EmptyState>
         <EmptyState v-else graphic="no-match" :title="search.trim() ? `No images match “${search.trim()}”` : 'No images here'">
           <button type="button" class="btn btn-secondary max-md:h-11" @click="((search = ''), (filter = 'all'))">{{ search.trim() ? "Clear search" : "Show all" }}</button>
@@ -384,7 +399,16 @@ const noImages = computed(() => !!data.value && !data.value.counts.all && !searc
       <aside v-if="selected && !selecting" class="flex flex-col gap-3.5 lg:sticky lg:top-6 lg:self-start" aria-label="Selected image">
         <!-- Actions on top, icons with tooltips (one group; Delete stands apart). -->
         <div class="flex items-center gap-2">
-          <div role="toolbar" aria-label="Image actions" class="flex divide-x divide-line rounded-md border border-line">
+          <div role="toolbar" aria-label="Image actions" class="flex divide-x divide-line rounded-md border border-line max-md:flex-1 max-md:[&_.size-10]:size-[44px]">
+            <button
+              v-if="reusable(selected)"
+              type="button"
+              class="flex h-10 items-center justify-center gap-2 rounded-l-[5px] bg-hover px-3 text-small font-medium text-fg hover:bg-line-strong disabled:opacity-50 max-md:h-[44px] max-md:flex-1"
+              :disabled="!!busy"
+              @click="reuse(selected)"
+            >
+              <Icon :name="busy === 'reuse' ? 'refresh' : 'reuse'" :class="{ 'animate-spin motion-reduce:animate-none': busy === 'reuse' }" /> Reuse
+            </button>
             <IconButton label="Use in new post" :disabled="!!busy" @click="useInPost(selected)">
               <Icon :name="busy === 'post' ? 'refresh' : 'square-plus'" :class="{ 'animate-spin motion-reduce:animate-none': busy === 'post' }" />
             </IconButton>
@@ -432,7 +456,7 @@ const noImages = computed(() => !!data.value && !data.value.counts.all && !searc
               >
             </a>
           </div>
-          <span class="ml-auto rounded-md border border-line">
+          <span class="ml-auto rounded-md border border-line max-md:[&_.size-10]:size-[44px]">
             <IconButton
               :label="selected.usedIn ? 'In a post on Facebook, so it stays' : 'Delete'"
               :disabled="!!busy || !!selected.usedIn"
@@ -489,6 +513,7 @@ const noImages = computed(() => !!data.value && !data.value.counts.all && !searc
       v-if="generatorOpen && page"
       :page-id="page.id"
       :characters="characters"
+      :reuse="reusing"
       @saved="onSaved"
       @busy="generatorBusy = $event"
       @post="(id) => ((generatorOpen = false), useInPost({ id } as Asset))"

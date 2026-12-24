@@ -63,10 +63,12 @@ const categories = computed(() => catalog.value?.categories.map((c) => ({ value:
 const spots = Object.entries(SPOT_LABELS).map(([value, label]) => ({ value, label }));
 const of = (kind: AttributeKind) => catalog.value?.attributes.filter((a) => a.kind === kind).map((a) => ({ value: a.id, label: a.label })) ?? [];
 const aesthetics = computed(() => catalog.value?.outfits.filter((o) => o.kind === "aesthetic").map((o) => ({ value: o.id, label: o.name })) ?? []);
+/** Made from a photo in Photo setup: it stays under "Yours". */
+const own = computed(() => !!(outfit.value ?? hair.value)?.own);
 /** An aesthetic stays one, because pieces are tagged with it. */
 const groups = computed(() => {
   if (props.type === "hair") return catalog.value?.hairGroups.map((g) => ({ value: g, label: g })) ?? [];
-  const all = [...new Set(catalog.value?.outfits.filter((o) => o.kind !== "saved").map((o) => o.group) ?? [])];
+  const all = [...new Set(catalog.value?.outfits.filter((o) => o.kind !== "saved" && !o.own).map((o) => o.group) ?? [])];
   return all.filter((g) => !outfit.value || (g === "Aesthetics") === (outfit.value.kind === "aesthetic")).map((g) => ({ value: g, label: g }));
 });
 const KINDS: { value: AttributeKind; label: string }[] = [
@@ -116,12 +118,12 @@ const save = () =>
       made = r.item.id;
     } else if (props.type === "outfits") {
       const shared = { name: f.name, tags: f.tags, occasions: f.occasions };
-      const r = await (id ? wardrobeApi.updateOutfit(id, saved.value ? shared : { ...shared, group: f.group, prompt: f.prompt }) : wardrobeApi.createOutfit({ ...shared, group: f.group, prompt: f.prompt }));
+      const r = await (id ? wardrobeApi.updateOutfit(id, saved.value ? shared : { ...shared, ...(own.value ? {} : { group: f.group }), prompt: f.prompt }) : wardrobeApi.createOutfit({ ...shared, group: f.group, prompt: f.prompt }));
       keepEntry("outfits", r.outfit);
       made = r.outfit.id;
     } else if (props.type === "hair") {
       const fields: HairFields = { name: f.name, group: f.group, prompt: f.prompt, tags: f.tags, canChange: f.hairChange.split(",").filter(Boolean) as WardrobeHair["canChange"] };
-      const r = await (id ? wardrobeApi.updateHair(id, fields) : wardrobeApi.createHair(fields));
+      const r = await (id ? wardrobeApi.updateHair(id, own.value ? { ...fields, group: undefined } : fields) : wardrobeApi.createHair(fields));
       keepEntry("hair", r.hair);
       made = r.hair.id;
     } else {
@@ -204,7 +206,7 @@ async function generate() {
             <div><span class="label">Category</span><Dropdown v-model="form.category" class="w-full" :options="categories" label="Category" /></div>
             <div v-if="form.category === 'accessories'"><span class="label">Worn</span><Dropdown v-model="form.spot" class="w-full" :options="spots" label="Worn" /></div>
           </div>
-          <div v-else-if="type === 'hair' || (type === 'outfits' && !saved && outfit?.kind !== 'aesthetic')"><span class="label">Group</span><Dropdown v-model="form.group" class="w-full" :options="groups" label="Group" /></div>
+          <div v-else-if="!own && (type === 'hair' || (type === 'outfits' && !saved && outfit?.kind !== 'aesthetic'))"><span class="label">Group</span><Dropdown v-model="form.group" class="w-full" :options="groups" label="Group" /></div>
           <div v-else-if="type === 'attributes' && !entry"><span class="label">Kind</span><Dropdown v-model="form.kind" class="w-full" :options="KINDS" label="Kind" /></div>
           <template v-if="type !== 'attributes' && entry">
             <div class="flex gap-2">

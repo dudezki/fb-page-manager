@@ -7,11 +7,13 @@ import type { WardrobeItem, WardrobeOutfit } from "../../lib/wardrobeApi";
 import Drawer from "../Drawer.vue";
 import Dropdown from "../Dropdown.vue";
 import Icon from "../Icon.vue";
+import UploadTile from "./UploadTile.vue";
 import WardrobeCard from "./WardrobeCard.vue";
 import EmptyState from "../EmptyState.vue";
 
 /** The wardrobe to pick from: whole outfits, or single pieces, with search and filters (Figma 43 A, E, G, I). */
 const props = defineProps<{ draft: OutfitDraft }>();
+defineEmits<{ upload: [file: File] }>();
 const { mode, outfit, custom } = props.draft;
 const { catalog, loadError, items, attributes } = useWardrobe();
 const skeleton = useSkeleton(() => !catalog.value && !loadError.value);
@@ -53,11 +55,15 @@ interface Card {
   line: string | null;
 }
 const chips = computed(() =>
-  mode.value === "custom" ? (catalog.value?.categories.map((c) => ({ id: c.id, label: c.label })) ?? []) : ["Saved", ...new Set(wholes.value.filter((o) => o.kind !== "saved").map((o) => o.group))].map((g) => ({ id: g, label: g })),
+  mode.value === "custom" ? (catalog.value?.categories.map((c) => ({ id: c.id, label: c.label })) ?? []) : [...(wholes.value.some((o) => o.own) ? ["Yours"] : []), "Saved", ...new Set(wholes.value.filter((o) => o.kind !== "saved" && !o.own).map((o) => o.group))].map((g) => ({ id: g, label: g })),
 );
+/** The chip picked, unless it is gone: "Yours" goes with the last of yours. */
+const chosen = computed(() => (chips.value.some((c) => c.id === section.value[mode.value]) ? section.value[mode.value] : ""));
+/** The upload tile leads the first section, not search results or a group it wouldn't land in. */
+const uploadAt = computed(() => (mode.value === "preset" && !query.value.preset.trim() && !occasion.value.preset && ["", "Yours"].includes(chosen.value) ? sections.value[0]?.id : null));
 /** The cards on show, under their category or group. */
 const sections = computed(() => {
-  const only = section.value[mode.value];
+  const only = chosen.value;
   const occ = occasion.value[mode.value];
   const cardsOf = (id: string): Card[] =>
     mode.value === "custom"
@@ -74,7 +80,8 @@ const sections = computed(() => {
           .map((i) => ({ id: i.id, name: i.name, image: i.image, icon: itemIcon(i), line: i.prompt }))
       : wholes.value
           .filter((o) => (o.kind === "saved" ? "Saved" : o.group) === id && (!occ || o.occasions.includes(occ)) && matches(outfitText(o)))
-          .map((o) => ({ id: o.id, name: o.name, image: o.image, icon: "hanger", line: o.prompt }));
+          .map((o) => ({ id: o.id, name: o.name, image: o.image, icon: "hanger" as const, line: o.prompt }))
+          [id === "Yours" ? "toReversed" : "slice"]();
   return chips.value
     .filter((c) => !only || c.id === only)
     .map((c) => ({ ...c, cards: cardsOf(c.id) }))
@@ -84,7 +91,7 @@ const count = computed(() => sections.value.reduce((n, s) => n + s.cards.length,
 const filtersOn = computed(() => (mode.value === "custom" ? [aesthetic.value, occasion.value.custom, material.value, tag.value] : [occasion.value.preset]).filter(Boolean).length);
 const noneSaved = computed(() => mode.value === "preset" && section.value.preset === "Saved" && !wholes.value.some((o) => o.kind === "saved"));
 const nothing = computed(() => {
-  const only = chips.value.find((c) => c.id === section.value[mode.value]);
+  const only = chips.value.find((c) => c.id === chosen.value);
   const what = mode.value === "custom" ? (only?.label.toLowerCase() ?? "pieces") : only ? `${only.label.toLowerCase()} outfits` : "outfits";
   const q = query.value[mode.value].trim();
   return `No ${what}${q ? ` ${/wear$/.test(what) ? "matches" : "match"} “${q}”` : ""}${[
@@ -147,9 +154,9 @@ const phone = window.matchMedia("(max-width: 767px)").matches;
         v-for="c in [{ id: '', label: 'All' }, ...chips]"
         :key="c.id"
         type="button"
-        :aria-pressed="section[mode] === c.id"
+        :aria-pressed="chosen === c.id"
         class="h-8 shrink-0 rounded-full border px-3 text-small font-medium max-md:h-[44px] max-md:px-4"
-        :class="section[mode] === c.id ? 'border-accent bg-accent-soft text-fg' : 'border-line-strong text-fg-2 hover:text-fg'"
+        :class="chosen === c.id ? 'border-accent bg-accent-soft text-fg' : 'border-line-strong text-fg-2 hover:text-fg'"
         @click="section = { ...section, [mode]: c.id }"
       >
         {{ c.label }}
@@ -174,8 +181,9 @@ const phone = window.matchMedia("(max-width: 767px)").matches;
     </EmptyState>
     <div v-else class="flex flex-col gap-6">
       <section v-for="s in sections" :key="`${mode}-${s.id}`" :aria-label="s.label">
-        <h3 v-if="!section[mode]" class="mb-2.5 text-small font-medium max-md:sr-only">{{ s.label }}</h3>
+        <h3 v-if="!chosen" class="mb-2.5 text-small font-medium max-md:sr-only">{{ s.label }}</h3>
         <div class="grid grid-cols-2 gap-x-3.5 gap-y-5 sm:grid-cols-4 lg:grid-cols-5">
+          <UploadTile v-if="uploadAt === s.id" @file="$emit('upload', $event)" />
           <WardrobeCard v-for="c in s.cards" :key="c.id" :name="c.name" :image="c.image" :icon="c.icon" :line="c.line" :picked="picked(c.id)" @pick="pick(c.id)" />
         </div>
       </section>

@@ -2,10 +2,12 @@
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { aiImageUrl, api, STUDIO_LIMITS, type AiImage, type Character, type PhotoStyle } from "../api";
 import { useAiJob } from "../composables/useAiJob";
-import { assetsApi } from "../lib/assetsApi";
+import { when } from "../format";
+import { assetsApi, type LostPart, type ReuseStart } from "../lib/assetsApi";
 import { fileToJpegBase64, type Aspect } from "../lib/cropImage";
 import { referencePlan, type ReferenceIds, type ReferenceKind } from "../lib/referencePhotos";
 import { formatCost, modelById, useImageModelChoice } from "../lib/imageModels";
+import { listNames } from "../lib/wardrobe";
 import { useStopGeneration } from "../lib/stopGeneration";
 import AiStatus from "./AiStatus.vue";
 import GeneratingTiles from "./GeneratingTiles.vue";
@@ -20,29 +22,32 @@ import type { CustomOutfit } from "../lib/wardrobeApi";
 /**
  * Generate asset (Figma 31): New Post's image generator in the Assets drawer. Every image it makes, and every
  * upload, is saved to the library at once. Clothes and background photos stay out of it.
+ * `reuse` starts it filled in with what an earlier photo was made with (Figma 80); the photo itself is never changed.
  */
-const props = defineProps<{ pageId: string; characters: Character[] }>();
+const props = defineProps<{ pageId: string; characters: Character[]; reuse?: ReuseStart | null }>();
+const from = props.reuse?.setup;
 const emit = defineEmits<{ saved: [id: string]; busy: [busy: boolean]; post: [id: string]; motion: [id: string] }>();
 
 const mode = ref<"generate" | "upload">("generate");
-const prompt = ref("");
-const characterId = ref<string | null>(null);
+const prompt = ref(from?.prompt ?? "");
+const characterId = ref<string | null>(from?.characterId ?? null);
 const character = computed(() => props.characters.find((c) => c.id === characterId.value) ?? null);
-const style = ref<PhotoStyle>("phone");
-const shot = ref<string | null>(null);
-const mood = ref<string | null>(null);
-const outfit = ref<string | null>(null);
-const outfitColour = ref<string | null>(null);
-const outfitCustom = ref<CustomOutfit | null>(null);
-const outfitOccasion = ref<string | null>(null);
-const hair = ref<string | null>(null);
-const hairColour = ref<string | null>(null);
-const hairBangs = ref<string | null>(null);
-const place = ref<string | null>(null);
-const environment = ref<string | null>(null);
+const style = ref<PhotoStyle>(from?.style ?? "phone");
+const shot = ref<string | null>(from?.shot ?? null);
+const mood = ref<string | null>(from?.mood ?? null);
+const outfit = ref<string | null>(from?.outfit ?? null);
+const outfitColour = ref<string | null>(from?.outfitColour ?? null);
+const outfitCustom = ref<CustomOutfit | null>(from?.outfitCustom ?? null);
+const outfitOccasion = ref<string | null>(from?.outfitOccasion ?? null);
+const hair = ref<string | null>(from?.hair ?? null);
+const hairColour = ref<string | null>(from?.hairColour ?? null);
+const hairBangs = ref<string | null>(from?.hairBangs ?? null);
+const place = ref<string | null>(from?.place ?? null);
+const environment = ref<string | null>(from?.environment ?? null);
 const STYLE_LABELS: Record<PhotoStyle, string> = { phone: "Phone photo", editorial: "Editorial", as_written: "As written" };
-const aspect = ref<Aspect>("4:5");
+const aspect = ref<Aspect>(from?.aspect ?? "4:5");
 const { imageModel, defaultModel, currentModel } = useImageModelChoice();
+if (from?.model) imageModel.value = from.model;
 const made = ref<AiImage[]>([]);
 const error = ref<string | null>(null);
 
@@ -50,14 +55,14 @@ const usage = (i: AiImage) =>
   [modelById(i.model ?? "")?.label ?? i.model, i.refsUsed ? `${i.refsUsed} refs` : "", formatCost(i.costUsd)].filter(Boolean).join(" · ");
 
 // ---- Your own clothes and background photo: this drawer's only, dropped when it closes ----
-const refPhotos = ref<ReferenceIds>({ clothes: null, background: null });
+const refPhotos = ref<ReferenceIds>({ clothes: from?.clothesId ?? null, background: from?.backgroundId ?? null });
 async function saveRef(kind: ReferenceKind, jpeg: string) {
   const { id } = await assetsApi.addReference(props.pageId, jpeg);
   dropRef(kind);
   refPhotos.value = { ...refPhotos.value, [kind]: id };
   clearPick(kind);
 }
-/** The daily clean-up takes any that couldn't be dropped now. */
+/** The server keeps one that a photo was made with; the daily clean-up takes any that couldn't be dropped now. */
 function dropRef(kind: ReferenceKind) {
   const id = refPhotos.value[kind];
   refPhotos.value = { ...refPhotos.value, [kind]: null };
@@ -86,17 +91,43 @@ const refPlan = computed(() =>
   referencePlan({ model: currentModel.value, name: character.value?.name, images: Math.min(character.value?.setIds.length ?? 0, STUDIO_LIMITS.references), photos: refPhotos.value }),
 );
 
+// ---- Reuse (Figma 80) ----
+const LOST: Record<Exclude<LostPart, "model">, { name: string; next: string }> = {
+  character: { name: "the character", next: "Pick another one." },
+  shot: { name: "the shot", next: "Pick one again." },
+  mood: { name: "the mood", next: "Pick one again." },
+  outfit: { name: "the outfit", next: "Pick one again." },
+  hair: { name: "the hairstyle", next: "Pick one again." },
+  place: { name: "the place", next: "Pick one again." },
+  clothes: { name: "the clothes photo", next: "Add it again, or pick an outfit." },
+  background: { name: "the background photo", next: "Add it again, or pick a place." },
+};
+const notBack = computed(() => {
+  const lost = props.reuse?.lost ?? [];
+  const parts = lost.flatMap((l) => (l === "model" ? [] : [LOST[l]]));
+  const model = props.reuse?.original.model ?? "";
+  return [
+    parts.length ? `Not brought back: ${listNames(parts.map((p) => p.name))}. ${parts.length === 1 ? parts[0]!.next : "Pick or add them again."}` : "",
+    lost.includes("model") ? `${modelById(model)?.label ?? model} is no longer offered, so your default model is picked.` : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+});
+/** The photo it started from is on show, until one is made or picked below. */
+const onOriginal = ref(!!props.reuse);
+const originalLine = computed(() => (props.reuse ? `Original · ${when(props.reuse.original.createdAt)}` : ""));
+
 // ---- Preview (Figma 35): shaped like the aspect; Uploads' checkered tiles while painting ----
 const RATIO: Record<Aspect, number> = { "16:9": 16 / 9, "9:16": 9 / 16, "1:1": 1, "4:5": 4 / 5 };
 const GRID: Record<Aspect, [number, number]> = { "16:9": [12, 7], "9:16": [6, 10], "1:1": [8, 8], "4:5": [6, 8] };
 const shownId = ref<string | null>(null);
-const shown = computed(() => made.value.find((i) => i.id === shownId.value) ?? made.value[0] ?? null);
+const shown = computed(() => onOriginal.value ? null : made.value.find((i) => i.id === shownId.value) ?? made.value[0] ?? null);
 const revealing = ref(false);
 const tilesOn = computed(() => generating.value || revealing.value);
 /** While painting (or before anything is made) the box takes the aspect picked; after, the image's own. */
-const boxAspect = computed<Aspect>(() => (tilesOn.value || !shown.value ? aspect.value : ((shown.value.aspect as Aspect | null) ?? aspect.value)));
+const boxAspect = computed<Aspect>(() => (!tilesOn.value && onOriginal.value ? (from?.aspect ?? aspect.value) : tilesOn.value || !shown.value ? aspect.value : ((shown.value.aspect as Aspect | null) ?? aspect.value)));
 // The tiles carry the character's photo colours when one is picked (as Uploads does with the current art).
-const tilesSrc = computed(() => (character.value?.setIds[0] ? aiImageUrl(character.value.setIds[0]) : shown.value ? aiImageUrl(shown.value.id) : undefined));
+const tilesSrc = computed(() => (character.value?.setIds[0] ? aiImageUrl(character.value.setIds[0]) : shown.value ? aiImageUrl(shown.value.id) : props.reuse ? aiImageUrl(props.reuse.original.id) : undefined));
 async function rate(img: AiImage, rating: number | null) {
   const before = img.rating;
   img.rating = rating;
@@ -150,6 +181,7 @@ async function generate() {
     );
     made.value = [image, ...made.value];
     shownId.value = image.id;
+    onOriginal.value = false;
     // Tiles shrink away from the centre to reveal it (instant with reduced motion).
     revealing.value = true;
     setTimeout(() => (revealing.value = false), matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 650);
@@ -211,6 +243,11 @@ async function upload(file: File | undefined) {
     </div>
 
     <template v-if="mode === 'generate'">
+      <div v-if="reuse" class="flex items-center gap-2.5 lg:hidden">
+        <img :src="aiImageUrl(reuse.original.id)" alt="" class="aspect-[4/5] w-11 rounded-md bg-black object-cover" />
+        <span class="text-cap text-fg-3">{{ originalLine }}</span>
+      </div>
+      <p v-if="notBack" role="status" class="notice notice-warn">{{ notBack }}</p>
       <ModelPicker
         v-model="imageModel"
         v-model:default="defaultModel"
@@ -224,7 +261,7 @@ async function upload(file: File | undefined) {
         @generate="generate"
         @stop="gen.stop()"
       />
-      <PresetPicker v-model:shot="shot" v-model:mood="mood" v-model:outfit="outfit" v-model:colour="outfitColour" v-model:custom="outfitCustom" v-model:occasion="outfitOccasion" v-model:hair="hair" v-model:hair-colour="hairColour" v-model:hair-bangs="hairBangs" :person="character?.name" :photos-skipped="!!character?.setIds.length && !!currentModel.id && !currentModel.references" v-model:place="place" v-model:environment="environment" :disabled="generating" />
+      <PresetPicker :page-id="pageId" v-model:shot="shot" v-model:mood="mood" v-model:outfit="outfit" v-model:colour="outfitColour" v-model:custom="outfitCustom" v-model:occasion="outfitOccasion" v-model:hair="hair" v-model:hair-colour="hairColour" v-model:hair-bangs="hairBangs" :person="character?.name" :photos-skipped="!!character?.setIds.length && !!currentModel.id && !currentModel.references" v-model:place="place" v-model:environment="environment" :disabled="generating" />
       <label class="block">
         <span class="label">{{ shot ? "Add details" : "Describe the photo" }}<span v-if="shot" class="font-normal text-fg-3"> (optional)</span></span>
         <textarea
@@ -236,7 +273,8 @@ async function upload(file: File | undefined) {
         />
       </label>
 
-      <div class="flex flex-col gap-2">
+      <div class="flex flex-wrap items-start gap-x-7 gap-y-3">
+      <div class="flex min-w-0 flex-col gap-2">
         <span class="label mb-0">Character <span class="font-normal text-fg-3">(optional)</span></span>
         <div class="flex flex-wrap gap-2" role="radiogroup" aria-label="Character">
           <button
@@ -264,6 +302,7 @@ async function upload(file: File | undefined) {
       </div>
 
       <ReferencePhotos :photos="refPhotos" :disabled="generating" :save="saveRef" :remove="removeRef" />
+      </div>
 
       <div class="flex flex-col gap-2">
         <span class="label mb-0">Style</span>
@@ -325,10 +364,11 @@ async function upload(file: File | undefined) {
   >
     <div
       class="relative overflow-hidden rounded-xl bg-black w-[min(100%,calc(40dvh*var(--r)))] lg:w-[min(100%,calc((100dvh_-_300px)*var(--r)))]"
-      :class="!tilesOn && !shown ? 'border border-dashed border-line-strong bg-transparent' : ''"
+      :class="!tilesOn && !shown && !onOriginal ? 'border border-dashed border-line-strong bg-transparent' : ''"
       :style="{ aspectRatio: String(RATIO[boxAspect]), '--r': String(RATIO[boxAspect]) }"
     >
-      <img v-if="shown" :src="aiImageUrl(shown.id)" :alt="shown.prompt || 'Generated image'" class="size-full object-cover" />
+      <img v-if="reuse && onOriginal" :src="aiImageUrl(reuse.original.id)" alt="The original photo" class="size-full object-cover" />
+      <img v-else-if="shown" :src="aiImageUrl(shown.id)" :alt="shown.prompt || 'Generated image'" class="size-full object-cover" />
       <span v-else-if="!tilesOn" class="absolute inset-0 grid place-items-center px-4 text-center text-cap text-fg-3">Your image appears here</span>
       <GeneratingTiles v-if="tilesOn" :key="String(generating)" :src="tilesSrc" :grid="GRID[boxAspect]" :revealing="revealing" :steps="genJob.steps.value" />
       <!-- The result line lies over the preview's lower edge, so nothing below moves. Stop lives in the model bar. -->
@@ -338,6 +378,7 @@ async function upload(file: File | undefined) {
     </div>
     <p v-if="gen.stoppedNote.value" class="w-full text-cap text-fg-3">If the model had already started painting, its provider may still bill that image.</p>
 
+    <p v-if="onOriginal && !tilesOn" class="text-cap text-fg-3">{{ originalLine }}</p>
     <template v-if="shown && !tilesOn">
       <div class="flex w-full items-center gap-3">
         <span class="tnum min-w-0 flex-1 truncate text-cap text-fg-3">{{ usage(shown) }} · Saved to Assets</span>
@@ -364,10 +405,24 @@ async function upload(file: File | undefined) {
             :aria-pressed="shown?.id === img.id"
             :aria-label="`Show: ${usage(img)}`"
             :disabled="tilesOn"
-            @click="shownId = img.id"
+            @click="((shownId = img.id), (onOriginal = false))"
           >
             <img :src="aiImageUrl(img.id)" alt="" loading="lazy" class="aspect-[4/5] w-full object-cover" />
           </button>
+        </li>
+        <li v-if="reuse">
+          <button
+            type="button"
+            class="block w-12 overflow-hidden rounded-md border-2 bg-black"
+            :class="onOriginal ? 'border-accent' : 'border-transparent hover:border-line-strong'"
+            :aria-pressed="onOriginal"
+            aria-label="Show: the original"
+            :disabled="tilesOn"
+            @click="onOriginal = true"
+          >
+            <img :src="aiImageUrl(reuse.original.id)" alt="" class="aspect-[4/5] w-full object-cover" />
+          </button>
+          <span class="mt-0.5 block text-center text-cap text-fg-3">Original</span>
         </li>
       </ul>
     </div>

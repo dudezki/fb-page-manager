@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { moodLine, placeLine, shotLine } from "./presets.js";
+import { sceneLines } from "./ownPresets.js";
+import type { PhotoSetup } from "./setup.js";
 import type { HairPick } from "./hairPrompt.js";
 import { lookText, type OutfitPick } from "./wardrobe.js";
 import { z } from "zod";
@@ -293,10 +294,13 @@ async function draw(o: {
   hair?: { colour: boolean } | null;
   postId?: string | null;
   extra?: PostReferences;
+  /** What was picked, kept with the photo so it can be used again. */
+  setup?: PhotoSetup;
 }, stop?: AbortSignal): Promise<AiImage> {
   const model = await resolveImageModel(o.modelId);
   let sent: { id: string; ref: ReferenceImage }[] = [];
   let note = "";
+  let setup = o.setup ? { ...o.setup, clothesId: null as string | null, backgroundId: null as string | null } : null;
   if (takesReferences(model.saved.gateway, model.saved.api)) {
     const [person, clothes, background] = await Promise.all([
       loadRefs(o.character?.setIds.slice(0, CHARACTER_REFERENCES) ?? []),
@@ -304,6 +308,7 @@ async function draw(o: {
       loadRefs(o.extra?.backgroundId ? [o.extra.backgroundId] : []),
     ]);
     sent = [...person, ...clothes, ...background];
+    if (setup) setup = { ...setup, clothesId: clothes[0]?.id ?? null, backgroundId: background[0]?.id ?? null };
     note = referenceNote({ character: person.length, clothes: clothes.length > 0, background: background.length > 0, name: o.character?.name, hair: o.hair });
   }
   const refs = sent.map((s) => s.ref);
@@ -321,9 +326,9 @@ async function draw(o: {
   await recordSpend({ feature: "photo", what: o.purpose === "character" ? "Character photo" : "Photo", model: o.modelId, pageId: o.pageId, tokensIn: drawn.tokensIn, tokensOut: drawn.tokensOut, costUsd: drawn.costUsd });
   if (stop?.aborted) throw stopped(true);
   const r = await one<Record<string, unknown>>(
-    `INSERT INTO ai_images (id, page_id, character_id, purpose, source, image, prompt, model, aspect, refs_used, tokens_in, tokens_out, cost_usd, created_by, post_id, ref_ids)
-     VALUES ($1,$2,$3,$4,'ai',$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING ${IMG_COLS}`,
-    [randomUUID(), o.pageId, o.character?.id ?? null, o.purpose, drawn.image, prompt, o.modelId, o.aspect, refs.length, drawn.tokensIn, drawn.tokensOut, drawn.costUsd, o.userId, o.postId ?? null, sent.map((s) => s.id)],
+    `INSERT INTO ai_images (id, page_id, character_id, purpose, source, image, prompt, model, aspect, refs_used, tokens_in, tokens_out, cost_usd, created_by, post_id, ref_ids, setup)
+     VALUES ($1,$2,$3,$4,'ai',$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING ${IMG_COLS}`,
+    [randomUUID(), o.pageId, o.character?.id ?? null, o.purpose, drawn.image, prompt, o.modelId, o.aspect, refs.length, drawn.tokensIn, drawn.tokensOut, drawn.costUsd, o.userId, o.postId ?? null, sent.map((s) => s.id), setup],
   );
   return imgRow(r!);
 }
@@ -384,24 +389,42 @@ export async function generatePostImage(
   const c = o.character;
   // A clothes photo and an outfit do the same job, as do a background photo and a place; the photo wins if both are sent.
   const { outfit, hair } = await lookText(o.extra?.clothesId ? { ...o, outfit: null, outfitColour: null, outfitCustom: null, outfitOccasion: null } : o, !!c);
-  const place = o.extra?.backgroundId ? null : placeLine(o.place, o.environment);
+  const own = { clothes: !!o.extra?.clothesId, background: !!o.extra?.backgroundId };
+  const scene = await sceneLines(own.background ? { ...o, place: null } : o);
+  const setup: PhotoSetup = {
+    prompt: o.prompt.trim(),
+    style: o.style,
+    shot: o.shot ?? null,
+    mood: o.mood ?? null,
+    outfit: own.clothes ? null : (o.outfit ?? null),
+    outfitColour: own.clothes ? null : (o.outfitColour ?? null),
+    outfitCustom: own.clothes ? null : (o.outfitCustom ?? null),
+    outfitOccasion: own.clothes ? null : (o.outfitOccasion ?? null),
+    hair: o.hair ?? null,
+    hairColour: o.hairColour ?? null,
+    hairBangs: o.hairBangs ?? null,
+    place: own.background ? null : (o.place ?? null),
+    environment: own.background ? null : (o.environment ?? null),
+    clothesId: null,
+    backgroundId: null,
+  };
   const prompt = [
     c ? `Photograph of ${c.name}, a fictional adult (not a real person).` : "",
     c?.look.trim() ? `Appearance: ${c.look.trim()}` : "",
-    shotLine(o.shot) ? `Shot: ${shotLine(o.shot)}` : "",
-    moodLine(o.mood) ? `Mood: ${moodLine(o.mood)}` : "",
+    scene.shot ? `Shot: ${scene.shot}` : "",
+    scene.mood ? `Mood: ${scene.mood}` : "",
     outfit ? `Outfit: ${outfit.line}` : "",
     outfit?.keep ?? "",
     hair ? `Hair: ${hair.line}` : "",
     hair?.keep ?? "",
-    place ? `Place: ${place}` : "",
+    scene.place ? `Place: ${scene.place}` : "",
     o.prompt.trim() ? `Scene: ${o.prompt.trim()}` : "",
     STYLES[o.style],
     REAL,
   ]
     .filter(Boolean)
     .join("\n");
-  return draw({ pageId, userId, purpose: "post", character: c, modelId: o.modelId, aspect: o.aspect, prompt, hair, postId: o.postId, extra: o.extra }, stop);
+  return draw({ pageId, userId, purpose: "post", character: c, modelId: o.modelId, aspect: o.aspect, prompt, hair, postId: o.postId, extra: o.extra, setup }, stop);
 }
 
 // ---- Captions --------------------------------------------------------------------------

@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { requireOwner } from "../auth.js";
-import { ASSET_FILTERS, addLooseReference, addToCharacterSet, deleteAsset, dropLooseReference, listAssets, looseReference, useInNewPost } from "../assets/assets.js";
+import { ASSET_FILTERS, addLooseReference, addToCharacterSet, deleteAsset, assetSetup, dropLooseReference, listAssets, looseReference, useInNewPost } from "../assets/assets.js";
 import { ASPECTS } from "../facebook/imageModels.js";
 import { getPage } from "../facebook/pages.js";
 import { generatePostImage, getCharacter, LIMITS, uploadImage } from "../studio/studio.js";
@@ -10,6 +10,7 @@ import { needsPrompt, pickModel, STYLE_IDS } from "./studio.js";
 import { HairPickFields } from "../studio/hairPrompt.js";
 import { OutfitPickFields } from "../studio/wardrobePrompt.js";
 import { MAX_PHOTOS } from "../studio/photoPosts.js";
+import { presetId } from "../studio/ownPresets.js";
 import { ENVIRONMENT_IDS, MOOD_IDS, PLACE_IDS, SHOT_IDS } from "../studio/presets.js";
 
 /** The Page's image library. Super admin only, like the studio it draws from (see the role table in DEPLOY.md). */
@@ -70,11 +71,11 @@ export async function assetRoutes(app: FastifyInstance) {
             characterId: z.uuid().nullable().optional(),
             prompt: z.string().trim().max(LIMITS.prompt),
             style: z.enum(STYLE_IDS),
-            shot: z.enum(SHOT_IDS).nullable().optional(),
-            mood: z.enum(MOOD_IDS).nullable().optional(),
+            shot: presetId(SHOT_IDS).nullable().optional(),
+            mood: presetId(MOOD_IDS).nullable().optional(),
             ...OutfitPickFields,
             ...HairPickFields,
-            place: z.enum(PLACE_IDS).nullable().optional(),
+            place: presetId(PLACE_IDS).nullable().optional(),
             environment: z.enum(ENVIRONMENT_IDS).nullable().optional(),
             model: z.string().trim().min(1).max(100).optional(),
             aspect: z.enum(ASPECTS),
@@ -94,6 +95,15 @@ export async function assetRoutes(app: FastifyInstance) {
         stopSignal(req, reply),
       );
       return { image };
+    }),
+  );
+
+  /** What a photo was made with, to fill Generate asset with (Figma 80). */
+  app.get(
+    "/api/pages/:id/assets/:assetId/setup",
+    route(async (req) => {
+      const { pageId } = await ownerPage(req);
+      return await assetSetup(parse(AssetParams, req.params).assetId, pageId);
     }),
   );
 
