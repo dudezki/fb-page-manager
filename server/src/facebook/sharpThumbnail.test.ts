@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
+import { dropTestDatabase } from "../testDatabase.js";
 
 const TEST_DB = process.env.TEST_DATABASE_URL;
 const own = new URL(TEST_DB ?? "postgres://nobody@127.0.0.1:1/none");
@@ -42,7 +43,7 @@ test("the list asks for less when Facebook refuses a field, and stops on other e
   const db = await import("../db.js");
   t2.after(async () => {
     await db.pool.end();
-    await admin.query(`DROP DATABASE sharp_test_${process.pid} WITH (FORCE)`);
+    await dropTestDatabase(admin, `sharp_test_${process.pid}`);
     await admin.end();
   });
   await db.ready();
