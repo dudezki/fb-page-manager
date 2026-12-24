@@ -19,11 +19,14 @@ export interface ScheduledVideo extends PageVideo {
 /** Closer than this to going out, a movie is left alone: Facebook could publish it at the same moment. */
 export const POST_NOW_CUTOFF_MS = 3 * 60_000;
 
-/** A Page's scheduled movies or Reels, soonest first. */
+/**
+ * A Page's scheduled movies, soonest first. "video" is every one of them, because Facebook's own Videos list has the
+ * Reels in it too; "reel" is only the Reels.
+ */
 export async function listScheduledVideos(pageId: string, kind: VideoKind): Promise<ScheduledVideo[]> {
-  const rows = await q<{ id: string; title: string; description: string; duration_sec: number | null; thumb_path: string | null; fb_video_id: string; scheduled_for: Date; updated_at: Date }>(
-    `SELECT id, title, description, duration_sec, thumb_path, fb_video_id, scheduled_for, updated_at FROM batches
-     WHERE page_id = $1 AND workspace_id = $2 AND format = $3 AND status = 'scheduled' AND fb_video_id IS NOT NULL AND scheduled_for > now()
+  const rows = await q<{ id: string; title: string; description: string; format: VideoKind; duration_sec: number | null; thumb_path: string | null; fb_video_id: string; scheduled_for: Date; updated_at: Date }>(
+    `SELECT id, title, description, format, duration_sec, thumb_path, fb_video_id, scheduled_for, updated_at FROM batches
+     WHERE page_id = $1 AND workspace_id = $2 AND ($3 = 'video' OR format = 'reel') AND status = 'scheduled' AND fb_video_id IS NOT NULL AND scheduled_for > now()
      ORDER BY scheduled_for LIMIT 100`,
     [pageId, currentWorkspace(), kind],
   );
@@ -33,7 +36,7 @@ export async function listScheduledVideos(pageId: string, kind: VideoKind): Prom
       id: r.fb_video_id,
       batchId: r.id,
       scheduledFor: r.scheduled_for.toISOString(),
-      kind,
+      kind: r.format,
       title: r.title.trim() || null,
       description: r.description.trim() || null,
       createdAt: null,
