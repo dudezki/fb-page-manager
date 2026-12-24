@@ -4,6 +4,7 @@ import { onBeforeRouteLeave, onBeforeRouteUpdate } from "vue-router";
 import { useReorder } from "../../composables/useReorder";
 import { INBOX_LIMITS, inboxApi, type SavedReply } from "../../lib/inboxApi";
 import Icon from "../Icon.vue";
+import EmptyState from "../EmptyState.vue";
 
 /**
  * Settings → a Page → Saved replies (Figma 45): ready answers for the Inbox, with the person's name filled in. Saving or
@@ -149,7 +150,11 @@ onBeforeUnmount(() => window.removeEventListener("beforeunload", onUnload));
         </li>
       </ul>
 
-      <div v-if="editing" class="mt-4 grid gap-4" role="group" :aria-label="editing.id ? 'Edit saved reply' : 'New saved reply'" @keydown.esc.stop="!changed && (editing = null)">
+      <EmptyState v-if="!list.length && !editing" small graphic="messages" title="No saved replies yet" text="Keep answers you send often, ready in the reply box.">
+        <button type="button" class="btn btn-secondary" :disabled="busy" @click="edit(null)">New saved reply</button>
+      </EmptyState>
+
+      <div v-else-if="editing" class="mt-4 grid gap-4" role="group" :aria-label="editing.id ? 'Edit saved reply' : 'New saved reply'" @keydown.esc.stop="!changed && (editing = null)">
         <label class="block">
           <span class="label">Name</span>
           <input ref="nameBox" v-model="editing.name" class="field" :maxlength="INBOX_LIMITS.savedName" placeholder="Price list" @keydown.enter.prevent="textBox?.focus()" />

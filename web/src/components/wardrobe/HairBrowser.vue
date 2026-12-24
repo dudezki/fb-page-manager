@@ -5,6 +5,7 @@ import { useSkeleton } from "../../composables/useSkeleton";
 import { loadWardrobe, useWardrobe } from "../../lib/wardrobe";
 import Icon from "../Icon.vue";
 import WardrobeCard from "./WardrobeCard.vue";
+import EmptyState from "../EmptyState.vue";
 
 /** The hairstyles to pick from, under their groups, with search (Figma 44 A, D, E). */
 const props = defineProps<{ draft: HairDraft }>();
@@ -30,7 +31,6 @@ function clear() {
   group.value = "";
 }
 const phone = window.matchMedia("(max-width: 767px)").matches;
-const message = "flex flex-wrap items-center justify-between gap-x-4 gap-y-1 rounded-md px-3.5 py-3 text-small";
 </script>
 
 <template>
@@ -65,10 +65,10 @@ const message = "flex flex-wrap items-center justify-between gap-x-4 gap-y-1 rou
         <span class="bone mt-2 block h-2.5 w-2/3 rounded" />
       </li>
     </ul>
-    <div v-else-if="!sections.length" role="status" :class="message" class="border border-line-strong">
-      {{ query.trim() ? `No ${what} match “${query.trim()}”.` : "No hairstyles yet." }}
-      <button v-if="query || group" type="button" class="font-medium text-accent hover:underline max-md:min-h-[44px]" @click="clear">Clear filters</button>
-    </div>
+    <EmptyState v-else-if="!sections.length && (query || group)" role="status" graphic="no-match" :title="query.trim() ? `No ${what} match “${query.trim()}”` : `No ${what} here`">
+      <button type="button" class="btn btn-secondary max-md:h-11" @click="clear">Clear filters</button>
+    </EmptyState>
+    <EmptyState v-else-if="!sections.length" graphic="wardrobe" title="No hairstyles yet" />
     <div v-else class="flex flex-col gap-6">
       <section v-for="s in sections" :key="s.name" :aria-label="s.name">
         <h3 v-if="!group" class="mb-2.5 text-small font-medium max-md:sr-only">{{ s.name }}</h3>

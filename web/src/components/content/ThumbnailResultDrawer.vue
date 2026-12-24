@@ -2,6 +2,7 @@
 import { computed, ref, watch } from "vue";
 import { api, type ThumbnailChange, type ThumbnailResult } from "../../api";
 import { answer, dayOf, KIND_LABEL, toneOf } from "../../lib/thumbnailResults";
+import { boxOf } from "../../lib/thumbnailShape";
 import Drawer from "../Drawer.vue";
 import Icon from "../Icon.vue";
 import SkeletonRegion from "../SkeletonRegion.vue";
@@ -60,19 +61,24 @@ async function putBack(id: string) {
     asking.value = null;
   }
 }
+/** Each picture in its own shape: half the drawer wide at most, or 340px tall. */
+const box = (c: ThumbnailChange, side: "before" | "after") => boxOf(c, side, "calc(50% - 20px)", "340px");
 const kindOf = (k: keyof typeof KIND_LABEL | null) => (k === null ? "First thumbnail" : k === "earlier" ? "Put back earlier" : KIND_LABEL[k]);
 </script>
 
 <template>
   <Drawer :open="!!change" :title="shown?.title || 'Untitled'" :locked="putting" @close="emit('close')">
     <template v-if="shown && said">
-      <div class="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] gap-x-3">
-        <ThumbnailPicture :change="shown" side="before" alt="Thumbnail before the change" whole class="aspect-video rounded-md" />
-        <Icon name="arrow-right" class="self-center text-fg-3" />
-        <ThumbnailPicture :change="shown" side="after" alt="Thumbnail after the change" whole class="aspect-video rounded-md" />
-        <p class="mt-2 text-cap text-fg-3">Before<template v-if="detail?.beforeKind"> · {{ kindOf(detail.beforeKind) }}</template></p>
-        <span />
-        <p class="mt-2 text-cap text-fg-3">Since {{ dayOf(shown.changedAt) }} · {{ KIND_LABEL[shown.kind] }}</p>
+      <div class="flex items-center gap-3">
+        <figure class="min-w-0" :style="{ width: box(shown, 'before').width }">
+          <ThumbnailPicture :change="shown" side="before" alt="Thumbnail before the change" whole class="w-full rounded-md" :style="{ aspectRatio: box(shown, 'before').aspectRatio }" />
+          <figcaption class="mt-2 text-cap text-fg-3">Before<template v-if="detail?.beforeKind"> · {{ kindOf(detail.beforeKind) }}</template></figcaption>
+        </figure>
+        <Icon name="arrow-right" class="shrink-0 text-fg-3" />
+        <figure class="min-w-0" :style="{ width: box(shown, 'after').width }">
+          <ThumbnailPicture :change="shown" side="after" alt="Thumbnail after the change" whole class="w-full rounded-md" :style="{ aspectRatio: box(shown, 'after').aspectRatio }" />
+          <figcaption class="mt-2 text-cap text-fg-3">Since {{ dayOf(shown.changedAt) }} · {{ KIND_LABEL[shown.kind] }}</figcaption>
+        </figure>
       </div>
 
       <h3 class="mt-5 text-[20px] leading-7 font-semibold" :class="shown.percent === null ? 'text-fg' : toneOf(shown.percent)">{{ said.title }}</h3>

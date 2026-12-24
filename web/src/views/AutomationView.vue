@@ -12,6 +12,7 @@ import { automationApi, clock, pausedLine, type OverviewPage, type Paused } from
 import { postAutomationApi, scheduleLine } from "../lib/postAutomationApi";
 import { useAppStore } from "../stores/app";
 import { isAway, onBack } from "../lib/attention";
+import NoPage from "../components/NoPage.vue";
 
 /** Automation (Figma 64): what runs for the Page picked in the sidebar, one line each. The owner's; phones keep only pausing. */
 const store = useAppStore();
@@ -185,9 +186,7 @@ const phoneLine = computed(() => (page.value ? `${active.value ? count(active.va
           <span class="bone size-4 shrink-0 rounded-sm" /><BoneLine :line="18" class="w-40" /><BoneLine :line="18" class="ml-12 w-20" />
         </div>
       </SkeletonRegion>
-      <StateNote v-else-if="pages && !page" text="No Page is connected yet." class="max-md:hidden">
-        <RouterLink :to="{ name: 'settings-connect' }" class="btn btn-secondary">Connect a Page</RouterLink>
-      </StateNote>
+      <div v-else-if="pages && !page" class="flex flex-1 flex-col justify-center max-md:hidden"><NoPage /></div>
 
       <div v-else-if="page" class="fade-in relative flex min-h-0 flex-1 max-md:hidden">
         <div class="min-w-0 flex-1 overflow-auto">

@@ -12,6 +12,8 @@ import { bytes, usd, when } from "../format";
 import { assetsApi, type Asset, type AssetFilter, type AssetList } from "../lib/assetsApi";
 import { formatCost, modelById } from "../lib/imageModels";
 import { useAppStore } from "../stores/app";
+import EmptyState from "../components/EmptyState.vue";
+import NoPage from "../components/NoPage.vue";
 
 /**
  * Every image stored for the selected Page: photos made for posts, character images and uploads.
@@ -261,6 +263,8 @@ function onKey(e: KeyboardEvent, a: Asset) {
   selectedId.value = next.id;
   (document.getElementById(`asset-${next.id}`) as HTMLElement | null)?.focus();
 }
+/** The Page has no images at all, as against none for this filter or search. */
+const noImages = computed(() => !!data.value && !data.value.counts.all && !search.value.trim() && filter.value === "all");
 </script>
 
 <template>
@@ -268,7 +272,7 @@ function onKey(e: KeyboardEvent, a: Asset) {
     <h1 class="flex-1 text-page font-semibold">Assets</h1>
     <button v-if="tab === 'characters'" class="btn btn-primary" :disabled="!pane || pane.isNew" @click="pane?.startNew()"><Icon name="user" /> New character</button>
     <template v-else>
-      <button v-if="page" class="btn btn-ghost" :aria-pressed="selecting" @click="selecting ? stopSelecting() : startSelecting()">
+      <button v-if="page && !noImages" class="btn btn-ghost" :aria-pressed="selecting" @click="selecting ? stopSelecting() : startSelecting()">
         {{ selecting ? "Done selecting" : "Select" }}
       </button>
       <button class="btn btn-primary" :disabled="!page" @click="generatorOpen = true"><Icon name="sparkles" /> Generate asset</button>
@@ -289,7 +293,7 @@ function onKey(e: KeyboardEvent, a: Asset) {
     </RouterLink>
   </nav>
 
-  <p v-if="!page" class="text-small text-fg-3">Connect a Page in Settings first.</p>
+  <NoPage v-if="!page" />
   <p v-if="error" role="alert" class="notice notice-bad mb-4">{{ error }}</p>
 
   <template v-if="page && tab === 'characters'">
@@ -301,7 +305,8 @@ function onKey(e: KeyboardEvent, a: Asset) {
   </template>
 
   <template v-else-if="page">
-    <div class="mb-4 flex flex-wrap items-center gap-2">
+    <!-- Nothing to filter or search while the Page has no images. -->
+    <div v-if="!noImages" class="mb-4 flex flex-wrap items-center gap-2">
       <div role="radiogroup" aria-label="Show" class="flex flex-wrap gap-2">
         <button
           v-for="f in FILTERS"
@@ -322,7 +327,7 @@ function onKey(e: KeyboardEvent, a: Asset) {
       </label>
     </div>
 
-    <div class="grid gap-8 lg:grid-cols-[minmax(0,1fr)_300px]">
+    <div class="grid gap-8" :class="{ 'lg:grid-cols-[minmax(0,1fr)_300px]': !data || data.assets.length }">
       <div class="min-w-0">
         <ul v-if="!data" class="grid grid-cols-[repeat(auto-fill,minmax(140px,1fr))] gap-3" aria-hidden="true">
           <li v-for="i in 12" :key="i" class="bone aspect-[4/5] rounded-md" />
@@ -367,9 +372,12 @@ function onKey(e: KeyboardEvent, a: Asset) {
           </ul>
           <button v-if="data.more" class="btn btn-ghost mt-4" :disabled="loading" @click="load(true)">{{ loading ? "Loading…" : "More…" }}</button>
         </template>
-        <p v-else class="py-6 text-small text-fg-3">
-          {{ search.trim() ? `No images match “${search.trim()}”.` : filter === "all" ? "No images yet. Generate one, or make one in a post or in Characters." : "No images here." }}
-        </p>
+        <EmptyState v-else-if="noImages" graphic="images" title="No images yet" text="Images made here, in posts or in Characters are kept here.">
+          <button type="button" class="btn btn-secondary max-md:h-11" @click="generatorOpen = true">Generate asset</button>
+        </EmptyState>
+        <EmptyState v-else graphic="no-match" :title="search.trim() ? `No images match “${search.trim()}”` : 'No images here'">
+          <button type="button" class="btn btn-secondary max-md:h-11" @click="((search = ''), (filter = 'all'))">{{ search.trim() ? "Clear search" : "Show all" }}</button>
+        </EmptyState>
       </div>
 
       <!-- The selected image: where it came from and what you can do with it. -->

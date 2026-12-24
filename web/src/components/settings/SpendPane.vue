@@ -10,6 +10,7 @@ import { tokenCount, usd, when } from "../../format";
 import { spendApi, type SpendDay, type SpendFeature, type SpendGroup, type SpendGroupBy, type SpendReport, type SpendRequest, type SpendTokens } from "../../lib/spendApi";
 import { useAppStore } from "../../stores/app";
 import AiBudgetForm from "./AiBudgetForm.vue";
+import EmptyState from "../EmptyState.vue";
 
 const store = useAppStore();
 
@@ -219,7 +220,12 @@ const detail = (r: SpendRequest) => [r.model.split("/").pop(), when(r.at), pageI
       {{ report.unpriced }} {{ report.unpriced === 1 ? "request has" : "requests have" }} no cost: the provider did not report one. {{ report.unpriced === 1 ? "It counts" : "They count" }} as $0.
     </p>
 
-    <p v-if="!report.requests" class="py-10 text-center text-small text-fg-3">No AI spend in {{ monthName(report.month) }}{{ thisMonth ? " yet" : "" }}.</p>
+    <EmptyState
+      v-if="!report.requests"
+      graphic="numbers"
+      :title="`No AI spend in ${monthName(report.month)}${thisMonth ? ' yet' : ''}`"
+      :text="thisMonth ? 'Each image, video and caption you generate adds its cost here.' : undefined"
+    />
 
     <template v-else>
       <section aria-labelledby="day-h" class="mt-7 max-md:hidden">

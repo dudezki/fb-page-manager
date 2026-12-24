@@ -8,6 +8,7 @@ import Drawer from "../Drawer.vue";
 import Dropdown from "../Dropdown.vue";
 import Icon from "../Icon.vue";
 import WardrobeCard from "./WardrobeCard.vue";
+import EmptyState from "../EmptyState.vue";
 
 /** The wardrobe to pick from: whole outfits, or single pieces, with search and filters (Figma 43 A, E, G, I). */
 const props = defineProps<{ draft: OutfitDraft }>();
@@ -91,7 +92,7 @@ const nothing = computed(() => {
     mode.value === "custom" && material.value ? ` in ${labelOf(materials.value, material.value).toLowerCase()}` : "",
     mode.value === "custom" && tag.value ? ` tagged ${tag.value}` : "",
     occasion.value[mode.value] ? ` for ${labelOf(occasions.value, occasion.value[mode.value])}` : "",
-  ].join("")}.`;
+  ].join("")}`;
 });
 function clearFilters() {
   occasion.value = { ...occasion.value, [mode.value]: "" };
@@ -107,7 +108,6 @@ const pick = (id: string) => (mode.value === "custom" ? props.draft.togglePiece(
 
 const sheet = ref(false);
 const phone = window.matchMedia("(max-width: 767px)").matches;
-const message = "flex flex-wrap items-center justify-between gap-x-4 gap-y-1 rounded-md px-3.5 py-3 text-small";
 </script>
 
 <template>
@@ -166,16 +166,12 @@ const message = "flex flex-wrap items-center justify-between gap-x-4 gap-y-1 rou
         <span class="bone mt-2 block h-2.5 w-2/3 rounded" />
       </li>
     </ul>
-    <div v-else-if="!sections.length" role="status" :class="message" class="border border-line-strong">
-      <template v-if="noneSaved">
-        No saved outfits yet.
-        <button type="button" class="font-medium text-accent hover:underline max-md:min-h-[44px]" @click="mode = 'custom'">Build one in Custom outfit</button>
-      </template>
-      <template v-else>
-        {{ nothing }}
-        <button type="button" class="font-medium text-accent hover:underline max-md:min-h-[44px]" @click="clearAll">Clear filters</button>
-      </template>
-    </div>
+    <EmptyState v-else-if="!sections.length && noneSaved" graphic="wardrobe" title="No saved outfits yet" text="Build an outfit once and reuse it in any image.">
+      <button type="button" class="btn btn-secondary max-md:h-11" @click="mode = 'custom'">Custom outfit</button>
+    </EmptyState>
+    <EmptyState v-else-if="!sections.length" role="status" graphic="no-match" :title="nothing">
+      <button type="button" class="btn btn-secondary max-md:h-11" @click="clearAll">Clear filters</button>
+    </EmptyState>
     <div v-else class="flex flex-col gap-6">
       <section v-for="s in sections" :key="`${mode}-${s.id}`" :aria-label="s.label">
         <h3 v-if="!section[mode]" class="mb-2.5 text-small font-medium max-md:sr-only">{{ s.label }}</h3>

@@ -2,13 +2,16 @@
 import { computed, ref, watch } from "vue";
 import { api, type ThumbnailChange, type ThumbnailResults } from "../../api";
 import { useSkeleton } from "../../composables/useSkeleton";
+import { useHoverCard } from "../../lib/hoverCard";
 import { changes, dayOf, KIND_LABEL, MIN_RESULTS, resultLabel, signed, timeOf, toneOf } from "../../lib/thumbnailResults";
 import { useAppStore } from "../../stores/app";
 import Icon from "../Icon.vue";
 import SkeletonRegion from "../SkeletonRegion.vue";
 import StatusBar from "../StatusBar.vue";
+import ThumbnailHoverCard from "./ThumbnailHoverCard.vue";
 import ThumbnailPicture from "./ThumbnailPicture.vue";
 import ThumbnailResultDrawer from "./ThumbnailResultDrawer.vue";
+import EmptyState from "../EmptyState.vue";
 
 /** Every thumbnail changed on this Page and whether it helped (Figma 73 B): each kind on top, then the changes. */
 const store = useAppStore();
@@ -39,6 +42,27 @@ async function load(quiet = false) {
 watch(() => page.value?.id, () => load(), { immediate: true });
 
 const open = ref<ThumbnailChange | null>(null);
+const hover = useHoverCard<ThumbnailChange>(200);
+const { item: hovered, anchor: hoverAnchor, open: hovering } = hover;
+function show(c: ThumbnailChange) {
+  hover.close();
+  open.value = c;
+}
+/** The pictures lie over the row's button: a press on them is a press on it, so focus comes back to the row. */
+function pressRow(e: MouseEvent) {
+  const row = (e.currentTarget as HTMLElement).closest("tr")!.querySelector("button")!;
+  row.focus({ preventScroll: true });
+  row.click();
+}
+/** The whole row is the title's button, so the pictures answer to the mouse and the button only to the keyboard. */
+const onMouse = (c: ThumbnailChange) => {
+  const { onPointerenter, onPointerleave } = hover.bind(c);
+  return c.hasBefore || c.hasAfter ? { onPointerenter, onPointerleave } : {};
+};
+const onKeyboard = (c: ThumbnailChange) => {
+  const { onFocus, onBlur } = hover.bind(c);
+  return c.hasBefore || c.hasAfter ? { onFocus, onBlur } : {};
+};
 const whole = (n: number) => Math.round(n).toLocaleString();
 const views = (c: ThumbnailChange) => (c.before !== null && c.after !== null ? `${whole(c.before)} → ${whole(c.after)}` : "");
 /** "today", "yesterday" or the date. */
@@ -66,10 +90,7 @@ const tone = (c: ThumbnailChange) => (c.outcome === "better" || c.outcome === "w
       <button type="button" class="btn btn-secondary max-md:h-[44px]" @click="load()">Try again</button>
     </div>
 
-    <div v-else-if="data && !data.changes.length" class="border-t border-line px-4 py-6">
-      <p class="text-body font-medium">No thumbnails changed yet</p>
-      <p class="mt-1 text-small text-fg-2">Change one on any video and its result appears here after 7 days.</p>
-    </div>
+    <EmptyState v-else-if="data && !data.changes.length" graphic="images" title="No thumbnails changed yet" text="Change one on any video and its result appears here after 7 days." />
 
     <template v-else-if="data">
       <ul class="grid grid-cols-2 border-t border-line md:grid-cols-4" aria-label="How each kind of thumbnail does">
@@ -97,10 +118,10 @@ const tone = (c: ThumbnailChange) => (c.outcome === "better" || c.outcome === "w
           <tbody>
             <tr v-for="c in data.changes" :key="c.id" class="relative h-12 border-b border-line text-fg-2 focus-within:bg-raised hover:bg-raised [&>td]:px-4">
               <td>
-                <button type="button" class="block w-full truncate text-left font-medium text-fg after:absolute after:inset-0 after:content-['']" aria-haspopup="dialog" @click="open = c">{{ c.title || "Untitled" }}</button>
+                <button type="button" class="block w-full truncate text-left font-medium text-fg after:absolute after:inset-0 after:content-['']" aria-haspopup="dialog" v-bind="onKeyboard(c)" @click="show(c)">{{ c.title || "Untitled" }}</button>
               </td>
               <td>
-                <span class="flex items-center gap-2">
+                <span class="relative z-10 flex w-fit cursor-pointer items-center gap-2" v-bind="onMouse(c)" @click="pressRow">
                   <ThumbnailPicture :change="c" side="before" class="h-7 w-11 rounded-sm" />
                   <Icon name="arrow-right" :size="12" class="text-fg-3" />
                   <ThumbnailPicture :change="c" side="after" class="h-7 w-11 rounded-sm" />
@@ -134,6 +155,7 @@ const tone = (c: ThumbnailChange) => (c.outcome === "better" || c.outcome === "w
         <span class="tnum ml-auto">{{ changes(data.changes.length) }}</span>
       </StatusBar>
     </template>
+    <ThumbnailHoverCard :change="hovered" :anchor="hoverAnchor" :open="hovering" />
     <ThumbnailResultDrawer :change="open" @close="open = null" @put-back="load(true)" />
   </div>
 </template>

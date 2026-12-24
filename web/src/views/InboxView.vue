@@ -13,6 +13,8 @@ import { inboxApi, type InboxList, type ThreadDetail, type ThreadKind } from "..
 import { useAppStore } from "../stores/app";
 import { useLiveStore } from "../stores/live";
 import { isAway, onBack } from "../lib/attention";
+import EmptyState from "../components/EmptyState.vue";
+import NoPage from "../components/NoPage.vue";
 
 /**
  * Inbox: Messenger chats and Page comments for the selected Page. AI drafts a reply from the conversation;
@@ -76,6 +78,8 @@ async function loadList(o: { force?: boolean; quiet?: boolean; stored?: boolean 
 }
 
 const threads = computed(() => (list.value && list.value.kind === kind.value ? list.value.threads : []));
+/** Loaded, and this half of the Inbox has nothing at all: one empty state in place of an empty list beside an empty chat. */
+const nothingYet = computed(() => !props.threadId && !listError.value && list.value?.kind === kind.value && !threads.value.length);
 const counts = computed(() => live.of(page.value?.id));
 const sync = computed(() => list.value?.sync ?? null);
 const permissionBlocked = computed(() => !!sync.value?.permissionMissing && !threads.value.length);
@@ -274,12 +278,12 @@ const pageName = computed(() => page.value?.name ?? "the Page");
       </div>
     </header>
 
-    <p v-if="!page" class="px-4 py-6 text-small text-fg-3 md:px-6">Connect a Page in Settings first.</p>
-    <p v-else-if="!page.connected" class="px-4 py-6 text-small text-fg-3 md:px-6">
-      {{ page.name }} has no token, so its Inbox can't load.
-      <RouterLink v-if="store.isOwner" to="/settings" class="text-accent underline underline-offset-2">Connect it in Settings</RouterLink>
-      <template v-else>Ask the super admin to connect it.</template>
-    </p>
+    <div v-if="!page" class="flex flex-1 flex-col justify-center"><NoPage /></div>
+    <div v-else-if="!page.connected" class="flex flex-1 flex-col justify-center">
+      <EmptyState graphic="connect" :title="`${page.name} isn’t connected`" :text="store.isOwner ? 'Its Inbox loads once the Page has a token.' : 'Ask the super admin to connect it, and its Inbox loads here.'">
+        <RouterLink v-if="store.isOwner" to="/settings" class="btn btn-secondary max-md:h-11">Connect it in Settings</RouterLink>
+      </EmptyState>
+    </div>
 
     <!-- State C: the token can't read this half of the Inbox yet. -->
     <section v-else-if="permissionBlocked" class="flex max-w-[620px] flex-1 flex-col items-start gap-3 px-4 py-6 md:px-6" aria-labelledby="perm-h">
@@ -294,6 +298,11 @@ const pageName = computed(() => page.value?.name ?? "the Page");
       </div>
       <p v-if="kind === 'message'" class="text-cap text-fg-3">Until Meta approves the app (Advanced Access), only people with a role on the app can be messaged.</p>
     </section>
+
+    <div v-else-if="nothingYet" class="flex flex-1 flex-col justify-center">
+      <EmptyState v-if="kind === 'message'" graphic="messages" title="No messages yet" text="When someone messages this Page, the chat appears here." />
+      <EmptyState v-else graphic="comments" title="No comments yet" text="Comments on this Page’s posts appear here, ready to answer." />
+    </div>
 
     <div
       v-else
