@@ -24,6 +24,7 @@ import { useUploadsStore } from "../stores/uploads";
 import AiKeyNotice from "../components/AiKeyNotice.vue";
 import { useAiReady } from "../lib/aiReady";
 import { uploadFile } from "../upload";
+import { isAway, onBack } from "../lib/attention";
 
 const props = defineProps<{ id: string }>();
 const store = useAppStore();
@@ -95,10 +96,14 @@ async function checkFacebook() {
   } finally {
     fbChecking.value = false;
   }
-  if (fbStatus.value?.state === "processing") fbTimer = setTimeout(checkFacebook, 30_000);
+  if (fbStatus.value?.state === "processing") fbTimer = setTimeout(() => !isAway() && void checkFacebook(), 30_000);
 }
+const stopOnBack = onBack(() => fbStatus.value?.state === "processing" && void checkFacebook());
 watch(() => [batch.value?.id, batch.value?.status, batch.value?.fbVideoId], checkFacebook);
-onUnmounted(() => clearTimeout(fbTimer));
+onUnmounted(() => {
+  clearTimeout(fbTimer);
+  stopOnBack();
+});
 
 async function loadSlots() {
   if (!batch.value || !store.isOwner) return;

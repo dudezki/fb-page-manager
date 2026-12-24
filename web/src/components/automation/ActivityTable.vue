@@ -11,6 +11,7 @@ import SkeletonRegion from "../SkeletonRegion.vue";
 import BoneLine from "../skeletons/BoneLine.vue";
 import ActivityCard from "./ActivityCard.vue";
 import StateNote from "./StateNote.vue";
+import { isAway, onBack } from "../../lib/attention";
 
 /** Every automatic message, and who paused or took over, on one Page (Figma 53). A plain reply carries no mark. */
 const props = defineProps<{ pageId: string; canTry: boolean }>();
@@ -64,9 +65,11 @@ watch(
   { immediate: true },
 );
 const go = (n: number) => ((page.value += n), void load());
-const timer = setInterval(() => !document.hidden && void load(true), 20_000);
+const timer = setInterval(() => !isAway() && void load(true), 20_000);
+const stopOnBack = onBack(() => void load(true));
 onBeforeUnmount(() => {
   clearInterval(timer);
+  stopOnBack();
   clearTimeout(typing);
 });
 

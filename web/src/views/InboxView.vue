@@ -12,6 +12,7 @@ import { automationApi, clockOrDay, type AssistantState } from "../lib/automatio
 import { inboxApi, type InboxList, type ThreadDetail, type ThreadKind } from "../lib/inboxApi";
 import { useAppStore } from "../stores/app";
 import { useLiveStore } from "../stores/live";
+import { isAway, onBack } from "../lib/attention";
 
 /**
  * Inbox: Messenger chats and Page comments for the selected Page. AI drafts a reply from the conversation;
@@ -214,17 +215,14 @@ watch(
     }
   },
 );
-const onVisible = () => {
-  if (!document.hidden) void loadList({ quiet: true, stored: true });
-};
-document.addEventListener("visibilitychange", onVisible);
+const stopOnBack = onBack(() => void loadList({ quiet: true, stored: true }));
 function onFilter(waiting: boolean) {
   if (showWaiting.value && !waiting) void router.replace({ name: "inbox", query: kind.value === "comment" ? { kind: "comment" } : {} });
 }
 
 // Re-check every minute while the Inbox is open and visible; the server syncs with Facebook at most once a minute.
 const poll = setInterval(() => {
-  if (document.visibilityState !== "visible") return;
+  if (isAway()) return;
   void loadList({ quiet: true });
   void loadAssistant();
 }, 60_000);
@@ -234,7 +232,7 @@ onMounted(() => {
 });
 onBeforeUnmount(() => {
   clearInterval(poll);
-  document.removeEventListener("visibilitychange", onVisible);
+  stopOnBack();
   live.openKind = null;
   clearInterval(clockTimer);
   wideQuery.removeEventListener("change", onWide);

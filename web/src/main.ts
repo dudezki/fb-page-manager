@@ -5,6 +5,7 @@ import { setSignedOutHandler } from "./api";
 import App from "./App.vue";
 import { installMediaLoading } from "./lib/mediaLoading";
 import { useAppStore } from "./stores/app";
+import { watchAttention } from "./lib/attention";
 import "./style.css";
 
 const router = createRouter({
@@ -133,4 +134,5 @@ setSignedOutHandler(() => {
 });
 
 installMediaLoading();
+watchAttention();
 createApp(App).use(pinia).use(router).mount("#app");

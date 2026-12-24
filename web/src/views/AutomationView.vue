@@ -11,6 +11,7 @@ import { ago, usd } from "../format";
 import { automationApi, clock, pausedLine, type OverviewPage, type Paused } from "../lib/automationApi";
 import { postAutomationApi, scheduleLine } from "../lib/postAutomationApi";
 import { useAppStore } from "../stores/app";
+import { isAway, onBack } from "../lib/attention";
 
 /** Automation (Figma 64): what runs for the Page picked in the sidebar, one line each. The owner's; phones keep only pausing. */
 const store = useAppStore();
@@ -36,13 +37,13 @@ function retry() {
   failed.value = false;
   void load();
 }
-const refresh = () => !document.hidden && !busy.value && void load();
+const refresh = () => !isAway() && !busy.value && void load();
 const timer = setInterval(refresh, 30_000);
-document.addEventListener("visibilitychange", refresh);
+const stopOnBack = onBack(refresh);
 onMounted(load);
 onBeforeUnmount(() => {
   clearInterval(timer);
-  document.removeEventListener("visibilitychange", refresh);
+  stopOnBack();
 });
 
 async function act(key: string, work: () => Promise<unknown>) {
