@@ -42,14 +42,8 @@ const actions = ["Upload", "Take a frame", "Generate artwork"];
     <div v-else ref="el" class="flex items-start gap-4 max-md:gap-2.5">
       <div v-for="c in cols" :key="c" class="flex min-w-0 flex-1 flex-col gap-4 max-md:gap-2.5">
         <div v-for="(s, i) in shapes(c - 1)" :key="i" class="panel overflow-hidden">
-          <span class="bone w-full rounded-none" :class="s" />
-          <!-- A title of one or two lines (it clamps at three), then the type, date and length, which wrap on phones. -->
-          <div class="px-3 pt-2.5 pb-3">
-            <BoneLine :line="20" />
-            <BoneLine v-if="(c + i) % 2" :line="20" class="w-2/3" />
-            <BoneLine :line="16" class="mt-1 w-32 max-w-full" />
-            <BoneLine :line="16" class="w-20 md:hidden" />
-          </div>
+          <!-- The picture is the whole card; its details lie over it. -->
+          <span class="bone block min-h-[168px] w-full rounded-none" :class="s" />
         </div>
       </div>
     </div>
