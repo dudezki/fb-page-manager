@@ -11,6 +11,7 @@ import { formatCost, modelById, useImageModelChoice } from "../../lib/imageModel
 import { useStopGeneration } from "../../lib/stopGeneration";
 import AiKeyNotice from "../AiKeyNotice.vue";
 import { useAiReady } from "../../lib/aiReady";
+import EmptyState from "../EmptyState.vue";
 
 /**
  * Characters: fictional personas for the selected Page. Each has a look (repeated in every prompt), a voice
@@ -26,7 +27,8 @@ const aiReady = useAiReady("text");
 
 const error = ref<string | null>(null);
 /** The character open in the pane; "new" for the create form. */
-const selectedId = ref<string | "new">(characters.value[0]?.id ?? "new");
+/** Null while there are no characters and none is being made: the empty state shows instead of the form. */
+const selectedId = ref<string | "new" | null>(characters.value[0]?.id ?? null);
 const selected = computed(() => characters.value.find((c) => c.id === selectedId.value) ?? null);
 
 const upsert = (c: Character) => {
@@ -87,7 +89,7 @@ async function remove() {
   try {
     await api.deleteCharacter(c.id);
     characters.value = characters.value.filter((x) => x.id !== c.id);
-    selectedId.value = characters.value[0]?.id ?? "new";
+    selectedId.value = characters.value[0]?.id ?? null;
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e);
   }
@@ -242,10 +244,13 @@ defineExpose({ startNew: () => (selectedId.value = "new"), isNew: computed(() =>
 <template>
   <p v-if="error" role="alert" class="notice notice-bad mb-4">{{ error }}</p>
 
-  <div class="grid gap-8 md:grid-cols-[220px_minmax(0,1fr)]">
+  <EmptyState v-if="selectedId === null" graphic="characters" title="No characters yet" text="Describe someone once, then use them in any image.">
+    <button type="button" class="btn btn-secondary" @click="selectedId = 'new'">New character</button>
+  </EmptyState>
+
+  <div v-else class="grid gap-8" :class="{ 'md:grid-cols-[220px_minmax(0,1fr)]': characters.length }">
     <!-- List -->
-    <nav aria-label="Characters" class="flex flex-col gap-0.5">
-      <p v-if="!characters.length" class="px-2 text-small text-fg-3">No characters on {{ page.name }} yet.</p>
+    <nav v-if="characters.length" aria-label="Characters" class="flex flex-col gap-0.5">
       <button
         v-for="c in characters"
         :key="c.id"

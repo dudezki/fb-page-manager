@@ -7,6 +7,7 @@ import Dropdown from "../Dropdown.vue";
 import Icon, { type IconName } from "../Icon.vue";
 import StatusBar from "../StatusBar.vue";
 import WardrobeEditor, { type EntryType } from "../wardrobe/WardrobeEditor.vue";
+import EmptyState from "../EmptyState.vue";
 
 /** Settings → Wardrobe: every piece, outfit, hairstyle and attribute offered for someone in a photo (Figma 43 K, 44 H). */
 const { catalog, loadError, items, outfits, attributes, hairs } = useWardrobe();
@@ -133,12 +134,13 @@ const exists = computed(() => editing.value?.id == null || { items, outfits, hai
           {{ t.label }}
         </button>
       </div>
-      <label class="relative min-w-40 flex-1">
+      <!-- Search and filters wait until this tab has something to find. -->
+      <label v-if="!catalog || rows.length" class="relative min-w-40 flex-1">
         <span class="sr-only">Search</span>
         <Icon name="search" class="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-fg-3" />
         <input v-model="query" type="search" class="field h-9 pl-9" :placeholder="tab === 'attributes' ? 'Search name or wording' : 'Search name, tag or prompt'" />
       </label>
-      <div class="flex divide-x divide-line-strong rounded-md border border-line-strong">
+      <div v-if="!catalog || rows.length" class="flex divide-x divide-line-strong rounded-md border border-line-strong">
         <Dropdown v-model="kind[tab]" :options="kinds" :label="tab === 'items' ? 'Category' : tab === 'attributes' ? 'Kind' : 'Group'" label-at="before" grouped />
         <Dropdown v-model="show" :options="SHOW" label="Show" label-at="before" grouped />
       </div>
@@ -154,10 +156,15 @@ const exists = computed(() => editing.value?.id == null || { items, outfits, hai
       </li>
     </ul>
     <template v-else>
-      <p v-if="!shown.length" role="status" class="flex items-center justify-between gap-4 border-y border-line py-4 text-small text-fg-2">
-        {{ filtered ? `No ${words.many} match.` : show === "archived" ? `No archived ${words.many}.` : `No ${words.many} yet.` }}
-        <button v-if="filtered" type="button" class="font-medium text-accent hover:underline" @click="clear">Clear filters</button>
-      </p>
+      <EmptyState v-if="!shown.length && filtered" graphic="no-match" :title="`No ${words.many} match`">
+        <button type="button" class="btn btn-secondary" @click="clear">Clear filters</button>
+      </EmptyState>
+      <EmptyState v-else-if="!shown.length && show === 'archived'" graphic="no-match" :title="`No archived ${words.many}`">
+        <button type="button" class="btn btn-secondary" @click="show = 'active'">Show active</button>
+      </EmptyState>
+      <EmptyState v-else-if="!shown.length" graphic="wardrobe" :title="tab === 'items' ? 'No clothing yet' : `No ${words.many} yet`" :text="tab === 'items' ? 'Add pieces to dress your characters in.' : 'What you add here can be used in any image of your characters.'">
+        <button type="button" class="btn btn-secondary" @click="editing = { type: tab, id: null }">Add {{ words.one }}</button>
+      </EmptyState>
       <div v-else class="overflow-x-auto">
         <table class="w-full min-w-[640px] table-fixed text-left text-small">
           <thead class="border-y border-line text-cap text-fg-2">

@@ -11,6 +11,7 @@ import StatusBar from "../StatusBar.vue";
 import ThumbnailHoverCard from "./ThumbnailHoverCard.vue";
 import ThumbnailPicture from "./ThumbnailPicture.vue";
 import ThumbnailResultDrawer from "./ThumbnailResultDrawer.vue";
+import EmptyState from "../EmptyState.vue";
 
 /** Every thumbnail changed on this Page and whether it helped (Figma 73 B): each kind on top, then the changes. */
 const store = useAppStore();
@@ -89,10 +90,7 @@ const tone = (c: ThumbnailChange) => (c.outcome === "better" || c.outcome === "w
       <button type="button" class="btn btn-secondary max-md:h-[44px]" @click="load()">Try again</button>
     </div>
 
-    <div v-else-if="data && !data.changes.length" class="border-t border-line px-4 py-6">
-      <p class="text-body font-medium">No thumbnails changed yet</p>
-      <p class="mt-1 text-small text-fg-2">Change one on any video and its result appears here after 7 days.</p>
-    </div>
+    <EmptyState v-else-if="data && !data.changes.length" graphic="images" title="No thumbnails changed yet" text="Change one on any video and its result appears here after 7 days." />
 
     <template v-else-if="data">
       <ul class="grid grid-cols-2 border-t border-line md:grid-cols-4" aria-label="How each kind of thumbnail does">

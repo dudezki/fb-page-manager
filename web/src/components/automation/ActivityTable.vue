@@ -11,6 +11,7 @@ import SkeletonRegion from "../SkeletonRegion.vue";
 import BoneLine from "../skeletons/BoneLine.vue";
 import ActivityCard from "./ActivityCard.vue";
 import StateNote from "./StateNote.vue";
+import EmptyState from "../EmptyState.vue";
 
 /** Every automatic message, and who paused or took over, on one Page (Figma 53). A plain reply carries no mark. */
 const props = defineProps<{ pageId: string; canTry: boolean }>();
@@ -151,10 +152,14 @@ const narrowed = computed(() => filter.value !== "all" || !!search.value.trim())
       <div v-for="i in 8" :key="i" class="flex h-11 items-center gap-10 border-b border-line px-4 md:px-6"><BoneLine :line="18" class="w-14" /><BoneLine :line="18" class="w-28" /><BoneLine :line="18" class="w-1/3" /></div>
     </SkeletonRegion>
     <StateNote v-else-if="failed" text="Couldn’t load activity." bad><button type="button" class="btn btn-secondary" @click="load()">Try again</button></StateNote>
-    <StateNote v-else-if="data && !rows.length" :text="narrowed ? 'Nothing matches.' : range === 'today' ? 'No automatic replies yet today.' : 'No automatic replies yet.'">
-      <button v-if="narrowed" type="button" class="text-small font-medium text-accent hover:underline" @click="((filter = 'all'), (search = ''))">Show everything</button>
-      <button v-else-if="canTry" type="button" class="text-small font-medium text-accent hover:underline max-md:min-h-11" @click="emit('playground')">Open the Playground</button>
-    </StateNote>
+    <div v-else-if="data && !rows.length" class="flex flex-1 flex-col justify-center">
+      <EmptyState v-if="narrowed" graphic="no-match" title="No replies match">
+        <button type="button" class="btn btn-secondary max-md:h-11" @click="((filter = 'all'), (search = ''))">Show everything</button>
+      </EmptyState>
+      <EmptyState v-else graphic="automation" :title="range === 'today' ? 'No automatic replies yet today' : 'No automatic replies yet'" text="Every reply the assistant drafts or sends is listed here.">
+        <button v-if="canTry" type="button" class="btn btn-secondary max-md:h-11" @click="emit('playground')">Open the Playground</button>
+      </EmptyState>
+    </div>
 
     <div v-else-if="data" class="min-h-0 flex-1 overflow-auto" :aria-busy="loading">
       <table class="w-full table-fixed border-collapse text-left text-small md:min-w-[960px]">

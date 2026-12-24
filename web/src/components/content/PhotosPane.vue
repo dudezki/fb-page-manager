@@ -9,6 +9,8 @@ import { ago, usd, when } from "../../format";
 import { POST_STATUS, postIn, type ContentStatus } from "../../lib/content";
 import { modelById } from "../../lib/imageModels";
 import { useAppStore } from "../../stores/app";
+import EmptyState from "../EmptyState.vue";
+import NoPage from "../NoPage.vue";
 
 /**
  * The Content page with only photos showing: the selected Page's photo posts for one tab (drafts, scheduled, or
@@ -17,7 +19,7 @@ import { useAppStore } from "../../stores/app";
  * cards at each image's own shape. Model, image count and AI cost come from the images made for each post.
  */
 const props = defineProps<{ status: ContentStatus; posts: PhotoPostListItem[]; loaded: boolean }>();
-const emit = defineEmits<{ deleted: [id: string]; error: [message: string] }>();
+const emit = defineEmits<{ deleted: [id: string]; error: [message: string]; newPost: [] }>();
 
 const store = useAppStore();
 const page = computed(() => store.selectedPage);
@@ -25,6 +27,12 @@ const page = computed(() => store.selectedPage);
 /** The photo-post status this tab lists. */
 const tab = computed(() => POST_STATUS[props.status]);
 const rows = computed(() => props.posts.filter(postIn(props.status)));
+
+const EMPTY: Record<ContentStatus, { title: string; text: string }> = {
+  todo: { title: "No photo drafts", text: "Start a photo post and it stays here until you post it." },
+  scheduled: { title: "No photos scheduled", text: "Give a photo post a time and it waits here until it goes live." },
+  published: { title: "No photos posted yet", text: "Photo posts made in this app appear here once they’re live." },
+};
 
 // ---- View: List, Grid or Masonry, remembered on this device -----------------------------------------------
 type View = "list" | "grid" | "masonry";
@@ -115,7 +123,7 @@ const columns = computed(() => {
 
 <template>
   <!-- The view toggle sits in the page's filter row. -->
-  <Teleport defer to="#content-tools">
+  <Teleport v-if="!loaded || rows.length" defer to="#content-tools">
     <div role="group" aria-label="View" class="flex rounded-md border border-line-strong p-0.5">
       <button
         v-for="o in VIEWS"
@@ -133,16 +141,16 @@ const columns = computed(() => {
     </div>
   </Teleport>
 
-  <p v-if="!page" class="text-small text-fg-3">Connect a Page in Settings first.</p>
+  <NoPage v-if="!page" />
 
   <template v-else>
     <ul v-if="!loaded" class="divide-y divide-line" aria-hidden="true">
       <li v-for="i in 3" :key="i" class="flex items-center gap-3 py-2.5"><span class="bone size-10 rounded" /><span class="bone h-4 w-2/3 rounded" /></li>
     </ul>
 
-    <p v-else-if="!rows.length" class="py-6 text-small text-fg-3">
-      {{ { todo: "No drafts. Start one with New post.", scheduled: "No scheduled photos.", published: `Nothing posted to ${page.name} from here yet.` }[status] }}
-    </p>
+    <EmptyState v-else-if="!rows.length" graphic="images" :title="EMPTY[status].title" :text="EMPTY[status].text">
+      <button v-if="status === 'todo'" type="button" class="btn btn-secondary max-md:h-11" @click="emit('newPost')">New post</button>
+    </EmptyState>
 
     <!-- List: one line per post; on phones the details fold into a second line. -->
     <div v-else-if="view === 'list'" class="overflow-x-auto">

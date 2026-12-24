@@ -9,6 +9,7 @@ import { bytes, duration } from "../format";
 import { useAppStore } from "../stores/app";
 import { useUploadsStore } from "../stores/uploads";
 import { readVideoMeta, titleFromFile, type VideoMeta } from "../upload";
+import NoPage from "../components/NoPage.vue";
 
 const store = useAppStore();
 const uploads = useUploadsStore();
@@ -377,7 +378,8 @@ async function submit() {
     />
   </header>
 
-  <MotionPanel v-if="tab === 'motion'" />
+  <NoPage v-if="noPages" />
+  <MotionPanel v-else-if="tab === 'motion'" />
   <template v-else>
     <p
       v-if="error"
@@ -387,15 +389,7 @@ async function submit() {
       {{ error }}
     </p>
     <p
-      v-if="noPages"
-      role="alert"
-      class="notice notice-warn mb-4"
-    >
-      You haven't been assigned to a Page yet. Ask the super admin to add you to
-      one.
-    </p>
-    <p
-      v-else-if="limitReached"
+      v-if="limitReached"
       role="alert"
       class="notice notice-warn mb-4"
     >

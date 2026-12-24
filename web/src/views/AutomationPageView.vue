@@ -22,6 +22,7 @@ import { useSkeleton } from "../composables/useSkeleton";
 import { automationApi, CAPABILITIES, CAPABILITY, canDelete, clockOrDay, describe, makerOf, modelName, shortDay, type AutomationDetail, type Capability, type Graph, type Mode, type Part } from "../lib/automationApi";
 import { makeRoom, removeStep, type Adding, type NewKind } from "../lib/addStep";
 import { useAppStore } from "../stores/app";
+import EmptyState from "../components/EmptyState.vue";
 
 /**
  * One Page's automation (Figma 52 and 53): its workflow on a canvas and its activity log. Edits go to the draft, which
@@ -433,9 +434,11 @@ const pausedText = computed(() => {
       <StateNote v-else-if="!wide" text="The builder needs a wider screen. Activity and Pause work here.">
         <RouterLink :to="{ name: 'automation-activity', params: { pageId } }" class="btn btn-secondary">Open Activity</RouterLink>
       </StateNote>
-      <StateNote v-else-if="!detail.receives && !graph" text="This Page isn’t receiving messages yet.">
-        <RouterLink :to="{ name: 'settings-page', params: { pageId } }" class="btn btn-secondary">Set up the Inbox webhook</RouterLink>
-      </StateNote>
+      <div v-else-if="!detail.receives && !graph" class="flex flex-1 flex-col justify-center">
+        <EmptyState graphic="automation" title="This Page isn’t receiving messages yet" text="Automation can start once its messages reach this app.">
+          <RouterLink :to="{ name: 'settings-page', params: { pageId } }" class="btn btn-secondary">Set up the Inbox webhook</RouterLink>
+        </EmptyState>
+      </div>
       <WatchLive v-else-if="onLive" :key="pageId" :detail="detail" :model-of="modelOf" :maker-of="makerFor" :busy="busy" @state="(s) => Object.assign(detail!, s)" @test="setMode('test')" @resume="setPaused(false)" />
       <template v-else-if="choosing">
         <p v-if="graph && canDeploy" class="flex items-center gap-2.5 border-b border-line bg-warn-soft px-6 py-2 text-small text-warn">

@@ -15,6 +15,7 @@ import { useAiReady } from "../../lib/aiReady";
 import { pageDataApi, type PageIdea } from "../../lib/pageDataApi";
 import { useAppStore } from "../../stores/app";
 import HomeTabs from "./HomeTabs.vue";
+import EmptyState from "../EmptyState.vue";
 
 /**
  * Home's Content plan and Audience tabs: the Page's pillars and post ideas, and its audience notes beside the signals
@@ -237,8 +238,10 @@ const num = (n: number | null) => (n === null ? "" : new Intl.NumberFormat(undef
               </div>
             </li>
           </ul>
-          <p v-else class="py-3 text-small text-fg-3">No ideas yet. More ideas writes five from this Page's insights.</p>
-          <p class="mt-2 text-cap text-fg-3">Start draft opens a new post with the idea as its photo description. Nothing is posted.</p>
+          <EmptyState v-else graphic="ideas" title="No ideas yet" text="Get five ideas written from this Page’s insights.">
+            <button v-if="aiReady && ideasJob.state.value !== 'working'" type="button" class="btn btn-secondary" :disabled="aiBusy" @click="moreIdeas">More ideas</button>
+          </EmptyState>
+          <p v-if="data.ideas.length" class="mt-2 text-cap text-fg-3">Start draft opens a new post with the idea as its photo description. Nothing is posted.</p>
         </section>
 
         <!-- Audience -->

@@ -24,6 +24,8 @@ import { useSkeleton } from "../../composables/useSkeleton";
 import { duration } from "../../format";
 import { blobBase64, canvasJpegBase64, drawCropped, loadImage, type Aspect } from "../../lib/cropImage";
 import { useAppStore } from "../../stores/app";
+import EmptyState from "../EmptyState.vue";
+import NoPage from "../NoPage.vue";
 
 /**
  * The Published tab of Content: every video and Reel on the selected Page, read live from Facebook (old ones
@@ -704,11 +706,16 @@ const draftLabel = (a: Artwork) =>
   ]
     .filter(Boolean)
     .join(", ");
+
+/** Nothing published at all. The host hides its filters then, so it is told. */
+const nothing = computed(() => props.type === "all" && props.postsLoaded && !loading.value && !error.value && !items.value.length);
+const emit = defineEmits<{ nothing: [is: boolean] }>();
+watch(nothing, (is) => emit("nothing", is), { immediate: true });
 </script>
 
 <template>
   <div class="min-w-0">
-  <p v-if="!page" class="rounded-md bg-raised px-4 py-6 text-center text-small text-fg-3">Connect a Page in Settings to see its videos.</p>
+  <NoPage v-if="!page" />
 
   <template v-else>
     <!-- The host's filter row keeps a place for this at its right end. -->
@@ -954,9 +961,12 @@ const draftLabel = (a: Artwork) =>
     </div>
 
     <!-- Under "All" the photos may still be on their way, so "nothing" waits for them. -->
-    <p v-else-if="!error && !loading && (type !== 'all' || postsLoaded)" class="py-12 text-center text-small text-fg-3">
-      {{ type === "all" ? "Nothing published on this Page yet." : `No ${type === "reels" ? "Reels" : "videos"} on this Page yet.` }}
-    </p>
+    <template v-else-if="!error && !loading && (type !== 'all' || postsLoaded)">
+      <EmptyState v-if="type === 'all'" graphic="movies" title="Nothing published yet" text="Movies, Reels and photos appear here once they’re live on this Page." />
+      <EmptyState v-else graphic="no-match" :title="`No ${type === 'reels' ? 'Reels' : 'videos'} on this Page yet`">
+        <RouterLink :to="{ name: 'videos' }" class="btn btn-secondary max-md:h-11">Show all</RouterLink>
+      </EmptyState>
+    </template>
 
     <!-- Scheduled movies don't wait for Facebook's list: it loads below them. -->
     <VideosSkeleton v-if="skeleton && scheduled.length" class="mt-4" :layout="layout" :reels="type === 'reels'" />
