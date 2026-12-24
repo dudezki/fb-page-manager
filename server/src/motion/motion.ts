@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { createGateway, gateway } from "@ai-sdk/gateway";
-import { pageGatewayKey } from "../ai/gatewayKey.js";
+import { savedGatewayKey } from "../ai/gatewayKey.js";
 import { assertBudget } from "../spend/spend.js";
 import { experimental_getVideoStatus as getVideoStatus, experimental_startVideo as startVideo, type JSONValue } from "ai";
 import { blobInfo, deleteBlobs, putObject, readRange, signedGet, signedPut } from "../batches/media.js";
@@ -240,10 +240,10 @@ export interface StartInput {
   clipHeight: number | null;
 }
 
-/** The Page's own AI Gateway key when it has one, else the app's sign-in. Start and status checks use the same Page. */
+/** The Page's or the workspace's AI Gateway key when there is one, else the app's sign-in. Start and status checks use the same Page. */
 const model = async (pageId: string) => {
-  const apiKey = await pageGatewayKey(pageId);
-  if (!apiKey && !mayUsePlatformKeys()) throw new MotionError("Motion videos need an AI Gateway key. Add one in the Page's settings.", 503);
+  const apiKey = await savedGatewayKey(pageId);
+  if (!apiKey && !mayUsePlatformKeys()) throw new MotionError("Motion videos need a Vercel AI Gateway key. The super admin can add one in Settings.", 503);
   return (apiKey ? createGateway({ apiKey }) : gateway).videoModel(MOTION_MODEL);
 };
 

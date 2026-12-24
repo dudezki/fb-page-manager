@@ -27,6 +27,7 @@ Object.assign(process.env, {
   AI_GATEWAY_API_KEY: PLATFORM_KEY,
   ANTHROPIC_GENERAL_API_KEY: PLATFORM_KEY,
   OLLAMA_API_KEY: PLATFORM_KEY,
+  OLLAMA_URL: "http://private-ollama.test",
   R2_ENDPOINT: "http://storage.test",
   R2_ACCESS_KEY_ID: "k",
   R2_SECRET_ACCESS_KEY: "s",
@@ -156,6 +157,8 @@ const cases = (): Record<string, Case> => ({
   "GET /api/settings/gateway-models": own_(),
   "GET /api/settings/gateway-speeds": own_(),
   "GET /api/settings/ollama-models": own_(),
+  "GET /api/settings/ai-keys": own_(),
+  "PUT /api/settings/ai-keys/:provider": { about: "own", url: () => "/api/settings/ai-keys/ollama", body: () => ({ key: null }) },
   "GET /api/users": own_(),
   "GET /api/access-requests": own_(),
   "POST /api/users": own_((x) => ({ email: `new-${x.letter}@isolation.test`, name: "New", pageIds: [A.page] })),
@@ -348,6 +351,7 @@ async function fill(x: Ids) {
     x.page, `Page ${s}`, encryptSecret(`token-of-${x.letter}`), JSON.stringify({ persona: `Persona ${s}` }), JSON.stringify([`Rule ${s}`]), encryptSecret(`app-secret-of-${x.letter}`), x.workspace,
   ]);
   // Only A's Page has an AI key of its own, so using it from B shows up in what was sent out.
+  if (x === A) for (const p of ["gateway", "anthropic", "ollama"]) await q("INSERT INTO workspace_ai_keys (workspace_id, provider, key_enc, last4) VALUES ($1, $2, $3, 'aaaa')", [x.workspace, p, encryptSecret(`token-of-a-${p}-workspace`)]);
   if (x === A) await q("UPDATE pages SET ai_gateway_key_enc = $2 WHERE id = $1", [x.page, encryptSecret("token-of-a-gateway")]);
   await q("INSERT INTO user_pages (user_id, page_id) VALUES ($1, $2)", [x.helper, x.page]);
   await q("INSERT INTO settings (workspace_id, key, value) VALUES ($1, 'app', $2)", [x.workspace, JSON.stringify({ timezone: x === A ? "Asia/Manila" : "Europe/Paris", systemInstruction: `Instruction ${s} for every caption`, aiBudgetUsd: 9000 })]);
@@ -648,6 +652,99 @@ test("scheduled jobs and webhooks work for each Page inside its own workspace", 
   assert.equal(hook.statusCode, 200);
   assert.deepEqual(await q("SELECT t.page_id FROM inbox_items i JOIN inbox_threads t ON t.id = i.thread_id WHERE i.fb_id = 'hook-1'"), [{ page_id: B.page }]);
   await q("DELETE FROM ai_spend WHERE id <> ALL($1::uuid[])", [[A.caption, B.caption]]);
+});
+
+test("each workspace adds its own AI keys, and only its own work uses them", { skip, timeout: 60_000 }, async (t) => {
+  t.after(() => (facebook = () => null));
+  await q("UPDATE pages SET ai_gateway_key_enc = NULL");
+  await q("DELETE FROM workspace_ai_keys");
+  await q("UPDATE settings SET value = value || '{\"aiProvider\":\"anthropic\",\"ollamaModel\":\"m\",\"gatewayModel\":\"x/m\"}' WHERE key = 'app'");
+  const list = async (who: string) => (JSON.parse((await call(who, "GET", "/api/settings/ai-keys")).text) as { keys: { provider: string; source: string | null; last4: string | null }[] }).keys;
+  const ready = async (who: string) => JSON.parse((await call(who, "GET", "/api/me")).text).app.aiReady as string[];
+  /** What the Page says its AI can do, which decides whether the app shows its AI buttons. */
+  const can = async (who: string) => (JSON.parse((await call(who, "GET", "/api/pages")).text) as { ai: object }[]).map((p) => p.ai);
+  const put = (who: string, provider: string, key: string | null) => call(who, "PUT", `/api/settings/ai-keys/${provider}`, { key });
+  const work = async (who: string, page: string) => {
+    asked = [];
+    const r = await call(who, "POST", "/api/ai/polish", { kind: "rules", text: "be kind", pageId: page });
+    return { ...r, asked: asked.filter((a) => /anthropic\.com|ollama|ai-gateway/.test(a)) };
+  };
+
+  // With no key AI is off in B, and says so. A goes on with the app's keys.
+  assert.deepEqual([await list("owner b"), await ready("helper b")], [["gateway", "anthropic", "ollama"].map((provider) => ({ provider, source: null, last4: null, fallback: false })), []]);
+  assert.ok((await ready("helper a")).includes("gateway"));
+  assert.deepEqual([await can("helper b"), await can("helper a")], [[{ text: false, pictures: false }], [{ text: true, pictures: true }]]);
+  const off = await work("owner b", B.page);
+  assert.deepEqual([off.status, off.asked], [503, []], off.text);
+  assert.match(off.text, /no Claude key/);
+  const pictures = await call("owner b", "POST", `/api/pages/${B.page}/assets/generate`, { prompt: "on a beach", style: "phone", aspect: "4:5" });
+  assert.match(pictures.text, /needs a Vercel AI Gateway key/);
+
+  // Only an owner may, and only a key its provider accepts is saved.
+  assert.equal((await put("helper b", "gateway", "b-gateway-key-0000000001")).status, 403);
+  assert.equal((await call("helper b", "GET", "/api/settings/ai-keys")).status, 403);
+  assert.equal((await put("owner b", "openai", "b-gateway-key-0000000001")).status, 400);
+  assert.equal((await put("owner b", "gateway", "short")).status, 400);
+  const plain = globalThis.fetch;
+  t.after(() => (globalThis.fetch = plain));
+  let status = 401;
+  globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
+    await plain(url as string, init);
+    return Response.json(status === 200 ? { data: [], has_more: false, balance: "1" } : { error: { message: "no" } }, { status });
+  }) as typeof fetch;
+  for (const provider of ["gateway", "anthropic", "ollama"]) {
+    status = 401;
+    const refused = await put("owner b", provider, `b-${provider}-key-0000000001`);
+    assert.deepEqual([refused.status, /refused this key/.test(refused.text)], [400, true], refused.text);
+    status = 500;
+    assert.equal((await put("owner b", provider, `b-${provider}-key-0000000001`)).status, 502);
+  }
+  assert.deepEqual(await q("SELECT 1 FROM workspace_ai_keys"), []);
+
+  // Saved: shown as 4 characters, stored encrypted, and used for B alone.
+  for (const provider of ["gateway", "anthropic", "ollama"]) {
+    status = provider === "ollama" ? 404 : 200; // Ollama: "no such model" means the key was accepted
+    asked = [];
+    const saved = await put("owner b", provider, `b-${provider}-key-0000000001`);
+    assert.equal(saved.status, 200, saved.text);
+    assert.ok(!saved.text.includes("key-0"), "the key isn't sent back");
+    assert.equal(JSON.parse(saved.text).aiProvider, "gateway", "only the first key moves the default AI");
+    assert.ok(asked.length === 1 && asked[0]!.includes(`b-${provider}-key-0000000001`) && !asked[0]!.includes(PLATFORM_KEY));
+  }
+  assert.deepEqual((await list("owner b")).map((k) => [k.source, k.last4]), Array(3).fill(["workspace", "0001"]));
+  assert.ok((await list("owner a")).every((k) => k.source !== "workspace" && k.last4 === null));
+  assert.ok(!JSON.stringify(await q("SELECT * FROM workspace_ai_keys")).includes("key-0"));
+  assert.equal(JSON.parse((await call("owner b", "GET", "/api/settings")).text).settings.aiProvider, "gateway", "the first key added becomes the default AI");
+
+  globalThis.fetch = plain;
+  for (const provider of ["gateway", "anthropic", "ollama"]) {
+    assert.equal((await call("owner b", "PUT", "/api/settings", { aiProvider: provider })).status, 200);
+    const b = await work("owner b", B.page);
+    assert.ok(b.asked.length && b.asked.every((x) => x.includes(`b-${provider}-key-0000000001`) && !x.includes(PLATFORM_KEY)), `${provider}: ${b.status} ${b.text} ${b.asked.join("\n")}`);
+    assert.equal((await call("owner a", "PUT", "/api/settings", { aiProvider: provider })).status, 200);
+    const a = await work("owner a", A.page);
+    assert.ok(a.asked.length && a.asked.every((x) => !x.includes("b-")), `${provider}: ${a.status} ${a.text} ${a.asked.join("\n")}`);
+  }
+  assert.ok((await work("owner b", B.page)).asked.every((x) => x.startsWith("https://ollama.com/")), "never sent to the app's own Ollama server");
+  asked = [];
+  await call("owner b", "POST", `/api/pages/${B.page}/assets/generate`, { prompt: "on a beach", style: "phone", aspect: "4:5" });
+  assert.ok(asked.some((x) => x.includes("ai-gateway") && x.includes("b-gateway-key-0000000001")), "pictures too");
+
+  // A Page's own key still comes first; removing the workspace's turns AI off again.
+  const { encryptSecret } = await import("./security.js");
+  await q("UPDATE pages SET ai_gateway_key_enc = $2 WHERE id = $1", [B.page, encryptSecret("the-page-pays-itself")]);
+  await call("owner b", "PUT", "/api/settings", { aiProvider: "gateway" });
+  assert.ok((await work("owner b", B.page)).asked.every((x) => x.includes("the-page-pays-itself")));
+  await q("UPDATE pages SET ai_gateway_key_enc = NULL WHERE id = $1", [B.page]);
+  assert.equal((await put("owner b", "gateway", null)).status, 200);
+  assert.equal((await work("owner b", B.page)).status, 503);
+  assert.deepEqual(await ready("owner b"), ["anthropic", "ollama"]);
+  assert.deepEqual(await can("owner b"), [{ text: false, pictures: false }]);
+  await q("UPDATE pages SET settings = settings || '{\"aiProvider\":\"anthropic\"}' WHERE id = $1", [B.page]);
+  assert.deepEqual(await can("owner b"), [{ text: true, pictures: false }], "the Page's own choice counts");
+  await q("UPDATE pages SET ai_gateway_key_enc = $2, settings = settings - 'aiProvider' WHERE id = $1", [B.page, encryptSecret("the-page-pays-itself")]);
+  assert.deepEqual(await can("owner b"), [{ text: true, pictures: true }], "and so does its own key");
+  await q("UPDATE pages SET ai_gateway_key_enc = NULL WHERE id = $1", [B.page]);
 });
 
 test("B's own screens show nothing of A, even with one person in both", { skip, timeout: 120_000 }, async () => {

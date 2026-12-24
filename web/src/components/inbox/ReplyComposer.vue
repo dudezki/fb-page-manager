@@ -5,6 +5,7 @@ const attached = new Map<string, string>();
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
+import AiKeyNotice from "../AiKeyNotice.vue";
 import AiStatus from "../AiStatus.vue";
 import CaptionTools from "../CaptionTools.vue";
 import Drawer from "../Drawer.vue";
@@ -14,6 +15,7 @@ import PhotoPicker from "./PhotoPicker.vue";
 import { aiImageUrl } from "../../api";
 import { useAiJob } from "../../composables/useAiJob";
 import { useAppStore } from "../../stores/app";
+import { useAiReady } from "../../lib/aiReady";
 import { modelName, replyCost } from "../../lib/automationApi";
 import { ApiError, findGaps, gapParts, INBOX_LIMITS, inboxApi, type SavedReply, type ThreadDetail } from "../../lib/inboxApi";
 
@@ -207,13 +209,15 @@ const menuEl = ref<HTMLElement | null>(null);
 const menuInput = ref<HTMLInputElement | null>(null);
 const root = ref<HTMLElement | null>(null);
 
+const aiReady = useAiReady("text", () => props.detail.thread.pageId);
 async function openMenu() {
   if (working.value || review.value) return;
   savedOpen.value = false;
   menuOpen.value = true;
   active.value = 0;
   await nextTick();
-  menuInput.value?.focus();
+  if (aiReady.value) menuInput.value?.focus();
+  else (menuEl.value?.querySelector<HTMLElement>("a") ?? menuEl.value)?.focus();
 }
 function closeMenu(focusWand = true) {
   menuOpen.value = false;
@@ -476,11 +480,14 @@ function onBoxKey(e: KeyboardEvent) {
       <div
         ref="menuEl"
         role="dialog"
+        tabindex="-1"
         :aria-label="text.trim() ? 'Change the draft with AI' : 'Write with AI'"
         class="z-40 flex flex-col overflow-hidden border border-line-strong bg-raised shadow-2xl max-md:fixed max-md:inset-x-0 max-md:bottom-0 max-md:rounded-t-2xl max-md:pb-[env(safe-area-inset-bottom)] md:absolute md:bottom-[calc(100%-28px)] md:left-6 md:w-[380px] md:rounded-xl"
         @keydown="onMenuKey"
       >
         <span class="mx-auto mt-2 mb-1 h-1 w-9 rounded-full bg-line-strong md:hidden" aria-hidden="true" />
+        <AiKeyNotice v-if="!aiReady" to="write replies with AI" class="border-0! bg-transparent!" />
+        <template v-else>
         <form class="flex items-center gap-2 border-b border-line py-1.5 pr-1.5 pl-3" @submit.prevent="submitMenu">
           <Icon name="wand" :size="16" class="shrink-0 text-accent" />
           <label class="min-w-0 flex-1">
@@ -524,6 +531,7 @@ function onBoxKey(e: KeyboardEvent) {
           <span class="min-w-0 flex-1 truncate text-fg-3">{{ menuModel ? `${menuModel} · ` : "" }}reads this chat, your notes and {{ pageName }}'s persona</span>
           <button type="button" class="shrink-0 font-medium text-fg-2 hover:text-fg max-md:min-h-[44px]" @click="showPrompt">Show prompt</button>
         </div>
+        </template>
       </div>
     </template>
 

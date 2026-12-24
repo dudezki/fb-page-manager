@@ -48,7 +48,7 @@ const TIMEOUT = 180_000;
 
 async function gatewayAuth(pageId?: string | null) {
   const token = await gatewayToken(pageId);
-  if (!token) throw new ImageModelError("Image generation isn't available here: AI Gateway needs the Vercel deployment, AI_GATEWAY_API_KEY, or a key in the Page's settings.", 503);
+  if (!token) throw new ImageModelError("Making pictures needs a Vercel AI Gateway key. The super admin can add one in Settings.", 503);
   return token;
 }
 

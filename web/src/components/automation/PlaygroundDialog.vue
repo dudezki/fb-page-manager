@@ -6,6 +6,8 @@ import { automationApi, KIND, replyCost, type ChatState, type Graph, type Playgr
 import AiStatus from "../AiStatus.vue";
 import Dropdown from "../Dropdown.vue";
 import Icon from "../Icon.vue";
+import AiKeyNotice from "../AiKeyNotice.vue";
+import { useAiReady } from "../../lib/aiReady";
 import Modal from "../Modal.vue";
 
 /**
@@ -23,6 +25,7 @@ interface Turn {
 const fresh = (): ChatState => ({ notes: "", tags: [], quote: {} });
 const turns = ref<Turn[]>([]);
 const text = ref("");
+const aiReady = useAiReady("text", () => props.pageId);
 const asIf = ref<AsIf>("open");
 const working = ref(false);
 const startedAt = ref(0);
@@ -149,7 +152,8 @@ onBeforeUnmount(stop);
           </div>
           <p v-else-if="note" role="status" class="text-cap text-fg-3">{{ note }}</p>
         </div>
-        <form class="flex shrink-0 gap-2 border-t border-line px-4 py-2.5" @submit.prevent="send">
+        <AiKeyNotice v-if="!aiReady" to="try this workflow" class="m-4" />
+        <form v-else class="flex shrink-0 gap-2 border-t border-line px-4 py-2.5" @submit.prevent="send">
           <label class="min-w-0 flex-1"><span class="sr-only">Message</span><input v-model="text" data-autofocus maxlength="2000" class="field h-9 max-md:h-11" placeholder="Type what a customer might say" autocomplete="off" /></label>
           <button type="submit" class="btn btn-secondary h-9" :disabled="working || !text.trim() || !!error">Send</button>
         </form>

@@ -6,6 +6,7 @@ import { renderMarkdown } from "../lib/markdown";
 import { wordDiff } from "../lib/wordDiff";
 import AiStatus from "./AiStatus.vue";
 import Icon from "./Icon.vue";
+import { useAiReady } from "../lib/aiReady";
 import Modal from "./Modal.vue";
 
 /**
@@ -57,6 +58,7 @@ const job = ref<Job | null>(null);
 const result = ref<{ text: string; meta?: unknown } | null>(null);
 const original = ref("");
 const startedAt = ref(0);
+const aiReady = useAiReady("text", () => props.pageId ?? null);
 const box = ref<HTMLTextAreaElement | null>(null);
 const preview = ref<HTMLElement | null>(null);
 const boxHeight = ref<number | null>(null);
@@ -276,7 +278,7 @@ defineExpose({ start, busy: computed(() => state.value === "loading" || state.va
                 <Icon :name="o.icon" :size="14" />
               </button>
             </div>
-            <span v-if="state !== 'review'" class="group relative">
+            <span v-if="state !== 'review' && aiReady" class="group relative">
               <button
                 type="button"
                 class="grid size-8 place-items-center rounded-md border border-line-strong bg-raised text-accent transition-colors hover:border-accent hover:bg-accent-soft focus-visible:border-accent disabled:pointer-events-none disabled:opacity-40"

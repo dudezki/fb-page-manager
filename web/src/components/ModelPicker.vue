@@ -5,6 +5,8 @@ import { bestShape, shapeNote, SHAPES } from "../lib/shapes";
 import type { Aspect } from "../lib/cropImage";
 import { useAppStore } from "../stores/app";
 import Icon from "./Icon.vue";
+import AiKeyNotice from "./AiKeyNotice.vue";
+import { useAiReady } from "../lib/aiReady";
 import ModelLogo from "./ModelLogo.vue";
 
 /**
@@ -20,6 +22,8 @@ const defaultModel = defineModel<ImageModelId>("default", { required: true });
 const aspect = defineModel<Aspect>("aspect");
 const props = defineProps<{
   disabled?: boolean;
+  /** The Page the picture is for, when it may not be the selected one. */
+  pageId?: string | null;
   /** "reel" or "video": marks Facebook's own shape as "best" in the shape menu. */
   kind?: string;
   ratings?: Record<string, { average: number; count: number }>;
@@ -33,6 +37,7 @@ const props = defineProps<{
    */
   needsReferences?: boolean;
 }>();
+const aiReady = useAiReady("pictures", () => props.pageId);
 const emit = defineEmits<{ generate: []; stop: [] }>();
 const gradientId = `${useId()}-g`;
 const ratingOf = (id: string) => props.ratings?.[id];
@@ -190,7 +195,8 @@ onBeforeUnmount(() => document.removeEventListener("mousedown", onOutside));
 </script>
 
 <template>
-  <div ref="root">
+  <AiKeyNotice v-if="!aiReady" to="make pictures with AI" />
+  <div v-else ref="root">
     <div class="relative">
       <span :id="`${id}-label`" class="sr-only">Image model</span>
       <div class="flex h-[48px] items-stretch rounded-md border border-line-strong bg-app">

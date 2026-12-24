@@ -6,6 +6,7 @@ import { getSettings } from "../settings.js";
 import { replyCost } from "../spend/cost.js";
 import { assertBudget, recordSpend } from "../spend/spend.js";
 import { gatewayToken as signIn } from "./gatewayKey.js";
+import { OLLAMA_CLOUD, workspaceKey, type AiProviderId } from "./workspaceKeys.js";
 import { mayUsePlatformKeys } from "../workspace.js";
 
 export class AiError extends Error {
@@ -40,16 +41,35 @@ export interface RequestRef {
 export const timeoutOr = (ms: number, signal?: AbortSignal) => (signal ? AbortSignal.any([AbortSignal.timeout(ms), signal]) : AbortSignal.timeout(ms));
 
 export interface AiProvider {
-  id: "anthropic" | "ollama" | "gateway";
+  id: AiProviderId;
   label: string;
   generateJson<T extends z.ZodType>(req: JsonRequest<T>): Promise<z.infer<T>>;
 }
 
 let anthropicClient: Anthropic | null = null;
 
-/** Claude and Ollama only have the app's own keys, which are not for other workspaces. */
-function platformKeysOnly() {
-  if (!mayUsePlatformKeys()) throw new AiError("AI isn't set up in this workspace yet. Choose Vercel AI Gateway and add a key in the Page's settings.", 503);
+const noKey = (provider: string) => new AiError(`This workspace has no ${provider} key. The super admin can add one in Settings.`, 503);
+
+/** Claude with the workspace's own key, else with the app's, which only the first workspace may use. */
+async function claude(): Promise<{ client: Anthropic; own: boolean }> {
+  const key = await workspaceKey("anthropic");
+  if (key) return { client: new Anthropic({ apiKey: key }), own: true };
+  if (!mayUsePlatformKeys()) throw noKey("Claude");
+  anthropicClient ??= new Anthropic(config.ai.anthropicApiKey ? { apiKey: config.ai.anthropicApiKey } : {});
+  return { client: anthropicClient, own: false };
+}
+
+interface OllamaServer {
+  url: string;
+  key: string | undefined;
+  own: boolean;
+}
+
+/** Ollama Cloud with the workspace's own key, else the app's server, which only the first workspace may use. Null: neither. */
+async function ollamaServer(): Promise<OllamaServer | null> {
+  const key = await workspaceKey("ollama");
+  if (key) return { url: OLLAMA_CLOUD, key, own: true };
+  return mayUsePlatformKeys() ? { url: config.ai.ollamaUrl, key: config.ai.ollamaApiKey, own: false } : null;
 }
 
 /** What the ledger calls this work, and the Page it is for. */
@@ -62,13 +82,12 @@ const anthropicProvider = (model: string, job: Job): AiProvider => ({
   id: "anthropic",
   label: `Claude, Anthropic API (${model})`,
   async generateJson(req) {
-    platformKeysOnly();
+    const { client, own } = await claude();
     await assertBudget();
-    anthropicClient ??= new Anthropic(config.ai.anthropicApiKey ? { apiKey: config.ai.anthropicApiKey } : {});
     // Server-side refusal fallbacks exist for Opus/Sonnet/Fable, not Haiku, so only ask for them there.
     const fallback = /haiku/.test(model) ? {} : { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" as const };
     try {
-      const response = await anthropicClient.beta.messages.parse({
+      const response = await client.beta.messages.parse({
         model,
         max_tokens: 8000,
         ...fallback,
@@ -89,7 +108,7 @@ const anthropicProvider = (model: string, job: Job): AiProvider => ({
     } catch (error) {
       if (error instanceof AiError) throw error;
       if (error instanceof Anthropic.AuthenticationError || error instanceof Anthropic.PermissionDeniedError) {
-        throw new AiError("Anthropic rejected the credentials. Check ANTHROPIC_GENERAL_API_KEY.", 401);
+        throw new AiError(own ? "Anthropic refused this workspace's key. The super admin can replace it in Settings." : "Anthropic rejected the credentials. Check ANTHROPIC_GENERAL_API_KEY.", 401);
       }
       if (error instanceof Anthropic.RateLimitError) throw new AiError("Anthropic rate limit reached. Wait a minute and try again.", 429);
       if (error instanceof Anthropic.BadRequestError) throw new AiError(`Anthropic rejected the request: ${error.message}`, 400);
@@ -108,7 +127,8 @@ const ollamaProvider = (model: string): AiProvider => ({
   id: "ollama",
   label: `Ollama (${model || "no model set"})`,
   async generateJson(req) {
-    platformKeysOnly();
+    const server = await ollamaServer();
+    if (!server) throw noKey("Ollama Cloud");
     if (!model) throw new AiError("No Ollama model is set. Choose one in Settings.", 400);
     const jsonSchema = z.toJSONSchema(req.schema);
     // Some cloud models ignore `format`, so the schema is also spelled out in the instructions.
@@ -119,7 +139,7 @@ const ollamaProvider = (model: string): AiProvider => ({
     ];
     let lastProblem = "";
     for (let attempt = 1; attempt <= 2; attempt++) {
-      const content = await ollamaChat(model, jsonSchema, messages, req.signal);
+      const content = await ollamaChat(server, model, jsonSchema, messages, req.signal);
       const result = parseModelJson(content, req.schema);
       if (result.ok) return result.value as z.infer<typeof req.schema>;
       lastProblem = result.problem;
@@ -136,10 +156,10 @@ const ollamaProvider = (model: string): AiProvider => ({
 
 const GATEWAY_URL = "https://ai-gateway.vercel.sh/v1";
 
-/** The Gateway accepts the Page's own key, an app-wide key, or the short-lived token every Vercel deployment gets for itself. */
+/** The Gateway accepts the Page's own key, the workspace's, an app-wide key, or the short-lived token every Vercel deployment gets for itself. */
 async function gatewayToken(pageId?: string | null): Promise<string> {
   const token = await signIn(pageId);
-  if (!token) throw new AiError("Vercel AI Gateway isn't available here: it needs the Vercel deployment, AI_GATEWAY_API_KEY, or a key in the Page's settings.", 503);
+  if (!token) throw noKey("Vercel AI Gateway");
   return token;
 }
 
@@ -203,7 +223,7 @@ async function gatewayChat(model: string, messages: { role: string; content: str
   }
   if (!res.ok) {
     const body = (await res.text()).slice(0, 300);
-    if (res.status === 401 || res.status === 403) throw new AiError("Vercel AI Gateway rejected the credentials. Check the Page's AI Gateway key in Settings, or AI_GATEWAY_API_KEY.", 401);
+    if (res.status === 401 || res.status === 403) throw new AiError("Vercel AI Gateway rejected the credentials. Check the AI Gateway key in Settings: the Page's own, else the workspace's.", 401);
     if (res.status === 402) throw new AiError("Vercel AI Gateway needs credit. Add credit in the Vercel dashboard (AI Gateway, Top up), then try again.", 402);
     if (res.status === 404) throw new AiError(`AI Gateway has no model "${model}". Pick one from the list in Settings.`, 400);
     if (res.status === 429) throw new AiError("Vercel AI Gateway rate limit reached. Wait a minute and try again.", 429);
@@ -217,21 +237,21 @@ async function gatewayChat(model: string, messages: { role: string; content: str
   return data.choices?.[0]?.message?.content ?? "";
 }
 
-async function ollamaChat(model: string, format: unknown, messages: { role: string; content: string }[], stop?: AbortSignal): Promise<string> {
+async function ollamaChat(server: OllamaServer, model: string, format: unknown, messages: { role: string; content: string }[], stop?: AbortSignal): Promise<string> {
   let res: Response;
   try {
-    res = await fetch(`${config.ai.ollamaUrl}/api/chat`, {
+    res = await fetch(`${server.url}/api/chat`, {
       method: "POST",
-      headers: ollamaHeaders(),
+      headers: ollamaHeaders(server),
       signal: timeoutOr(120_000, stop),
       body: JSON.stringify({ model, stream: false, format, options: { temperature: 0.4 }, messages }),
     });
   } catch {
-    throw new AiError(config.ai.ollamaApiKey ? "Could not reach Ollama Cloud." : `Could not reach Ollama at ${config.ai.ollamaUrl}. Start it with \`ollama serve\`.`);
+    throw new AiError(server.key ? "Could not reach Ollama Cloud." : `Could not reach Ollama at ${server.url}. Start it with \`ollama serve\`.`);
   }
   if (!res.ok) {
     const body = await res.text();
-    if (res.status === 401 || res.status === 403) throw new AiError("Ollama Cloud rejected OLLAMA_API_KEY.", 401);
+    if (res.status === 401 || res.status === 403) throw new AiError(server.own ? "Ollama Cloud refused this workspace's key. The super admin can replace it in Settings." : "Ollama Cloud rejected OLLAMA_API_KEY.", 401);
     if (res.status === 404) throw new AiError(`Ollama has no model "${model}". Pick one from the list in Settings.`, 400);
     throw new AiError(`Ollama error ${res.status}: ${body.slice(0, 300)}`);
   }
@@ -279,15 +299,15 @@ function lowerEnums(v: unknown): unknown {
   return v;
 }
 
-function ollamaHeaders(): Record<string, string> {
+function ollamaHeaders(server: OllamaServer): Record<string, string> {
   const h: Record<string, string> = { "content-type": "application/json" };
-  if (config.ai.ollamaApiKey) h.authorization = `Bearer ${config.ai.ollamaApiKey}`;
+  if (server.key) h.authorization = `Bearer ${server.key}`;
   return h;
 }
 
 /** A Page's own choice of provider and model. A null provider means "use the workspace default". */
 export interface ProviderOverride {
-  aiProvider: "anthropic" | "ollama" | "gateway" | null;
+  aiProvider: AiProviderId | null;
   aiModel: string;
 }
 
@@ -301,15 +321,17 @@ export async function getProvider(what: string, override?: ProviderOverride | nu
   return id === "ollama" ? ollamaProvider(own || s.ollamaModel) : anthropicProvider(own || s.anthropicModel, job);
 }
 
-/** Lists models installed in Ollama, or null when Ollama is not running. */
-export async function listOllamaModels(): Promise<string[] | null> {
-  if (!mayUsePlatformKeys()) return null;
+/** The models Ollama offers this workspace, and where. `models` is null when it can't be reached or the workspace has no key. */
+export async function ollamaInfo(): Promise<{ url: string; cloud: boolean; models: string[] | null }> {
+  const server = await ollamaServer();
+  if (!server) return { url: OLLAMA_CLOUD, cloud: true, models: null };
+  const info = { url: server.url, cloud: !!server.key };
   try {
-    const res = await fetch(`${config.ai.ollamaUrl}/api/tags`, { headers: ollamaHeaders(), signal: AbortSignal.timeout(5000) });
-    if (!res.ok) return null;
+    const res = await fetch(`${server.url}/api/tags`, { headers: ollamaHeaders(server), signal: AbortSignal.timeout(5000) });
+    if (!res.ok) return { ...info, models: null };
     const data = (await res.json()) as { models?: { name: string }[] };
-    return (data.models ?? []).map((m) => m.name);
+    return { ...info, models: (data.models ?? []).map((m) => m.name) };
   } catch {
-    return null;
+    return { ...info, models: null };
   }
 }

@@ -11,9 +11,12 @@ import HomeSkeleton from "../components/skeletons/HomeSkeleton.vue";
 import StrategyBones from "../components/skeletons/StrategyBones.vue";
 import { useSkeleton } from "../composables/useSkeleton";
 import { ago, duration, num, pct, when } from "../format";
+import AiKeyNotice from "../components/AiKeyNotice.vue";
+import { useAiReady } from "../lib/aiReady";
 import { useAppStore } from "../stores/app";
 
 const store = useAppStore();
+const aiReady = useAiReady("text");
 const data = ref<Dashboard | null>(null);
 const loading = ref(false);
 const error = ref<string | null>(null);
@@ -195,7 +198,7 @@ const confidenceLabel = { high: "High confidence", medium: "Medium confidence", 
         <span v-else-if="data.strategy" class="min-w-0 truncate text-cap text-fg-3">
           From {{ data.strategy.postCount }} posts · {{ ago(data.strategy.generatedAt) }} · {{ data.strategy.provider }}
         </span>
-        <button v-if="enoughHistory && store.isOwner" class="btn btn-secondary shrink-0" :disabled="strategyBusy" @click="makeStrategy">
+        <button v-if="enoughHistory && store.isOwner && aiReady" class="btn btn-secondary shrink-0" :disabled="strategyBusy" @click="makeStrategy">
           <Icon name="sparkles" />
           {{ data.strategy ? "Refresh" : "Generate strategy" }}
         </button>
@@ -212,6 +215,7 @@ const confidenceLabel = { high: "High confidence", medium: "Medium confidence", 
         </div>
       </div>
       <StrategyBones v-else-if="strategyBusy" ai :count="data.strategy?.items.length ?? 4" :min-height="strategyHeight" />
+      <AiKeyNotice v-else-if="!data.strategy && !aiReady" to="get a weekly strategy from AI" />
       <p v-else-if="!data.strategy" class="text-small text-fg-2">
         Generate a strategy to get recommendations drawn from this Page's own posts. Each one cites the numbers behind it.
       </p>

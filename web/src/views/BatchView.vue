@@ -20,6 +20,8 @@ import StatusBadge from "../components/StatusBadge.vue";
 import { bytes, duration, toLocalInput, when } from "../format";
 import { useAppStore } from "../stores/app";
 import { useUploadsStore } from "../stores/uploads";
+import AiKeyNotice from "../components/AiKeyNotice.vue";
+import { useAiReady } from "../lib/aiReady";
 import { uploadFile } from "../upload";
 
 const props = defineProps<{ id: string }>();
@@ -28,6 +30,7 @@ const uploads = useUploadsStore();
 const router = useRouter();
 
 const batch = ref<Batch | null>(null);
+const aiReady = useAiReady("text", () => batch.value?.pageId);
 const preflight = ref<Preflight>({ errors: [], warnings: [] });
 const slots = ref<Slots | null>(null);
 const notFound = ref(false);
@@ -551,7 +554,8 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
               maxlength="5000"
               @blur="save"
             />
-            <div class="mt-2 flex flex-wrap items-center gap-2">
+            <AiKeyNotice v-if="!aiReady" to="write captions with AI" class="mt-2" />
+            <div v-else class="mt-2 flex flex-wrap items-center gap-2">
               <button type="button" class="btn btn-primary" :disabled="!!generating" @click="generate()">
                 <Icon name="sparkles" />
                 {{ batch.caption ? "Generate again" : "Generate caption" }}
@@ -568,9 +572,11 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
           <div class="flex flex-wrap items-center gap-2">
             <label for="caption" class="label mb-0 flex-1">Caption</label>
             <CaptionTools :target="captionEl" :disabled="!!generating || locked" />
+            <template v-if="aiReady">
             <span class="mx-1 h-5 w-px bg-line-strong" aria-hidden="true" />
             <button type="button" class="btn btn-ghost" :disabled="!batch.caption || !!generating" @click="generate('shorter')">Shorter</button>
             <button type="button" class="btn btn-ghost" :disabled="!batch.caption || !!generating" @click="generate('stronger_hook')">Stronger hook</button>
+            </template>
           </div>
           <!-- While the AI writes, ghost lines fill the box; the new caption fades in from a slight blur. -->
           <div v-if="generating" class="field min-h-[200px] space-y-3 py-4" aria-hidden="true">

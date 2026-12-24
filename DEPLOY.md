@@ -12,11 +12,11 @@
 ## Roles
 Everything below is inside one workspace. A workspace has one super admin (its owner), its own Pages, people, settings, saved outfits and AI spend, and nobody can see or change another's. The workspace comes from the sign-in session, never from the request, and work with no workspace open stops with an error instead of guessing (`server/src/workspace.ts`). `server/src/isolation.test.ts` tries every address of the server from a second workspace; a new route needs a case there.
 
-The **platform admin** is the first workspace's super admin (`users.is_platform_admin`). Only they answer access requests and edit the built-in wardrobe that every workspace shares; the role gives no way into other workspaces. The app's own AI keys serve only the first workspace; a Page in another one needs its own AI Gateway key.
+The **platform admin** is the first workspace's super admin (`users.is_platform_admin`). Only they answer access requests and edit the built-in wardrobe that every workspace shares; the role gives no way into other workspaces. The app's own AI keys serve only the first workspace. Any other adds its own (`workspace_ai_keys`, `server/src/ai/workspaceKeys.ts`), or AI is off there.
 
 | | Super admin | Contributor |
 |---|---|---|
-| Pages, tokens, workspace defaults, each Page's persona, instruction, rules, model, time zone and AI Gateway key | ✓ | – |
+| Pages, tokens, workspace defaults, the workspace's AI keys, each Page's persona, instruction, rules, model, time zone and AI Gateway key | ✓ | – |
 | Draft a caption instruction with AI (Settings → a Page → Generate with AI) | ✓ | – |
 | Invite people, assign Pages, set daily limits | ✓ | – |
 | Answer access requests (People; platform admin only): approve with an invite, or decline. Anyone can ask from the sign-in page (`/request-access`); the super admin gets an email, up to 20 a day | ✓ | – |
@@ -52,7 +52,7 @@ The **platform admin** is the first workspace's super admin (`users.is_platform_
 ## First deploy
 1. Create the Vercel project from this folder. Add the **Neon** integration to it.
    - **Storage**: in Cloudflare, create a private R2 bucket. Add a CORS rule allowing `PUT`, `GET` and `HEAD` from every address the app is served from (the custom domain and the `vercel.app` one; add any new domain here or its uploads fail), with `Content-Type` as an allowed header and `ETag` as an exposed header (the browser needs the ETag of each uploaded part). Create an R2 API token with **Object Read & Write** on that bucket only, then set `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` and `R2_BUCKET` in the Vercel project.
-2. Link the shared variables `ANTHROPIC_GENERAL_API_KEY` and `OLLAMA_API_KEY`. Vercel AI Gateway needs no key on Vercel (it draws the thumbnails and can be the default text AI, chosen in Settings → Defaults); set `AI_GATEWAY_API_KEY` only to use it outside Vercel. A Page can also have its own key (Settings → a Page → AI Gateway key, super admin only, stored encrypted like Page tokens, checked against AI Gateway before saving); that Page's AI Gateway text, artwork and motion videos then bill to the key's team. Order: the Page's key, then `AI_GATEWAY_API_KEY`, then the deployment's own token. Pages without a key work as before.
+2. Link the shared variables `ANTHROPIC_GENERAL_API_KEY` and `OLLAMA_API_KEY`. Vercel AI Gateway needs no key on Vercel (it draws the thumbnails and can be the default text AI, chosen in Settings → Defaults); set `AI_GATEWAY_API_KEY` only to use it outside Vercel. A Page can also have its own key (Settings → a Page → AI Gateway key, super admin only, stored encrypted like Page tokens, checked against AI Gateway before saving); that Page's AI Gateway text, artwork and motion videos then bill to the key's team. A workspace can save its own Vercel AI Gateway, Claude and Ollama Cloud keys the same way (`PUT /api/settings/ai-keys/:provider`, super admin only; only the last 4 characters are ever returned). Order: the Page's key, the workspace's key, then for the first workspace only `AI_GATEWAY_API_KEY` and the deployment's own token. Pages without a key work as before.
 3. Add `OWNER_EMAIL` (the super admin's address; there is no default), `TOKEN_ENCRYPTION_KEY`, `CRON_SECRET`, `GMAIL_USER`, `GMAIL_APP_PASSWORD` (and `APP_URL` if you use a custom domain).
 4. Deploy. Tables are created automatically on the first request.
 5. Pull the production env locally (`vercel env pull .env`), then preview and send the owner invite:

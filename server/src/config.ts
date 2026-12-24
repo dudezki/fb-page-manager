@@ -82,6 +82,8 @@ export const config = {
     anthropicModel: env.ANTHROPIC_MODEL,
     anthropicApiKey: env.ANTHROPIC_GENERAL_API_KEY || undefined,
     ollamaApiKey: env.OLLAMA_API_KEY || undefined,
+    /** Someone named the Ollama server, so it is meant to be used even without a key. */
+    ollamaUrlSet: !!env.OLLAMA_URL,
     ollamaUrl: (env.OLLAMA_URL ?? (env.OLLAMA_API_KEY ? "https://ollama.com" : "http://127.0.0.1:11434")).replace(/\/$/, ""),
     ollamaModel: env.OLLAMA_MODEL,
     gatewayModel: env.AI_GATEWAY_MODEL,

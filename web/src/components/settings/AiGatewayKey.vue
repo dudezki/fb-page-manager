@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { ref, watch } from "vue";
 import { api } from "../../api";
+import { useAppStore } from "../../stores/app";
 
 /**
- * Settings → a Page → AI Gateway key. Optional: with no key the Page signs in to AI Gateway the way the app always has.
+ * Settings → a Page → AI Gateway key. Optional: with no key the Page uses the workspace's.
  * The key is write-only: the app never shows it again.
  */
 const props = defineProps<{ pageId: string; pageName: string }>();
+const store = useAppStore();
 const hasKey = ref<boolean | null>(null);
 const error = ref<string | null>(null);
 const key = ref("");
@@ -34,7 +36,7 @@ async function run(kind: "save" | "remove") {
   if (
     kind === "remove" &&
     !confirm(
-      `Remove the AI Gateway key for ${props.pageName}? Its AI work goes back to the app's own sign-in.`,
+      `Remove the AI Gateway key for ${props.pageName}? Its AI work goes back to the workspace's key.`,
     )
   )
     return;
@@ -47,6 +49,7 @@ async function run(kind: "save" | "remove") {
     );
     hasKey.value = r.hasKey;
     key.value = "";
+    void store.refresh(); // its AI buttons follow
     msg.value = {
       ok: true,
       text: r.hasKey ? "Key checked and saved." : "Key removed.",
@@ -97,8 +100,8 @@ async function run(kind: "save" | "remove") {
           </button>
         </div>
         <span class="mt-1.5 block text-cap text-fg-3"
-          >Without a key, this Page uses the app's own Vercel sign-in. Stored
-          encrypted and never shown again.</span
+          >Without a key, this Page uses the workspace's. Stored encrypted and
+          never shown again.</span
         >
       </label>
       <div v-if="hasKey || msg" class="flex flex-wrap items-center gap-2">

@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from "vue";
 import { useRoute } from "vue-router";
-import { api, type AiProviderId, type Settings } from "../../api";
-import { useAiModels } from "../../lib/aiModels";
+import { api, type AiKey, type AiProviderId, type Settings } from "../../api";
+import { loadOllama, useAiModels } from "../../lib/aiModels";
 import { useAppStore } from "../../stores/app";
 import AiTextBox from "../AiTextBox.vue";
 import Dropdown from "../Dropdown.vue";
 import SectionsSkeleton from "../skeletons/SectionsSkeleton.vue";
 import { useSkeleton } from "../../composables/useSkeleton";
+import AiKeysSection from "./AiKeysSection.vue";
 import ChoiceCards from "./ChoiceCards.vue";
 import TextModelPicker from "./TextModelPicker.vue";
 
@@ -20,12 +21,14 @@ const rememberDefault = (s: Settings) => (savedGatewayModel.value = s.gatewayMod
 
 // ---- Defaults ----
 const settings = ref<Settings | null>(null);
+const keys = ref<AiKey[]>([]);
 const builtInInstruction = ref("");
 const loadError = ref<string | null>(null);
 const skeleton = useSkeleton(() => !settings.value && !loadError.value);
 // Heights of the loaded sections at desktop width. Only Default AI varies: the Gateway picker is taller than a model box.
 const sections = computed(() => [
-  { title: "Default AI", note: 3, body: store.me?.app.aiProvider === "gateway" ? 184.25 : 168.25 },
+  { title: "AI keys", note: 1, body: 166 },
+  { title: "Default AI", note: 3, body: store.me?.app.aiReady.length === 0 ? 47 : store.me?.app.aiProvider === "gateway" ? 184.25 : 168.25 },
   { title: "Time zone", note: 1, body: 38 },
   { title: "AI budget", note: 1, body: 51.25 },
   { title: "Motion videos", note: 2, body: 38 },
@@ -51,6 +54,16 @@ const providers = computed(
       { value: "gateway", title: "Vercel AI Gateway", desc: "Many models through one account, billed on Vercel" },
     ] as const satisfies readonly { value: AiProviderId; title: string; desc: string }[],
 );
+/** Only what this workspace has a key for can be its default. */
+const usable = computed(() => providers.value.filter((p) => keys.value.some((k) => k.provider === p.value && k.source)));
+const chosen = computed(() => usable.value.find((p) => p.value === settings.value?.aiProvider) ?? null);
+
+/** A key was added or removed: the default AI may have moved to it, and the lists and buttons elsewhere follow. */
+function keysChanged(provider: AiProviderId, aiProvider: AiProviderId) {
+  if (settings.value && !chosen.value) settings.value.aiProvider = aiProvider;
+  if (provider === "ollama") loadOllama();
+  void store.refresh();
+}
 const modelKey = { anthropic: "anthropicModel", ollama: "ollamaModel", gateway: "gatewayModel" } as const;
 const modelHint = computed(() => {
   const s = settings.value;
@@ -61,7 +74,8 @@ const modelHint = computed(() => {
 
 onMounted(async () => {
   try {
-    const r = await api.settings();
+    const [r, k] = await Promise.all([api.settings(), api.aiKeys()]);
+    keys.value = k.keys;
     settings.value = r.settings;
     rememberDefault(r.settings);
     builtInInstruction.value = r.defaultInstruction;
@@ -120,15 +134,18 @@ async function save() {
     <p v-if="loadError" role="alert" class="notice notice-bad">Couldn't load the defaults: {{ loadError }}</p>
 
     <SectionsSkeleton v-if="skeleton" label="Loading the defaults…" :sections="sections" />
-    <form v-else-if="settings" class="fade-in space-y-8" @submit.prevent="save">
+    <template v-else-if="settings">
+    <AiKeysSection v-model="keys" class="fade-in" @changed="keysChanged" />
+    <form class="fade-in space-y-8" @submit.prevent="save">
       <section class="border-t border-line pt-8" aria-labelledby="ai-h">
         <h2 id="ai-h" class="text-section font-semibold">Default AI</h2>
         <p class="mt-1 max-w-[68ch] text-small text-fg-3">
           One choice for everything the AI writes: captions, instruction drafts, the Home strategy and thumbnail prompts. A Page can pick its own under Model
           and time zone, and that choice then covers all of these for that Page. Thumbnail images are always drawn through Vercel AI Gateway.
         </p>
-        <ChoiceCards v-model="settings.aiProvider" class="mt-4" name="provider" legend="Default AI provider" :options="providers" />
-        <div v-if="settings.aiProvider === 'gateway'" class="mt-4 max-w-[420px]">
+        <p v-if="!usable.length" class="mt-4 rounded-lg border border-line bg-surface px-4 py-3.5 text-body">Add a key above to choose the default AI.</p>
+        <ChoiceCards v-else v-model="settings.aiProvider" class="mt-4" name="provider" legend="Default AI provider" :options="usable" />
+        <div v-if="chosen?.value === 'gateway'" class="mt-4 max-w-[420px]">
           <span class="label" aria-hidden="true">Vercel AI Gateway model</span>
           <TextModelPicker
             v-model="settings.gatewayModel"
@@ -142,8 +159,8 @@ async function save() {
           />
           <span class="mt-1.5 block text-cap text-fg-3">Used by every Page that has not picked its own.</span>
         </div>
-        <label v-else class="mt-4 block max-w-[420px]">
-          <span class="label">{{ providers.find((p) => p.value === settings!.aiProvider)!.title }} model</span>
+        <label v-else-if="chosen" class="mt-4 block max-w-[420px]">
+          <span class="label">{{ chosen.title }} model</span>
           <input
             v-model="settings[modelKey[settings.aiProvider]]"
             type="text"
@@ -245,5 +262,6 @@ async function save() {
         <p v-if="saveMsg" role="status" class="text-small" :class="saveMsg.ok ? 'result-ok' : 'result-bad'">{{ saveMsg.text }}</p>
       </div>
     </form>
+    </template>
   </div>
 </template>

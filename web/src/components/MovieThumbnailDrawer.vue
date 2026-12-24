@@ -232,6 +232,7 @@ function close() {
         Choose the Facebook Page for this movie first; artwork counts toward that Page's daily limit.
       </p>
       <ModelPicker
+        :page-id="batch.pageId"
         v-model="imageModel"
         v-model:default="defaultModel"
         v-model:aspect="aspect"

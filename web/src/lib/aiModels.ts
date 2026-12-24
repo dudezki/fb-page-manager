@@ -33,10 +33,12 @@ async function loadGateway() {
   }
 }
 
+export const loadOllama = () => void api.ollamaModels().then((r) => (ollama.value = r), () => null);
+
 export function useAiModels() {
   if (!loaded) {
     loaded = true;
-    void api.ollamaModels().then((r) => (ollama.value = r), () => null);
+    loadOllama();
   }
   // Stars change as captions are rated, so each visit asks again and shows the last list meanwhile.
   if (!gatewayLoading.value) void loadGateway();
