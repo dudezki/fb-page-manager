@@ -15,7 +15,8 @@ import { useSkeleton } from "../composables/useSkeleton";
 import MovieThumbnailDrawer from "../components/MovieThumbnailDrawer.vue";
 import ThumbnailMaker from "../components/ThumbnailMaker.vue";
 import { blobBase64 } from "../lib/cropImage";
-import VideoPlayer from "../components/VideoPlayer.vue";
+import PostedMovie from "../components/PostedMovie.vue";
+import PostedMovieSkeleton from "../components/skeletons/PostedMovieSkeleton.vue";
 import StatusBadge from "../components/StatusBadge.vue";
 import { bytes, duration, toLocalInput, when } from "../format";
 import { useAppStore } from "../stores/app";
@@ -123,18 +124,11 @@ async function useBrowserZone() {
 }
 
 const captionEl = ref<HTMLTextAreaElement | null>(null);
-// Facebook no longer has the video: found by a sync, or by the check this page just made.
-const goneFromFacebook = computed(() => batch.value?.status === "removed" || fbStatus.value?.state === "missing");
-// Only the super admin may play a Page's videos from Facebook (DEPLOY.md, roles); others keep the link.
-const playsFromFacebook = computed(() => {
-  const b = batch.value;
-  return !!b?.videoRemovedAt && !!b.fbVideoId && !!b.pageId && !goneFromFacebook.value && store.isOwner;
-});
-const facebookRatio = computed(() => {
-  const { width, height, format } = batch.value!;
-  return width && height ? width / height : format === "reel" ? 9 / 16 : 16 / 9;
-});
-const locked = computed(() => !!batch.value && ["uploading", "scheduled", "published", "removed"].includes(batch.value.status));
+/** Facebook has it, or is being sent it: shown read-only (PostedMovie). */
+const isLocked = (b: Batch | null | undefined) => !!b && ["uploading", "scheduled", "published", "removed"].includes(b.status);
+const locked = computed(() => isLocked(batch.value));
+/** The list may already know the movie is posted, so the skeleton takes that shape. */
+const known = computed(() => store.batches.find((b) => b.id === props.id));
 const hashtags = computed(() =>
   form.value.hashtagText
     .split(/[\s,]+/)
@@ -416,6 +410,8 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
   </div>
 
   <template v-else-if="batch">
+    <PostedMovie v-if="locked" :batch="batch" :status="fbStatus" :checking="fbChecking" :error="error" @check="checkFacebook" />
+    <template v-else>
     <nav class="mb-3 text-small text-fg-3" aria-label="Breadcrumb">
       <RouterLink to="/content" class="inline-flex items-center gap-1 hover:text-fg max-md:-ml-1 max-md:h-11 max-md:text-body max-md:text-accent"
         ><Icon name="chevron-left" :size="18" /> Content</RouterLink
@@ -445,53 +441,6 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
     <p v-if="batch.status === 'failed' && batch.error" role="alert" class="notice notice-bad mb-4">
       Last attempt failed: {{ batch.error }}
     </p>
-    <div v-if="locked" class="mb-4 flex items-center gap-3 rounded-md bg-raised px-4 py-3 text-small">
-      <Icon :name="batch.status === 'uploading' ? 'upload' : batch.status === 'scheduled' ? 'clock' : 'check'" class="text-accent" />
-      <span class="flex-1">
-        <template v-if="batch.status === 'uploading' && batch.format === 'video'">
-          Sending to Facebook<template v-if="batch.uploadProgress !== null">, {{ Math.floor(batch.uploadProgress * 100) }}%</template>. You can switch pages;
-          keep the tab open. If you close it, reopen the app within 20 minutes to resume.
-          <span
-            class="mt-2 block h-1.5 overflow-hidden rounded-full bg-hover"
-            role="progressbar"
-            aria-label="Upload to Facebook"
-            :aria-valuenow="Math.round((batch.uploadProgress ?? 0) * 100)"
-            aria-valuemin="0"
-            aria-valuemax="100"
-          >
-            <span
-              class="block h-full rounded-full bg-accent transition-[width] duration-500 motion-reduce:transition-none"
-              :style="{ width: `${(batch.uploadProgress ?? 0) * 100}%` }"
-            />
-          </span>
-        </template>
-        <template v-else-if="batch.status === 'uploading'">Uploading the Reel to Facebook.</template>
-        <template v-else-if="batch.status === 'scheduled'"
-          >Scheduled on Facebook for {{ when(batch.scheduledFor) }}. Change or cancel it in Meta Business Suite.</template
-        >
-        <template v-else-if="batch.status === 'removed'">Facebook no longer has this video. It was deleted or taken down after posting.</template>
-        <template v-else>Sent to Facebook.</template>
-        <span v-if="fbStatus || fbChecking" class="mt-1 block text-cap" aria-live="polite">
-          <template v-if="!fbStatus">Checking with Facebook…</template>
-          <span v-else-if="fbStatus.state === 'ready'" class="result-ok"
-            >Facebook has finished processing it{{ batch.status === "published" ? " and it is live" : "" }}.</span
-          >
-          <template v-else-if="fbStatus.state === 'processing'">
-            <span class="text-fg-2"
-              >Facebook is still processing the video{{ fbStatus.progress !== null ? `, ${fbStatus.progress}%` : "" }}. Long movies can take an hour or more; it
-              appears on the Page when done. Checking every 30 seconds.</span
-            >
-          </template>
-          <span v-else-if="fbStatus.state === 'error' || fbStatus.state === 'missing'" class="text-bad">{{ fbStatus.message }}</span>
-          <span v-else class="text-fg-3">{{ fbStatus.message }}</span>
-          <span v-if="fbStatus?.message && fbStatus.state === 'ready'" class="mt-0.5 block text-warn">{{ fbStatus.message }}</span>
-          <button v-if="fbStatus && !fbChecking" type="button" class="ml-1 font-medium text-accent hover:underline" @click="checkFacebook">Check again</button>
-        </span>
-      </span>
-      <a v-if="batch.fbPermalink" :href="batch.fbPermalink" target="_blank" rel="noopener noreferrer" class="btn btn-ghost"
-        >Open <Icon name="arrow-up-right"
-      /></a>
-    </div>
     <ul v-if="batch.warnings.length" class="notice notice-warn mb-4 space-y-1">
       <li v-for="w in batch.warnings" :key="w">{{ w }}</li>
     </ul>
@@ -500,7 +449,7 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
     <div class="grid grid-cols-[minmax(0,1fr)] gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
       <!-- Composer -->
       <form class="min-w-0 space-y-5" @submit.prevent>
-        <fieldset :disabled="locked" class="panel min-w-0 space-y-5 p-5">
+        <fieldset class="panel min-w-0 space-y-5 p-5">
           <div class="grid gap-4 sm:grid-cols-[minmax(0,1fr)_auto]">
             <div>
               <label for="title" class="label">Title</label>
@@ -568,10 +517,10 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
           </div>
         </fieldset>
 
-        <fieldset :disabled="locked" class="panel min-w-0 space-y-4 p-5">
+        <fieldset class="panel min-w-0 space-y-4 p-5">
           <div class="flex flex-wrap items-center gap-2">
             <label for="caption" class="label mb-0 flex-1">Caption</label>
-            <CaptionTools :target="captionEl" :disabled="!!generating || locked" />
+            <CaptionTools :target="captionEl" :disabled="!!generating" />
             <template v-if="aiReady">
             <span class="mx-1 h-5 w-px bg-line-strong" aria-hidden="true" />
             <button type="button" class="btn btn-ghost" :disabled="!batch.caption || !!generating" @click="generate('shorter')">Shorter</button>
@@ -620,7 +569,7 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
             <input id="tags" v-model="form.hashtagText" class="field font-mono text-small" placeholder="#AIFilm #FantasyShort" @blur="save" />
             <p v-if="badTags.length" class="mt-1 text-cap text-bad">Hashtags can't contain spaces or punctuation: {{ badTags.join(", ") }}</p>
           </div>
-          <AiLabelSwitch v-model="aiLabel" what="video" :disabled="locked" />
+          <AiLabelSwitch v-model="aiLabel" what="video" />
 
           <div v-if="batch.checks.length">
             <p class="label">Checks</p>
@@ -650,33 +599,10 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
             preload="metadata"
             class="mx-auto max-h-[360px] w-full rounded-md bg-black object-contain"
           />
-          <!-- Facebook has the only copy: it plays from there, in the video's own shape. -->
-          <template v-else-if="playsFromFacebook">
-            <div class="relative mx-auto overflow-hidden rounded-md bg-black" :style="{ aspectRatio: facebookRatio, width: `min(100%, ${Math.round(480 * facebookRatio)}px)` }">
-              <img v-if="batch.thumbPath" :src="mediaUrl(batch, 'thumbnail')" alt="" class="absolute inset-0 size-full object-cover" />
-              <VideoPlayer
-                :key="batch.fbVideoId!"
-                :page-id="batch.pageId!"
-                :video-id="batch.fbVideoId!"
-                :label="batch.title || 'the video'"
-                :length-sec="batch.durationSec"
-                current
-              />
-            </div>
-            <p class="mt-2 text-cap text-fg-3">Plays from Facebook. The stored copy was deleted on {{ when(batch.videoRemovedAt) }}.</p>
-          </template>
-          <div v-else-if="batch.videoRemovedAt" class="rounded-md bg-raised px-3 py-3 text-small">
-            <p v-if="!goneFromFacebook" class="text-fg">The video is on Facebook.</p>
-            <p class="mt-0.5 text-cap text-fg-3">Its stored copy was deleted on {{ when(batch.videoRemovedAt) }} to save storage.</p>
-            <a v-if="batch.fbPermalink" :href="batch.fbPermalink" target="_blank" rel="noopener noreferrer" class="btn btn-secondary mt-2.5 h-8 text-small">
-              View on Facebook <Icon name="arrow-up-right" />
-            </a>
-          </div>
           <ul class="mt-3 space-y-1.5 text-small">
             <li class="flex items-center gap-2">
               <Icon name="film" class="text-fg-3" />
               <span class="min-w-0 flex-1 truncate font-mono text-cap">{{ batch.videoName ?? "no video" }}</span>
-              <span v-if="batch.videoRemovedAt" class="sr-only">(on Facebook; stored copy deleted)</span>
               <span class="tnum text-cap text-fg-3">{{ duration(batch.durationSec) }} · {{ bytes(batch.videoBytes) }}</span>
             </li>
             <li class="flex items-center gap-2">
@@ -685,17 +611,17 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
               <span v-if="batch.width" class="tnum text-cap text-fg-3">{{ batch.width }}×{{ batch.height }}</span>
             </li>
           </ul>
-          <div v-if="canEdit && !locked" class="mt-3 flex flex-wrap gap-1.5">
+          <div v-if="canEdit" class="mt-3 flex flex-wrap gap-1.5">
             <label class="btn btn-secondary h-8 cursor-pointer text-small" :class="{ 'pointer-events-none opacity-60': fileBusy }">
               <Icon name="film" /> {{ batch.videoPath ? "Replace video" : "Upload video" }}
               <input type="file" accept="video/mp4,.mp4" class="sr-only" @change="replaceFile('video', ($event.target as HTMLInputElement).files?.[0])" />
             </label>
           </div>
-          <div v-if="failedThumb && canEdit && !locked" role="alert" class="mt-3 text-small">
+          <div v-if="failedThumb && canEdit" role="alert" class="mt-3 text-small">
             <p class="result-bad">The movie uploaded, but its thumbnail didn't.</p>
             <button type="button" class="btn btn-secondary mt-2 h-8 text-small" :disabled="!!fileBusy" @click="retryThumb">{{ fileBusy === "thumbnail" ? "Sending…" : "Try again" }}</button>
           </div>
-          <div v-if="canEdit && !locked" class="mt-3">
+          <div v-if="canEdit" class="mt-3">
             <p class="label mb-1.5">{{ batch.thumbPath ? "Change thumbnail" : "Add a thumbnail" }}</p>
             <div class="grid grid-cols-3 gap-1.5">
               <label
@@ -737,7 +663,7 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
           </ul>
         </section>
 
-        <section v-if="!locked && store.isOwner" class="panel p-4" aria-labelledby="sched-h">
+        <section v-if="store.isOwner" class="panel p-4" aria-labelledby="sched-h">
           <h2 id="sched-h" class="text-section font-semibold">When to post</h2>
           <div role="radiogroup" aria-label="When to post" class="mt-3 grid grid-cols-2 gap-1 rounded-md bg-raised p-1">
             <button
@@ -782,14 +708,14 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
           </template>
         </section>
 
-        <p v-if="!store.isOwner && !locked" class="rounded-md bg-raised px-3 py-2 text-small text-fg-2">
+        <p v-if="!store.isOwner" class="rounded-md bg-raised px-3 py-2 text-small text-fg-2">
           When the caption is ready, save it. The Page owner reviews it and schedules the post.
         </p>
-        <button v-if="canEdit && !locked" type="button" class="btn btn-ghost h-8 text-small text-bad" @click="remove">Delete this movie</button>
+        <button v-if="canEdit" type="button" class="btn btn-ghost h-8 text-small text-bad" @click="remove">Delete this movie</button>
       </aside>
     </div>
 
-    <StatusBar v-if="!locked" above="nothing">
+    <StatusBar above="nothing">
       <span class="flex-1 max-md:basis-full" aria-live="polite">
         <template v-if="saving">Saving…</template>
         <template v-else-if="dirty">Unsaved changes</template>
@@ -806,6 +732,7 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
         <Icon :name="mode === 'now' ? 'upload' : 'calendar'" /> {{ mode === "now" ? "Review and post" : "Review and schedule" }}
       </button>
     </StatusBar>
+    </template>
 
     <!-- Confirmation: publishing is never automatic -->
     <!-- Phones: a bottom sheet with a grab handle; larger screens keep the centred dialog. -->
@@ -880,5 +807,6 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
     />
   </template>
 
+  <PostedMovieSkeleton v-else-if="skeleton && isLocked(known)" :title="known!.title" :reel="known!.format === 'reel'" />
   <MovieSkeleton v-else-if="skeleton" />
 </template>
