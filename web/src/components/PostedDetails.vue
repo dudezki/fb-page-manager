@@ -199,7 +199,7 @@ const imageLine = (i: AiImage) =>
     <aside aria-labelledby="pd-fb" class="min-w-0 max-lg:border-b max-lg:border-line max-lg:py-4 lg:col-start-2 lg:row-span-2 lg:row-start-1">
       <h2 id="pd-fb" class="mb-2 text-body font-semibold">On Facebook <span class="ml-1 text-cap font-normal text-fg-3">As people {{ scheduled ? "will " : "" }}see it</span></h2>
       <FacebookCard :page="page" :time="when(post.scheduledFor ?? post.postedAt ?? post.updatedAt)" :text="text" :counts="counts" class="lg:sticky lg:top-6">
-        <div class="grid place-items-center bg-black" :class="ASPECT_CLASS[chosen?.aspect ?? post.aspect]">
+        <div v-if="post.kind !== 'text'" class="grid place-items-center bg-black" :class="ASPECT_CLASS[chosen?.aspect ?? post.aspect]">
           <img v-if="chosen" :src="aiImageUrl(chosen.id)" :alt="scheduled ? 'Scheduled photo' : 'Posted photo'" class="size-full object-cover" />
           <span v-else class="px-6 text-center text-small text-fg-3">The image is no longer kept here.</span>
         </div>

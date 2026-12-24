@@ -425,11 +425,17 @@ const CAPTION_SYSTEM = `You write Facebook captions for photo posts on a Page ru
 ${CAPTION_RULES}
 Reply with JSON: {"caption": "...", "hashtags": ["#..."]}.`;
 
-export type CaptionRefinement = "shorter" | "stronger_hook";
-const REFINE: Record<CaptionRefinement, string> = {
+export type CaptionRefinement = "shorter" | "stronger_hook" | "warmer" | "in_voice" | "fix_spelling" | "custom";
+const REFINE: Record<Exclude<CaptionRefinement, "custom">, string> = {
   shorter: "Rewrite the current caption about 40% shorter. Keep the hook and the question.",
   stronger_hook: "Rewrite the current caption with a stronger first line: more curiosity or warmth, still honest. Keep the rest close.",
+  warmer: "Rewrite the current caption warmer and friendlier. Keep its meaning and length.",
+  in_voice: "Rewrite the current caption so it sounds more like the persona or the Page's own voice. Keep its meaning.",
+  fix_spelling: "Fix spelling, grammar and punctuation in the current caption only. Change nothing else, including its words and tone.",
 };
+/** A text post (concept 77) has no photo: the rules that talk about one are swapped for these. */
+const TEXT_POST_NOTE = `This post is a text-only status update: there is NO photo. Never mention or describe a photo, picture or image.
+Write it as a short update from the persona (or the Page) about the topic the operator gives; when none is given, a light, everyday update that invites comments.`;
 
 export function normalizeHashtags(tags: string[]): string[] {
   const seen = new Set<string>();
@@ -443,28 +449,44 @@ export function normalizeHashtags(tags: string[]): string[] {
   return out.slice(0, 8);
 }
 
-export async function writePhotoCaption(
-  pageId: string,
-  o: { character: Character | null; scene: string; notes?: string; refinement?: CaptionRefinement; current?: string },
-  stop?: AbortSignal,
-) {
+export interface CaptionInput {
+  character: Character | null;
+  scene: string;
+  notes?: string;
+  refinement?: CaptionRefinement;
+  current?: string;
+  /** A text post: no photo (concept 77). */
+  textOnly?: boolean;
+}
+
+/** The exact instructions a caption is written from: used to write it, and shown by "Show prompt". */
+export async function captionPrompt(pageId: string, o: CaptionInput) {
   const [page, settings] = await Promise.all([getPage(pageId), getPageSettings(pageId)]);
-  const provider = await getProvider("Photo caption", settings, pageId);
   const identity = settings ? identityBlock(page?.name ?? "", settings) : "";
   const c = o.character;
+  const custom = o.refinement === "custom";
   const lines = [
     page ? `Facebook Page: ${page.name}` : "",
     page?.captionRules.length ? `Page-specific rules:\n- ${page.captionRules.join("\n- ")}` : "",
     c ? `Persona: ${c.name}${c.voice.trim() ? `\n<voice>\n${c.voice.trim()}\n</voice>` : ""}` : "",
     "",
-    "The photo shows:",
-    o.scene.trim() || "(not described; keep the caption about the moment and the persona)",
-    o.notes?.trim() ? `\nOperator's instructions (follow these): ${o.notes.trim()}` : "",
+    ...(o.textOnly
+      ? [TEXT_POST_NOTE]
+      : ["The photo shows:", o.scene.trim() || "(not described; keep the caption about the moment and the persona)"]),
+    o.notes?.trim() && !custom ? `\nOperator's instructions (follow these): ${o.notes.trim()}` : "",
   ];
-  if (o.refinement && o.current?.trim()) lines.push("", "Current caption:", o.current.trim(), "", REFINE[o.refinement]);
-  else lines.push("", "Write the caption and hashtags.");
-  const system = identity ? `${CAPTION_SYSTEM}\n\n${identity}` : CAPTION_SYSTEM;
-  const prompt = lines.filter((l) => l !== "").join("\n");
+  if (o.refinement && o.current?.trim()) {
+    const change = custom ? `Rewrite the current caption as the operator asks: ${o.notes?.trim() || "improve it"}. Keep anything they didn't ask to change.` : REFINE[o.refinement as Exclude<CaptionRefinement, "custom">];
+    lines.push("", "Current caption:", o.current.trim(), "", change);
+  } else lines.push("", o.textOnly ? "Write the post and hashtags." : "Write the caption and hashtags.");
+  const base = o.textOnly ? CAPTION_SYSTEM.replace("for photo posts", "for posts") : CAPTION_SYSTEM;
+  return { system: identity ? `${base}\n\n${identity}` : base, prompt: lines.filter((l) => l !== "").join("\n"), settings };
+}
+
+export async function writePhotoCaption(pageId: string, o: CaptionInput, stop?: AbortSignal) {
+  const { system, prompt, settings } = await captionPrompt(pageId, o);
+  const provider = await getProvider("Photo caption", settings, pageId);
+  const c = o.character;
   const notes = c ? [c.voice, c.look] : [];
   let request: RequestRef | null = null;
   const onRequest = (ref: RequestRef | null) => (request = ref);
@@ -474,7 +496,7 @@ export async function writePhotoCaption(
     if (leaksPersonaNotes(r.caption, notes)) {
       r = await provider.generateJson({
         system,
-        prompt: `${prompt}\n\nYour last caption copied the persona's notes or used formatting:\n${r.caption}\n\nWrite it again about the photo only, in plain text, following the voice without mentioning it.`,
+        prompt: `${prompt}\n\nYour last caption copied the persona's notes or used formatting:\n${r.caption}\n\nWrite it again${o.textOnly ? "" : " about the photo only"}, in plain text, following the voice without mentioning it.`,
         schema: PhotoCaption,
         effort: "low",
         signal: stop,
