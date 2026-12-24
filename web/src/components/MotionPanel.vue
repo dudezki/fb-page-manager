@@ -646,7 +646,7 @@ const steps = [
               class="mt-3 text-small text-warn"
             >
               None of this character's pictures can go to Kling: it takes JPEG or
-              PNG. Add a picture on the Characters page.
+              PNG. Add a picture in Assets, under Characters.
             </p>
             <div
               v-else

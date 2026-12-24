@@ -19,19 +19,19 @@ The **platform admin** is the first workspace's super admin (`users.is_platform_
 | Pages, tokens, workspace defaults, the workspace's AI keys, each Page's persona, instruction, rules, model, time zone and AI Gateway key | ✓ | – |
 | Draft a caption instruction with AI (Settings → a Page → Generate with AI) | ✓ | – |
 | Invite people, assign Pages, set daily limits | ✓ | – |
-| Answer access requests (People; platform admin only): approve with an invite, or decline. Anyone can ask from the sign-in page (`/request-access`); the super admin gets an email, up to 20 a day | ✓ | – |
+| Answer access requests (Settings › People; platform admin only): approve with an invite, or decline. Anyone can ask from the sign-in page (`/request-access`); the super admin gets an email, up to 20 a day | ✓ | – |
 | Publish and schedule | ✓ | – |
 | Generate the Home AI strategy | ✓ | – |
 | See everyone's uploads, views and AI artwork spend on Home (all Pages, super admin included) | ✓ | – |
 | Upload movies, write descriptions, generate captions | ✓ (no limits) | Assigned Pages only, within daily limits |
 | Movie thumbnails: upload an image or take a frame, add text to it, generate AI artwork | ✓ (no limits) | Own movies on assigned Pages; AI artwork shares the Page's 20-a-day cap |
-| Characters (AI personas per Page): create, draft with AI, build each one's reference set | ✓ | – |
+| Characters (Assets › Characters; AI personas per Page): create, draft with AI, build each one's reference set | ✓ | – |
 | Rate an AI caption (1 to 5 stars, averaged per text model) | ✓ | Captions they asked for |
 | Photo posts (Post): generate or upload the photo, write the caption with AI, post now | ✓ | – |
 | Motion videos (Upload → Motion): move a character with Kling motion control, save the result as an upload; set the monthly limit in Settings | ✓ | – |
 | Assets: the Page's image library (generate or upload an image, delete, start a post from an image, add one to a character's set) | ✓ | – |
 | Wardrobe: dress a photo from the catalog, pick its hairstyle and save outfits as presets; add, edit, archive and photograph its pieces and hairstyles (Settings → Wardrobe; the built-in ones: platform admin only) | ✓ | – |
-| Page data: Bio (saved to Facebook), persona facts and audience notes, AI suggestions and content ideas | ✓ | – |
+| Page data: Bio (saved to Facebook) and persona in Settings › the Page; content ideas and audience notes on Home's Content plan and Audience tabs; AI suggestions for each | ✓ | – |
 | Inbox: read Messenger chats and Page comments, AI reply drafts, send replies, hide or like comments, notes on people, "Read the chat" (AI fills the Chat psychology bars and suggests notes), use saved replies | ✓ | Assigned Pages only; each sent reply records who sent it; AI drafts and readings count toward the daily AI limit |
 | Live comment and message counts (icons under the Page, totals in the Page switcher) | All Pages | Assigned Pages only; other Pages are never sent |
 | Automation: build, try, deploy and roll back a Page's workflow; Off, Test or On (On is refused while automatic sending is locked); limits; activity log; watch it live, and see or copy a run's workflow; pause every Page | ✓ | – |
@@ -44,7 +44,7 @@ The **platform admin** is the first workspace's super admin (`users.is_platform_
 | Play videos already on Facebook and change their thumbnails (Videos page; a posted movie's own page plays it too; to take a frame, the video passes through the API in 4 MB pieces; playback loads from Facebook's media servers, the only outside source `media-src` allows) | ✓ | – |
 | See Home stats and movies | All Pages | Assigned Pages only |
 | See contributor figures on Home (uploads by status and views per person, last 28 days) | ✓ | – |
-| See AI spend and set the monthly AI budget | ✓ | – |
+| See AI spend and set the monthly AI budget (Settings › AI spend and budget) | ✓ | – |
 | Calendar: see scheduled, posted and failed movies and photo posts, with their captions and photos | All Pages | Assigned Pages only |
 | Calendar: move a scheduled photo post, start a post from a day | ✓ | – |
 | Calendar: Plan a week (AI drafts up to 7 photo posts, makes their photos, schedules them) | ✓ | – |

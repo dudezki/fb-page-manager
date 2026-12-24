@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { nextTick, onMounted, reactive, ref } from "vue";
-import PeopleSkeleton from "../components/skeletons/PeopleSkeleton.vue";
-import { useSkeleton } from "../composables/useSkeleton";
-import { api, type AccessRequest, type User } from "../api";
-import Icon from "../components/Icon.vue";
-import PagePicker from "../components/PagePicker.vue";
-import { ago } from "../format";
-import { useAppStore } from "../stores/app";
+import PeopleSkeleton from "../skeletons/PeopleSkeleton.vue";
+import { useSkeleton } from "../../composables/useSkeleton";
+import { api, type AccessRequest, type User } from "../../api";
+import Icon from "../Icon.vue";
+import PagePicker from "../PagePicker.vue";
+import { ago } from "../../format";
+import { useAppStore } from "../../stores/app";
 
 const store = useAppStore();
 const users = ref<User[]>([]);
@@ -116,8 +116,8 @@ const resend = (u: User) => run(u, () => api.resendInvite(u.id), u.status === "i
 
 <template>
   <header class="mb-6">
-    <h1 class="text-page font-semibold">People</h1>
-    <p class="mt-1 max-w-[64ch] text-small text-fg-3">
+    <h2 class="text-section font-semibold">People</h2>
+    <p class="mt-0.5 max-w-[68ch] text-small text-fg-3">
       Contributors upload movies and write captions for the Pages you assign them. They can't post, schedule, connect Pages or change settings.
     </p>
   </header>

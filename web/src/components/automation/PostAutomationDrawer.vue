@@ -17,7 +17,7 @@ const props = defineProps<{ pageId: string }>();
 const emit = defineEmits<{ close: []; changed: [] }>();
 const router = useRouter();
 const STEER_MAX = 500; // as on the server (plan/ideas.ts)
-const STEPS = ["Reading Page data · step 1 of 4", "Reading what worked · step 2 of 4", "Matching ideas to your best times · step 3 of 4", "Writing captions · step 4 of 4"];
+const STEPS = ["Reading the Page's facts · step 1 of 4", "Reading what worked · step 2 of 4", "Matching ideas to your best times · step 3 of 4", "Writing captions · step 4 of 4"];
 
 const data = ref<PostAutomation | null>(null);
 const aiReady = useAiReady("text", () => props.pageId);
@@ -122,7 +122,7 @@ defineExpose({ leave });
     <div v-if="failed" role="alert" class="flex items-center gap-3 px-5 text-small text-fg-2"><span class="min-w-0 flex-1">Couldn’t load Post automation.</span><button type="button" class="font-medium text-accent hover:underline" @click="load">Try again</button></div>
     <div v-else-if="!data" class="space-y-4 px-5 pt-6" aria-hidden="true"><template v-if="skeleton"><span class="bone block h-9 rounded-md" /><span class="bone block h-9 rounded-md" /><span class="bone block h-9 rounded-md" /><span class="bone block h-[76px] rounded-md" /></template></div>
     <div v-else-if="!characters.length" class="flex items-center gap-3 px-5 text-small text-fg-2"><span class="min-w-0 flex-1">Create a character first: every photo needs one.</span><RouterLink :to="{ name: 'characters' }" class="shrink-0 font-medium text-accent hover:underline">Open Characters</RouterLink></div>
-    <div v-else-if="!data.hasFacts" class="flex items-center gap-3 px-5 text-small text-fg-2"><span class="min-w-0 flex-1">Add a few facts about the Page first, so the ideas fit it.</span><RouterLink :to="{ name: 'page-data' }" class="shrink-0 font-medium text-accent hover:underline">Open Page data</RouterLink></div>
+    <div v-else-if="!data.hasFacts" class="flex items-center gap-3 px-5 text-small text-fg-2"><span class="min-w-0 flex-1">Add a few facts about the Page first, so the ideas fit it.</span><RouterLink :to="{ name: 'settings-page', params: { pageId }, hash: '#persona-h' }" class="shrink-0 font-medium text-accent hover:underline">Open Persona and role</RouterLink></div>
 
     <form v-else class="fade-in flex min-h-0 flex-1 flex-col" @submit.prevent="save">
       <fieldset :disabled="working" class="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-5 pb-4 [scrollbar-width:thin]">

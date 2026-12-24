@@ -24,7 +24,7 @@ const aiReady = useAiReady("text", () => props.pageId);
 const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 
 const STEER_MAX = 500; // as on the server (plan/ideas.ts)
-const STEPS = ["Reading Page data · step 1 of 4", "Reading what worked · step 2 of 4", "Matching ideas to your best times · step 3 of 4", "Writing captions · step 4 of 4"];
+const STEPS = ["Reading the Page's facts · step 1 of 4", "Reading what worked · step 2 of 4", "Matching ideas to your best times · step 3 of 4", "Writing captions · step 4 of 4"];
 
 const weeks = ref<string[]>([]);
 const week = ref("");
@@ -174,7 +174,7 @@ async function draft() {
     </p>
     <p v-else-if="setup && !setup.hasFacts" class="flex items-center gap-3 text-small text-fg-2">
       <span class="min-w-0 flex-1">Add a few facts about the Page first, so the ideas fit it.</span>
-      <RouterLink :to="{ name: 'page-data' }" class="shrink-0 font-medium text-accent hover:underline max-md:py-3">Open Page data</RouterLink>
+      <RouterLink :to="{ name: 'settings-page', params: { pageId }, hash: '#persona-h' }" class="shrink-0 font-medium text-accent hover:underline max-md:py-3">Open Persona and role</RouterLink>
     </p>
     <div v-else-if="!characters" aria-hidden="true"><template v-if="skeleton"><span class="bone block h-[50px] rounded-md" /><span class="bone mt-5 block h-[96px] rounded-md" /></template></div>
 

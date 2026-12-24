@@ -284,7 +284,7 @@ const imageLine = (i: AiImage) =>
                   +{{ g.more }}
                 </button>
               </div>
-              <RouterLink v-if="g.kind === 'character'" to="/characters" class="truncate text-cap text-accent hover:underline">{{ g.label }}</RouterLink>
+              <RouterLink v-if="g.kind === 'character'" :to="{ name: 'characters' }" class="truncate text-cap text-accent hover:underline">{{ g.label }}</RouterLink>
               <span v-else class="truncate text-cap text-fg-3">{{ g.label }}</span>
             </li>
           </ol>

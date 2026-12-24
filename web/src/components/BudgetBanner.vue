@@ -20,6 +20,6 @@ const text = computed(() => {
   <div role="status" class="flex flex-wrap items-center gap-x-2.5 gap-y-1 px-4 py-2.5 text-small md:px-6 lg:px-8" :class="over ? 'bg-bad-soft text-bad' : 'bg-warn-soft text-warn'">
     <Icon name="alert" class="shrink-0" />
     <span class="min-w-0 flex-1 basis-60">{{ text }}</span>
-    <RouterLink :to="over ? '/settings#ai-budget' : '/ai-spend'" class="font-medium whitespace-nowrap hover:underline">{{ over ? "Raise budget" : "Open AI spend" }}</RouterLink>
+    <RouterLink :to="over ? { name: 'ai-spend', hash: '#ai-budget' } : { name: 'ai-spend' }" class="font-medium whitespace-nowrap hover:underline">{{ over ? "Raise budget" : "Open AI spend" }}</RouterLink>
   </div>
 </template>

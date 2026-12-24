@@ -1,15 +1,15 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { RouterLink } from "vue-router";
-import Drawer from "../components/Drawer.vue";
-import Icon from "../components/Icon.vue";
-import Dropdown from "../components/Dropdown.vue";
-import SkeletonRegion from "../components/SkeletonRegion.vue";
-import SpendSkeleton from "../components/skeletons/SpendSkeleton.vue";
-import { useSkeleton } from "../composables/useSkeleton";
-import { tokenCount, usd, when } from "../format";
-import { spendApi, type SpendDay, type SpendFeature, type SpendGroup, type SpendGroupBy, type SpendReport, type SpendRequest, type SpendTokens } from "../lib/spendApi";
-import { useAppStore } from "../stores/app";
+import Drawer from "../Drawer.vue";
+import Icon from "../Icon.vue";
+import Dropdown from "../Dropdown.vue";
+import SkeletonRegion from "../SkeletonRegion.vue";
+import SpendSkeleton from "../skeletons/SpendSkeleton.vue";
+import { useSkeleton } from "../../composables/useSkeleton";
+import { tokenCount, usd, when } from "../../format";
+import { spendApi, type SpendDay, type SpendFeature, type SpendGroup, type SpendGroupBy, type SpendReport, type SpendRequest, type SpendTokens } from "../../lib/spendApi";
+import { useAppStore } from "../../stores/app";
+import AiBudgetForm from "./AiBudgetForm.vue";
 
 const store = useAppStore();
 
@@ -160,8 +160,8 @@ const detail = (r: SpendRequest) => [r.model.split("/").pop(), when(r.at), pageI
 </script>
 
 <template>
-  <header class="mb-5 flex flex-wrap items-center justify-between gap-3">
-    <h1 class="text-page font-semibold">AI spend</h1>
+  <header class="mb-4 flex flex-wrap items-center justify-between gap-3">
+    <h2 class="text-section font-semibold">AI spend and budget</h2>
     <div class="flex min-w-0 divide-x divide-line-strong rounded-md border border-line-strong">
       <Dropdown v-model="month" :options="months" label="Month" grouped />
       <Dropdown v-model="pageId" :options="pages" label="Page" grouped />
@@ -169,10 +169,14 @@ const detail = (r: SpendRequest) => [r.model.split("/").pop(), when(r.at), pageI
   </header>
 
   <SpendSkeleton v-if="skeleton" />
-  <p v-else-if="error" role="alert" class="flex items-center gap-3 border-y border-line py-6 text-small text-fg-2">
-    Couldn't load AI spend.
-    <button type="button" class="font-medium text-accent hover:underline" @click="load">Try again</button>
-  </p>
+  <template v-else-if="error">
+    <p role="alert" class="flex items-center gap-3 border-y border-line py-6 text-small text-fg-2">
+      Couldn't load AI spend.
+      <button type="button" class="font-medium text-accent hover:underline" @click="load">Try again</button>
+    </p>
+    <!-- The budget is the app's own setting, so it can still be changed while the spend report is out. -->
+    <AiBudgetForm v-if="store.aiBudget" :budget="store.aiBudget" class="border-b border-line px-4 py-3.5" @saved="load" />
+  </template>
 
   <div v-else-if="report" class="fade-in transition-opacity" :class="{ 'opacity-60': loading }" :aria-busy="loading">
     <section aria-label="Total" class="border-y border-line">
@@ -208,10 +212,7 @@ const detail = (r: SpendRequest) => [r.model.split("/").pop(), when(r.at), pageI
           <div class="h-full rounded-full" :class="barColour" :style="{ width: `${Math.min(100, usedPct)}%` }"></div>
         </div>
       </div>
-      <p v-else-if="budget" class="border-t border-line px-4 py-3 text-small text-fg-2">
-        Set a monthly budget to get a warning before it runs out.
-        <RouterLink to="/settings#ai-budget" class="ml-1.5 font-medium text-accent hover:underline">Set budget</RouterLink>
-      </p>
+      <AiBudgetForm :budget="report.budget" class="border-t border-line px-4 py-3.5" @saved="load" />
     </section>
 
     <p v-if="report.unpriced" class="px-4 pt-3 text-cap text-fg-3">
