@@ -1035,10 +1035,11 @@ export async function apiRoutes(app: FastifyInstance) {
   app.post(
     "/api/pages/:id/videos/:videoId/frame",
     route(async (req) => {
+      const user = requireOwner(req);
       await ownedPage(req);
       const p = parse(VideoParams, req.params);
       const body = parse(z.object({ frameId: z.string().regex(/^[\w.:-]{1,120}$/) }).strict(), req.body);
-      return applyFrame(p.id, p.videoId, body.frameId);
+      return applyFrame(p.id, p.videoId, body.frameId, user.id);
     }),
   );
 
@@ -1046,6 +1047,7 @@ export async function apiRoutes(app: FastifyInstance) {
     "/api/pages/:id/videos/:videoId/image",
     { bodyLimit: 4 * 1024 * 1024 }, // JPEG as base64; stays under Vercel's 4.5 MB request limit
     route(async (req) => {
+      const user = requireOwner(req);
       await ownedPage(req);
       const p = parse(VideoParams, req.params);
       const body = parse(
@@ -1056,11 +1058,13 @@ export async function apiRoutes(app: FastifyInstance) {
               .min(100)
               .max(4_000_000)
               .regex(/^[A-Za-z0-9+/=]+$/),
+            // What it is, for the thumbnail results. Pages opened before this existed don't send it.
+            kind: z.enum(["upload", "frame", "frame_text"]).default("upload"),
           })
           .strict(),
         req.body,
       );
-      return applyUploaded(p.id, p.videoId, Buffer.from(body.jpeg, "base64"));
+      return applyUploaded(p.id, p.videoId, Buffer.from(body.jpeg, "base64"), body.kind, user.id);
     }),
   );
 
@@ -1145,7 +1149,7 @@ export async function apiRoutes(app: FastifyInstance) {
     "/api/artwork/:id/apply",
     { bodyLimit: 4 * 1024 * 1024 }, // titled JPEG as base64; stays under Vercel's 4.5 MB request limit
     route(async (req) => {
-      requireOwner(req);
+      const user = requireOwner(req);
       const p = parse(z.object({ id: z.string().uuid() }), req.params);
       const body = parse(
         z
@@ -1159,7 +1163,7 @@ export async function apiRoutes(app: FastifyInstance) {
           .strict(),
         req.body ?? {},
       );
-      return applyArtwork(p.id, body.titledJpeg ? Buffer.from(body.titledJpeg, "base64") : undefined);
+      return applyArtwork(p.id, user.id, body.titledJpeg ? Buffer.from(body.titledJpeg, "base64") : undefined);
     }),
   );
 

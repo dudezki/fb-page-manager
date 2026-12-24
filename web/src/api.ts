@@ -360,6 +360,58 @@ export interface FacebookStatus {
   permalink: string | null;
 }
 
+/** What a thumbnail set on a posted video is. "earlier": one that was put back. */
+export type ThumbnailKind = "artwork" | "frame_text" | "frame" | "upload" | "earlier";
+/** One thumbnail changed on a posted video, with its result once there is one. Averages are views a day. */
+export interface ThumbnailChange {
+  id: string;
+  videoId: string;
+  title: string | null;
+  format: VideoKind | null;
+  permalink: string | null;
+  kind: ThumbnailKind;
+  changedAt: string;
+  hasBefore: boolean;
+  hasAfter: boolean;
+  /** Null while it is being measured. */
+  outcome: "better" | "worse" | "same" | "few_views" | "no_before" | "no_peers" | "too_short" | "no_views" | null;
+  /** Against what was expected; only for better, worse and same. */
+  percent: number | null;
+  before: number | null;
+  after: number | null;
+  expected: number | null;
+  days: number;
+  /** Changed again before its seven days were over. */
+  cutShort: boolean;
+  day: number | null;
+  readyAt: string | null;
+  /** The newest change of its video. */
+  latest: boolean;
+}
+export interface KindResult {
+  kind: Exclude<ThumbnailKind, "earlier">;
+  results: number;
+  /** Null until 3 changes have a result. */
+  percent: number | null;
+}
+export interface ThumbnailResults {
+  changes: ThumbnailChange[];
+  kinds: KindResult[];
+  viewsSavedAt: string | null;
+}
+export interface ViewsDay {
+  from: string;
+  views: number | null;
+  expected: number | null;
+}
+export interface ThumbnailResult {
+  change: ThumbnailChange;
+  beforeKind: ThumbnailKind | null;
+  days: ViewsDay[];
+  /** `kind` is null for the thumbnail from before the first change here. */
+  earlier: { id: string; kind: ThumbnailKind | null; from: string | null; to: string }[];
+}
+
 /** An artwork model as the picker and Settings show it; names and prices come from AI Gateway. */
 export interface ImageModel {
   id: string;
@@ -668,8 +720,13 @@ export const api = {
   videoFrames: (pageId: string, videoId: string) => request<{ frames: Frame[] }>("GET", `/api/pages/${enc(pageId)}/videos/${enc(videoId)}/frames`),
   useFrame: (pageId: string, videoId: string, frameId: string) =>
     request<{ thumbnail: string | null }>("POST", `/api/pages/${enc(pageId)}/videos/${enc(videoId)}/frame`, { frameId }),
-  useImage: (pageId: string, videoId: string, jpeg: string) =>
-    request<{ thumbnail: string | null }>("POST", `/api/pages/${enc(pageId)}/videos/${enc(videoId)}/image`, { jpeg }),
+  thumbnailResults: (pageId: string) => request<ThumbnailResults>("GET", `/api/pages/${enc(pageId)}/thumbnail-results`),
+  thumbnailResult: (id: string) => request<ThumbnailResult>("GET", `/api/thumbnail-changes/${enc(id)}`),
+  thumbnailPicture: (id: string, side: "before" | "after") => `/api/thumbnail-changes/${enc(id)}/${side}`,
+  /** Sets the thumbnail this change replaced on Facebook again. */
+  putThumbnailBack: (id: string) => request<{ thumbnail: string | null }>("POST", `/api/thumbnail-changes/${enc(id)}/put-back`, {}),
+  useImage: (pageId: string, videoId: string, jpeg: string, kind: "upload" | "frame" | "frame_text") =>
+    request<{ thumbnail: string | null }>("POST", `/api/pages/${enc(pageId)}/videos/${enc(videoId)}/image`, { jpeg, kind }),
   videoArtwork: (pageId: string, videoId: string) => request<{ artwork: Artwork[] }>("GET", `/api/pages/${enc(pageId)}/videos/${enc(videoId)}/artwork`),
   generateArtwork: (
     pageId: string,

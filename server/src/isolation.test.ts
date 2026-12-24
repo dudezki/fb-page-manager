@@ -70,6 +70,7 @@ const idsOf = (letter: "a" | "b") => {
     outfit: `saved-${letter.repeat(8)}`,
     request: id(21),
     photo: id(22),
+    change: id(23),
     video: "123456789",
   };
 };
@@ -146,6 +147,10 @@ const cases = (): Record<string, Case> => ({
   "GET /api/pages/:id/videos/:videoId/frames": at((x) => `/api/pages/${x.page}/videos/${x.video}/frames`),
   "POST /api/pages/:id/videos/:videoId/frame": at((x) => `/api/pages/${x.page}/videos/${x.video}/frame`, () => ({ frameId: "f1" })),
   "POST /api/pages/:id/videos/:videoId/image": at((x) => `/api/pages/${x.page}/videos/${x.video}/image`, () => ({ jpeg: JPEG })),
+  "GET /api/pages/:id/thumbnail-results": id("page"),
+  "GET /api/thumbnail-changes/:id": id("change"),
+  "GET /api/thumbnail-changes/:id/:side": at((x) => `/api/thumbnail-changes/${x.change}/before`),
+  "POST /api/thumbnail-changes/:id/put-back": id("change"),
   "GET /api/pages/:id/videos/:videoId/artwork": at((x) => `/api/pages/${x.page}/videos/${x.video}/artwork`),
   "POST /api/pages/:id/videos/:videoId/artwork": at((x) => `/api/pages/${x.page}/videos/${x.video}/artwork`, () => ({ kind: "video" })),
   "POST /api/artwork/:id/rating": id("artwork", () => ({ rating: 1 })),
@@ -373,6 +378,8 @@ async function fill(x: Ids) {
   await q("UPDATE ai_images SET post_id = $2 WHERE id = $1", [x.photo, x.post]);
   await q("INSERT INTO photo_posts (id, page_id, image_id, image_ids, message, fb_post_id, status, scheduled_for, plan_id) VALUES ($1, $2, $3, ARRAY[$3::uuid], $4, $5, 'scheduled', $6, $7)", [x.posted, x.page, x.image, `Posted ${s}`, `${x.page}_99`, LATER, x.plan]);
   await q("INSERT INTO video_artwork (id, page_id, video_id, prompt, model, image, rating, batch_id) VALUES ($1, $2, $3, $4, $4, $5, 5, NULL), ($6, $2, NULL, $4, $4, $5, NULL, $7)", [x.artwork, x.page, x.video, `Art ${s}`, png, x.movieArt, x.batch]);
+  await q("INSERT INTO thumbnail_changes (id, page_id, video_id, kind, artwork_id, before_path, changed_by) VALUES ($1, $2, $3, 'artwork', $4, $5, $6)", [x.change, x.page, x.video, x.artwork, `thumbnails/${x.page}/before.jpg`, x.owner]);
+  await q("INSERT INTO video_views (video_id, page_id, format, at, views) VALUES ($1, $2, 'video', now(), 77)", [`${x.video}${x.letter === "a" ? 1 : 2}`, x.page]);
   await q("INSERT INTO motion_videos (id, page_id, title, status, result_path, clip_name, started_at, finished_at, cost_usd) VALUES ($1, $2, $3, 'done', 'motion/x/result.mp4', $3, now(), now(), $4)", [x.motion, x.page, `Motion ${s}`, x === A ? 700 : 1.5]);
   await q("INSERT INTO motion_videos (id, page_id, title, status, clip_path, clip_name) VALUES ($1, $2, $3, 'draft', 'motion/x/clip.mp4', $3)", [x.draftMotion, x.page, `Motion ${s}`]);
   await q("INSERT INTO page_data_suggestions (id, page_id, field, current, proposed, why, provider) VALUES ($1, $2, 'persona', $3, $3, $3, 'p')", [x.suggestion, x.page, `Suggestion ${s}`]);

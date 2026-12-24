@@ -52,13 +52,15 @@ const props = defineProps<{
   measure?: boolean;
   /** Something to know before using it. */
   note?: string;
+  /** What has worked before, in one line. */
+  tip?: string;
   useLabel?: string;
   savingLabel?: string;
   /** Offers another way to a frame when the video can't be shown; emits "other". */
   other?: string;
 }>();
 const open = defineModel<boolean>("open", { required: true });
-const emit = defineEmits<{ use: [jpeg: Blob, source: "frame" | "upload"]; other: [] }>();
+const emit = defineEmits<{ use: [jpeg: Blob, source: "frame" | "upload", worded: boolean]; other: [] }>();
 
 const seen = shallowRef<{ width: number; height: number } | null>(null); // the opened video's own size
 const reel = computed(() => props.format === "reel");
@@ -398,7 +400,7 @@ async function use() {
     const jpeg = await canvasJpeg(c);
     localStorage.setItem(LAST_STYLE, design.value.style);
     used = true;
-    emit("use", jpeg, source.value);
+    emit("use", jpeg, source.value, hasWords.value);
   } catch (e) {
     pictureError.value = e instanceof Error ? e.message : String(e);
   } finally {
@@ -456,6 +458,7 @@ defineExpose({
     <input ref="fileInput" type="file" accept="image/jpeg,image/png,image/webp" class="hidden" @change="setImage(($event.target as HTMLInputElement).files?.[0])" />
 
     <PicturePanel v-if="!wide" v-bind="panel" v-model:design="design" v-model:time="time" @small="small = $event" @image="chooseImage" @frame="useFrame" @retry="startVideo" @other="emit('other')" />
+    <p v-if="tip" class="mb-4 text-small text-fg-2">{{ tip }}</p>
     <p v-if="note" class="mb-4 text-small text-fg-2">{{ note }}</p>
     <p v-if="shownError" role="alert" class="notice notice-bad mb-4">{{ shownError }}</p>
 
