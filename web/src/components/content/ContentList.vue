@@ -7,12 +7,14 @@ import EmptyState from "../EmptyState.vue";
 import Icon from "../Icon.vue";
 import NoPage from "../NoPage.vue";
 import ModelLogo from "../ModelLogo.vue";
+import MatchLine from "./MatchLine.vue";
 import StatusBadge from "../StatusBadge.vue";
 import UploadsSkeleton from "../skeletons/UploadsSkeleton.vue";
 import { useSkeleton } from "../../composables/useSkeleton";
 import { ago, bytes, duration, usd, when } from "../../format";
 import { batchIn, postIn, type ContentStatus, type ContentType } from "../../lib/content";
 import { modelById } from "../../lib/imageModels";
+import { excerpt, matches, movieText, postText, wordsOf } from "../../lib/search";
 import { useAppStore } from "../../stores/app";
 
 /**
@@ -20,8 +22,8 @@ import { useAppStore } from "../../stores/app";
  * its photo posts. The page draws the heading, tabs and filters and loads the photo posts; movies come from the store.
  * Desktop is one line per item and the row is the link; phones get stacked cards.
  */
-const props = defineProps<{ status: ContentStatus; type: ContentType; posts: PhotoPostListItem[]; postsLoaded: boolean }>();
-const emit = defineEmits<{ deleted: [id: string]; error: [message: string] }>();
+const props = defineProps<{ status: ContentStatus; type: ContentType; posts: PhotoPostListItem[]; postsLoaded: boolean; /** What the page is searched for. The posts are already narrowed to it. */ query: string }>();
+const emit = defineEmits<{ deleted: [id: string]; error: [message: string]; clear: [] }>();
 
 const store = useAppStore();
 const loading = computed(() => !store.batchesLoaded || (props.type === "all" && store.isOwner && !props.postsLoaded));
@@ -32,10 +34,12 @@ type Row = { id: string; at: string } & ({ kind: "movie"; b: Batch } | { kind: "
 /** When a movie went live. Facebook's own time isn't stored: the scheduled time, else when it was handed over. */
 const liveAt = (b: Batch) => b.scheduledFor ?? b.submittedAt ?? b.updatedAt;
 
+const words = computed(() => wordsOf(props.query));
 const rows = computed<Row[]>(() => {
   const s = props.status;
   const movies = store.pageBatches
     .filter(batchIn(s))
+    .filter((b) => matches(words.value, b.title, movieText(b)))
     .map((b): Row => ({ kind: "movie", id: b.id, b, at: s === "todo" ? b.createdAt : s === "scheduled" ? (b.scheduledFor ?? "") : liveAt(b) }));
   const photos =
     props.type === "movies"
@@ -74,13 +78,13 @@ function phoneNote(b: Batch): { text: string; cls: string; alert?: boolean } {
 
 // ---- Photos ----------------------------------------------------------------------------------------------------
 /** The post's one line: the caption, else what the photo shows, else that it's empty. */
-const line = (p: PhotoPostListItem) => (p.caption.trim() || p.prompt.trim() || "Empty draft").split("\n")[0];
+const line = (p: PhotoPostListItem) => (p.caption.trim() || p.prompt.trim() || "Empty draft").split("\n")[0]!;
 const hasText = (p: PhotoPostListItem) => Boolean(p.caption.trim() || p.prompt.trim());
 const modelLabel = (p: PhotoPostListItem) => (p.summary.model ? (modelById(p.summary.model)?.label ?? p.summary.model) : null);
 const provider = (p: PhotoPostListItem) => (p.summary.model ? (modelById(p.summary.model)?.provider ?? p.summary.model.split("/")[0] ?? "") : "");
 const cost = (p: PhotoPostListItem) => (p.summary.costUsd === null ? null : usd(p.summary.costUsd));
 const photoTime = (p: PhotoPostListItem) => (p.status === "posted" ? when(p.postedAt) : p.status === "scheduled" ? when(p.scheduledFor) : `Edited ${ago(p.updatedAt)}`);
-const phoneLine = (p: PhotoPostListItem) => ["Photo", modelLabel(p) ?? (p.summary.uploaded ? "Uploaded" : null), cost(p), photoTime(p)].filter(Boolean).join(" · ");
+const phoneLine = (p: PhotoPostListItem) => [p.kind === "text" ? "Text" : "Photo", modelLabel(p) ?? (p.summary.uploaded ? "Uploaded" : null), cost(p), photoTime(p)].filter(Boolean).join(" · ");
 
 async function remove(p: PhotoPostListItem) {
   if (!confirm("Delete this draft and its images? This can't be undone.")) return;
@@ -91,6 +95,9 @@ async function remove(p: PhotoPostListItem) {
     emit("error", e instanceof Error ? e.message : String(e));
   }
 }
+
+/** The title doesn't show why a movie was found, so its text does. */
+const foundIn = (r: Row) => r.kind === "movie" && excerpt(words.value, r.b.title, movieText(r.b)) !== null;
 
 /** Item, Type, Details, When, Status, row actions. UploadsSkeleton uses the same columns. */
 const COLS = "grid grid-cols-[minmax(0,1fr)_104px_184px_156px_104px_32px] items-center gap-x-4";
@@ -161,7 +168,8 @@ const empty = computed<Empty>(() => {
                 <div class="min-w-0 flex-1">
                   <!-- The row is the link; the stretched pseudo-element makes the whole row clickable. -->
                   <RouterLink :to="{ name: 'batch', params: { id: r.b.id } }" class="block truncate text-body font-medium text-fg after:absolute after:inset-0" :title="r.b.title">{{ r.b.title }}</RouterLink>
-                  <p class="truncate text-cap text-fg-3">by {{ r.b.uploadedByName ?? "unknown" }}<template v-if="!r.b.pageId"> · No Page yet</template></p>
+                  <MatchLine v-if="foundIn(r)" :query="query" :title="r.b.title" :text="movieText(r.b)" />
+                  <p v-else class="truncate text-cap text-fg-3">by {{ r.b.uploadedByName ?? "unknown" }}<template v-if="!r.b.pageId"> · No Page yet</template></p>
                 </div>
               </div>
               <span class="tnum truncate text-small text-fg-2">{{ movieType(r.b) }}</span>
@@ -186,15 +194,18 @@ const empty = computed<Empty>(() => {
               <div class="flex min-w-0 items-center gap-3">
                 <img v-if="r.p.imageId" :src="aiImageUrl(r.p.imageId)" alt="" loading="lazy" class="size-10 shrink-0 rounded bg-black object-cover" />
                 <span v-else class="grid size-10 shrink-0 place-items-center rounded bg-raised text-fg-3"><Icon name="image" :size="18" /></span>
-                <RouterLink
-                  :to="{ name: 'post', params: { id: r.p.id } }"
-                  class="block min-w-0 flex-1 truncate text-body after:absolute after:inset-0"
-                  :class="hasText(r.p) ? 'text-fg' : 'text-fg-3'"
-                  :title="line(r.p)"
-                  >{{ line(r.p) }}</RouterLink
-                >
+                <div class="min-w-0 flex-1">
+                  <RouterLink
+                    :to="{ name: 'post', params: { id: r.p.id } }"
+                    class="block truncate text-body after:absolute after:inset-0"
+                    :class="hasText(r.p) ? 'text-fg' : 'text-fg-3'"
+                    :title="line(r.p)"
+                    >{{ line(r.p) }}</RouterLink
+                  >
+                  <MatchLine v-if="query" :query="query" :title="line(r.p)" :text="postText(r.p)" />
+                </div>
               </div>
-              <span class="truncate text-small text-fg-2">Photo</span>
+              <span class="truncate text-small text-fg-2">{{ r.p.kind === "text" ? "Text" : "Photo" }}</span>
               <span class="flex min-w-0 items-center gap-2 text-small">
                 <template v-if="modelLabel(r.p)"><ModelLogo :provider="provider(r.p)" :size="18" /><span class="truncate text-fg-2">{{ modelLabel(r.p) }}</span></template>
                 <span v-else-if="r.p.summary.uploaded" class="text-fg-3">Uploaded</span>
@@ -262,6 +273,9 @@ const empty = computed<Empty>(() => {
 
   <template v-else-if="!loading">
     <NoPage v-if="!store.selectedPage" />
+    <EmptyState v-else-if="query" graphic="no-match" :title="`Nothing here matches “${query}”`">
+      <button type="button" class="btn btn-secondary max-md:h-[44px]" @click="emit('clear')">Clear search</button>
+    </EmptyState>
     <EmptyState v-else :graphic="empty.graphic" :title="empty.title" :text="empty.text">
       <RouterLink v-if="empty.to" :to="empty.to" class="btn btn-secondary max-md:h-11">{{ empty.action }}</RouterLink>
     </EmptyState>
