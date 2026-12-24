@@ -88,7 +88,7 @@ watch(
     if (!on) return;
     const tick = async () => {
       // A tab nobody looks at asks for nothing, unless it is busy uploading.
-      if (isAway() && !uploads.jobs.length) return;
+      if (isAway() && !uploads.running.length) return;
       await store.refresh();
       // Facebook uploads left mid-way (reload, or another tab) carry on from here.
       if (store.isOwner) uploads.resume(store.batches);
