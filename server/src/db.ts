@@ -16,6 +16,7 @@ import { thumbnailDefaultsMigration } from "./migrations/thumbnailDefaults.js";
 import { weekPlanMigration } from "./migrations/weekPlan.js";
 import { workspaceAiKeysMigration } from "./migrations/workspaceAiKeys.js";
 import { workspaceIsolationMigration } from "./migrations/workspaceIsolation.js";
+import { textPostsMigration } from "./migrations/textPosts.js";
 import { workspacesMigration } from "./migrations/workspaces.js";
 
 export const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 5, idleTimeoutMillis: 10_000, connectionTimeoutMillis: 10_000 });
@@ -443,6 +444,9 @@ export const migrations: string[] = [
   thumbnailDefaultsMigration,
   // Thumbnail results: daily views and thumbnail changes. See migrations/thumbnailResults.ts.
   thumbnailResultsMigration,
+  // Text posts. The live database got this one before the pins, from a deploy made ahead of its merge, so it stays first.
+  // See migrations/textPosts.ts.
+  textPostsMigration,
   // Videos pinned to the top of Content › Published. See migrations/pinnedVideos.ts.
   pinnedVideosMigration,
 ];
