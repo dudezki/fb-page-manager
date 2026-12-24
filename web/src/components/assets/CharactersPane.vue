@@ -1,53 +1,36 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
-import { aiImageUrl, api, STUDIO_LIMITS, type AiImage, type Character, type CharacterFields, type Shot } from "../api";
-import AiStatus from "../components/AiStatus.vue";
-import Icon from "../components/Icon.vue";
-import ModelPicker from "../components/ModelPicker.vue";
-import { useAiJob } from "../composables/useAiJob";
-import { fileToJpegBase64, type Aspect } from "../lib/cropImage";
-import { formatCost, modelById, useImageModelChoice } from "../lib/imageModels";
-import { useStopGeneration } from "../lib/stopGeneration";
-import AiKeyNotice from "../components/AiKeyNotice.vue";
-import { useAiReady } from "../lib/aiReady";
-import { useAppStore } from "../stores/app";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { onBeforeRouteLeave, onBeforeRouteUpdate } from "vue-router";
+import { aiImageUrl, api, STUDIO_LIMITS, type AiImage, type Character, type CharacterFields, type Shot } from "../../api";
+import AiStatus from "../AiStatus.vue";
+import Icon from "../Icon.vue";
+import ModelPicker from "../ModelPicker.vue";
+import { useAiJob } from "../../composables/useAiJob";
+import { fileToJpegBase64, type Aspect } from "../../lib/cropImage";
+import { formatCost, modelById, useImageModelChoice } from "../../lib/imageModels";
+import { useStopGeneration } from "../../lib/stopGeneration";
+import AiKeyNotice from "../AiKeyNotice.vue";
+import { useAiReady } from "../../lib/aiReady";
 
 /**
  * Characters: fictional personas for the selected Page. Each has a look (repeated in every prompt), a voice
  * (used for captions) and a reference set of up to 8 images; the first 4 go with each prompt so the same
  * person appears every time. Build the set from a portrait and a few angles, or upload images of the persona.
+ *
+ * The Characters tab of Assets. AssetsView loads the Page's characters (its Images tab uses them too) and mounts
+ * this once they are in, so the list is shared: changes made here go back through `v-model:characters`.
  */
-const store = useAppStore();
-const page = computed(() => store.selectedPage);
+const props = defineProps<{ page: { id: string; name: string } }>();
+const characters = defineModel<Character[]>("characters", { required: true });
 const aiReady = useAiReady("text");
 
-const characters = ref<Character[]>([]);
-const loaded = ref(false);
 const error = ref<string | null>(null);
 /** The character open in the pane; "new" for the create form. */
-const selectedId = ref<string | "new" | null>(null);
+const selectedId = ref<string | "new">(characters.value[0]?.id ?? "new");
 const selected = computed(() => characters.value.find((c) => c.id === selectedId.value) ?? null);
 
-async function load() {
-  const p = page.value;
-  if (!p) return;
-  loaded.value = false;
-  error.value = null;
-  try {
-    characters.value = (await api.characters(p.id)).characters;
-    if (!characters.value.some((c) => c.id === selectedId.value)) selectedId.value = characters.value[0]?.id ?? "new";
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
-  } finally {
-    loaded.value = true;
-  }
-}
-watch(() => page.value?.id, load, { immediate: true });
-
 const upsert = (c: Character) => {
-  const i = characters.value.findIndex((x) => x.id === c.id);
-  if (i >= 0) characters.value[i] = c;
-  else characters.value.push(c);
+  characters.value = characters.value.some((x) => x.id === c.id) ? characters.value.map((x) => (x.id === c.id ? c : x)) : [...characters.value, c];
 };
 
 // ---- Persona fields ----------------------------------------------------------------------
@@ -63,12 +46,12 @@ const dirty = computed(() => {
 const draftJob = useAiJob();
 let draftCtl: AbortController | null = null;
 async function draftWithAi() {
-  if (!page.value || !brief.value.trim()) return;
+  if (!brief.value.trim()) return;
   draftCtl?.abort();
   draftCtl = new AbortController();
   draftJob.start(["Reading the brief…", "Inventing the persona…", "Writing the look and voice…"]);
   try {
-    const { draft } = await api.draftPersona(page.value.id, brief.value.trim(), draftCtl.signal);
+    const { draft } = await api.draftPersona(props.page.id, brief.value.trim(), draftCtl.signal);
     form.value = { name: draft.name, look: draft.look, voice: draft.voice };
     draftJob.done(`Drafted by ${draft.provider} · review, then save`);
   } catch (e) {
@@ -80,12 +63,12 @@ async function draftWithAi() {
 }
 
 async function save() {
-  if (!page.value || !form.value.name.trim()) return;
+  if (!form.value.name.trim()) return;
   saving.value = true;
   error.value = null;
   try {
     const fields = { name: form.value.name.trim(), look: form.value.look.trim(), voice: form.value.voice.trim() };
-    const { character } = selected.value ? await api.updateCharacter(selected.value.id, fields) : await api.createCharacter(page.value.id, fields);
+    const { character } = selected.value ? await api.updateCharacter(selected.value.id, fields) : await api.createCharacter(props.page.id, fields);
     upsert(character);
     selectedId.value = character.id;
     form.value = { name: character.name, look: character.look, voice: character.voice };
@@ -241,21 +224,28 @@ watch(
   },
   { immediate: true },
 );
+
+// ---- Don't lose unsaved work: the other tab, another page and closing the window all ask first ----
+const leave = () => !dirty.value || window.confirm(`Leave without saving ${selected.value ? `the changes to ${selected.value.name}` : "the new character"}?`);
+onBeforeRouteLeave(leave);
+onBeforeRouteUpdate(leave);
+const beforeUnload = (e: BeforeUnloadEvent) => {
+  if (dirty.value) e.preventDefault();
+};
+window.addEventListener("beforeunload", beforeUnload);
+onBeforeUnmount(() => window.removeEventListener("beforeunload", beforeUnload));
+
+/** The page heading's primary action on this tab lives in AssetsView; it calls this. */
+defineExpose({ startNew: () => (selectedId.value = "new"), isNew: computed(() => selectedId.value === "new") });
 </script>
 
 <template>
-  <header class="mb-6 flex flex-wrap items-end gap-x-6 gap-y-3 border-b border-line pb-4">
-    <h1 class="flex-1 text-page font-semibold">Characters</h1>
-    <button class="btn btn-primary" :disabled="!page || selectedId === 'new'" @click="selectedId = 'new'"><Icon name="user" /> New character</button>
-  </header>
-
-  <p v-if="!page" class="text-small text-fg-3">Connect a Page in Settings first.</p>
   <p v-if="error" role="alert" class="notice notice-bad mb-4">{{ error }}</p>
 
-  <div v-if="page" class="grid gap-8 md:grid-cols-[220px_minmax(0,1fr)]">
+  <div class="grid gap-8 md:grid-cols-[220px_minmax(0,1fr)]">
     <!-- List -->
     <nav aria-label="Characters" class="flex flex-col gap-0.5">
-      <p v-if="loaded && !characters.length" class="px-2 text-small text-fg-3">No characters on {{ page.name }} yet.</p>
+      <p v-if="!characters.length" class="px-2 text-small text-fg-3">No characters on {{ page.name }} yet.</p>
       <button
         v-for="c in characters"
         :key="c.id"

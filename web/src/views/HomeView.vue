@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from "vue";
-import { RouterLink } from "vue-router";
+import { RouterLink, useRoute } from "vue-router";
 import { api, type Dashboard } from "../api";
 import Icon from "../components/Icon.vue";
 import PostList from "../components/PostList.vue";
 import AiStatus from "../components/AiStatus.vue";
 import ContributorsBand from "../components/ContributorsBand.vue";
+import HomeTabs from "../components/home/HomeTabs.vue";
+import PageDataPane from "../components/home/PageDataPane.vue";
 import { useAiJob } from "../composables/useAiJob";
 import HomeSkeleton from "../components/skeletons/HomeSkeleton.vue";
 import StrategyBones from "../components/skeletons/StrategyBones.vue";
@@ -16,6 +18,18 @@ import { useAiReady } from "../lib/aiReady";
 import { useAppStore } from "../stores/app";
 
 const store = useAppStore();
+const route = useRoute();
+/**
+ * Home's tabs. Content plan and Audience are the super admin's and have their own addresses (/plan and /audience);
+ * everyone else, and phones, see the Overview alone.
+ */
+const tab = computed(() => (!store.isOwner ? "overview" : route.name === "page-data" ? "plan" : route.name === "audience" ? "audience" : "overview"));
+/** The counts beside the tabs, known once the Content plan or Audience tab has loaded for this Page. */
+const tabCounts = ref<{ ideas: number; audience: number } | null>(null);
+watch(
+  () => store.selectedPage?.id,
+  () => (tabCounts.value = null),
+);
 const aiReady = useAiReady("text");
 const data = ref<Dashboard | null>(null);
 const loading = ref(false);
@@ -126,175 +140,185 @@ const confidenceLabel = { high: "High confidence", medium: "Medium confidence", 
     </div>
   </section>
 
-  <HomeSkeleton v-else-if="skeleton" />
-  <div v-else-if="data" class="fade-in">
-    <header class="mb-6 flex items-end gap-3 max-md:mb-4 max-md:items-center">
-      <div class="min-w-0 flex-1">
-        <h1 class="text-page font-semibold text-balance">{{ data.page.name }}</h1>
-        <p class="mt-1 text-small text-fg-3">
-          <template v-if="syncBusy">Syncing with Facebook…</template>
-          <template v-else>Synced {{ ago(data.page.lastSyncedAt) }} · {{ data.postCount }} posts in the last 90 days</template>
-        </p>
-      </div>
-      <button v-if="store.isOwner && data.page.connected" class="btn btn-secondary max-md:w-11 max-md:px-0" :disabled="syncBusy" @click="sync">
-        <Icon name="refresh" :size="18" :class="{ 'animate-spin': syncBusy }" /> <span class="max-md:sr-only">Sync now</span>
-      </button>
-    </header>
-
-    <p v-if="error" role="alert" class="notice notice-bad mb-4">{{ error }}</p>
-    <details v-if="data.page.syncError" class="notice notice-warn mb-4">
-      <summary class="cursor-pointer">Some Facebook data could not be read</summary>
-      <pre class="mt-2 font-sans whitespace-pre-wrap text-fg-2">{{ data.page.syncError }}</pre>
-    </details>
-
-    <!-- New batches notice -->
-    <RouterLink
-      v-if="store.isOwner && store.newBatches.length"
-      to="/batches"
-      class="mb-6 flex items-center gap-3 rounded-lg border border-accent/30 bg-accent-soft px-4 py-3 hover:border-accent/60 max-md:mb-3 max-md:rounded-[14px]"
-    >
-      <Icon name="film" :size="18" class="text-accent" />
-      <span class="flex-1 text-body">
-        <strong class="font-semibold">{{ store.newBatches.length }} new {{ store.newBatches.length === 1 ? "movie" : "movies" }}</strong> waiting for review
-        <span v-if="missingThumbs" class="text-fg-2"> · {{ missingThumbs }} without a thumbnail</span>
-      </span>
-      <span class="text-small font-medium text-accent max-md:hidden">Review uploads</span>
-      <Icon name="chevron-right" class="text-accent" />
-    </RouterLink>
-
-    <!-- Stat band -->
-    <section
-      aria-label="Page stats"
-      class="panel mb-6 grid grid-cols-2 divide-line lg:grid-cols-4 lg:divide-x max-lg:gap-y-4 max-md:mb-3 max-md:gap-y-0 max-md:py-1"
-    >
-      <div v-for="s in stats" :key="s.label" class="px-5 py-4 max-md:px-4 max-md:py-3">
-        <p class="text-small text-fg-2">{{ s.label }}</p>
-        <p class="tnum mt-1 flex items-baseline gap-2 text-stat font-semibold">
-          {{ num(s.value) }}
-          <span v-if="pct(s.change)" class="text-small font-medium" :class="(s.change ?? 0) >= 0 ? 'text-ok' : 'text-bad'">{{ pct(s.change) }}</span>
-        </p>
-        <p class="mt-0.5 text-cap text-fg-3">{{ s.note }}</p>
-      </div>
-    </section>
-
-    <ContributorsBand v-if="store.isOwner && data.contributors?.length" :people="data.contributors" class="mb-6 max-md:mb-3" />
-
-    <!-- Strategy (desktop only: phones keep Home to the numbers) -->
-    <section class="panel mb-6 p-5 max-md:hidden" aria-labelledby="strategy-h">
-      <div class="mb-4 flex min-h-[32px] items-center gap-3">
-        <h2 id="strategy-h" class="flex flex-1 items-center gap-2 text-section font-semibold whitespace-nowrap">
-          <Icon name="sparkles" class="text-accent" /> Strategy for this week
-        </h2>
-        <!-- The AI's activity sits beside the button, where the line about the last strategy is, so nothing below moves. -->
-        <AiStatus
-          v-if="strategyJob.state"
-          class="max-w-[60%]"
-          :state="strategyJob.state"
-          :steps="strategyJob.steps"
-          :label="strategyJob.label"
-          :started-at="strategyJob.startedAt"
-          @retry="makeStrategy"
-        />
-        <span v-else-if="data.strategy" class="min-w-0 truncate text-cap text-fg-3">
-          From {{ data.strategy.postCount }} posts · {{ ago(data.strategy.generatedAt) }} · {{ data.strategy.provider }}
-        </span>
-        <button v-if="enoughHistory && store.isOwner && aiReady" class="btn btn-secondary shrink-0" :disabled="strategyBusy" @click="makeStrategy">
-          <Icon name="sparkles" />
-          {{ data.strategy ? "Refresh" : "Generate strategy" }}
+  <template v-else-if="skeleton || data">
+    <!-- The heading stays above every tab; the Overview's skeleton brings the tab row with it. -->
+    <HomeSkeleton v-if="skeleton" :overview="tab === 'overview'" />
+    <div v-else-if="data" class="fade-in">
+      <header class="mb-6 flex items-end gap-3 max-md:mb-4 max-md:items-center">
+        <div class="min-w-0 flex-1">
+          <h1 class="text-page font-semibold text-balance">{{ data.page.name }}</h1>
+          <p class="mt-1 text-small text-fg-3">
+            <template v-if="syncBusy">Syncing with Facebook…</template>
+            <template v-else>Synced {{ ago(data.page.lastSyncedAt) }} · {{ data.postCount }} posts in the last 90 days</template>
+          </p>
+        </div>
+        <button v-if="store.isOwner && data.page.connected" class="btn btn-secondary max-md:w-11 max-md:px-0" :disabled="syncBusy" @click="sync">
+          <Icon name="refresh" :size="18" :class="{ 'animate-spin': syncBusy }" /> <span class="max-md:sr-only">Sync now</span>
         </button>
-      </div>
+      </header>
 
-      <div v-if="!enoughHistory" class="flex items-start gap-3 rounded-md bg-raised px-4 py-3">
-        <Icon name="chart" :size="18" class="mt-0.5 text-fg-3" />
-        <div>
-          <p class="text-body font-medium">Not enough history yet</p>
-          <p class="mt-0.5 text-small text-fg-2">
-            Recommendations need {{ minPosts }} posts with insights; this Page has {{ data.postsWithInsights }}. Until then, posting times use labelled
-            defaults.
-          </p>
-        </div>
-      </div>
-      <StrategyBones v-else-if="strategyBusy" ai :count="data.strategy?.items.length ?? 4" :min-height="strategyHeight" />
-      <AiKeyNotice v-else-if="!data.strategy && !aiReady" to="get a weekly strategy from AI" />
-      <p v-else-if="!data.strategy" class="text-small text-fg-2">
-        Generate a strategy to get recommendations drawn from this Page's own posts. Each one cites the numbers behind it.
-      </p>
-      <ol v-else ref="strategyList" :key="data.strategy.generatedAt" class="ai-reveal grid gap-3 md:grid-cols-2">
-        <li v-for="(item, i) in data.strategy.items" :key="i" class="rounded-md border border-line bg-raised p-4">
-          <p class="text-body font-semibold">{{ item.title }}</p>
-          <p class="mt-1 text-small text-fg-2">{{ item.detail }}</p>
-          <p class="mt-3 flex items-start gap-1.5 text-cap text-fg-3">
-            <Icon name="chart" :size="14" class="mt-px" /><span>{{ item.evidence }}</span>
-          </p>
-          <p class="mt-2 text-cap" :class="item.confidence === 'high' ? 'text-ok' : item.confidence === 'medium' ? 'text-fg-2' : 'text-warn'">
-            {{ confidenceLabel[item.confidence] }}
-          </p>
-        </li>
-      </ol>
-    </section>
+      <p v-if="error" role="alert" class="notice notice-bad mb-4">{{ error }}</p>
+      <details v-if="data.page.syncError" class="notice notice-warn mb-4">
+        <summary class="cursor-pointer">Some Facebook data could not be read</summary>
+        <pre class="mt-2 font-sans whitespace-pre-wrap text-fg-2">{{ data.page.syncError }}</pre>
+      </details>
 
-    <div class="grid grid-cols-[minmax(0,1fr)] gap-6 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
-      <!-- Daily series -->
-      <section class="panel p-5" aria-labelledby="series-h">
-        <h2 id="series-h" class="mb-4 text-section font-semibold">{{ data.series.metric === "reach" ? "Reach" : "Views" }} by day</h2>
-        <div v-if="bars.length" class="flex h-[160px] items-end gap-[3px]" role="img" :aria-label="`Daily ${data.series.metric} for the last 28 days`">
-          <div v-for="b in bars" :key="b.day" class="group relative flex-1 rounded-t-sm bg-accent/70 hover:bg-accent" :style="{ height: `${b.h}%` }">
-            <span
-              class="tnum pointer-events-none absolute bottom-full left-1/2 z-10 mb-1 hidden -translate-x-1/2 rounded bg-raised px-1.5 py-0.5 text-cap whitespace-nowrap shadow-lg ring-1 ring-line-strong group-hover:block"
-              >{{ b.day.slice(5) }} · {{ num(b.value) }}</span
-            >
+      <template v-if="tab === 'overview'">
+        <HomeTabs v-if="store.isOwner" :ideas="tabCounts?.ideas" :audience="tabCounts?.audience" />
+
+        <!-- New batches notice -->
+        <RouterLink
+          v-if="store.isOwner && store.newBatches.length"
+          to="/batches"
+          class="mb-6 flex items-center gap-3 rounded-lg border border-accent/30 bg-accent-soft px-4 py-3 hover:border-accent/60 max-md:mb-3 max-md:rounded-[14px]"
+        >
+          <Icon name="film" :size="18" class="text-accent" />
+          <span class="flex-1 text-body">
+            <strong class="font-semibold">{{ store.newBatches.length }} new {{ store.newBatches.length === 1 ? "movie" : "movies" }}</strong> waiting for review
+            <span v-if="missingThumbs" class="text-fg-2"> · {{ missingThumbs }} without a thumbnail</span>
+          </span>
+          <span class="text-small font-medium text-accent max-md:hidden">Review uploads</span>
+          <Icon name="chevron-right" class="text-accent" />
+        </RouterLink>
+
+        <!-- Stat band -->
+        <section
+          aria-label="Page stats"
+          class="panel mb-6 grid grid-cols-2 divide-line lg:grid-cols-4 lg:divide-x max-lg:gap-y-4 max-md:mb-3 max-md:gap-y-0 max-md:py-1"
+        >
+          <div v-for="s in stats" :key="s.label" class="px-5 py-4 max-md:px-4 max-md:py-3">
+            <p class="text-small text-fg-2">{{ s.label }}</p>
+            <p class="tnum mt-1 flex items-baseline gap-2 text-stat font-semibold">
+              {{ num(s.value) }}
+              <span v-if="pct(s.change)" class="text-small font-medium" :class="(s.change ?? 0) >= 0 ? 'text-ok' : 'text-bad'">{{ pct(s.change) }}</span>
+            </p>
+            <p class="mt-0.5 text-cap text-fg-3">{{ s.note }}</p>
           </div>
-        </div>
-        <p v-else class="py-10 text-center text-small text-fg-3">No daily data yet. Sync to fetch it.</p>
-        <div v-if="bars.length" class="tnum mt-2 flex justify-between text-cap text-fg-3">
-          <span>{{ bars[0]?.day.slice(5) }}</span><span>{{ bars.at(-1)?.day.slice(5) }}</span>
-        </div>
-      </section>
+        </section>
 
-      <!-- Heatmap -->
-      <section class="panel p-5" aria-labelledby="heat-h">
-        <h2 id="heat-h" class="text-section font-semibold">Best times to post</h2>
-        <p class="mb-4 text-cap text-fg-3">Average views vs your median post, by local time</p>
-        <table class="tnum w-full border-separate border-spacing-[3px] text-cap">
-          <thead>
-            <tr>
-              <th class="w-10" />
-              <th v-for="b in data.heatmap.blocks" :key="b" scope="col" class="font-normal text-fg-3">{{ b }}</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="(row, d) in data.heatmap.cells" :key="d">
-              <th scope="row" class="pr-1 text-left font-normal text-fg-3">{{ data.heatmap.weekdays[d] }}</th>
-              <td
-                v-for="(c, bi) in row"
-                :key="bi"
-                class="h-6 rounded-sm text-center"
-                :class="c.posts ? 'text-fg' : 'bg-raised'"
-                :style="c.posts && c.lift !== null ? { background: `rgb(122 178 255 / ${Math.min(0.9, 0.12 + c.lift * 0.3)})` } : undefined"
-                :title="c.posts ? `${c.posts} posts · ${c.lift?.toFixed(1)}× median` : 'No posts'"
-              >
-                <span class="sr-only">{{ c.posts ? `${c.lift?.toFixed(1)} times median, ${c.posts} posts` : "no posts" }}</span>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </section>
+        <ContributorsBand v-if="store.isOwner && data.contributors?.length" :people="data.contributors" class="mb-6 max-md:mb-3" />
+
+        <!-- Strategy (desktop only: phones keep Home to the numbers) -->
+        <section class="panel mb-6 p-5 max-md:hidden" aria-labelledby="strategy-h">
+          <div class="mb-4 flex min-h-[32px] items-center gap-3">
+            <h2 id="strategy-h" class="flex flex-1 items-center gap-2 text-section font-semibold whitespace-nowrap">
+              <Icon name="sparkles" class="text-accent" /> Strategy for this week
+            </h2>
+            <!-- The AI's activity sits beside the button, where the line about the last strategy is, so nothing below moves. -->
+            <AiStatus
+              v-if="strategyJob.state"
+              class="max-w-[60%]"
+              :state="strategyJob.state"
+              :steps="strategyJob.steps"
+              :label="strategyJob.label"
+              :started-at="strategyJob.startedAt"
+              @retry="makeStrategy"
+            />
+            <span v-else-if="data.strategy" class="min-w-0 truncate text-cap text-fg-3">
+              From {{ data.strategy.postCount }} posts · {{ ago(data.strategy.generatedAt) }} · {{ data.strategy.provider }}
+            </span>
+            <button v-if="enoughHistory && store.isOwner && aiReady" class="btn btn-secondary shrink-0" :disabled="strategyBusy" @click="makeStrategy">
+              <Icon name="sparkles" />
+              {{ data.strategy ? "Refresh" : "Generate strategy" }}
+            </button>
+          </div>
+
+          <div v-if="!enoughHistory" class="flex items-start gap-3 rounded-md bg-raised px-4 py-3">
+            <Icon name="chart" :size="18" class="mt-0.5 text-fg-3" />
+            <div>
+              <p class="text-body font-medium">Not enough history yet</p>
+              <p class="mt-0.5 text-small text-fg-2">
+                Recommendations need {{ minPosts }} posts with insights; this Page has {{ data.postsWithInsights }}. Until then, posting times use labelled
+                defaults.
+              </p>
+            </div>
+          </div>
+          <StrategyBones v-else-if="strategyBusy" ai :count="data.strategy?.items.length ?? 4" :min-height="strategyHeight" />
+          <AiKeyNotice v-else-if="!data.strategy && !aiReady" to="get a weekly strategy from AI" />
+          <p v-else-if="!data.strategy" class="text-small text-fg-2">
+            Generate a strategy to get recommendations drawn from this Page's own posts. Each one cites the numbers behind it.
+          </p>
+          <ol v-else ref="strategyList" :key="data.strategy.generatedAt" class="ai-reveal grid gap-3 md:grid-cols-2">
+            <li v-for="(item, i) in data.strategy.items" :key="i" class="rounded-md border border-line bg-raised p-4">
+              <p class="text-body font-semibold">{{ item.title }}</p>
+              <p class="mt-1 text-small text-fg-2">{{ item.detail }}</p>
+              <p class="mt-3 flex items-start gap-1.5 text-cap text-fg-3">
+                <Icon name="chart" :size="14" class="mt-px" /><span>{{ item.evidence }}</span>
+              </p>
+              <p class="mt-2 text-cap" :class="item.confidence === 'high' ? 'text-ok' : item.confidence === 'medium' ? 'text-fg-2' : 'text-warn'">
+                {{ confidenceLabel[item.confidence] }}
+              </p>
+            </li>
+          </ol>
+        </section>
+
+        <div class="grid grid-cols-[minmax(0,1fr)] gap-6 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
+          <!-- Daily series -->
+          <section class="panel p-5" aria-labelledby="series-h">
+            <h2 id="series-h" class="mb-4 text-section font-semibold">{{ data.series.metric === "reach" ? "Reach" : "Views" }} by day</h2>
+            <div v-if="bars.length" class="flex h-[160px] items-end gap-[3px]" role="img" :aria-label="`Daily ${data.series.metric} for the last 28 days`">
+              <div v-for="b in bars" :key="b.day" class="group relative flex-1 rounded-t-sm bg-accent/70 hover:bg-accent" :style="{ height: `${b.h}%` }">
+                <span
+                  class="tnum pointer-events-none absolute bottom-full left-1/2 z-10 mb-1 hidden -translate-x-1/2 rounded bg-raised px-1.5 py-0.5 text-cap whitespace-nowrap shadow-lg ring-1 ring-line-strong group-hover:block"
+                  >{{ b.day.slice(5) }} · {{ num(b.value) }}</span
+                >
+              </div>
+            </div>
+            <p v-else class="py-10 text-center text-small text-fg-3">No daily data yet. Sync to fetch it.</p>
+            <div v-if="bars.length" class="tnum mt-2 flex justify-between text-cap text-fg-3">
+              <span>{{ bars[0]?.day.slice(5) }}</span><span>{{ bars.at(-1)?.day.slice(5) }}</span>
+            </div>
+          </section>
+
+          <!-- Heatmap -->
+          <section class="panel p-5" aria-labelledby="heat-h">
+            <h2 id="heat-h" class="text-section font-semibold">Best times to post</h2>
+            <p class="mb-4 text-cap text-fg-3">Average views vs your median post, by local time</p>
+            <table class="tnum w-full border-separate border-spacing-[3px] text-cap">
+              <thead>
+                <tr>
+                  <th class="w-10" />
+                  <th v-for="b in data.heatmap.blocks" :key="b" scope="col" class="font-normal text-fg-3">{{ b }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="(row, d) in data.heatmap.cells" :key="d">
+                  <th scope="row" class="pr-1 text-left font-normal text-fg-3">{{ data.heatmap.weekdays[d] }}</th>
+                  <td
+                    v-for="(c, bi) in row"
+                    :key="bi"
+                    class="h-6 rounded-sm text-center"
+                    :class="c.posts ? 'text-fg' : 'bg-raised'"
+                    :style="c.posts && c.lift !== null ? { background: `rgb(122 178 255 / ${Math.min(0.9, 0.12 + c.lift * 0.3)})` } : undefined"
+                    :title="c.posts ? `${c.posts} posts · ${c.lift?.toFixed(1)}× median` : 'No posts'"
+                  >
+                    <span class="sr-only">{{ c.posts ? `${c.lift?.toFixed(1)} times median, ${c.posts} posts` : "no posts" }}</span>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </section>
+        </div>
+
+        <!-- Videos: best performers beside the newest -->
+        <div class="mt-6 grid gap-6 lg:grid-cols-2">
+          <section class="panel min-w-0 p-5" aria-labelledby="top-h">
+            <h2 id="top-h" class="text-section font-semibold">Top videos</h2>
+            <p class="mb-2 text-cap text-fg-3">Most views, last 60 days</p>
+            <PostList :posts="data.topPosts" empty="No posts with insights yet." />
+          </section>
+          <section class="panel min-w-0 p-5" aria-labelledby="latest-h">
+            <h2 id="latest-h" class="text-section font-semibold">Latest videos</h2>
+            <p class="mb-2 text-cap text-fg-3">Newest first</p>
+            <PostList :posts="data.latestPosts ?? []" empty="No posts yet. Sync to fetch them." />
+          </section>
+        </div>
+      </template>
     </div>
 
-    <!-- Videos: best performers beside the newest -->
-    <div class="mt-6 grid gap-6 lg:grid-cols-2">
-      <section class="panel min-w-0 p-5" aria-labelledby="top-h">
-        <h2 id="top-h" class="text-section font-semibold">Top videos</h2>
-        <p class="mb-2 text-cap text-fg-3">Most views, last 60 days</p>
-        <PostList :posts="data.topPosts" empty="No posts with insights yet." />
-      </section>
-      <section class="panel min-w-0 p-5" aria-labelledby="latest-h">
-        <h2 id="latest-h" class="text-section font-semibold">Latest videos</h2>
-        <p class="mb-2 text-cap text-fg-3">Newest first</p>
-        <PostList :posts="data.latestPosts ?? []" empty="No posts yet. Sync to fetch them." />
-      </section>
-    </div>
-  </div>
+    <!-- Content plan and Audience share one pane, so moving between them loads nothing again. -->
+    <PageDataPane v-if="tab !== 'overview'" :tab="tab" @counts="tabCounts = $event" />
+  </template>
 
   <p v-else-if="error" role="alert" class="notice notice-bad">{{ error }}</p>
 </template>

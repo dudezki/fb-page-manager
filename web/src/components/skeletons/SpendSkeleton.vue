@@ -5,7 +5,7 @@ import SkeletonRegion from "../SkeletonRegion.vue";
 import BoneLine from "./BoneLine.vue";
 
 /**
- * AI spend while the month loads: the totals, the budget line, "By day" and its 212px chart, then the breakdown.
+ * AI spend while the month loads: the totals, the budget line and controls, "By day" and its 212px chart, then the breakdown.
  * The budget is already known to the app (it drives the warning banner), so the budget cell and line follow it;
  * until it is read, a budget is assumed.
  */
@@ -33,7 +33,11 @@ const bars = [70, 110, 60, 140, 95, 160, 120, 85, 115, 180, 100, 130, 75, 150, 9
         </div>
         <span class="bone mt-2 h-1.5 rounded-full" />
       </div>
-      <div v-else class="border-t border-line px-4 py-3"><BoneLine :line="18" class="w-80 max-w-full" /></div>
+      <!-- The budget controls: one row on desktop; on phones a 2-row-and-Save stack with its note beneath. -->
+      <div class="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line px-4 py-3.5">
+        <span class="bone h-[50px] w-[470px] rounded-md max-md:h-[146px] max-md:w-full" />
+        <div class="min-w-0 flex-1 basis-60 max-md:min-h-8"><BoneLine :line="16" class="w-80 max-w-full" /></div>
+      </div>
     </div>
 
     <section class="mt-7 max-md:hidden">

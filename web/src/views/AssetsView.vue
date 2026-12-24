@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { useRouter } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import { aiImageUrl, api, MAX_PHOTOS, type Character } from "../api";
 import AssetGenerator from "../components/AssetGenerator.vue";
+import CharactersPane from "../components/assets/CharactersPane.vue";
 import Drawer from "../components/Drawer.vue";
 import Icon from "../components/Icon.vue";
 import StatusBar from "../components/StatusBar.vue";
@@ -15,10 +16,16 @@ import { useAppStore } from "../stores/app";
 /**
  * Every image stored for the selected Page: photos made for posts, character images and uploads.
  * Pick one to see where it came from and re-use it: start a post with it, or add it to a character's reference set.
+ *
+ * Two tabs, each with its own address: Images (`assets`) and Characters (`characters`, see CharactersPane).
+ * The Page's characters are loaded for both (Images offers them, the tab counts them); images only for Images.
  */
 const store = useAppStore();
+const route = useRoute();
 const router = useRouter();
 const page = computed(() => store.selectedPage);
+const tab = computed<"images" | "characters">(() => (route.name === "characters" ? "characters" : "images"));
+const pane = ref<InstanceType<typeof CharactersPane> | null>(null);
 
 const FILTERS: { key: AssetFilter; label: string }[] = [
   { key: "all", label: "All" },
@@ -28,6 +35,10 @@ const FILTERS: { key: AssetFilter; label: string }[] = [
   { key: "upload", label: "Uploads" },
   { key: "used", label: "Used in posts" },
 ];
+const TABS = [
+  { key: "images", label: "Images", to: "assets" },
+  { key: "characters", label: "Characters", to: "characters" },
+] as const;
 const filter = ref<AssetFilter>("all");
 const search = ref("");
 const data = ref<AssetList | null>(null);
@@ -36,6 +47,13 @@ const error = ref<string | null>(null);
 const selectedId = ref<string | null>(null);
 const selected = computed(() => data.value?.assets.find((a) => a.id === selectedId.value) ?? null);
 const characters = ref<Character[]>([]);
+const charactersLoaded = ref(false);
+// Declared here because the watchers below run at once and reset them.
+const selecting = ref(false);
+const picks = ref<string[]>([]);
+const note = ref<string | null>(null);
+const generatorOpen = ref(false);
+const generatorBusy = ref(false);
 
 let ctl: AbortController | null = null;
 async function load(append = false) {
@@ -62,9 +80,29 @@ watch(
     data.value = null;
     selectedId.value = null;
     characters.value = [];
+    charactersLoaded.value = false;
     if (!id) return;
-    void load();
-    characters.value = (await api.characters(id).catch(() => ({ characters: [] }))).characters;
+    try {
+      const r = await api.characters(id);
+      if (page.value?.id === id) characters.value = r.characters;
+    } catch (e) {
+      // Images works without them; the Characters tab has nothing else to show.
+      if (page.value?.id === id && tab.value === "characters") error.value = e instanceof Error ? e.message : String(e);
+    } finally {
+      if (page.value?.id === id) charactersLoaded.value = true;
+    }
+  },
+  { immediate: true },
+);
+// Images load when their tab is showing, and again on coming back: Characters may have made or deleted some.
+watch(
+  [() => page.value?.id, tab],
+  () => {
+    stopSelecting();
+    generatorOpen.value = false;
+    error.value = null;
+    if (tab.value === "images") void load();
+    else ctl?.abort();
   },
   { immediate: true },
 );
@@ -148,9 +186,6 @@ const useInMotion = (a: Asset) => router.push({ name: "new-batch", query: { tab:
 
 // ---- Select several for one post (Figma 34) ------------------------------------------------
 // Numbers show the order the photos will have. Shift-click picks a range; a long press starts selecting on phones.
-const selecting = ref(false);
-const picks = ref<string[]>([]);
-const note = ref<string | null>(null);
 function startSelecting(first?: Asset) {
   selecting.value = true;
   picks.value = first ? [first.id] : [];
@@ -202,7 +237,6 @@ function onEsc(e: KeyboardEvent) {
 }
 window.addEventListener("keydown", onEsc);
 onBeforeUnmount(() => window.removeEventListener("keydown", onEsc));
-watch(() => page.value?.id, stopSelecting);
 const useSelected = () =>
   act("post", async () => {
     const { post } = await assetsApi.newPostFrom(page.value!.id, picks.value);
@@ -210,8 +244,6 @@ const useSelected = () =>
   });
 
 // ---- Generate asset (Figma 31): New Post's generator in a drawer; Upload is its second tab ----
-const generatorOpen = ref(false);
-const generatorBusy = ref(false);
 async function onSaved(id: string) {
   await load();
   if (data.value?.assets.some((a) => a.id === id)) selectedId.value = id;
@@ -234,16 +266,41 @@ function onKey(e: KeyboardEvent, a: Asset) {
 <template>
   <header class="mb-4 flex flex-wrap items-end gap-3 md:mb-5">
     <h1 class="flex-1 text-page font-semibold">Assets</h1>
-    <button v-if="page" class="btn btn-ghost" :aria-pressed="selecting" @click="selecting ? stopSelecting() : startSelecting()">
-      {{ selecting ? "Done selecting" : "Select" }}
-    </button>
-    <button class="btn btn-primary" :disabled="!page" @click="generatorOpen = true"><Icon name="sparkles" /> Generate asset</button>
+    <button v-if="tab === 'characters'" class="btn btn-primary" :disabled="!pane || pane.isNew" @click="pane?.startNew()"><Icon name="user" /> New character</button>
+    <template v-else>
+      <button v-if="page" class="btn btn-ghost" :aria-pressed="selecting" @click="selecting ? stopSelecting() : startSelecting()">
+        {{ selecting ? "Done selecting" : "Select" }}
+      </button>
+      <button class="btn btn-primary" :disabled="!page" @click="generatorOpen = true"><Icon name="sparkles" /> Generate asset</button>
+    </template>
   </header>
+
+  <!-- Links, not buttons: each tab has its own address. RouterLink marks the current one (aria-current="page"). -->
+  <nav aria-label="Assets" class="mb-4 flex gap-1 border-b border-line">
+    <RouterLink
+      v-for="t in TABS"
+      :key="t.key"
+      :to="{ name: t.to }"
+      class="-mb-px flex h-9 items-center gap-1.5 border-b-2 px-3 text-small max-md:h-11"
+      :class="tab === t.key ? 'border-accent font-medium text-fg' : 'border-transparent text-fg-2 hover:text-fg'"
+    >
+      {{ t.label }}
+      <span v-if="t.key === 'images' ? data : page && charactersLoaded" class="tnum text-cap text-fg-3">{{ t.key === "images" ? data?.counts.all : characters.length }}</span>
+    </RouterLink>
+  </nav>
 
   <p v-if="!page" class="text-small text-fg-3">Connect a Page in Settings first.</p>
   <p v-if="error" role="alert" class="notice notice-bad mb-4">{{ error }}</p>
 
-  <template v-if="page">
+  <template v-if="page && tab === 'characters'">
+    <CharactersPane v-if="charactersLoaded" ref="pane" :key="page.id" v-model:characters="characters" :page="page" />
+    <!-- The list's rows while the characters load, so the pane does not open on an empty form and then change. -->
+    <div v-else class="grid gap-8 md:grid-cols-[220px_minmax(0,1fr)]" aria-hidden="true">
+      <div class="flex flex-col gap-0.5"><span v-for="i in 3" :key="i" class="bone h-10 rounded-md" /></div>
+    </div>
+  </template>
+
+  <template v-else-if="page">
     <div class="mb-4 flex flex-wrap items-center gap-2">
       <div role="radiogroup" aria-label="Show" class="flex flex-wrap gap-2">
         <button
