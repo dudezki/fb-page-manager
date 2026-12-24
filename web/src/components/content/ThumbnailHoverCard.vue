@@ -8,10 +8,13 @@ import ThumbnailPicture from "./ThumbnailPicture.vue";
 /** Both thumbnails of a change in full, while its row's pair is hovered or its row has keyboard focus. */
 const props = defineProps<{ change: ThumbnailChange | null; anchor: HTMLElement | null; open: boolean }>();
 
+const box = (c: ThumbnailChange, side: "before" | "after") => boxOf(c, side, "min(360px, 40vw)", "min(320px, 42vh)");
+
 const card = ref<HTMLElement | null>(null);
 const pos = ref({ left: 0, top: 0 });
 watch(
-  () => [props.open, props.anchor, card.value] as const,
+  // The shapes too: a picture that loads while the card is open can change its size.
+  () => [props.open, props.anchor, card.value, props.change && box(props.change, "before").width, props.change && box(props.change, "after").width] as const,
   async () => {
     if (!props.open || !props.anchor) return;
     await nextTick();
@@ -23,7 +26,6 @@ watch(
   },
   { flush: "post" },
 );
-const box = (c: ThumbnailChange, side: "before" | "after") => boxOf(c, side, "min(360px, 40vw)", "min(320px, 42vh)");
 </script>
 
 <template>
