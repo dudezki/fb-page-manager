@@ -145,7 +145,7 @@ const matchCount = computed(() => `${items.value.length.toLocaleString()} ${item
 const searchText = computed(() => {
   if (looking.value) return `Searching older ${NOUN[props.type][1]} · ${checkedCount.value.toLocaleString()} checked${backTo("long")}`;
   // "All" only when Facebook gave the whole list.
-  const where = !hasOlder.value && !error.value ? `all ${checkedText.value}` : older.back.value ? `${checkedText.value}${backTo("long")}` : `the newest ${checkedText.value}`;
+  const where = !hasOlder.value && (!error.value || moreFailed.value) ? `all ${checkedText.value}` : older.back.value ? `${checkedText.value}${backTo("long")}` : `the newest ${checkedText.value}`;
   return `${matchCount.value} in ${where}${all.value ? ", and every photo and text post" : ""}`;
 });
 const searchTextShort = computed(() => (looking.value ? `${checkedCount.value.toLocaleString()} checked${backTo("short")}` : `${matchCount.value}${backTo("short")}`));
@@ -1151,7 +1151,7 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
     <!-- Searching further back, or done with nothing found. -->
     <VideosSkeleton v-else-if="olderSkeleton" :layout="layout" :reels="type === 'reels'" />
     <template v-else-if="searching">
-      <EmptyState v-if="!looking && !error && !loading && (!all || postsLoaded)" graphic="no-match" :title="noMatch.title" :text="noMatch.text">
+      <EmptyState v-if="!looking && (!error || moreFailed) && !loading && (!all || postsLoaded)" graphic="no-match" :title="noMatch.title" :text="noMatch.text">
         <button v-if="noMatch.action" type="button" class="btn btn-secondary max-md:h-[44px]" data-search-on @click="searchOn">{{ noMatch.action }}</button>
         <button v-else type="button" class="btn btn-secondary max-md:h-[44px]" data-search-on @click="emit('clear')">Clear search</button>
       </EmptyState>
@@ -1177,7 +1177,8 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
         {{ looking ? "Stop" : searchFailed ? "Try again" : "Search older" }}
       </button>
     </StatusBar>
-    <div v-if="hasMore && !searching && !freshLoading" ref="endRow" class="mt-4 flex min-h-[44px] flex-wrap items-center justify-center gap-x-3 gap-y-2 text-small text-fg-2">
+    <!-- Not under the placeholders: they are shorter than the list, so its end would seem near. -->
+    <div v-if="hasMore && !searching && !freshLoading && !skeleton" ref="endRow" class="mt-4 flex min-h-[44px] flex-wrap items-center justify-center gap-x-3 gap-y-2 text-small text-fg-2">
       <template v-if="loading"><span class="spinner" aria-hidden="true" /> Loading more…</template>
       <template v-else-if="error">
         <p v-if="moreFailed" role="alert" class="text-bad">{{ error }}</p>
