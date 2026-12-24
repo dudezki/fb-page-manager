@@ -801,6 +801,7 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
       :video-size="{ width: batch.width, height: batch.height }"
       :format="batch.format"
       :title="batch.title"
+      :page="store.pages.find((p) => p.id === form.pageId)"
       :saving="makerSaving"
       :error="makerError"
       @use="saveMade"

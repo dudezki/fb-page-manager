@@ -10,6 +10,7 @@ import { pageDataMigration } from "./migrations/pageData.js";
 import { spendDurationMigration, spendMigration, spendTokensMigration, textRatingMigration } from "./migrations/spend.js";
 import { wardrobeMigration } from "./migrations/wardrobe.js";
 import { postAutomationMigration } from "./migrations/postAutomation.js";
+import { thumbnailDefaultsMigration } from "./migrations/thumbnailDefaults.js";
 import { weekPlanMigration } from "./migrations/weekPlan.js";
 import { workspaceAiKeysMigration } from "./migrations/workspaceAiKeys.js";
 import { workspaceIsolationMigration } from "./migrations/workspaceIsolation.js";
@@ -436,6 +437,8 @@ export const migrations: string[] = [
   workspacesMigration,
   workspaceIsolationMigration,
   workspaceAiKeysMigration,
+  // Each person's starting text setup for a Page's thumbnails. See migrations/thumbnailDefaults.ts.
+  thumbnailDefaultsMigration,
 ];
 
 let readyPromise: Promise<void> | null = null;

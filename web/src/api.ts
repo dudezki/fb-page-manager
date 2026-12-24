@@ -1,3 +1,4 @@
+import type { Design } from "./lib/coverText";
 import type { CustomOutfit } from "./lib/wardrobeApi";
 
 export type BatchStatus = "new" | "in_progress" | "uploading" | "scheduled" | "published" | "failed" | "removed";
@@ -98,6 +99,8 @@ export interface Usage {
 export interface Me {
   user: User;
   usage: Usage;
+  /** Their own starting text setup for thumbnails, per Page, the latest saved first. */
+  thumbnailDefaults: { pageId: string; design: Design }[];
   app: {
     graphVersion: string;
     aiProvider: AiProviderId;
@@ -625,6 +628,7 @@ export const api = {
   linkInfo: (token: string) => request<{ email: string; name: string; purpose: "invite" | "reset" }>("POST", "/api/auth/link", { token }),
   setPassword: (token: string, password: string, name?: string) => request<{ ok: true }>("POST", "/api/auth/set-password", { token, password, name }),
   me: () => request<Me>("GET", "/api/me"),
+  saveThumbnailDefault: (pageId: string, design: Design) => request<{ ok: true }>("PUT", `/api/pages/${enc(pageId)}/thumbnail-default`, design),
 
   // Pages
   pages: () => request<ListedPage[]>("GET", "/api/pages"),

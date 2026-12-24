@@ -960,6 +960,7 @@ const draftLabel = (a: Artwork) =>
     measure
     :format="making.kind"
     :title="makerTitle"
+    :page="page"
     :subtitle="label(making)"
     :note="making.kind === 'reel' ? REEL_NOTE : undefined"
     :saving="makerSaving"

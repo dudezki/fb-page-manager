@@ -1,5 +1,6 @@
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
+import type { Design } from "../lib/coverText";
 import { spendApi, type SpendBudget } from "../lib/spendApi";
 import { api, ApiError, type Batch, type ListedPage, type Me } from "../api";
 
@@ -68,6 +69,12 @@ export const useAppStore = defineStore("app", () => {
     if (b && isOwner.value) aiBudget.value = b;
   }
 
+  /** Keeps `design` as this person's starting text setup for the Page's thumbnails. */
+  async function saveThumbnailDefault(pageId: string, design: Design) {
+    await api.saveThumbnailDefault(pageId, design);
+    if (me.value) me.value = { ...me.value, thumbnailDefaults: [{ pageId, design }, ...me.value.thumbnailDefaults.filter((d) => d.pageId !== pageId)] };
+  }
+
   function upsertBatch(b: Batch) {
     const i = batches.value.findIndex((x) => x.id === b.id);
     if (i >= 0) batches.value[i] = b;
@@ -89,5 +96,5 @@ export const useAppStore = defineStore("app", () => {
     loadError.value = null;
   }
 
-  return { me, pages, batches, batchesLoaded, selectedPage, pageBatches, newBatches, aiBudget, refreshBudget, loadError, isOwner, selectPage, wasSignedIn, loadMe, refresh, upsertBatch, removeBatch, reset };
+  return { me, pages, batches, batchesLoaded, selectedPage, pageBatches, newBatches, aiBudget, refreshBudget, saveThumbnailDefault, loadError, isOwner, selectPage, wasSignedIn, loadMe, refresh, upsertBatch, removeBatch, reset };
 });

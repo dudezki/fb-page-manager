@@ -95,6 +95,8 @@ const id = (key: keyof Ids, body?: Case["body"], ok?: number[]): Case => ({ abou
 const own_ = (body?: Case["body"], query = ""): Case => ({ about: "own", body, url: () => query });
 const at = (url: (x: Ids) => string, body?: Case["body"], ok?: number[]): Case => ({ about: "id", url, body, ok });
 
+const DESIGN = { style: "comic", font: "bangers", colors: ["#FF6F91", "#FFFFFF"], size: 0.9, second: 0.65, opacity: 1, shade: 0, col: 1, row: 1, dx: 0, dy: 0.03 };
+
 let graph: object;
 let agent: object;
 let pageSettings: object;
@@ -104,6 +106,7 @@ let models: object;
 const cases = (): Record<string, Case> => ({
   "GET /api/me": own_(),
   "GET /api/pages": own_(),
+  "PUT /api/pages/:id/thumbnail-default": id("page", () => DESIGN),
   "POST /api/pages/:id/sync": id("page"),
   "PUT /api/pages/:id/rules": id("page", () => ({ rules: ["changed"] })),
   "GET /api/pages/:id/settings": id("page"),
@@ -563,6 +566,35 @@ test("each workspace sees its own settings, people, spending and counts", { skip
   assert.ok((await spent("owner b")) < 10);
   // Pausing everything paused B only.
   assert.deepEqual(await q("SELECT page_id, paused_at IS NOT NULL AS paused FROM automation_pages ORDER BY 1"), [{ page_id: A.page, paused: false }, { page_id: B.page, paused: true }]);
+});
+
+test("a thumbnail default is one person's, for one Page they can use", { skip }, async () => {
+  const other = "7200000002";
+  await q("INSERT INTO pages (id, name, token_enc, workspace_id) VALUES ($1, 'Second', 'x', $2)", [other, B.workspace]);
+  await q("DELETE FROM thumbnail_defaults");
+  const save = async (who: string, page: string, design: object) => (await call(who, "PUT", `/api/pages/${page}/thumbnail-default`, design)).status;
+  const list = async (who: string) => JSON.parse((await call(who, "GET", "/api/me")).text).thumbnailDefaults as { pageId: string; design: object }[];
+  assert.deepEqual(await list("owner b"), []);
+
+  assert.equal(await save("owner b", B.page, DESIGN), 200);
+  assert.equal(await save("helper b", B.page, { ...DESIGN, style: "poster" }), 200);
+  assert.deepEqual(await list("owner b"), [{ pageId: B.page, design: DESIGN }], "a colleague's default for the same Page is theirs");
+  assert.deepEqual(await list("helper b"), [{ pageId: B.page, design: { ...DESIGN, style: "poster" } }]);
+
+  assert.equal(await save("owner b", other, { ...DESIGN, size: 1.2 }), 200);
+  assert.deepEqual((await list("owner b")).map((d) => d.pageId), [other, B.page], "the latest saved comes first");
+  assert.equal(await save("owner b", B.page, { ...DESIGN, size: 0.5 }), 200);
+  assert.deepEqual(await list("owner b"), [{ pageId: B.page, design: { ...DESIGN, size: 0.5 } }, { pageId: other, design: { ...DESIGN, size: 1.2 } }], "saving again replaces it");
+
+  assert.equal(await save("helper b", other, DESIGN), 403, "not one of their Pages");
+  for (const bad of [{ size: 9 }, { colors: ["red", "#FFFFFF"] }, { col: 3 }, { words: "hello" }, { style: "<b>" }]) assert.equal(await save("owner b", B.page, { ...DESIGN, ...bad }), 400, JSON.stringify(bad));
+
+  // Losing the Page hides its default, and removing the Page removes it.
+  await q("DELETE FROM user_pages WHERE user_id = $1", [B.helper]);
+  assert.deepEqual(await list("helper b"), []);
+  await q("INSERT INTO user_pages (user_id, page_id) VALUES ($1, $2)", [B.helper, B.page]);
+  await q("DELETE FROM pages WHERE id = $1", [other]);
+  assert.deepEqual((await list("owner b")).map((d) => d.pageId), [B.page]);
 });
 
 test("a Page held by one workspace can't be connected by another", { skip }, async (t) => {
