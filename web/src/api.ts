@@ -710,6 +710,13 @@ export const api = {
       undefined,
       signal,
     ),
+  /** Pinned in this app, the last pinned first. Without a kind, only the pins of both lists, without their videos. */
+  pinnedVideos: (pageId: string, kind?: VideoKind, signal?: AbortSignal) =>
+    request<{ pins: { videoId: string; kind: VideoKind }[]; videos: PageVideo[] }>("GET", `/api/pages/${enc(pageId)}/pinned-videos${kind ? `?kind=${kind}` : ""}`, undefined, signal),
+  pinVideo: (pageId: string, videoId: string, kind: VideoKind) => request<{ ok: true }>("PUT", `/api/pages/${enc(pageId)}/videos/${enc(videoId)}/pin`, { kind }),
+  /** Without a kind, from both lists. */
+  unpinVideo: (pageId: string, videoId: string, kind?: VideoKind) =>
+    request<{ ok: true }>("DELETE", `/api/pages/${enc(pageId)}/videos/${enc(videoId)}/pin${kind ? `?kind=${kind}` : ""}`),
   videoStats: (pageId: string, kind: VideoKind, ids: string[]) =>
     request<{ stats: Record<string, VideoStats> }>("GET", `/api/pages/${enc(pageId)}/video-stats?kind=${kind}&ids=${ids.map(enc).join(",")}`),
   /** A fresh, short-lived link to play one of the Page's videos. */

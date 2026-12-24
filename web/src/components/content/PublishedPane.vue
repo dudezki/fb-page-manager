@@ -58,12 +58,64 @@ const loading = ref(false);
 const freshLoading = ref(false);
 const skeleton = useSkeleton(freshLoading);
 const error = ref<string | null>(null);
+// ---- Pinned videos (Figma 78): first in Videos and in Reels, each with its own pins. "All" only marks them ------
+const saved = ref<{ videoId: string; kind: VideoKind }[]>([]);
+/** Being unpinned: out of sight, but kept in place until that is saved, so a failure changes no order. */
+const leaving = ref(new Set<string>());
+const pins = computed(() => saved.value.filter((p) => !leaving.value.has(p.videoId)));
+/** The pinned videos themselves: one may be older than the pages of the list loaded so far. */
+const pinnedVideos = ref<PageVideo[]>([]);
+const pinnedIds = computed(() => new Set(pins.value.map((p) => p.videoId)));
+const pinning = new Set<string>();
+const pinFailed = ref<Record<string, string>>({});
+/** Moves the card at once and puts it back if the app can't save it. */
+async function togglePin(v: PageVideo) {
+  const pageId = page.value?.id;
+  if (!pageId || pinning.has(v.id)) return;
+  const mine = listRun;
+  const was = pinnedIds.value.has(v.id);
+  const kind = all.value ? v.kind : kinds.value[0]!;
+  const drop = () => (saved.value = saved.value.filter((p) => p.videoId !== v.id));
+  pinning.add(v.id);
+  delete pinFailed.value[v.id];
+  // Kept from the list, so it still has something to show when the list is loaded without it.
+  if (!was && !pinnedVideos.value.some((x) => x.id === v.id)) pinnedVideos.value = [...pinnedVideos.value, v];
+  if (!all.value) playingId.value = null; // the cards are dealt again, which would cut a playing video off
+  if (was) leaving.value.add(v.id);
+  else saved.value = [{ videoId: v.id, kind }, ...saved.value];
+  void followCard(v.id);
+  try {
+    if (was) await api.unpinVideo(pageId, v.id, all.value ? undefined : kind);
+    else await api.pinVideo(pageId, v.id, kind);
+    if (mine !== listRun) return;
+    if (was) drop();
+    announce.value = was ? `${label(v)} is unpinned` : `${label(v)} is pinned to the top`;
+  } catch {
+    if (mine !== listRun) return;
+    if (was) leaving.value.delete(v.id);
+    else drop();
+    pinFailed.value[v.id] = was ? "Couldn’t unpin it. Try again." : "Couldn’t pin it. Try again.";
+    void followCard(v.id);
+  } finally {
+    pinning.delete(v.id);
+    if (mine === listRun) leaving.value.delete(v.id);
+  }
+}
+/** Keeps the keyboard, and the view, on a card that moved. An old one may have left the list: then the first card. */
+async function followCard(id: string) {
+  await nextTick();
+  (document.querySelector<HTMLElement>(`[data-video-focus="${CSS.escape(id)}"]`) ?? document.querySelector<HTMLElement>("[data-video-focus]"))?.focus();
+}
+
 // ---- Scheduled movies: on top, soonest first, from this app's own records (Figma 71) ----------------
 const scheduled = ref<ScheduledVideo[]>([]);
-/** What the page lists. Facebook may already return a scheduled video itself, so each shows once. */
+/** What the page lists: pinned, scheduled, then Facebook's order. Each video shows once, whichever of them has it. */
 const listed = computed<(PageVideo | ScheduledVideo)[]>(() => {
   const held = new Set(scheduled.value.map((v) => v.id));
-  return [...scheduled.value, ...videos.value.filter((v) => !held.has(v.id))];
+  const live = new Map([...pinnedVideos.value, ...videos.value].map((v) => [v.id, v]));
+  const top = pins.value.flatMap((p) => (held.has(p.videoId) ? [] : (live.get(p.videoId) ?? [])));
+  for (const v of top) held.add(v.id);
+  return [...top, ...scheduled.value, ...videos.value.filter((v) => !held.has(v.id))];
 });
 const planned = (v: PageVideo) => ("scheduledFor" in v ? (v as ScheduledVideo) : null);
 
@@ -85,7 +137,7 @@ const photos = computed<PhotoItem[]>(() =>
     : [],
 );
 /**
- * Scheduled movies, then what's published. One kind keeps Facebook's order. "All" sorts by date and holds back
+ * Scheduled movies, then what's published. One kind keeps Facebook's order, after its pinned videos. "All" sorts by date and holds back
  * anything older than the oldest video of a kind that has more pages: something not loaded yet may belong
  * above it, and this way "Load more" only ever adds to the bottom.
  */
@@ -188,7 +240,11 @@ async function load(more = false) {
   // "Load more" asks every kind that still has a page; a fresh list asks them all.
   const asked = kinds.value.filter((k) => !more || next.value[k]);
   const cursors = { ...next.value };
-  const answers = await Promise.allSettled(asked.map((k) => api.pageVideos(pageId, k, more ? cursors[k] : null, ctrl.signal)));
+  // Together with a fresh list, so its cards don't move when the pins arrive.
+  const [answers, [pinned]] = await Promise.all([
+    Promise.allSettled(asked.map((k) => api.pageVideos(pageId, k, more ? cursors[k] : null, ctrl.signal))),
+    Promise.allSettled(more ? [] : [api.pinnedVideos(pageId, all.value ? undefined : kinds.value[0], ctrl.signal)]),
+  ]);
   try {
     if (mine !== loadRun) return;
     let merged = more ? [...videos.value] : [];
@@ -214,6 +270,13 @@ async function load(more = false) {
       else delete after[k];
       void loadStats(a.value.videos, k);
     });
+    if (pinned?.status === "fulfilled") {
+      saved.value = pinned.value.pins;
+      pinnedVideos.value = pinned.value.videos;
+      const listedIds = new Set(merged.map((v) => v.id));
+      const older = pinned.value.videos.filter((v) => !listedIds.has(v.id));
+      for (let i = 0; i < older.length; i += 50) void loadStats(older.slice(i, i + 50), kinds.value[0]!);
+    } else if (pinned) error.value ??= pinned.reason instanceof Error ? pinned.reason.message : String(pinned.reason);
     videos.value = merged;
     next.value = after;
     oldest.value = reached;
@@ -265,7 +328,7 @@ const marks = computed(() => new Map(results.value?.changes.filter((c) => c.late
 const tip = computed(() => (results.value && bestKind(results.value.kinds)) || undefined);
 const resultFor = ref<ThumbnailChange | null>(null);
 function putBack(videoId: string, thumbnail: string | null) {
-  const v = videos.value.find((x) => x.id === videoId);
+  const v = [...videos.value, ...pinnedVideos.value].find((x) => x.id === videoId);
   if (v) updated(v, thumbnail);
 }
 const compactFmt = new Intl.NumberFormat(undefined, {
@@ -448,6 +511,10 @@ watch(
     makerOpen.value = false;
     videos.value = [];
     scheduled.value = [];
+    saved.value = [];
+    leaving.value.clear();
+    pinnedVideos.value = [];
+    pinFailed.value = {};
     refused.value = {};
     askOpen.value = false;
     stats.value = {};
@@ -646,8 +713,9 @@ function onMenuKey(e: KeyboardEvent) {
     closeMenu(true);
   } else if (e.key === "Tab") closeMenu();
 }
-function pick(v: PageVideo, action: Action) {
+function pick(v: PageVideo, action: Action | "pin") {
   closeMenu();
+  if (action === "pin") return void togglePin(v);
   act(v, action);
 }
 const onOutside = (e: MouseEvent) => {
@@ -778,13 +846,14 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
             <p v-else class="truncate text-body font-medium">{{ label(v) }}</p>
             <p v-if="planned(v)" class="tnum mt-0.5 text-cap font-medium text-warn">Goes live {{ goesLive(planned(v)!) }}</p>
             <p class="tnum mt-0.5 text-cap text-fg-3">
-              {{ v.kind === "reel" ? "Reel" : "Video" }}<template v-if="v.createdAt"> · {{ day(v.createdAt) }}</template
+              <template v-if="pinnedIds.has(v.id)"><Icon name="pin" :size="14" class="mr-1 inline-block align-[-2px] text-fg" /><span class="text-fg">Pinned</span> · </template
+              >{{ v.kind === "reel" ? "Reel" : "Video" }}<template v-if="v.createdAt"> · {{ day(v.createdAt) }}</template
               ><template v-if="v.lengthSec"> · {{ duration(v.lengthSec) }}</template>
               <a v-if="v.permalink" :href="v.permalink" target="_blank" rel="noopener noreferrer" class="ml-1 inline-flex items-center gap-0.5 hover:text-fg">
                 · Facebook <Icon name="arrow-up-right" :size="12" />
               </a>
             </p>
-            <p v-if="refused[v.id]" role="alert" class="mt-1 text-cap text-bad">{{ refused[v.id] }}</p>
+            <p v-if="refused[v.id] || pinFailed[v.id]" role="alert" class="mt-1 text-cap text-bad">{{ refused[v.id] || pinFailed[v.id] }}</p>
             <p v-if="(counts(v) || marks.has(v.id)) && !planned(v)" class="tnum mt-1.5 flex items-center gap-3 text-cap text-fg-2">
               <template v-for="c in counts(v) ?? []" :key="c.unit">
                 <span class="inline-flex items-center gap-1" :title="`${c.value.toLocaleString()} ${c.unit}`">
@@ -812,6 +881,9 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
             class="flex shrink-0 flex-wrap justify-end gap-1.5 transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100 max-sm:w-full max-sm:shrink max-sm:justify-start hoverable:absolute hoverable:inset-y-0 hoverable:right-0 hoverable:flex-nowrap hoverable:items-center hoverable:bg-[linear-gradient(to_right,transparent,var(--color-raised)_2.5rem)] hoverable:pr-4 hoverable:pl-14 hoverable:opacity-0"
             :class="open?.id === v.id && 'opacity-100!'"
           >
+            <button type="button" class="btn btn-secondary h-8 text-small" :data-video-focus="v.id" :aria-label="`${pinnedIds.has(v.id) ? 'Unpin' : 'Pin to top:'} ${label(v)}`" @click="togglePin(v)">
+              <Icon :name="pinnedIds.has(v.id) ? 'unpin' : 'pin'" /> {{ pinnedIds.has(v.id) ? "Unpin" : "Pin" }}
+            </button>
             <button
               v-for="a in ACTIONS"
               :key="a.mode"
@@ -879,7 +951,8 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
                     <span class="max-md:hidden">Goes live {{ goesLive(planned(v)!) }}</span
                     ><span class="md:hidden"><span class="sr-only">Goes live </span>{{ goesLive(planned(v)!, false) }}</span>
                   </p>
-                  <p v-else-if="v.createdAt || v.permalink" class="tnum mt-0.5 text-cap text-fg-2">
+                  <p v-else-if="v.createdAt || v.permalink || pinnedIds.has(v.id)" class="tnum mt-0.5 text-cap text-fg-2">
+                    <template v-if="pinnedIds.has(v.id)"><Icon name="pin" :size="14" class="mr-1 inline-block align-[-2px] text-fg" /><span class="text-fg max-md:sr-only">Pinned</span><span class="max-md:hidden"> · </span></template>
                     <span class="max-md:hidden">{{ day(v.createdAt) }}</span><span class="md:hidden">{{ day(v.createdAt, false) }}</span>
                     {{ " " }}<a v-if="v.permalink" :href="v.permalink" target="_blank" rel="noopener noreferrer" class="pointer-events-auto mr-1.5 inline-flex items-center gap-0.5 hover:text-fg">
                       <template v-if="v.createdAt">· </template>Facebook <Icon name="arrow-up-right" :size="12" />
@@ -889,7 +962,7 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
                   <!-- Beside the play button there is no room for it on phones once Post now is there. -->
                   <p v-if="v.playable === false" class="tnum mt-0.5 text-cap text-fg-2">{{ about(v) }}</p>
                   <p v-else-if="hasAction(v)" class="tnum mt-0.5 text-cap text-fg-2 md:hidden">{{ about(v) }}</p>
-                  <p v-if="refused[v.id]" role="alert" class="mt-0.5 text-cap text-bad [overflow-wrap:anywhere]">{{ refused[v.id] }}</p>
+                  <p v-if="refused[v.id] || pinFailed[v.id]" role="alert" class="mt-0.5 text-cap text-bad [overflow-wrap:anywhere]">{{ refused[v.id] || pinFailed[v.id] }}</p>
                   <p v-if="done === v.id" class="mt-0.5 text-cap text-ok" role="status">Thumbnail updated</p>
                 </template>
               </template>
@@ -922,8 +995,9 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
               class="grid size-8 place-items-center rounded-md border border-line-strong bg-app/85 text-fg transition-colors hover:bg-hover max-md:size-10"
               :class="menuFor === v.id && 'bg-hover!'"
               aria-haspopup="menu"
+              :data-video-focus="v.id"
               :aria-expanded="menuFor === v.id"
-              :aria-label="`Thumbnail options for ${label(v)}`"
+              :aria-label="`Options for ${label(v)}`"
               @click="toggleMenu(v, $event)"
             >
               <Icon name="menu" />
@@ -938,16 +1012,27 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
                 v-if="menuFor === v.id"
                 :ref="setMenu"
                 role="menu"
-                aria-label="Thumbnail options"
+                aria-label="Video options"
                 class="absolute top-full right-0 mt-1 w-48 rounded-md border border-line-strong bg-raised p-1 shadow-[0_10px_28px_rgb(0_0_0/0.5)]"
                 @keydown="onMenuKey"
               >
+                <!-- Only what is published can be pinned; a scheduled movie already comes before the rest. -->
+                <div v-if="!planned(v)" role="presentation" class="mb-1 border-b border-line pb-1">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    class="flex h-8 w-full items-center gap-2 rounded-sm px-2.5 text-left text-small text-fg hover:bg-hover focus-visible:bg-hover focus-visible:outline-none max-md:h-[44px] max-md:text-body"
+                    @click="pick(v, 'pin')"
+                  >
+                    <Icon :name="pinnedIds.has(v.id) ? 'unpin' : 'pin'" class="text-fg-2" /> {{ pinnedIds.has(v.id) ? "Unpin" : "Pin to top" }}
+                  </button>
+                </div>
                 <button
                   v-for="a in ACTIONS"
                   :key="a.mode"
                   type="button"
                   role="menuitem"
-                  class="flex h-8 w-full items-center gap-2 rounded-sm px-2.5 text-left text-small text-fg hover:bg-hover focus-visible:bg-hover focus-visible:outline-none max-md:h-11 max-md:text-body"
+                  class="flex h-8 w-full items-center gap-2 rounded-sm px-2.5 text-left text-small text-fg hover:bg-hover focus-visible:bg-hover focus-visible:outline-none max-md:h-[44px] max-md:text-body"
                   @click="pick(v, a.mode)"
                 >
                   <Icon :name="a.icon" class="text-fg-2" /> {{ a.label }}

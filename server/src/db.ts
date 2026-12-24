@@ -8,6 +8,7 @@ import { chatStyleMigration, inboxAttachmentsMigration, inboxLiveMigration, inbo
 import { motionMigration } from "./migrations/motion.js";
 import { pageDataMigration } from "./migrations/pageData.js";
 import { spendDurationMigration, spendMigration, spendTokensMigration, textRatingMigration } from "./migrations/spend.js";
+import { pinnedVideosMigration } from "./migrations/pinnedVideos.js";
 import { thumbnailResultsMigration } from "./migrations/thumbnailResults.js";
 import { wardrobeMigration } from "./migrations/wardrobe.js";
 import { postAutomationMigration } from "./migrations/postAutomation.js";
@@ -442,6 +443,8 @@ export const migrations: string[] = [
   thumbnailDefaultsMigration,
   // Thumbnail results: daily views and thumbnail changes. See migrations/thumbnailResults.ts.
   thumbnailResultsMigration,
+  // Videos pinned to the top of Content › Published. See migrations/pinnedVideos.ts.
+  pinnedVideosMigration,
 ];
 
 let readyPromise: Promise<void> | null = null;

@@ -66,6 +66,7 @@ import { config } from "../config.js";
 import { syncPage } from "../facebook/insights.js";
 import { ConnectError, connectToken, disconnectPage, getPage, listPages, setCaptionRules } from "../facebook/pages.js";
 import { continueUpload, facebookStatus, preflight, publish, PublishError } from "../facebook/publish.js";
+import { pinnedVideos, pinVideo, unpinVideo } from "../facebook/pinnedVideos.js";
 import { listScheduledVideos, postScheduledNow } from "../facebook/scheduledVideos.js";
 import { ASPECTS, imageMime } from "../facebook/imageModels.js";
 import {
@@ -969,6 +970,34 @@ export async function apiRoutes(app: FastifyInstance) {
       const pageId = await ownedPage(req);
       const query = parse(z.object({ kind: z.enum(["video", "reel"]).default("video"), after: z.string().max(500).optional() }), req.query);
       return listPageVideos(pageId, query.kind, query.after);
+    }),
+  );
+
+  // Pinned in this app, not on Facebook: the Page's own order for Content › Published. See facebook/pinnedVideos.ts.
+  const PinKind = z.enum(["video", "reel"]);
+  app.get(
+    "/api/pages/:id/pinned-videos",
+    route(async (req) => {
+      const pageId = await ownedPage(req);
+      return pinnedVideos(pageId, parse(z.object({ kind: PinKind.optional() }), req.query).kind);
+    }),
+  );
+  app.put(
+    "/api/pages/:id/videos/:videoId/pin",
+    route(async (req) => {
+      await ownedPage(req);
+      const p = parse(VideoParams, req.params);
+      await pinVideo(p.id, p.videoId, parse(z.object({ kind: PinKind }), req.body).kind, requireOwner(req).id);
+      return { ok: true };
+    }),
+  );
+  app.delete(
+    "/api/pages/:id/videos/:videoId/pin",
+    route(async (req) => {
+      await ownedPage(req);
+      const p = parse(VideoParams, req.params);
+      await unpinVideo(p.id, p.videoId, parse(z.object({ kind: PinKind.optional() }), req.query).kind);
+      return { ok: true };
     }),
   );
 
