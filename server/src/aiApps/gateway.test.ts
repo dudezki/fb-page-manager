@@ -322,6 +322,25 @@ test("a photo is posted once: after a yes, however often it is confirmed or sent
   assert.ok(!kept.includes(LINK) && !kept.includes(TOKEN), "no download link or token is stored");
 });
 
+test("#AIGenerated is added only when asked for", { skip }, async () => {
+  // The tests sign in more often than one address may in a minute.
+  await q("DELETE FROM login_attempts WHERE key LIKE 'oauth:%'");
+  const c = await connect();
+  const label = async (name: string, args: object) => {
+    const r = await use(c.access, name, { page_id: PAGE, message: `Label ${name} ${JSON.stringify(args).length}`, ...args });
+    assert.ok(!r.error, r.text);
+    return (await one<{ on: boolean }>("SELECT (input->>'ai_label')::boolean AS on FROM ai_actions WHERE id = $1", [r.out.approval_id]))!.on;
+  };
+  const scheduled_for = new Date(Date.now() + 86_400_000).toISOString();
+  assert.equal(await label("publish_photo", { images: [image] }), false);
+  assert.equal(await label("schedule_post", { images: [image], scheduled_for }), false);
+  assert.equal(await label("publish_photo", { images: [image], ai_label: true }), true);
+  const id = "aaaaaaaa-0000-4000-8000-0000000000aa";
+  await q("INSERT INTO photo_posts (id, page_id, status, created_by) VALUES ($1, $2, 'draft', $3)", [id, PAGE, OWNER]);
+  assert.deepEqual(await one("SELECT ai_label FROM photo_posts WHERE id = $1", [id]), { ai_label: false }, "a new draft");
+  await q("DELETE FROM photo_posts WHERE id = $1", [id]);
+});
+
 test("a refused post says why; one without an answer is never tried again", { skip }, async () => {
   const c = await connect();
   publishing = "refused";

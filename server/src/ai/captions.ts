@@ -78,7 +78,7 @@ export async function generateCaption(
   });
   return {
     caption: result.caption.trim(),
-    // An AI-made movie keeps its #AIGenerated label through every caption rewrite.
+    // A label someone turned on stays through every caption rewrite. It is never added here.
     hashtags: keepAiLabel(normalizeHashtags(result.hashtags), batch.hashtags),
     checks: result.checks.slice(0, 8),
     provider: provider.label,

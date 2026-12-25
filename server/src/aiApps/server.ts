@@ -61,7 +61,7 @@ const Video = {
   video: FileParam.optional().describe("An MP4 file from this conversation, up to 100 MB."),
   upload_id: z.string().max(120).optional().describe("A movie already in Page Manager, from list_uploads. Use this for large files."),
 };
-const AiLabel = z.boolean().describe("Adds #AIGenerated. Leave it on for pictures or video made with AI.");
+const AiLabel = z.boolean().describe("Adds the hashtag #AIGenerated. Off unless the person asks for it.");
 const Again = z.boolean().default(false).describe("Set only when the person clearly wants the same post a second time.");
 
 const ActionOut = z.object({
@@ -269,7 +269,7 @@ export function buildServer(caller: Caller): McpServer {
   proposal(
     "publish_photo",
     "Prepares a post with one or more photos, such as images made in this conversation, and its caption.",
-    z.object({ page_id: PageId, message: Message.describe("The caption."), ...Images, ai_label: AiLabel.default(true), allow_duplicate: Again }),
+    z.object({ page_id: PageId, message: Message.describe("The caption."), ...Images, ai_label: AiLabel.default(false), allow_duplicate: Again }),
     async (a, page) => {
       const files = await photos(a);
       if (!files.length) throw new fb.AiToolError("No image arrived. Pass it in `images`, or a public address in `image_urls`.");
@@ -280,12 +280,12 @@ export function buildServer(caller: Caller): McpServer {
   proposal(
     "schedule_post",
     "Prepares a text or photo post that Facebook publishes at a set time.",
-    z.object({ page_id: PageId, message: Message, scheduled_for: When, ...Images, ai_label: AiLabel.optional(), allow_duplicate: Again }),
+    z.object({ page_id: PageId, message: Message, scheduled_for: When, ...Images, ai_label: AiLabel.default(false), allow_duplicate: Again }),
     async (a, page) => {
       const at = time(a.scheduled_for);
       const files = await photos(a);
       return {
-        input: { message: a.message, scheduled_for: at, ai_label: a.ai_label ?? files.length > 0 },
+        input: { message: a.message, scheduled_for: at, ai_label: a.ai_label },
         summary: `Schedule ${files.length ? pictures(files.length) : "a text post"} on ${page.name} for ${at}: “${short(a.message)}”`,
         files,
         again: a.allow_duplicate,
@@ -293,7 +293,7 @@ export function buildServer(caller: Caller): McpServer {
     },
     ["images"],
   );
-  const VideoIn = z.object({ page_id: PageId, title: z.string().trim().min(1).max(120), message: Message.describe("The caption."), ...Video, scheduled_for: When.optional(), ai_label: AiLabel.default(true), allow_duplicate: Again });
+  const VideoIn = z.object({ page_id: PageId, title: z.string().trim().min(1).max(120), message: Message.describe("The caption."), ...Video, scheduled_for: When.optional(), ai_label: AiLabel.default(false), allow_duplicate: Again });
   const video = (format: "video" | "reel") => async (a: z.output<typeof VideoIn>, page: Page) => {
     if (!a.video === !a.upload_id) throw new fb.AiToolError("Give either `video` or `upload_id`.");
     const at = a.scheduled_for && time(a.scheduled_for);

@@ -9,6 +9,7 @@ import { motionMigration } from "./migrations/motion.js";
 import { pageDataMigration } from "./migrations/pageData.js";
 import { spendDurationMigration, spendMigration, spendTokensMigration, textRatingMigration } from "./migrations/spend.js";
 import { aiCardsMigration } from "./migrations/aiCards.js";
+import { aiLabelOffMigration } from "./migrations/aiLabelOff.js";
 import { aiConnectionsMigration } from "./migrations/aiConnections.js";
 import { photoSetupMigration } from "./migrations/photoSetup.js";
 import { pinnedVideosMigration } from "./migrations/pinnedVideos.js";
@@ -459,6 +460,8 @@ export const migrations: string[] = [
   aiConnectionsMigration,
   // Approving on a card in the AI app's chat. See migrations/aiCards.ts.
   aiCardsMigration,
+  // New posts start without #AIGenerated. See migrations/aiLabelOff.ts.
+  aiLabelOffMigration,
 ];
 
 let readyPromise: Promise<void> | null = null;

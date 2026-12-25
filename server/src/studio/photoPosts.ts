@@ -277,7 +277,7 @@ export async function clearDraft(post: PhotoPost) {
   await dropImages(post.id);
   const r = await one<Record<string, unknown>>(
     `UPDATE photo_posts SET character_id = NULL, image_id = NULL, image_ids = '{}', clothes_id = NULL, background_id = NULL, prompt = '', style = 'phone', shot = NULL, mood = NULL, outfit = NULL, outfit_colour = NULL, outfit_custom = NULL, outfit_occasion = NULL, hair = NULL, hair_colour = NULL, hair_bangs = NULL, place = NULL, environment = NULL, notes = '', caption = '',
-       tags_text = '', ai_label = true, plan_id = NULL, idea_title = NULL, planned_for = NULL, updated_at = now()
+       tags_text = '', ai_label = false, plan_id = NULL, idea_title = NULL, planned_for = NULL, updated_at = now()
      WHERE id = $1 AND status = 'draft' RETURNING ${COLS}`,
     [post.id],
   );

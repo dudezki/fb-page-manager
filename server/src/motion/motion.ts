@@ -422,7 +422,7 @@ export async function save(id: string, userId: string) {
     videoName: `${b.id}.mp4`,
     videoBytes: info.size,
     description: `AI-generated video:${who} moved with Kling motion control.${scene ? ` Scene: ${scene}` : ""}`,
-    hashtags: ["#AIGenerated"],
+    hashtags: [],
   });
   await q(`UPDATE motion_videos SET status = 'saved', batch_id = $2 WHERE id = $1`, [id, b.id]);
   return { batchId: b.id };
