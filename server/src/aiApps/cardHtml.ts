@@ -143,7 +143,7 @@ function show(result){
   }else{
     var out=result&&result.structuredContent, first=result&&result.content&&result.content[0], url=/https:\/\/\S+?\/approve\/[0-9a-f-]+/.exec(out&&out.next_step||"");
     card=result&&result.isError||!out
-      ?{title:"Page Manager",note:{text:first&&first.text&&first.text.length<400?first.text:"There is nothing to approve here."}}
+      ?{title:"Page Manager",note:{text:first&&first.text&&first.text.length<400?first.text:"This app doesn’t pass on what the card needs. Use the link in the chat, or open Page Manager."}}
       :{title:out.summary||"Page Manager",note:{text:url?"This app doesn’t pass on what the card needs. Answer it in Page Manager.":"Status: "+out.status},link:url&&{label:"Open in Page Manager",url:url[0]}};
   }
   draw();
@@ -190,7 +190,7 @@ window.addEventListener("message",function(e){
 });
 if(matchMedia("(prefers-color-scheme: light)").matches)document.documentElement.dataset.theme="light";
 new ResizeObserver(fit).observe(document.documentElement);
-ask("ui/initialize",{protocolVersion:"2026-01-26",appInfo:{name:"page-manager",title:"Page Manager",version:"1.0.0"},appCapabilities:{}}).then(function(r){look(r&&r.hostContext)}).catch(function(){}).then(function(){post({method:"ui/notifications/initialized",params:{}})});
+ask("ui/initialize",{protocolVersion:"2026-01-26",appInfo:{name:"page-manager",title:"Page Manager",version:"1.0.0"},appCapabilities:{}},3000).then(function(r){look(r&&r.hostContext)}).catch(function(){}).then(function(){post({method:"ui/notifications/initialized",params:{}})});
 })();
 </script>
 </body>

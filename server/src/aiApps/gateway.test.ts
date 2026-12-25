@@ -704,7 +704,11 @@ test("the card is offered the standard way, and its own tools are marked as not 
   assert.deepEqual(page._meta.ui.csp, { connectDomains: [], resourceDomains: ["http://storage.test"] });
   assert.doesNotThrow(() => new Function(/<script>([\s\S]*)<\/script>/.exec(page.text)![1]!), "the script is sound");
   const hello = await rpc(c.access, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } });
-  assert.equal(hello.body.result.serverInfo.icons[0].src, `${HOME}/favicon-192.png`);
+  const icons = hello.body.result.serverInfo.icons as { src: string }[];
+  assert.ok(icons[0]!.src.startsWith("data:image/png;base64,") && icons[0]!.src.length < 10_000);
+  assert.equal(icons[1]!.src, `${HOME}/favicon-192.png`);
+  assert.equal((tools.find((t) => t.name === "send_message")!._meta as Record<string, unknown>)["ui/resourceUri"], uri, "the older spelling too");
+  assert.equal((await rpc(c.access, "resources/read", { uri: "ui://page-manager/card-v1.html" })).body.result.contents[0].text, page.text, "an app that kept the old address");
 });
 
 test("replies start in Page Manager only, and need a passed test before a card can send them", { skip }, async () => {
