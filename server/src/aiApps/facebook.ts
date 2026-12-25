@@ -175,6 +175,7 @@ const NEEDED: Record<string, string> = {
   pages_manage_engagement: "Reply to and hide comments",
   read_insights: "Read numbers",
 };
+const FOR_MESSAGES = { pages_messaging: "Read and reply to messages" };
 
 interface TokenInfo {
   is_valid?: boolean;
@@ -207,10 +208,10 @@ export async function tokenStatus(page: Page) {
   }
 }
 
-export async function permissions(pageId: string) {
+export async function permissions(pageId: string, messages: boolean) {
   const t = await inspect(await pageToken(pageId));
   if (!t?.scopes) return { page_id: pageId, known: false, detail: "Facebook didn't say which permissions this token has. A refused request will name the missing one." };
-  return { page_id: pageId, known: true, permissions: Object.entries(NEEDED).map(([permission, needed_for]) => ({ permission, granted: t.scopes!.includes(permission), needed_for })) };
+  return { page_id: pageId, known: true, permissions: Object.entries({ ...NEEDED, ...(messages ? FOR_MESSAGES : {}) }).map(([permission, needed_for]) => ({ permission, granted: t.scopes!.includes(permission), needed_for })) };
 }
 
 // ---- Numbers -------------------------------------------------------------------------------------

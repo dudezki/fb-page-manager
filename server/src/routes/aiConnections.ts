@@ -1,13 +1,15 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
-import { decline, getAction, listActions, type Action } from "../aiApps/actions.js";
+import { decline, getAction, listActions, dropReplies, type Action } from "../aiApps/actions.js";
 import { SCOPE_WORDS, SCOPES, TOOL_NAMES, TOOLS, type ToolName } from "../aiApps/catalog.js";
 import { approveRequest, checkRequest, getConnection, listConnections, mcpUrl, OAuthProblem, returnTo, revokeConnection, updateConnection } from "../aiApps/connections.js";
-import { permissions, tokenStatus } from "../aiApps/facebook.js";
+import { AiToolError, permissions, tokenStatus } from "../aiApps/facebook.js";
 import { mediaBytes, mediaOf, MediaError } from "../aiApps/media.js";
+import { checkSeen, moveToInbox, waitingChat } from "../aiApps/messages.js";
 import { approve, messageOf } from "../aiApps/perform.js";
 import { requireOwner, throttle } from "../auth.js";
 import { listPages } from "../facebook/pages.js";
+import { InboxError } from "../inbox/sync.js";
 import { errorReply, HttpError, parse } from "./api.js";
 
 /**
@@ -39,6 +41,8 @@ export async function aiConnectionRoutes(app: FastifyInstance) {
       } catch (error) {
         if (error instanceof OAuthProblem) return reply.code(400).send({ error: error.message });
         if (error instanceof MediaError) return reply.code(404).send({ error: error.message });
+        if (error instanceof AiToolError) return reply.code(409).send({ error: error.message });
+        if (error instanceof InboxError) return reply.code(error.status).send({ error: error.message });
         return errorReply(reply, error);
       }
     };
@@ -96,7 +100,7 @@ export async function aiConnectionRoutes(app: FastifyInstance) {
         endpoint: mcpUrl(),
         connections: connections.map(({ workspaceId: _w, userId, ...c }) => ({ ...c, mine: userId === user.id })),
         pages,
-        waiting,
+        waiting: await Promise.all(waiting.map(async (a) => (a.tool === "send_message" ? { ...a, chat: await waitingChat(a) } : a))),
         scopes: SCOPES.map((id) => ({ id, ...SCOPE_WORDS[id] })),
         tools: TOOL_NAMES.map((name) => ({ name, ...TOOLS[name] })),
       };
@@ -109,6 +113,7 @@ export async function aiConnectionRoutes(app: FastifyInstance) {
       const c = await connectionOf(req);
       const patch = parse(z.object({ pageIds: PageIds, scopes: Scopes, toolsOff: z.array(z.enum(TOOL_NAMES as [ToolName, ...ToolName[]])).max(TOOL_NAMES.length), approveIn: ApproveIn }).partial().strict(), req.body);
       const { workspaceId: _w, userId: _u, ...next } = await updateConnection(user, c, patch);
+      await dropReplies(c.id);
       return next;
     }),
   );
@@ -133,7 +138,7 @@ export async function aiConnectionRoutes(app: FastifyInstance) {
           pages.map(async (p) => {
             try {
               const token = await tokenStatus(p);
-              return { id: p.id, name: p.name, token, permissions: token.status === "working" ? await permissions(p.id) : null };
+              return { id: p.id, name: p.name, token, permissions: token.status === "working" ? await permissions(p.id, c.scopes.includes("messages:read")) : null };
             } catch (e) {
               return { id: p.id, name: p.name, token: { status: "unreachable", detail: messageOf(e) }, permissions: null };
             }
@@ -176,7 +181,21 @@ export async function aiConnectionRoutes(app: FastifyInstance) {
       const a = await actionOf(req);
       if (a.status !== "waiting") throw new HttpError(409, "This request was already settled.");
       if (!a.pageId || !user.pageIds.includes(a.pageId)) throw new HttpError(404, "Request not found.");
+      // For a message: the newest one on the person's screen, so a reply never goes out past something unread.
+      const { seen } = parse(z.object({ seen: z.string().max(80).optional() }), req.body ?? {});
+      if (a.tool === "send_message") await checkSeen(a, seen);
       return approve(a.id, user);
+    }),
+  );
+  /** "Edit in Inbox": the reply becomes the chat's draft and no longer waits here. */
+  app.post(
+    "/api/ai-actions/:id/edit",
+    route(async (req) => {
+      const user = requireOwner(req);
+      const a = await actionOf(req);
+      if (a.status !== "waiting") throw new HttpError(409, "This request was already settled.");
+      if (a.tool !== "send_message" || !a.pageId || !user.pageIds.includes(a.pageId)) throw new HttpError(404, "Request not found.");
+      return moveToInbox(a, user);
     }),
   );
   app.post(

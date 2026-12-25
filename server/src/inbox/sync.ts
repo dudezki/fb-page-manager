@@ -13,8 +13,10 @@ export class InboxError extends Error {
   constructor(
     message: string,
     readonly status = 400,
+    /** What Facebook or the network said, for callers that must know whether it may have gone through. */
+    cause?: unknown,
   ) {
-    super(message);
+    super(message, { cause });
   }
 }
 

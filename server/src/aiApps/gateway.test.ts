@@ -57,6 +57,8 @@ const bucket = new Map<string, Buffer>();
 let publishing: "ok" | "refused" | "silent" = "ok";
 let posts = 0;
 let downloads = 0;
+/** What was sent in Messenger, as Facebook got it. */
+let messages: string[] = [];
 /** What the app's download link leads to. */
 let file = PNG;
 
@@ -97,11 +99,13 @@ async function outside(input: unknown, init?: RequestInit): Promise<Response> {
       const from = phase === "transfer" ? Number(sent.start_offset) + 50 : 0;
       return Response.json({ video_id: "8800", upload_url: "https://rupload.facebook.com/video-upload/8800", upload_session_id: "s1", start_offset: String(from), end_offset: String(Math.min(from + 50, MP4.length)), success: true });
     }
+    if (path.endsWith("/messages")) messages.push(decodeURIComponent((await req.clone().text()).replaceAll("+", " ")));
     changes.push(`${req.method} ${path}`);
     if (publishing === "silent") throw new TypeError("fetch failed");
     if (publishing === "refused") return Response.json({ error: { message: `No, ${TOKEN}`, code: 200 } }, { status: 403 });
-    return Response.json({ id: `${PAGE}_${++posts}`, post_id: `${PAGE}_${posts}`, success: true });
+    return Response.json({ id: `${PAGE}_${++posts}`, post_id: `${PAGE}_${posts}`, success: true, ...(path.endsWith("/messages") ? { message_id: `m_${posts}` } : {}) });
   }
+  if (path.endsWith("/conversations")) return Response.json({ data: [] });
   if (path.endsWith("/published_posts")) return Response.json({ data: [{ id: `${PAGE}_5`, message: "Hello", created_time: new Date().toISOString().replace("Z", "+0000"), reactions: { summary: { total_count: 4 } } }] });
   if (path === `${OTHER}_1`) return Response.json({ id: path, message: "not yours", from: { id: OTHER } });
   if (path.startsWith(`${PAGE}_`)) return Response.json({ id: path, message: "Hello", from: { id: PAGE }, permalink_url: `https://www.facebook.com/${path}`, like: { summary: { total_count: 3 } } });
@@ -501,6 +505,169 @@ test("permissions, tool switches and approval place apply from the next call", {
   assert.ok((await confirm(c.access, p.out)).error, "Page taken back after it was prepared");
   assert.equal((await http("POST", `/api/ai-actions/${p.out.approval_id}/decline`, {}, as("owner"))).status, 200);
   assert.equal((await change({ pageIds: [] })).status, 400);
+});
+
+// ---- Messenger ----
+
+const CHAT = { scopes: ["messages:read", "messages:send"] };
+let fans = 0;
+/** A chat whose person last wrote `hours` ago. */
+async function chat(o: { hours?: number; page?: string; kind?: "message" | "comment"; name?: string; text?: string } = {}) {
+  const fan = `fan${++fans}`;
+  const t = (await one<{ id: string }>("INSERT INTO inbox_threads (page_id, kind, fb_id, person_id, person_name) VALUES ($1, $2, $3, $3, $4) RETURNING id", [o.page ?? PAGE, o.kind ?? "message", fan, o.name ?? "Ana Cruz"]))!.id;
+  await write(t, o.text ?? "Are you doing a meet-up?", o.hours ?? 1);
+  return t;
+}
+async function write(threadId: string, text: string, hours = 0, fromPage = false) {
+  const { refreshThread } = await import("../inbox/store.js");
+  await q("INSERT INTO inbox_items (thread_id, fb_id, from_page, sender_id, text, created_at) VALUES ($1, gen_random_uuid()::text, $2, 'x', $3, now() - $4 * interval '1 hour')", [threadId, fromPage, text, hours]);
+  await refreshThread(threadId, { created: false, initialUnread: true, newFanItems: 1 });
+}
+const waitingFor = async (id: string) => (await http("GET", "/api/ai-connections", undefined, as("owner"))).body.waiting.find((a: { id: string }) => a.id === id);
+const sendIt = (id: string, seen?: string) => http("POST", `/api/ai-actions/${id}/approve`, seen ? { seen } : {}, as("owner"));
+const reply = (c: { access: string }, chat_id: string, message: string) => use(c.access, "send_message", { page_id: PAGE, chat_id, message });
+
+test("messages stay closed until the person opens them, and replying needs reading", { skip }, async () => {
+  const id = await chat();
+  const plain = await connect();
+  for (const [name, args] of [["list_chats", {}], ["read_chat", { chat_id: id }], ["send_message", { chat_id: id, message: "hi" }]] as const) {
+    const r = await use(plain.access, name, { page_id: PAGE, ...args });
+    assert.ok(r.error, name);
+    assert.match(r.text, /off for ChatGPT/);
+    assert.doesNotMatch(r.text, /Ana|meet-up/);
+  }
+  const c = await connect({ scopes: ["messages:send"] });
+  assert.deepEqual((await one<{ scopes: string[] }>("SELECT scopes FROM ai_connections WHERE id = $1", [c.id]))!.scopes, ["pages:read"]);
+  const change = (scopes: string[]) => http("PATCH", `/api/ai-connections/${c.id}`, { scopes }, as("owner"));
+  assert.deepEqual((await change(CHAT.scopes)).body.scopes, ["pages:read", "messages:read", "messages:send"]);
+  const p = await reply(c, id, "Not yet!");
+  assert.equal(p.out.status, "waiting", p.text);
+  await change(["messages:send"]);
+  assert.ok((await use(c.access, "read_chat", { page_id: PAGE, chat_id: id })).error, "reading was turned off");
+  assert.ok((await reply(c, id, "Again")).error, "replying went with it");
+  assert.equal(await waitingFor(p.out.approval_id), undefined, "the reply that waited went too");
+  assert.equal((await sendIt(p.out.approval_id)).status, 409);
+});
+
+test("reads only chats of the Pages it was given, and never comments, notes or photo links", { skip }, async () => {
+  const c = await connect(CHAT);
+  const id = await chat({ text: "With a photo" });
+  await q("UPDATE inbox_items SET attachments = $2 WHERE thread_id = $1", [id, JSON.stringify([{ kind: "image", url: "https://cdn.test/private.jpg" }])]);
+  await q("INSERT INTO inbox_person_notes (page_id, person_id, notes) SELECT page_id, person_id, 'SECRET-NOTE' FROM inbox_threads WHERE id = $1", [id]);
+  const one_ = await use(c.access, "read_chat", { page_id: PAGE, chat_id: id });
+  assert.deepEqual(one_.out.messages.map((m: { from: string; text: string; attached: string[] }) => [m.from, m.text, m.attached]), [["person", "With a photo", ["Photo"]]]);
+  assert.doesNotMatch(one_.text, /SECRET-NOTE|cdn\.test/);
+  const list = await use(c.access, "list_chats", { page_id: PAGE, waiting_only: true });
+  assert.ok(list.out.chats.some((x: { chat_id: string; name: string }) => x.chat_id === id && x.name === "Ana Cruz"));
+  for (const other of [await chat({ page: OTHER }), await chat({ kind: "comment" })]) {
+    assert.ok((await use(c.access, "read_chat", { page_id: PAGE, chat_id: other })).error);
+    assert.ok((await reply(c, other, "hi")).error);
+  }
+  assert.ok((await use(c.access, "list_chats", { page_id: OTHER })).error);
+  // The log names the chat that was read, never what was said.
+  const log = await http("GET", "/api/ai-actions", undefined, as("owner"));
+  assert.equal(log.body.actions.find((a: { tool: string; status: string }) => a.tool === "read_chat" && a.status === "done").summary, "Ana Cruz");
+  assert.doesNotMatch(JSON.stringify(log.body), /With a photo/);
+});
+
+test("a reply goes out once, only from Page Manager, and its text is forgotten", { skip }, async () => {
+  const c = await connect(CHAT); // approves posts in the chat
+  const id = await chat();
+  await q("INSERT INTO inbox_drafts (thread_id, text, updated_by) VALUES ($1, 'my own draft', $2)", [id, OWNER]);
+  changes = [];
+  messages = [];
+  const p = await reply(c, id, "Nothing is set yet.");
+  assert.equal((await confirm(c.access, p.out)).out.status, "waiting");
+  assert.equal((await http("POST", `/api/ai-actions/${p.out.approval_id}/approve`, {}, as("helper"))).status, 403);
+  assert.deepEqual(changes, []);
+  const shown = await waitingFor(p.out.approval_id);
+  assert.deepEqual([shown.chat.person, shown.chat.since, shown.chat.assistant, shown.chat.messages.length], ["Ana Cruz", null, false, 1]);
+  assert.equal((await sendIt(p.out.approval_id)).status, 409, "without saying what was seen");
+  const [yes] = await Promise.all([sendIt(p.out.approval_id, shown.chat.seen), sendIt(p.out.approval_id, shown.chat.seen)]);
+  assert.ok(["done", "running"].includes(yes!.body.status ?? "done"), JSON.stringify(yes!.body));
+  assert.deepEqual(changes, [`POST ${PAGE}/messages`]);
+  assert.match(messages[0]!, /messaging_type=RESPONSE/);
+  assert.match(messages[0]!, /Nothing is set yet/);
+  assert.equal((await one<{ sent_by: string }>("SELECT sent_by FROM inbox_items WHERE thread_id = $1 AND from_page", [id]))!.sent_by, OWNER);
+  assert.equal((await one<{ text: string }>("SELECT text FROM inbox_drafts WHERE thread_id = $1", [id]))!.text, "my own draft", "a draft of the person stays");
+  const again = await reply(c, id, "Nothing is set yet.");
+  assert.equal(again.out.status, "done", "the same answer to the same message isn't sent twice");
+  const { forgetMessages } = await import("./actions.js");
+  assert.doesNotMatch(JSON.stringify((await http("GET", "/api/ai-actions", undefined, as("owner"))).body), /Nothing is set yet/);
+  await forgetMessages();
+  assert.equal((await one<{ message: string | null }>("SELECT input->>'message' AS message FROM ai_actions WHERE id = $1", [p.out.approval_id]))!.message, null);
+});
+
+test("a message that came in after the reply is read first", { skip }, async () => {
+  const c = await connect(CHAT);
+  const id = await chat();
+  const p = await reply(c, id, "See you there");
+  const before = await waitingFor(p.out.approval_id);
+  await write(id, "Never mind!");
+  changes = [];
+  assert.equal((await sendIt(p.out.approval_id, before.chat.seen)).status, 409);
+  assert.deepEqual(changes, []);
+  const now = await waitingFor(p.out.approval_id);
+  assert.equal(now.chat.since, "wrote");
+  assert.equal(now.chat.messages.at(-1).text, "Never mind!");
+  await write(id, "It arrived late", 0.5);
+  assert.equal((await sendIt(p.out.approval_id, now.chat.seen)).status, 200, "older than what was shown");
+  // Theirs came in late, behind an answer that was already on the screen.
+  const other = await chat();
+  await write(other, "We'll see", 0, true);
+  const r = await reply(c, other, "One more thing");
+  const shown = await waitingFor(r.out.approval_id);
+  await write(other, "Cancel that", 0.1);
+  changes = [];
+  assert.equal((await sendIt(r.out.approval_id, shown.chat.seen)).status, 409);
+  assert.deepEqual(changes, []);
+});
+
+test("nothing goes out after 24 hours, not even with Facebook's tag for people", { skip }, async () => {
+  const c = await connect(CHAT);
+  assert.match((await reply(c, await chat({ hours: 25 }), "late")).text, /24 hours/);
+  const id = await chat({ hours: 23 });
+  const p = await reply(c, id, "in time");
+  await q("UPDATE inbox_items SET created_at = now() - interval '25 hours' WHERE thread_id = $1", [id]);
+  await q("UPDATE inbox_threads SET last_fan_at = now() - interval '25 hours' WHERE id = $1", [id]);
+  changes = [];
+  const w = await waitingFor(p.out.approval_id);
+  assert.equal(w.chat.replyUntil, null);
+  assert.equal((await sendIt(p.out.approval_id, w.chat.seen)).status, 409);
+  assert.deepEqual(changes, []);
+});
+
+test("an unclear send is never called failed; a refused one is", { skip }, async () => {
+  const c = await connect(CHAT);
+  for (const [how, status] of [["silent", "unknown"], ["refused", "failed"]] as const) {
+    const p = await reply(c, await chat(), `try ${how}`);
+    publishing = how;
+    const r = await sendIt(p.out.approval_id, (await waitingFor(p.out.approval_id)).chat.seen).finally(() => (publishing = "ok"));
+    assert.equal(r.body.status, status, JSON.stringify(r.body));
+    assert.equal((await sendIt(p.out.approval_id)).status, 409);
+  }
+});
+
+test("a reply can move to the Inbox, a newer one replaces it, and blanks are refused", { skip }, async () => {
+  const c = await connect(CHAT);
+  const id = await chat();
+  const edit = (a: string, who: "owner" | "helper" = "owner") => http("POST", `/api/ai-actions/${a}/edit`, {}, as(who));
+  const first = await reply(c, id, "First try");
+  const second = await reply(c, id, "Second try");
+  assert.equal(await waitingFor(first.out.approval_id), undefined);
+  assert.equal((await edit(second.out.approval_id, "helper")).status, 403);
+  await q("INSERT INTO inbox_drafts (thread_id, text, updated_by) VALUES ($1, 'typing…', $2)", [id, HELPER]);
+  assert.equal((await edit(second.out.approval_id)).status, 409, "someone's draft is not written over");
+  await q("DELETE FROM inbox_drafts WHERE thread_id = $1", [id]);
+  changes = [];
+  const both = await Promise.all([edit(second.out.approval_id), edit(second.out.approval_id)]);
+  assert.deepEqual(both.map((r) => r.status).sort(), [200, 409]);
+  assert.equal((await one<{ text: string }>("SELECT text FROM inbox_drafts WHERE thread_id = $1", [id]))!.text, "Second try");
+  assert.equal((await sendIt(second.out.approval_id)).status, 409);
+  assert.deepEqual(changes, []);
+  const blank = await reply(c, id, "It costs [price of the thing]");
+  assert.ok(blank.error);
+  assert.doesNotMatch(blank.text, /price of the thing/);
 });
 
 test("scheduling checks the time and hands the post to Facebook", { skip }, async () => {

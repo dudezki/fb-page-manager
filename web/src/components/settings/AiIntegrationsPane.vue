@@ -2,7 +2,8 @@
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useSkeleton } from "../../composables/useSkeleton";
 import { ago } from "../../format";
-import { aiIntegrationsApi, facebookLink, maker, SCOPE_NAMES, wordsOf, type Action, type Connection, type LoggedAction, type Overview, type Scope } from "../../lib/aiIntegrations";
+import { aiIntegrationsApi, facebookLink, firstName, maker, SCOPE_NAMES, wordsOf, type Action, type Connection, type LoggedAction, type Overview, type Scope } from "../../lib/aiIntegrations";
+import { useAppStore } from "../../stores/app";
 import { isAway, onBack } from "../../lib/attention";
 import EmptyState from "../EmptyState.vue";
 import Icon from "../Icon.vue";
@@ -26,6 +27,9 @@ const skeleton = useSkeleton(() => !data.value && !error.value);
 /** Answered during this visit: they keep their place and show what came of them. */
 const answered = ref<LoggedAction[]>([]);
 
+/** The server drops a message's text once it is answered; here it stays until the person leaves. */
+const keepText = (a: LoggedAction, now?: Action): LoggedAction => (now ? { ...a, ...now, input: a.input } : a);
+
 async function load() {
   try {
     const [overview, log] = await Promise.all([aiIntegrationsApi.overview(), aiIntegrationsApi.activity()]);
@@ -35,7 +39,7 @@ async function load() {
     if (!kept.length) older.value = log.next;
     activity.value = [...log.actions, ...kept];
     data.value = overview;
-    answered.value = answered.value.map((a) => log.actions.find((x) => x.id === a.id && x.status !== "waiting") ?? a);
+    answered.value = answered.value.map((a) => keepText(a, log.actions.find((x) => x.id === a.id && x.status !== "waiting")));
     error.value = false;
   } catch {
     if (!data.value) error.value = true; // otherwise the last known state stays until the next try
@@ -57,9 +61,9 @@ const waiting = computed(() =>
   [...(data.value?.waiting.filter((a) => !answered.value.some((x) => x.id === a.id)) ?? []), ...answered.value].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
 );
 /** One main action per view: the first that isn't a deletion. */
-const first = computed(() => waiting.value.find((a) => a.status === "waiting" && a.tool !== "delete_post")?.id);
+const first = computed(() => waiting.value.find((a) => a.status === "waiting" && a.tool !== "delete_post" && (a.tool !== "send_message" || a.chat?.replyUntil))?.id);
 function settled(a: LoggedAction, r: Action) {
-  answered.value = [...answered.value.filter((x) => x.id !== a.id), { ...a, ...r }];
+  answered.value = [...answered.value.filter((x) => x.id !== a.id), keepText(a, r)];
   void load();
 }
 
@@ -98,7 +102,11 @@ const OUTCOME: Partial<Record<Action["status"], { text: string; tone: string }>>
   refused: { text: "Not allowed", tone: "text-fg-3" },
   declined: { text: "Declined", tone: "text-fg-3" },
 };
-const detail = (a: LoggedAction) => [a.pageName, a.summary && wordsOf(a)].filter(Boolean).join(": ");
+/** For a message: who it went to, never what was said. */
+const detail = (a: LoggedAction) => [a.pageName, a.tool === "send_message" ? a.input.person : a.summary && wordsOf(a)].filter(Boolean).join(": ");
+const outcome = (a: LoggedAction) => (a.error?.startsWith("Moved to the Inbox") ? { text: "Moved to Inbox", tone: "text-fg-3" } : OUTCOME[a.status]);
+const store = useAppStore();
+const chatOf = (a: LoggedAction) => ({ name: "inbox-thread", params: { threadId: a.input.chat_id } });
 const asked = ref<LoggedAction | null>(null);
 const loadingOlder = ref(false);
 const olderFailed = ref(false);
@@ -152,7 +160,7 @@ const head = "border-b border-line px-4 py-3.5 text-section font-semibold lg:px-
     <section v-if="waiting.length" aria-labelledby="waiting-h">
       <h2 id="waiting-h" :class="head" class="max-md:border-0 max-md:p-0 max-md:text-page">Waiting for you</h2>
       <ul>
-        <AiWaitingItem v-for="a in waiting" :key="a.id" :action="a" :primary="a.id === first" @settled="settled(a, $event)" />
+        <AiWaitingItem v-for="a in waiting" :key="a.id" :action="a" :primary="a.id === first" @settled="settled(a, $event)" @stale="load" />
       </ul>
     </section>
     <EmptyState v-else class="md:hidden" graphic="done" title="Nothing is waiting for you" text="Connected apps and their activity are on a larger screen." />
@@ -186,7 +194,8 @@ const head = "border-b border-line px-4 py-3.5 text-section font-semibold lg:px-
           <span class="truncate text-body text-fg-2 @max-2xl:col-start-1 @max-2xl:text-small">{{ detail(a) }}</span>
           <span class="text-right text-small whitespace-nowrap @max-2xl:col-start-2 @max-2xl:row-start-1">
             <a v-if="a.status === 'done' && facebookLink(a)" :href="facebookLink(a)!" target="_blank" rel="noopener noreferrer" class="font-medium text-accent hover:underline">Open on Facebook</a>
-            <button v-else-if="a.error && OUTCOME[a.status]" type="button" class="font-medium hover:underline" :class="OUTCOME[a.status]!.tone" aria-haspopup="dialog" @click="asked = a">{{ OUTCOME[a.status]!.text }}</button>
+            <RouterLink v-else-if="a.status === 'done' && a.tool === 'send_message'" :to="chatOf(a)" class="font-medium text-accent hover:underline" @click="a.pageId && store.selectPage(a.pageId)">Open in Inbox</RouterLink>
+            <button v-else-if="a.error && outcome(a)" type="button" class="font-medium hover:underline" :class="outcome(a)!.tone" aria-haspopup="dialog" @click="asked = a">{{ outcome(a)!.text }}</button>
             <span v-else-if="OUTCOME[a.status]" :class="OUTCOME[a.status]!.tone">{{ OUTCOME[a.status]!.text }}</span>
           </span>
           <span class="tnum text-right text-small whitespace-nowrap text-fg-3 @max-2xl:col-start-2 @max-2xl:row-start-2">{{ ago(a.createdAt) }}</span>
@@ -200,13 +209,14 @@ const head = "border-b border-line px-4 py-3.5 text-section font-semibold lg:px-
 
     <Modal v-slot="{ titleId }" :open="!!asked" title="What happened" width="440px" @close="asked = null">
       <div v-if="asked" class="p-5">
-        <h2 :id="titleId" class="text-section font-semibold">{{ OUTCOME[asked.status]?.text }}</h2>
+        <h2 :id="titleId" class="text-section font-semibold">{{ outcome(asked)?.text }}</h2>
         <p class="mt-3 text-small wrap-anywhere text-fg-2">
-          {{ asked.status === "unknown" ? "Facebook didn’t answer, so this post may be on the Page. It is never sent twice by itself." : asked.error }}
+          {{ asked.status !== "unknown" ? asked.error : asked.tool === "send_message" ? `Facebook didn’t answer, so ${firstName(asked.input.person ?? "Messenger user")} may have this reply. It is never sent twice by itself.` : "Facebook didn’t answer, so this post may be on the Page. It is never sent twice by itself." }}
         </p>
         <div class="mt-4 flex justify-end gap-2">
           <button type="button" class="btn btn-ghost" @click="asked = null">Close</button>
-          <a v-if="asked.status === 'unknown' && asked.pageId" :href="`https://www.facebook.com/${encodeURIComponent(asked.pageId)}`" target="_blank" rel="noopener noreferrer" data-autofocus class="btn btn-secondary">Look at the Page</a>
+          <RouterLink v-if="asked.status === 'unknown' && asked.tool === 'send_message'" :to="chatOf(asked)" data-autofocus class="btn btn-secondary" @click="asked.pageId && store.selectPage(asked.pageId)">Look at the chat</RouterLink>
+          <a v-else-if="asked.status === 'unknown' && asked.pageId" :href="`https://www.facebook.com/${encodeURIComponent(asked.pageId)}`" target="_blank" rel="noopener noreferrer" data-autofocus class="btn btn-secondary">Look at the Page</a>
         </div>
       </div>
     </Modal>

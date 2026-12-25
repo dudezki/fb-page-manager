@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { useRouter } from "vue-router";
-import { aiIntegrationsApi, maker, SCOPE_NAMES, type Connection, type ConnectionPatch, type Overview, type PageTest, type Scope } from "../../lib/aiIntegrations";
+import { aiIntegrationsApi, company, maker, SCOPE_NAMES, withScope, type Connection, type ConnectionPatch, type Overview, type PageTest, type Scope } from "../../lib/aiIntegrations";
 import ConfirmDialog from "../automation/ConfirmDialog.vue";
 import Icon from "../Icon.vue";
 import Modal from "../Modal.vue";
@@ -13,10 +13,13 @@ const props = defineProps<{ connection: Connection; overview: Overview }>();
 const emit = defineEmits<{ changed: [c: Connection]; revoked: [id: string] }>();
 const router = useRouter();
 
+const { clientName, clientId } = props.connection;
 const ABOUT: Record<Scope, string> = {
   "pages:read": "Posts, comments, reactions and numbers",
   "pages:publish": "Posts, photos, videos and Reels, now or scheduled",
   "pages:manage": "Edit posts, change thumbnails, reply to and hide comments",
+  "messages:read": `Private Messenger chats: names, text and times. ${clientName}’s maker, ${company(clientId)}, receives what it reads`,
+  "messages:send": "Prepares one reply to someone who wrote in the last 24 hours",
   "pages:delete": "Delete posts from Facebook",
 };
 const scopes = Object.keys(ABOUT) as Scope[];
@@ -160,7 +163,7 @@ const box = "size-[18px] shrink-0 accent-[var(--color-accent)]";
             <Icon name="chevron-right" class="text-fg-2 transition-transform duration-200 motion-reduce:transition-none" :class="{ 'rotate-90': open === s }" />
           </button>
           <span v-if="s === 'pages:read'" class="text-small text-fg-3">Always</span>
-          <Switch v-else :on="now.scopes.includes(s)" :label="SCOPE_NAMES[s]" @change="save({ scopes: flip(now.scopes, s, $event) })" />
+          <Switch v-else :on="now.scopes.includes(s)" :label="SCOPE_NAMES[s]" @change="save({ scopes: withScope(now.scopes, s, $event) })" />
         </div>
         <ul v-if="open === s" class="fade-in border-t border-line py-1">
           <li v-for="t in toolsOf(s)" :key="t.name" class="flex min-h-9 items-center gap-4 py-1 pr-10 pl-8 lg:pr-12 lg:pl-12">
@@ -197,7 +200,7 @@ const box = "size-[18px] shrink-0 accent-[var(--color-accent)]";
         </span>
       </label>
     </fieldset>
-    <p class="border-b border-line px-4 py-3 text-small text-fg-3 lg:px-6">Deleting a post is always approved here, never in the chat.</p>
+    <p class="border-b border-line px-4 py-3 text-small text-fg-3 lg:px-6">Deleting a post and sending a message are always approved here, never in the chat.</p>
 
     <ConfirmDialog
       :open="asking"

@@ -3,19 +3,21 @@
  * what Facebook doesn't allow. The MCP endpoint, the consent page and Settings all read this list.
  */
 
-export const SCOPES = ["pages:read", "pages:publish", "pages:manage", "pages:delete"] as const;
+export const SCOPES = ["pages:read", "pages:publish", "pages:manage", "messages:read", "messages:send", "pages:delete"] as const;
 export type Scope = (typeof SCOPES)[number];
 
 export const SCOPE_WORDS: Record<Scope, { name: string; about: string }> = {
   "pages:read": { name: "Read", about: "See posts, comments, reactions and numbers." },
   "pages:publish": { name: "Publish", about: "Publish and schedule posts, photos, videos and Reels." },
   "pages:manage": { name: "Manage", about: "Edit posts, change thumbnails, reply to and hide comments." },
+  "messages:read": { name: "Read messages", about: "Read private Messenger chats: names, text and times." },
+  "messages:send": { name: "Reply to messages", about: "Prepare replies to messages. A person sends each one in Page Manager." },
   "pages:delete": { name: "Delete", about: "Delete posts from Facebook." },
 };
 
 export interface ToolInfo {
   title: string;
-  group: "Pages" | "Content" | "Community" | "Analytics";
+  group: "Pages" | "Content" | "Community" | "Messages" | "Analytics";
   scope: Scope;
   /** Waits for a person's yes before anything changes on Facebook. */
   approval: boolean;
@@ -51,6 +53,10 @@ export const TOOLS = {
   hide_comment: { title: "Hide or show a comment", group: "Community", scope: "pages:manage", approval: false },
   get_reactions: read("Count reactions", "Community", "Totals only: Facebook doesn't say who reacted."),
   get_star_senders: { ...read("Star senders", "Community", "Facebook has no way for apps to read who sent Stars."), unsupported: true },
+
+  list_chats: { title: "List chats", group: "Messages", scope: "messages:read", approval: false, limit: "Who wrote, when, and who still waits." },
+  read_chat: { title: "Read a chat", group: "Messages", scope: "messages:read", approval: false, limit: "The last 30 messages." },
+  send_message: { title: "Reply to a message", group: "Messages", scope: "messages:send", approval: true, limit: "Text only, within 24 hours of the person's last message." },
 
   get_page_insights: read("Page insights", "Analytics"),
   get_post_insights: read("Post insights", "Analytics"),
