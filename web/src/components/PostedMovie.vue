@@ -196,7 +196,7 @@ const count = (n: number | null | undefined, one: string) => (n == null ? [] : [
     </aside>
 
     <div class="flex min-w-0 flex-col divide-y divide-line lg:col-start-1 lg:row-start-2">
-      <YouTubeCopyStatus v-if="store.isOwner" :batch-id="batch.id" :batch-status="batch.status" />
+      <YouTubeCopyStatus v-if="store.isOwner" :batch-id="batch.id" :batch-status="batch.status" :page-id="batch.pageId" />
       <section v-if="batch.caption.trim() || batch.hashtags.length" aria-labelledby="pm-caption" class="flex flex-col gap-2 py-4">
         <h2 id="pm-caption" class="text-body font-semibold">
           Caption <span v-if="batch.captionProvider" class="ml-1 text-cap font-normal text-fg-3">Draft {{ batch.captionDraft }} by {{ batch.captionProvider }}</span>

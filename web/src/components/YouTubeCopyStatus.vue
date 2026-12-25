@@ -6,7 +6,7 @@ import { visibilityName, youtubeApi, type YouTubeCopy } from "../lib/youtubeApi"
 import Icon from "./Icon.vue";
 
 /** On a posted movie: how its YouTube copy is getting on. Shows nothing when the movie has none. */
-const props = defineProps<{ batchId: string; batchStatus: string }>();
+const props = defineProps<{ batchId: string; batchStatus: string; pageId: string | null }>();
 const copy = ref<YouTubeCopy | null>(null);
 const busy = ref(false);
 const error = ref<string | null>(null);
@@ -32,7 +32,6 @@ const line = computed(() => {
       return "";
   }
 });
-const canStop = computed(() => !!copy.value && ["waiting", "queued", "uploading"].includes(copy.value.status));
 const canRetry = computed(() => copy.value?.status === "failed" && Date.parse(copy.value.keepUntil) > Date.now());
 
 async function load() {
@@ -84,6 +83,11 @@ const retry = () => {
     <h2 id="pm-yt" class="text-body font-semibold">YouTube <span class="ml-1 text-cap font-normal text-fg-3">{{ copy.channel }}</span></h2>
     <div aria-live="polite" class="max-w-[75ch] space-y-1 text-small">
       <p v-if="copy.error" class="text-bad">{{ copy.error }}</p>
+      <p v-else-if="copy.hold === 'off'" class="text-warn">On hold: YouTube is switched off in this app.</p>
+      <p v-else-if="copy.hold" class="text-warn">
+        On hold: YouTube needs to be connected again before {{ when(copy.keepUntil) }}.
+        <RouterLink v-if="pageId" :to="{ name: 'settings-page', params: { pageId }, hash: '#youtube' }" class="font-medium underline">Open settings</RouterLink>
+      </p>
       <p v-else class="text-fg-2">{{ copy.note && moving ? copy.note : line }}</p>
       <p v-if="copy.note && !moving" class="text-warn">{{ copy.note }}</p>
       <p v-if="copy.publishAt && !['failed', 'refused', 'cancelled'].includes(copy.status) && Date.parse(copy.publishAt) > Date.now()" class="text-cap text-fg-3">
@@ -94,10 +98,13 @@ const retry = () => {
     <span v-if="copy.status === 'uploading'" class="block h-1.5 overflow-hidden rounded-full bg-hover" role="progressbar" aria-label="Upload to YouTube" :aria-valuenow="Math.round((copy.progress ?? 0) * 100)" aria-valuemin="0" aria-valuemax="100">
       <span class="block h-full rounded-full bg-accent transition-[width] duration-500 motion-reduce:transition-none" :style="{ width: `${(copy.progress ?? 0) * 100}%` }" />
     </span>
-    <div v-if="copy.url || canStop || canRetry" class="flex flex-wrap gap-2">
+    <div v-if="copy.url || copy.canStop || canRetry" class="flex flex-wrap gap-2">
       <a v-if="copy.url" :href="copy.url" target="_blank" rel="noopener noreferrer" class="btn btn-secondary">View on YouTube <Icon name="arrow-up-right" /></a>
       <button v-if="canRetry" type="button" class="btn btn-secondary" :disabled="busy" @click="retry"><Icon name="refresh" /> Try again</button>
-      <button v-if="canStop" type="button" class="btn btn-ghost text-bad" :disabled="busy" @click="stop">Stop YouTube upload</button>
+      <button v-if="copy.canStop" type="button" class="btn btn-ghost -ml-3 text-bad" :disabled="busy" @click="stop">Stop YouTube upload</button>
     </div>
   </section>
+  <p v-else-if="error" role="alert" class="py-4 text-small text-bad">
+    Couldn't check for a YouTube copy. <button type="button" class="font-medium text-accent hover:underline max-md:min-h-11" @click="load">Try again</button>
+  </p>
 </template>

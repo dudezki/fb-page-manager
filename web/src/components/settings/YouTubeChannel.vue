@@ -34,6 +34,7 @@ const answered = computed(() => !!twin.value && twin.value.madeForKids !== null 
 const CAME_BACK: Record<string, string> = {
   denied: "YouTube wasn't connected: access was declined at Google.",
   permissions: "YouTube wasn't connected: both permissions are needed. Tick both boxes at Google.",
+  expired: "Connecting took too long. Try again.",
   failed: "Google couldn't finish connecting. Try again.",
 };
 async function load(id: string) {
@@ -90,7 +91,7 @@ function useAnother() {
 function change(choices: YouTubeChoices) {
   if (!twin.value) return;
   if (twin.value.autoSync) proposal.value = choices;
-  else void run("save", () => youtubeApi.save(props.pageId, twin.value!.id, { ...pick(choices), autoSync: false }));
+  else void run("save", () => youtubeApi.save(props.pageId, twin.value!.id, { ...choices, autoSync: false }));
 }
 const pick = ({ visibility, madeForKids, syntheticMedia }: YouTubeChoices) => ({ visibility, madeForKids, syntheticMedia });
 function setAuto(on: boolean) {
@@ -115,7 +116,7 @@ async function disconnect() {
 <template>
   <section v-if="shown || error" class="border-t border-line pt-8" aria-labelledby="youtube">
     <h2 id="youtube" class="scroll-mt-4 text-section font-semibold">YouTube</h2>
-    <p class="mt-1 max-w-[68ch] text-small text-fg-3">Connect the channel you already have to also post this Page's new videos there.</p>
+    <p class="mt-1 max-w-[68ch] text-small text-fg-3">{{ twin ? "New videos can use these settings. You can change them for each video before posting." : "Connect the channel you already have to also post this Page's new videos there." }}</p>
 
     <p v-if="error" role="alert" class="mt-4 text-small text-bad">{{ error }} <button type="button" class="ml-1 font-medium text-accent hover:underline max-md:min-h-11" @click="load(pageId)">Try again</button></p>
     <span v-else-if="!state" class="bone mt-4 block h-[62px] max-w-[640px] rounded-md" aria-hidden="true" />
@@ -148,18 +149,16 @@ async function disconnect() {
         </template>
       </template>
 
-      <template v-else>
-        <div v-if="noChannel" class="text-small text-fg-2">
-          <p class="font-medium text-fg">That Google account has no YouTube channel.</p>
-          <p class="mt-1">
-            Only you can create one, on YouTube: open
-            <a href="https://support.google.com/youtube/answer/1646861" target="_blank" rel="noopener noreferrer" class="text-accent hover:underline">YouTube's steps to create a channel</a>, then connect again.
-          </p>
-        </div>
-        <div>
-          <button type="button" class="btn btn-secondary" :disabled="!!busy" @click="connect"><Icon name="link" /> {{ busy === "connect" ? "Opening Google…" : "Connect YouTube" }}</button>
-        </div>
-      </template>
+      <div v-if="noChannel" class="text-small text-fg-2">
+        <p class="font-medium text-fg">That Google account has no YouTube channel.</p>
+        <p class="mt-1">
+          Only you can create one, on YouTube: open
+          <a href="https://support.google.com/youtube/answer/1646861" target="_blank" rel="noopener noreferrer" class="text-accent hover:underline">YouTube's steps to create a channel</a>, then connect again.
+        </p>
+      </div>
+      <div v-if="!twin">
+        <button type="button" class="btn btn-secondary" :disabled="!!busy" @click="connect"><Icon name="link" /> {{ busy === "connect" ? "Opening Google…" : "Connect YouTube" }}</button>
+      </div>
 
       <p v-if="msg" role="status" class="text-small" :class="msg.ok ? 'result-ok' : 'result-bad'">{{ msg.text }}</p>
       <p class="text-cap text-fg-3">

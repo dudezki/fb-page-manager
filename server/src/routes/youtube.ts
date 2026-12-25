@@ -112,7 +112,9 @@ export async function youtubeRoutes(app: FastifyInstance) {
     "/api/pages/:id/youtube",
     route(async (req) => {
       const { user, pageId } = await pageOf(req);
-      const { toldGoogle } = await disconnectChannel(pageId);
+      const { toldGoogle, movies } = await disconnectChannel(pageId);
+      // One that can't be deleted now goes with the daily clean-up.
+      for (const m of movies) await releaseCopy(m).catch((e: unknown) => req.log.warn(e));
       return { ...(await state(user.id, pageId)), toldGoogle };
     }),
   );

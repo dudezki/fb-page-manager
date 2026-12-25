@@ -45,6 +45,9 @@ export interface YouTubeCopy {
   note: string | null;
   error: string | null;
   keepUntil: string;
+  /** It is on hold until the channel is connected again, or YouTube is switched back on. */
+  hold: "reconnect" | "off" | null;
+  canStop: boolean;
 }
 
 const page = (id: string, path = "") => `/api/pages/${encodeURIComponent(id)}/youtube${path}`;

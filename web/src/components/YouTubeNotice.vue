@@ -9,7 +9,7 @@ const terms = window.matchMedia("(max-width: 767px)").matches ? "http://m.youtub
 <template>
   <p class="text-cap text-fg-3">
     By clicking 'upload,' you certify that the content you are uploading complies with the YouTube Terms of Service (including the YouTube Community
-    Guidelines) at <a :href="terms" target="_blank" rel="noopener noreferrer" class="break-all text-accent hover:underline">{{ terms }}</a
+    Guidelines) at <a :href="terms" target="_blank" rel="noopener noreferrer" class="wrap-anywhere text-accent hover:underline">{{ terms }}</a
     >. Please be sure not to violate others' copyright or privacy rights.
   </p>
 </template>

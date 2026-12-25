@@ -34,6 +34,9 @@ export interface YouTubeCopy {
   error: string | null;
   /** "Try again" works until this time; then the stored file is deleted. */
   keepUntil: string;
+  /** Nothing is sent until the channel is connected again, or YouTube is switched back on. */
+  hold: "reconnect" | "off" | null;
+  canStop: boolean;
 }
 
 /** The stored file is kept for YouTube this long at most, sent or not. */
@@ -94,8 +97,9 @@ export const dropPublishTime = (batchId: string) =>
   q("UPDATE youtube_uploads SET publish_at = NULL WHERE batch_id = $1 AND workspace_id = $2 AND status IN ('waiting','queued') AND lease_until IS NULL", [batchId, currentWorkspace()]);
 
 export async function getCopy(batchId: string): Promise<YouTubeCopy | null> {
-  const r = await one<Record<string, unknown>>("SELECT u.*, c.title AS channel FROM youtube_uploads u JOIN youtube_channels c ON c.id = u.channel_ref WHERE u.batch_id = $1 AND u.workspace_id = $2", [batchId, currentWorkspace()]);
+  const r = await one<Record<string, unknown>>("SELECT u.*, c.title AS channel, c.refresh_token_enc IS NULL AS lost FROM youtube_uploads u JOIN youtube_channels c ON c.id = u.channel_ref WHERE u.batch_id = $1 AND u.workspace_id = $2", [batchId, currentWorkspace()]);
   if (!r) return null;
+  const moving = ["waiting", "queued", "uploading", "processing"].includes(r.status as string);
   return {
     status: r.status as YouTubeStatus,
     channel: r.channel as string,
@@ -108,6 +112,8 @@ export async function getCopy(batchId: string): Promise<YouTubeCopy | null> {
     note: (r.note as string) ?? null,
     error: (r.error as string) ?? null,
     keepUntil: (r.keep_until as Date).toISOString(),
+    hold: !moving ? null : !config.youtube.on ? "off" : r.lost ? "reconnect" : null,
+    canStop: ["waiting", "queued", "uploading"].includes(r.status as string) && !r.last_part_sent,
   };
 }
 

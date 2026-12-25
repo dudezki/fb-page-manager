@@ -427,6 +427,36 @@ test("a lost last answer never makes a second video", { skip }, async () => {
   assert.equal(sessions.length, 2);
 });
 
+test("a part that always fails is given up after ten tries, not sent for days", { skip }, async () => {
+  await connect();
+  const id = await movie();
+  await post(id, ask());
+  let sent = 0;
+  google.onPart = (_s, from) => {
+    if (from === PART) {
+      sent++;
+      throw new Error("connection lost");
+    }
+  };
+  for (let i = 0; i < 14; i++) await cron();
+  assert.equal((await copy(id)).status, "failed");
+  assert.equal(sent, 10);
+});
+
+test("an end YouTube never confirms can't be stopped, and is never called unsent", { skip }, async () => {
+  await connect();
+  const id = await movie();
+  await post(id, ask());
+  google.onPart = (s) => void (google.loseAnswer = s.total - s.received <= PART);
+  await cron();
+  assert.equal((await copy(id)).canStop, false);
+  assert.equal((await call("owner", "DELETE", `/api/batches/${id}/youtube`)).status, 409);
+  await q("UPDATE youtube_uploads SET keep_until = now() - interval '1 second', next_try_at = now() + interval '1 day'");
+  await cron();
+  assert.match((await copy(id)).error, /may be there/);
+  assert.ok(!stored(id));
+});
+
 test("an upload address that ran out before the end starts over", { skip }, async () => {
   await connect();
   const id = await movie();
@@ -620,8 +650,7 @@ test("disconnecting tells Google, deletes all that was stored, stops a running u
   assert.deepEqual([r.status, r.body.channel, r.body.toldGoogle], [200, null, true]);
   assert.deepEqual(google.revoked, ["refresh-token"]);
   for (const t of ["youtube_channels", "youtube_uploads", "youtube_connect_attempts"]) assert.deepEqual(await q(`SELECT 1 FROM ${t}`), [], t);
-  assert.equal(await releasePostedVideos(), 1);
-  assert.ok(!stored(last));
+  assert.ok(!stored(last), "its file goes at once");
   assert.equal((await call("owner", "DELETE", `/api/pages/${PAGE}/youtube`)).status, 404);
 });
 
@@ -637,8 +666,10 @@ test("access withdrawn at Google: uploads wait, reconnecting the same channel re
   const meanwhile = await movie();
   await post(meanwhile);
   assert.equal(await copy(meanwhile), null, "automatic sync pauses");
+  assert.equal((await copy(id)).hold, "reconnect", "the movie says why it waits");
   google.lost = false;
   await connect();
+  assert.equal((await copy(id)).hold, null);
   assert.equal((await call("owner", "GET", `/api/pages/${PAGE}/youtube`)).body.channel.autoSync, true);
   await cron();
   assert.equal((await copy(id)).status, "processing");

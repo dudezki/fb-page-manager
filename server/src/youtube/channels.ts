@@ -200,16 +200,20 @@ export async function saveTwinSettings(user: User, pageId: string, channelId: st
   if (!saved.length) throw new YouTubeError("This channel isn't connected any more. Reload the page.", 409);
 }
 
-/** Withdraws the permission at Google and deletes everything stored about the channel. Its videos stay on YouTube. */
-export async function disconnectChannel(pageId: string): Promise<{ toldGoogle: boolean }> {
-  const token = await tx(async (c) => {
+/**
+ * Withdraws the permission at Google and deletes everything stored about the channel. Its videos stay on YouTube.
+ * `movies`: the ones whose stored file YouTube may have been the last to need.
+ */
+export async function disconnectChannel(pageId: string): Promise<{ toldGoogle: boolean; movies: string[] }> {
+  const { token, movies } = await tx(async (c) => {
+    const held = await c.query<{ batch_id: string }>("SELECT u.batch_id FROM youtube_uploads u JOIN youtube_channels c ON c.id = u.channel_ref WHERE c.page_id = $1 AND c.workspace_id = $2", [pageId, currentWorkspace()]);
     const r = await c.query<{ refresh_token_enc: string | null }>("DELETE FROM youtube_channels WHERE page_id = $1 AND workspace_id = $2 RETURNING refresh_token_enc", [pageId, currentWorkspace()]);
     if (!r.rowCount) throw new YouTubeError("No channel is connected.", 404);
-    return r.rows[0]!.refresh_token_enc;
+    return { token: r.rows[0]!.refresh_token_enc, movies: held.rows.map((h) => h.batch_id) };
   });
-  if (!token) return { toldGoogle: true }; // Google had already ended it
+  if (!token) return { toldGoogle: true, movies }; // Google had already ended it
   const readable = readToken(token);
-  return { toldGoogle: !!readable && (await giveBack(readable)) };
+  return { toldGoogle: !!readable && (await giveBack(readable)), movies };
 }
 
 // ---- For the uploads and the upkeep ----------------------------------------------------------

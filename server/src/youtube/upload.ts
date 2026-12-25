@@ -127,7 +127,8 @@ async function transfer(r: Row, b: Batch, deadline: number): Promise<void> {
   let at: Standing = await askUpload(address, total);
   while (at !== "expired" && !("videoId" in at)) {
     const from = at.received;
-    await save(r, `bytes_sent = $3, attempts = 0, lease_until = now() + ${LEASE}`, [from]);
+    // Only real progress starts the count of tries over; otherwise a part that always fails would be sent for days.
+    await save(r, `attempts = CASE WHEN $3 > bytes_sent THEN 0 ELSE attempts END, bytes_sent = $3, lease_until = now() + ${LEASE}`, [from]);
     if (Date.now() > deadline) return save(r, `next_try_at = now(), ${RELEASE}`);
     const to = Math.min(from + PART_BYTES, total);
     if (from >= total) throw new GoogleError(503, "notFinished", "YouTube has the whole file but hasn't confirmed it.");
@@ -216,7 +217,7 @@ async function expire() {
   const over = await q<{ batch_id: string; workspace_id: string }>(
     `UPDATE youtube_uploads SET status = CASE WHEN status = 'processing' THEN 'done' ELSE 'refused' END, upload_url_enc = NULL, ${RELEASE}, updated_at = now(),
        note = CASE WHEN status = 'processing' THEN 'YouTube has the video but hasn''t finished with it. Look in YouTube Studio.' END,
-       error = CASE WHEN status <> 'processing' THEN COALESCE(error || ' ', '') || 'It wasn''t sent within 7 days, so the stored video was deleted.' END
+       error = CASE WHEN last_part_sent AND status = 'uploading' THEN 'YouTube never confirmed the upload. Look in YouTube Studio: the video may be there.' WHEN status <> 'processing' THEN COALESCE(error || ' ', '') || 'It wasn''t sent within 7 days, so the stored video was deleted.' END
      WHERE status IN ('waiting','queued','uploading','processing','failed') AND keep_until <= now() AND (lease_until IS NULL OR lease_until < now())
        AND NOT EXISTS (SELECT 1 FROM batches b WHERE b.id = batch_id AND b.status = 'uploading') RETURNING batch_id, workspace_id`,
   );
