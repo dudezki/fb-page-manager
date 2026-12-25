@@ -30,7 +30,7 @@ Settings › a Page › YouTube, super admin only. The sign-in at Google can be 
 
 **Disconnect** withdraws the permission at Google and deletes everything above at once; videos stay on YouTube. When Google refuses the token (removed in the Google Account, or expired), the token goes at once, uploads wait, and the rest is deleted after 7 days unless the channel is connected again. Channel details are refreshed daily and deleted if they can't be confirmed for 29 days. Removing a Page's Facebook token doesn't disconnect its channel.
 
-Google withdraws an account's permission as a whole, so disconnecting one of several channels under the same Google account can also cut off the others; they then show **Reconnect**.
+Google withdraws an account's permission as a whole, so disconnecting one of several channels under the same Google account can also cut off the others. The question before disconnecting names the other connected Pages, and the next round checks them, so one that was cut off soon shows **Reconnect**.
 
 ## Limits
 - Tested against a stand-in Google only (`server/src/youtube/youtube.test.ts`), never the real one.

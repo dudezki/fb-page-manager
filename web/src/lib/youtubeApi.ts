@@ -24,6 +24,8 @@ export interface TwinState {
   channel: Twin | null;
   /** Chosen at Google, waiting for the person to confirm it. */
   pending: Channel | null;
+  /** Names of the other Pages with a channel: disconnecting this one can cut them off too. */
+  others: string[];
 }
 export interface YouTubeAsk {
   channelId: string;

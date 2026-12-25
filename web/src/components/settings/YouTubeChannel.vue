@@ -68,7 +68,7 @@ async function run(kind: NonNullable<typeof busy.value>, work: () => Promise<Twi
   msg.value = null;
   try {
     const r = await work();
-    if (r) state.value = { on: r.on, channel: r.channel, pending: r.pending };
+    if (r) state.value = { on: r.on, channel: r.channel, pending: r.pending, others: r.others };
     if (done) msg.value = { ok: true, text: done };
   } catch (e) {
     msg.value = { ok: false, text: e instanceof Error ? e.message : String(e) };
@@ -104,7 +104,10 @@ async function agree() {
 }
 async function disconnect() {
   const c = twin.value!;
-  if (!confirm(`Disconnect ${c.title} from ${props.pageName}? Its details, settings and upload records are deleted from Page Manager now, and unfinished uploads stop. Videos on YouTube stay there.`)) return;
+  const others = state.value!.others;
+  const listed = new Intl.ListFormat("en", { type: "disjunction" }).format(others.length > 4 ? [...others.slice(0, 3), "another Page"] : others);
+  const warning = others.length ? `\n\nChannels under the same Google account lose access together. If ${listed} uses that account, reconnect there afterwards.` : "";
+  if (!confirm(`Disconnect ${c.title} from ${props.pageName}? Its details, settings and upload records are deleted from Page Manager now, and unfinished uploads stop. Videos on YouTube stay there.${warning}`)) return;
   await run("disconnect", async () => {
     const r = await youtubeApi.disconnect(props.pageId);
     msg.value = r.toldGoogle ? { ok: true, text: `${c.title} is disconnected and its stored data deleted.` } : { ok: false, text: "Disconnected and deleted here, but Google couldn't be told. Remove the access in your Google Account too." };

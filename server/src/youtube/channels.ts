@@ -65,6 +65,13 @@ export async function getTwin(pageId: string): Promise<(Twin & { ref: string }) 
   );
 }
 
+/**
+ * The workspace's other Pages with a working channel. Google withdraws an account's whole permission at once, so
+ * disconnecting this Page also cuts off any of them whose channel is under the same Google account.
+ */
+export const otherConnectedPages = async (pageId: string) =>
+  (await q<{ name: string }>("SELECT p.name FROM youtube_channels c JOIN pages p ON p.id = c.page_id WHERE c.workspace_id = $1 AND c.page_id <> $2 AND c.refresh_token_enc IS NOT NULL ORDER BY p.name", [currentWorkspace(), pageId])).map((p) => p.name);
+
 /** Null when the token was stored under an earlier TOKEN_ENCRYPTION_KEY: as good as lost. */
 function readToken(enc: string): string | null {
   try {
@@ -213,7 +220,10 @@ export async function disconnectChannel(pageId: string): Promise<{ toldGoogle: b
   });
   if (!token) return { toldGoogle: true, movies }; // Google had already ended it
   const readable = readToken(token);
-  return { toldGoogle: !!readable && (await giveBack(readable)), movies };
+  const toldGoogle = !!readable && (await giveBack(readable));
+  // Their turn in the next round's upkeep, so a Page that was cut off with this one soon says so.
+  await q("UPDATE youtube_channels SET tried_at = '-infinity' WHERE workspace_id = $1 AND refresh_token_enc IS NOT NULL", [currentWorkspace()]);
+  return { toldGoogle, movies };
 }
 
 // ---- For the uploads and the upkeep ----------------------------------------------------------

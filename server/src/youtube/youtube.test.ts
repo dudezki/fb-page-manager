@@ -46,11 +46,11 @@ const VIDEO = Buffer.alloc(PART * 2 + 1000, 7);
 const SCOPES = "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly";
 
 // ---- The stand-ins ----
-interface Session { meta: { snippet: { title: string; description: string }; status: Record<string, unknown> }; received: number; total: number; videoId: string | null; gone: boolean }
+interface Session { meta: { snippet: { title: string; description: string }; status: Record<string, unknown> }; received: number; total: number; videoId: string | null; gone: boolean; by: string }
 let files: Map<string, { bytes: Buffer; type: string }>;
 let sessions: Session[];
 let google: {
-  scope: string; refresh: string | null; channel: { id: string; title: string } | null; lost: boolean; revoked: string[]; exchanged: URLSearchParams[]; thumbnails: string[]; thumbnailStatus: number;
+  scope: string; refresh: string | null; channel: { id: string; title: string } | null; lost: boolean; /** Tokens Google no longer takes. */ dead: string[]; /** Whose channel a token is for, when there are several. */ owners: Record<string, { id: string; title: string }>; revoked: string[]; exchanged: URLSearchParams[]; thumbnails: string[]; thumbnailStatus: number;
   /** Called for each part before it is taken: throw, or answer something else. */
   onPart: ((s: Session, from: number) => Response | void) | null;
   /** The part arrives, but its answer is lost. */
@@ -87,9 +87,9 @@ async function standIn(input: unknown, init?: RequestInit): Promise<Response> {
   }
   if (url.href === "https://oauth2.googleapis.com/token") {
     const f = new URLSearchParams(String(init!.body));
-    if (f.get("grant_type") === "refresh_token") return google.lost ? Response.json({ error: "invalid_grant" }, { status: 400 }) : Response.json({ access_token: "access" });
+    if (f.get("grant_type") === "refresh_token") return google.lost || google.dead.includes(f.get("refresh_token")!) ? Response.json({ error: "invalid_grant" }, { status: 400 }) : Response.json({ access_token: `access ${f.get("refresh_token")}` });
     google.exchanged.push(f);
-    return Response.json({ access_token: "access", refresh_token: google.refresh ?? undefined, scope: google.scope });
+    return Response.json({ access_token: `access ${google.refresh ?? "only"}`, refresh_token: google.refresh ?? undefined, scope: google.scope });
   }
   if (url.href === "https://oauth2.googleapis.com/revoke") return google.revoked.push(new URLSearchParams(String(init!.body)).get("token")!), new Response("{}");
   if (url.hostname !== "www.googleapis.com") throw new Error(`The app called ${url.href}`);
@@ -111,11 +111,13 @@ async function standIn(input: unknown, init?: RequestInit): Promise<Response> {
     if (google.loseAnswer) throw new Error("connection lost");
     return answer();
   }
-  assert.equal(headers.get("authorization"), "Bearer access");
-  if (url.pathname.endsWith("/channels")) return google.channel ? Response.json({ items: [{ id: google.channel.id, snippet: { title: google.channel.title, customUrl: "@twin", thumbnails: { default: { url: "https://yt3.test/p.jpg" } } } }] }) : no(401, "youtubeSignupRequired");
+  const by = /^Bearer access (.+)$/.exec(headers.get("authorization") ?? "")?.[1];
+  assert.ok(by);
+  const channel = google.owners[by] ?? google.channel;
+  if (url.pathname.endsWith("/channels")) return channel ? Response.json({ items: [{ id: channel.id, snippet: { title: channel.title, customUrl: "@twin", thumbnails: { default: { url: "https://yt3.test/p.jpg" } } } }] }) : no(401, "youtubeSignupRequired");
   if (url.pathname === "/upload/youtube/v3/videos") {
     if (google.openError) return no(google.openError.status, google.openError.reason);
-    sessions.push({ meta: JSON.parse(String(init!.body)), received: 0, total: Number(headers.get("x-upload-content-length")), videoId: null, gone: false });
+    sessions.push({ meta: JSON.parse(String(init!.body)), received: 0, total: Number(headers.get("x-upload-content-length")), videoId: null, gone: false, by });
     return new Response(null, { headers: { location: `https://www.googleapis.com/session?n=${sessions.length - 1}` } });
   }
   if (url.pathname.endsWith("/thumbnails/set")) return google.thumbnails.push(url.searchParams.get("videoId")!), google.thumbnailStatus === 200 ? Response.json({}) : no(google.thumbnailStatus, "forbidden");
@@ -189,7 +191,7 @@ before(async () => {
 beforeEach(async () => {
   files = new Map();
   sessions = [];
-  google = { scope: SCOPES, refresh: "refresh-token", channel: { id: "UC1", title: "Twin" }, lost: false, revoked: [], exchanged: [], thumbnails: [], thumbnailStatus: 200, onPart: null, loseAnswer: false, openError: null, state: { uploadStatus: "processed" } };
+  google = { scope: SCOPES, refresh: "refresh-token", channel: { id: "UC1", title: "Twin" }, lost: false, dead: [], owners: {}, revoked: [], exchanged: [], thumbnails: [], thumbnailStatus: 200, onPart: null, loseAnswer: false, openError: null, state: { uploadStatus: "processed" } };
   facebook = { fail: false, posts: [], onFinish: null };
   (config.youtube as { on: boolean }).on = true;
   if (TEST_DB) for (const t of ["youtube_channels", "youtube_connect_attempts", "youtube_daily_use", "batches", "login_attempts"]) await q(`DELETE FROM ${t}`);
@@ -255,7 +257,7 @@ test("a refusal, a missing permission and an account without a channel each say 
   google.refresh = "refresh-token";
   google.channel = null;
   assert.equal((await toGoogleAndBack()).landed, `/settings/pages/${PAGE}?youtube=no-channel`);
-  assert.deepEqual(google.revoked, ["refresh-token", "access", "refresh-token"], "what Google handed over is given back");
+  assert.deepEqual(google.revoked, ["refresh-token", "access only", "refresh-token"], "what Google handed over is given back");
   assert.deepEqual(await q("SELECT 1 FROM youtube_connect_attempts"), []);
 });
 
@@ -291,6 +293,64 @@ test("a channel belongs to one Page, and a Page to one channel", { skip }, async
   await toGoogleAndBack();
   assert.match((await call("owner", "POST", `/api/pages/${PAGE}/youtube/confirm`, { channelId: "UC2" })).text, /already has another channel/);
   assert.equal((await call("owner", "GET", `/api/pages/${PAGE}/youtube`)).body.channel.id, "UC1");
+});
+
+test("two Pages keep their own channel, settings and uploads, and disconnecting one leaves the other", { skip }, async () => {
+  const at = (page: string) => `/api/pages/${page}/youtube`;
+  const see = async (page: string) => (await call("owner", "GET", at(page))).body;
+  google.owners = { "token-1": { id: "UC1", title: "One" }, "token-2": { id: "UC2", title: "Two" } };
+  // Both sign-ins at once, in two tabs, coming back in the other order.
+  const start = async (page: string) => new URL((await call("owner", "POST", `${at(page)}/connect`)).body.url).searchParams.get("state")!;
+  const [first, second] = [await start(PAGE), await start(PAGE2)];
+  for (const [state, token, page] of [[second, "token-2", PAGE2], [first, "token-1", PAGE]] as const) {
+    google.refresh = token;
+    assert.equal((await call("owner", "GET", `/api/youtube/callback?state=${state}&code=c`)).to, `/settings/pages/${page}?youtube=confirm`);
+  }
+  assert.deepEqual([(await see(PAGE)).pending.id, (await see(PAGE2)).pending.id], ["UC1", "UC2"]);
+  assert.equal((await call("owner", "POST", `${at(PAGE)}/confirm`, { channelId: "UC2" })).status, 409, "the other Page's channel");
+  await call("owner", "POST", `${at(PAGE)}/confirm`, { channelId: "UC1" });
+  let two = await see(PAGE2);
+  assert.deepEqual([two.channel, two.pending.id, two.others], [null, "UC2", ["Page"]], "connecting one Page leaves the other waiting");
+  await call("owner", "POST", `${at(PAGE2)}/confirm`, { channelId: "UC2" });
+
+  const s = { visibility: "public", madeForKids: false, syntheticMedia: true, autoSync: true, agreed: true };
+  assert.equal((await call("owner", "PUT", at(PAGE), { channelId: "UC2", ...s })).status, 409);
+  assert.equal((await call("owner", "PUT", at(PAGE), { channelId: "UC1", ...s })).status, 200);
+  two = await see(PAGE2);
+  assert.deepEqual([two.channel.id, two.channel.visibility, two.channel.madeForKids, two.channel.autoSync], ["UC2", "private", null, false]);
+
+  const [a, b] = [await movie(), await movie({ page: PAGE2 })];
+  assert.equal((await post(b, ask())).status, 409, "a movie can't go to another Page's channel");
+  await post(a, ask({ title: "For one" }));
+  await post(b, ask({ title: "For two", channelId: "UC2" }));
+  await cron();
+  assert.deepEqual(sessions.map((x) => [x.meta.snippet.title, x.by]).sort(), [["For one", "token-1"], ["For two", "token-2"]]);
+
+  const waiting = await movie({ page: PAGE2 });
+  await post(waiting, ask({ channelId: "UC2" }));
+  const gone = await call("owner", "DELETE", at(PAGE));
+  assert.deepEqual([gone.body.channel, google.revoked], [null, ["token-1"]]);
+  await cron();
+  two = await see(PAGE2);
+  assert.deepEqual([two.channel.id, two.channel.needsReconnect, two.others], ["UC2", false, []]);
+  assert.equal(sessions[2]!.by, "token-2");
+  assert.equal(await copy(a), null);
+  assert.ok(await copy(b));
+});
+
+test("disconnecting names the other Pages, and one cut off with it says so after the next round", { skip }, async () => {
+  google.owners = { "token-1": { id: "UC1", title: "One" }, "token-2": { id: "UC2", title: "Two" } };
+  google.refresh = "token-1";
+  await connect();
+  google.refresh = "token-2";
+  google.channel = { id: "UC2", title: "Two" };
+  await connect("owner", PAGE2);
+  assert.deepEqual((await call("owner", "GET", `/api/pages/${PAGE}/youtube`)).body.others, ["Page"]);
+  await call("owner", "DELETE", `/api/pages/${PAGE}/youtube`);
+  google.dead = ["token-1", "token-2"]; // both channels were under one Google account
+  await cron();
+  const two = (await call("owner", "GET", `/api/pages/${PAGE2}/youtube`)).body.channel;
+  assert.deepEqual([two.id, two.needsReconnect], ["UC2", true]);
 });
 
 // ---- Consent ----

@@ -5,7 +5,7 @@ import { getBatch } from "../batches/repository.js";
 import { config } from "../config.js";
 import { getPage } from "../facebook/pages.js";
 import { inWorkspace } from "../workspace.js";
-import { confirmChannel, disconnectChannel, dropAttempts, finishConnect, getTwin, pendingChannel, saveTwinSettings, startConnect, type ConnectOutcome } from "../youtube/channels.js";
+import { confirmChannel, disconnectChannel, dropAttempts, finishConnect, getTwin, otherConnectedPages, pendingChannel, saveTwinSettings, startConnect, type ConnectOutcome } from "../youtube/channels.js";
 import { cancelCopy, getCopy, retryCopy } from "../youtube/plan.js";
 import { releaseCopy } from "../youtube/upload.js";
 import { errorReply, HttpError, parse } from "./api.js";
@@ -38,9 +38,9 @@ export async function youtubeRoutes(app: FastifyInstance) {
     return b.id;
   };
   const state = async (userId: string, pageId: string) => {
-    const [twin, pending] = await Promise.all([getTwin(pageId), pendingChannel(userId, pageId)]);
+    const [twin, pending, others] = await Promise.all([getTwin(pageId), pendingChannel(userId, pageId), otherConnectedPages(pageId)]);
     const { ref: _, ...channel } = twin ?? { ref: null };
-    return { on: config.youtube.on, channel: twin ? channel : null, pending };
+    return { on: config.youtube.on, channel: twin ? channel : null, pending, others };
   };
 
   app.get(
