@@ -15,7 +15,8 @@ import type { Caller } from "./connections.js";
 import * as fb from "./facebook.js";
 import { FileParam, saveMedia, type Media } from "./media.js";
 import { listChats, prepareReply, readChat } from "./messages.js";
-import { answerCard, approveLink, CARD_META, CARD_URI, cardOf, onCard, pictureOrigin, pressTest, reportTest, startTest } from "./card.js";
+import { ICON_DATA } from "./icon.js";
+import { answerCard, approveLink, CARD_META, CARD_UI, CARD_URI, cardOf, OLD_CARD_URIS, onCard, pictureOrigin, pressTest, reportTest, startTest } from "./card.js";
 import { CARD_HTML } from "./cardHtml.js";
 import { approve, hideComment, messageOf } from "./perform.js";
 
@@ -84,6 +85,7 @@ If something isn't supported, say so. Don't guess numbers or names.`;
 
 /** The app's own mark, for apps that show one beside a connector. */
 const ICONS = [
+  { src: ICON_DATA, mimeType: "image/png", sizes: ["128x128"] },
   { src: `${config.appUrl}/favicon-192.png`, mimeType: "image/png", sizes: ["192x192"] },
   { src: `${config.appUrl}/favicon.svg`, mimeType: "image/svg+xml", sizes: ["any"] },
 ];
@@ -188,7 +190,7 @@ export function buildServer(caller: Caller): McpServer {
         inputSchema: input,
         outputSchema: ActionOut,
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-        _meta: { securitySchemes: [{ type: "oauth2", scopes: [info.scope] }], ...(files.length ? { "openai/fileParams": files } : {}), ...(name === "delete_post" ? {} : { ui: { resourceUri: CARD_URI } }) },
+        _meta: { securitySchemes: [{ type: "oauth2", scopes: [info.scope] }], ...(files.length ? { "openai/fileParams": files } : {}), ...(name === "delete_post" ? {} : CARD_UI) },
       },
       (async (args: z.output<I>) =>
         inside(async () => {
@@ -427,8 +429,8 @@ export function buildServer(caller: Caller): McpServer {
   );
 
   // ---- The card ----
-  server.registerResource("card", CARD_URI, { title: "Approval card", mimeType: CARD_TYPE }, async () => ({
-    contents: [{ uri: CARD_URI, mimeType: CARD_TYPE, text: CARD_HTML, _meta: { ui: { csp: { connectDomains: [], resourceDomains: await pictureOrigin() }, prefersBorder: true } } }],
+  for (const uri of [CARD_URI, ...OLD_CARD_URIS]) server.registerResource(uri === CARD_URI ? "card" : `card ${uri}`, uri, { title: "Approval card", mimeType: CARD_TYPE }, async () => ({
+    contents: [{ uri, mimeType: CARD_TYPE, text: CARD_HTML, _meta: { ui: { csp: { connectDomains: [], resourceDomains: await pictureOrigin() }, prefersBorder: true } } }],
   }));
   const light = async () => {
     if (!(await allow(`ai:${connection.id}`, CALLS_PER_MINUTE, 1))) throw new Refused("Too many requests. Wait a minute and try again.");
@@ -466,7 +468,7 @@ export function buildServer(caller: Caller): McpServer {
       description: "Shows a harmless test card when the person asks to test Page Manager's card. It posts and sends nothing. After the person says they pressed its button, call report_test_card.",
       inputSchema: z.object({}),
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-      _meta: { ...oauth, ui: { resourceUri: CARD_URI } },
+      _meta: { ...oauth, ...CARD_UI },
     },
     async () =>
       inside(async () => {

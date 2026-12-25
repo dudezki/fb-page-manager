@@ -105,6 +105,9 @@ export async function mcpRoutes(app: FastifyInstance) {
     if (!caller) return (await slowDown(req, reply)) ? reply : signIn(reply, "invalid_token");
     // The protocol dropped batches; many calls in one request would also get past the limits.
     if (Array.isArray(req.body)) return reply.code(400).send({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Send one request at a time." } });
+    // Which step an app reached, such as whether it ever fetched the card. Never what it said.
+    const asked = z.object({ method: z.string().regex(/^[a-z/_]{1,60}$/i), params: z.object({ uri: z.string().max(200).startsWith("ui://").optional().catch(undefined), capabilities: z.object({ extensions: z.record(z.string(), z.unknown()) }).optional().catch(undefined) }).optional().catch(undefined) }).safeParse(req.body).data;
+    if (asked) req.log.info({ mcp: asked.method, app: caller.connection.clientName, uri: asked.params?.uri, cards: asked.method === "initialize" ? "io.modelcontextprotocol/ui" in (asked.params?.capabilities?.extensions ?? {}) : undefined }, "mcp");
     const headers = new Headers({ "content-type": "application/json" });
     for (const [k, v] of Object.entries(req.headers)) if (typeof v === "string" && (k === "accept" || k.startsWith("mcp-"))) headers.set(k, v);
     const res = await answerMcp(new Request(mcpUrl(), { method: "POST", headers, body: JSON.stringify(req.body) }), req.body, caller);

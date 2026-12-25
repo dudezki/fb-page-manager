@@ -20,7 +20,11 @@ import { InboxError } from "../inbox/sync.js";
  * test card has been through the same path and the AI, asked for the code, had none.
  */
 
-export const CARD_URI = "ui://page-manager/card-v1.html";
+/** Apps keep the page they once fetched, so a changed card gets a new address. Old ones still answer. */
+export const CARD_URI = "ui://page-manager/card-v2.html";
+export const OLD_CARD_URIS = ["ui://page-manager/card-v1.html"];
+/** Points a tool at the card. The flat key is the older spelling, which some apps still read. */
+export const CARD_UI = { ui: { resourceUri: CARD_URI }, "ui/resourceUri": CARD_URI };
 export const CARD_META = "page-manager/card";
 const PREFIX = "pmcard_";
 const newCode = () => PREFIX + randomToken(24);
