@@ -45,11 +45,12 @@ Off until the super admin turns on **Read messages** (`list_chats`, `read_chat`)
 - Turning either permission off, or taking the Page away, also drops replies that wait.
 
 ## The question in the chat
-With "Where you send replies" on "In the chat too" (off for every app until the super admin chooses it), `send_message` has the app itself ask: the last message, the reply, and **Send it** or **Don't send**. This is [MCP elicitation](https://modelcontextprotocol.io/specification/2026-07-28/client/elicitation), protocol 2026-07-28. Claude documents it for chat on the web, desktop and mobile. We found nothing about it in ChatGPT's documentation; an app that can't ask gets the card or the link.
+With "Where you send replies" on "In the chat too" (off for every app until the super admin chooses it), `send_message` has the app itself ask: the newest messages and the reply. The app's own Accept sends it, Deny doesn't. This is [MCP elicitation](https://modelcontextprotocol.io/specification/2026-07-28/client/elicitation), protocol 2026-07-28. Claude documents it for chat on the web, desktop and mobile. ChatGPT's documentation doesn't mention it, but it worked there on 2026-12-25. An app that can't ask gets the card or the link.
 
 - We ask only when that very call says the app can. The log line `mcp` has `asks` for each tool call.
 - The answer comes back beside the tool call, not in the arguments the AI writes. It counts only with the question's single-use code (stored as a hash), for the same connection, chat and text.
 - A closed or unanswered question sends nothing and the reply keeps waiting. If a newer message has arrived, it is shown in a new question first. Messages are never cut: what doesn't fit in 4,000 characters gets the link.
+- An Accept that comes back within 1.5 seconds sends nothing: an app may accept a question without fields by itself. It is asked again with a choice between Send it and Don't send.
 - What this rests on: the app showing the question to the person and not answering it itself. We can't see that from here. To not depend on it, leave replies on "Only in Page Manager".
 
 ## The card in the chat

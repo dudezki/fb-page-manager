@@ -138,7 +138,7 @@ export function friendlyMotionError(message: string): string {
 }
 
 export const AI_LABEL = "#AIGenerated";
-/** Keeps #AIGenerated when the movie already carried it (motion videos start with it). */
+/** Keeps #AIGenerated when someone turned it on for the movie. */
 export function keepAiLabel(next: string[], before: string[]): string[] {
   const had = before.some((t) => t.toLowerCase() === AI_LABEL.toLowerCase());
   return had && !next.some((t) => t.toLowerCase() === AI_LABEL.toLowerCase()) ? [...next, AI_LABEL] : next;

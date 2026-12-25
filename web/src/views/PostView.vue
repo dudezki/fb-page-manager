@@ -110,7 +110,7 @@ const { imageModel, defaultModel, currentModel } = useImageModelChoice();
 const notes = ref("");
 const caption = ref("");
 const tagsText = ref("");
-const aiLabel = ref(true);
+const aiLabel = ref(false);
 const captionEl = ref<HTMLTextAreaElement | null>(null);
 
 // ---- Load and auto-save ------------------------------------------------------------------
