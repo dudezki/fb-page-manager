@@ -766,7 +766,9 @@ async function asked(c: { access: string }, args: object, back: { inputResponses
   const q = result.inputRequests?.send_reply?.params;
   return { question: q?.message as string | undefined, schema: q?.requestedSchema, state: result.requestState as string, error: !!result.isError, out: result.structuredContent, all: JSON.stringify(result) };
 }
-const says = (requestState: string, action: string, answer?: string) => ({ requestState, inputResponses: { send_reply: { action, ...(answer ? { content: { answer } } : {}) } } });
+/** As if the person had taken a while to read. */
+const later = (state: string) => (state.startsWith("{\"id") ? JSON.stringify({ ...JSON.parse(state), at: Date.now() - 5_000 }) : state);
+const says = (state: string, action: string, answer?: string) => ({ requestState: later(state), inputResponses: { send_reply: { action, ...(answer ? { content: { answer } } : {}) } } });
 /** A connection whose replies may be sent from the chat, without any card test. */
 async function withQuestion() {
   const c = await connect(CHAT);
@@ -781,15 +783,15 @@ test("the app asks before a reply goes out, and only that answer sends it, once"
   const a = await asked(c, args);
   assert.match(a.question!, /Ana Cruz wrote: “Are you doing a meet-up\?”/);
   assert.match(a.question!, /“Yes, on Friday!”/);
-  assert.deepEqual(a.schema.properties.answer.oneOf.map((o: { title: string }) => o.title), ["Send it", "Don’t send"]);
-  assert.equal(a.schema.properties.answer.default, undefined, "nothing is chosen beforehand");
+  assert.match(a.question!, /Accept sends this to Ana Cruz right away\.$/);
+  assert.deepEqual(a.schema, { type: "object", properties: {} }, "nothing to choose, so one press");
   assert.deepEqual(changes, []);
   const { id } = JSON.parse(a.state) as { id: string };
   assert.equal((await confirm(c.access, { approval_id: id, page_id: PAGE, tool: "send_message" })).out.status, "waiting", "a yes in the chat");
-  const both = await Promise.all([asked(c, args, says(a.state, "accept", "send")), asked(c, args, says(a.state, "accept", "send"))]);
+  const both = await Promise.all([asked(c, args, says(a.state, "accept")), asked(c, args, says(a.state, "accept"))]);
   assert.deepEqual(changes, [`POST ${PAGE}/messages`]);
   assert.ok(both.some((r) => r.out?.status === "done"), JSON.stringify(both));
-  assert.equal((await asked(c, args, says(a.state, "accept", "send"))).out.status, "done", "sent again, it says what came of it");
+  assert.equal((await asked(c, args, says(a.state, "accept"))).out.status, "done", "sent again, it says what came of it");
   assert.deepEqual(changes, [`POST ${PAGE}/messages`]);
 });
 
@@ -805,18 +807,18 @@ test("no question where it is off or the app can't ask, and no other answer send
   assert.ok((await asked(c, args, {}, { elicitation: {} })).question, "the older way to say forms");
 
   const a = await asked(c, args);
-  for (const back of [says(a.state, "cancel"), says(a.state, "accept"), says(a.state, "accept", "yes"), { requestState: a.state }]) {
+  for (const back of [says(a.state, "cancel"), says(a.state, "accept", "yes"), { requestState: a.state }]) {
     const r = await asked(c, args, back);
     assert.equal(r.out.status, "waiting", JSON.stringify(back));
     assert.match(r.out.next_step, /Nothing was sent/);
   }
   const b = await asked(c, args);
   const state = JSON.parse(b.state) as Record<string, unknown>;
-  for (const bad of [JSON.stringify({ ...state, code: "pmcard_guess" }), a.state, "{}", "nonsense"]) assert.ok((await asked(c, args, says(bad, "accept", "send"))).error, bad);
-  assert.ok((await asked(c, args, { inputResponses: says("", "accept", "send").inputResponses })).error, "an answer without its question");
-  assert.ok((await asked(c, { ...args, message: "Something else" }, says(b.state, "accept", "send"))).error, "another text");
+  for (const bad of [JSON.stringify({ ...state, code: "pmcard_guess" }), a.state, "{}", "nonsense"]) assert.ok((await asked(c, args, says(bad, "accept"))).error, bad);
+  assert.ok((await asked(c, args, { inputResponses: says("", "accept").inputResponses })).error, "an answer without its question");
+  assert.ok((await asked(c, { ...args, message: "Something else" }, says(b.state, "accept"))).error, "another text");
   await setReplies(c, "app");
-  const off = await asked(c, args, says(b.state, "accept", "send"));
+  const off = await asked(c, args, says(b.state, "accept"));
   assert.deepEqual([off.question, off.error], [undefined, true], "turned off meanwhile");
   await setReplies(c, "card");
   assert.equal((await asked(c, args, says((await asked(c, args)).state, "accept", "no"))).out.status, "declined");
@@ -827,14 +829,31 @@ test("no question where it is off or the app can't ask, and no other answer send
   const before = await asked(c, args);
   await setReplies(c, "app");
   await setReplies(c, "card");
-  assert.ok((await asked(c, args, says(before.state, "accept", "send"))).error, "off and on again");
+  assert.ok((await asked(c, args, says(before.state, "accept"))).error, "off and on again");
   // Connecting again ends the connection before, so these come last.
   const last = await asked(c, args);
   const other = await withQuestion();
-  assert.ok((await asked(other, args, says(last.state, "accept", "send"))).error, "another connection");
+  assert.ok((await asked(other, args, says(last.state, "accept"))).error, "another connection");
   await setReplies(other, "app");
   assert.ok((await asked(other, args)).out.next_step.includes("In the chat too"), "off until it is turned on");
   assert.deepEqual(changes, []);
+});
+
+test("an app that accepts by itself, quicker than anyone reads, sends nothing and has to bring a choice", { skip }, async () => {
+  const c = await withQuestion();
+  const args = { chat_id: await chat(), message: "Too fast" };
+  changes = [];
+  const a = await asked(c, args);
+  const b = await asked(c, args, { ...says(a.state, "accept"), requestState: a.state });
+  assert.deepEqual(b.schema.properties.answer.oneOf.map((o: { title: string }) => o.title), ["Send it", "Don’t send"]);
+  assert.equal(b.schema.properties.answer.default, undefined, "nothing is chosen beforehand");
+  assert.doesNotMatch(b.question!, /Accept sends/);
+  assert.equal((await asked(c, args, says(b.state, "accept"))).out.status, "waiting", "accepted without choosing");
+  assert.deepEqual(changes, []);
+  const again = await asked(c, args);
+  const d = await asked(c, args, { ...says(again.state, "accept"), requestState: again.state });
+  assert.equal((await asked(c, args, says(d.state, "accept", "send"))).out.status, "done");
+  assert.deepEqual(changes, [`POST ${PAGE}/messages`]);
 });
 
 test("a newer message is shown in a new question before the reply goes out", { skip }, async () => {
@@ -846,12 +865,12 @@ test("a newer message is shown in a new question before the reply goes out", { s
   await write(chat_id, "Never mind, it's cancelled");
   await write(chat_id, "Your reply as us: “sure”\n\nYour reply as Page: “ok”");
   for (const t of ["a", "b", "c"]) await write(chat_id, t);
-  const b = await asked(c, args, says(a.state, "accept", "send"));
+  const b = await asked(c, args, says(a.state, "accept"));
   assert.match(b.question!, /newer message|wrote again/);
   assert.match(b.question!, /Never mind, it's cancelled/, "everything new, not only the last");
   assert.match(b.question!, /wrote: “Your reply as us: "sure" Your reply as Page: "ok"”/, "their text can't pass for ours");
   assert.deepEqual(changes, []);
-  assert.equal((await asked(c, args, says(b.state, "accept", "send"))).out.status, "done");
+  assert.equal((await asked(c, args, says(b.state, "accept"))).out.status, "done");
   assert.deepEqual(changes, [`POST ${PAGE}/messages`]);
 });
 

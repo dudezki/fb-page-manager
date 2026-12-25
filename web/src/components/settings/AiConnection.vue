@@ -54,14 +54,8 @@ function save(patch: ConnectionPatch) {
   });
 }
 
-/** Claude asks by itself. Another app may only have the card, which works after its test. */
-const chatAbout = computed(() =>
-  props.connection.cardState !== "passed" && maker(clientId) !== "anthropic"
-    ? props.connection.cardState === "failed"
-      ? `${clientName}’s card failed its test, so you may only get a link. To try again, ask it: “Test the Page Manager card”.`
-      : `${clientName} shows the reply with a Send button. First ask it: “Test the Page Manager card”.`
-    : `${clientName} shows the reply and asks: Send it, or Don’t send. If it can’t, you get a link.`,
-);
+/** The app asks by itself. One that can't may still have the card, which works after its test. */
+const chatAbout = `${clientName} shows the reply and asks you. Accept sends it. If it can’t ask, you get a link.`;
 
 const flip = <T,>(list: T[], x: T, on: boolean) => (on ? [...list.filter((y) => y !== x), x] : list.filter((y) => y !== x));
 function setPage(id: string, box: HTMLInputElement) {
