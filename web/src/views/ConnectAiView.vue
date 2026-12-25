@@ -6,7 +6,7 @@ import ModelLogo from "../components/ModelLogo.vue";
 import SkeletonRegion from "../components/SkeletonRegion.vue";
 import BoneLine from "../components/skeletons/BoneLine.vue";
 import { useSkeleton } from "../composables/useSkeleton";
-import { aiIntegrationsApi, maker, SCOPE_NAMES, type ApproveIn, type ConnectInfo, type ConnectRequest, type Scope } from "../lib/aiIntegrations";
+import { aiIntegrationsApi, company, maker, SCOPE_NAMES, withScope, type ApproveIn, type ConnectInfo, type ConnectRequest, type Scope } from "../lib/aiIntegrations";
 import { useAppStore } from "../stores/app";
 
 /**
@@ -25,12 +25,16 @@ const problem = ref<{ known: boolean; text: string } | null>(null);
 const loading = ref(false);
 const skeleton = useSkeleton(loading);
 const chosen = reactive({ pageIds: [] as string[], scopes: [] as Scope[], approveIn: "chat" as ApproveIn });
-const ABOUT: Record<Scope, string> = {
+const ABOUT = computed<Record<Scope, string>>(() => ({
   "pages:read": "See posts, comments, reactions and numbers",
   "pages:publish": "Post and schedule, after you say yes",
   "pages:manage": "Edit posts, reply to and hide comments",
+  "messages:read": `Private Messenger chats, which ${company(info.value?.app.host ?? "")} then receives`,
+  "messages:send": "One reply at a time, sent by you in Page Manager",
   "pages:delete": "Delete posts, approved in Page Manager",
-};
+}));
+/** Never ticked for the person, even when the app asks. */
+const OWN_CHOICE: Scope[] = ["messages:read", "messages:send", "pages:delete"];
 const options = computed(() => info.value?.scopes.filter((s) => s.id !== "pages:read") ?? []);
 
 async function load() {
@@ -39,7 +43,7 @@ async function load() {
   problem.value = null;
   try {
     const i = await aiIntegrationsApi.connectInfo(request);
-    chosen.scopes = i.scopes.filter((s) => s.asked && s.id !== "pages:delete").map((s) => s.id);
+    chosen.scopes = i.scopes.filter((s) => s.asked && !OWN_CHOICE.includes(s.id)).map((s) => s.id);
     // With more Pages the person picks, so none is shared by accident.
     chosen.pageIds = i.pages.length === 1 ? [i.pages[0]!.id] : [];
     info.value = i;
@@ -125,7 +129,7 @@ const label = "block w-full border-b border-line py-2 text-body font-semibold";
             <span class="text-small text-fg-3">Always</span>
           </div>
           <label v-for="s in options" :key="s.id" :class="line" class="cursor-pointer">
-            <input v-model="chosen.scopes" type="checkbox" :value="s.id" :class="box" />
+            <input type="checkbox" :checked="chosen.scopes.includes(s.id)" :class="box" @change="chosen.scopes = withScope(chosen.scopes, s.id, ($event.target as HTMLInputElement).checked)" />
             <span class="min-w-0"
               ><span class="block text-body">{{ SCOPE_NAMES[s.id] }}</span><span class="mt-0.5 block text-small text-fg-3">{{ ABOUT[s.id] }}</span></span
             >

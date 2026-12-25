@@ -7,11 +7,13 @@ import { GraphError, graphDelete, graphPost } from "../facebook/graph.js";
 import { continueUpload, MOVIE_CHANGED, publish, PublishError } from "../facebook/publish.js";
 import { applyImageFile, ThumbError } from "../facebook/thumbnails.js";
 import { addSentItem, setItemFlags } from "../inbox/store.js";
+import { InboxError } from "../inbox/sync.js";
 import { cancelSchedule, createDraft, getPhotoPost, publishDraft, scheduleDraft, updateDraft } from "../studio/photoPosts.js";
 import { addPostPhoto, StudioError } from "../studio/studio.js";
 import { inWorkspace } from "../workspace.js";
 import { claim, finish, getAction, note, type Action } from "./actions.js";
 import { AiToolError, commentOnPage, onPage, pageToken } from "./facebook.js";
+import { sendReply } from "./messages.js";
 import { handOver, mediaBytes, MediaError, mediaOf } from "./media.js";
 
 /** Carries out what a person approved, from what was written down when it was proposed, never from what the app says later. */
@@ -137,6 +139,7 @@ const WORK: Partial<Record<Action["tool"], Work>> = {
     if (c.threadId) await addSentItem(c.threadId, r.id, text(a, "message"), user.id, a.input.page_id).catch((e: unknown) => console.error("[ai apps] replied, but not recorded:", e instanceof Error ? e.message : e));
     return { status: "published", comment_id: r.id };
   },
+  send_message: sendReply,
 };
 
 export async function hideComment(pageId: string, id: string, hidden: boolean) {
@@ -157,9 +160,9 @@ function refused(e: unknown): boolean {
     if (x instanceof GraphError) return x.httpStatus < 500 && x.code !== 1 && x.code !== 2; // 1 and 2: Facebook had a problem of its own
     if (x.name === "TimeoutError" || x.name === "AbortError" || x instanceof TypeError) return false;
   }
-  return [AiToolError, MediaError, StudioError, PublishError, ThumbError].some((known) => root instanceof known);
+  return [AiToolError, MediaError, StudioError, PublishError, ThumbError, InboxError].some((known) => root instanceof known);
 }
-export const messageOf = (e: unknown) => (e instanceof GraphError ? e.friendly : e instanceof Error ? e.message : String(e));
+export const messageOf = (e: unknown) => (e instanceof GraphError ? e.friendly : e instanceof InboxError ? e.message.replace(/ Your text is kept\.$/, "") : e instanceof Error ? e.message : String(e));
 
 async function work(a: Action, user: User) {
   let result: Result;

@@ -40,7 +40,7 @@ export interface Connection {
   pageIds: string[];
   scopes: Scope[];
   toolsOff: ToolName[];
-  /** Where publishing is approved: in the chat, or only here in the app. Deleting is always approved here. */
+  /** Where publishing is approved: in the chat, or only here in the app. Deleting and messages are always approved here. */
   approveIn: "chat" | "app";
   createdAt: string;
   connectedAt: string | null;
@@ -104,9 +104,9 @@ export interface Grant {
   approveIn: "chat" | "app";
 }
 
-/** Keeps only what this person can hand out. Reading comes with every permission. */
+/** Keeps only what this person can hand out. Reading comes with every permission, and answering messages needs reading them. */
 function allowed(user: User, g: Grant): Grant {
-  return { pageIds: user.pageIds.filter((id) => g.pageIds.includes(id)), scopes: SCOPES.filter((s) => s === "pages:read" || g.scopes.includes(s)), approveIn: g.approveIn };
+  return { pageIds: user.pageIds.filter((id) => g.pageIds.includes(id)), scopes: SCOPES.filter((s) => s === "pages:read" || (g.scopes.includes(s) && (s !== "messages:send" || g.scopes.includes("messages:read")))), approveIn: g.approveIn };
 }
 
 /** The person said yes. Returns the address to go back to, with a code that works once. */

@@ -315,6 +315,7 @@ const cases = (): Record<string, Case> => ({
   "POST /api/ai-connections/:id/test": id("connection"),
   "GET /api/ai-actions": own_(),
   "GET /api/ai-actions/:id/media/:n": at((x) => `/api/ai-actions/${x.action}/media/0`),
+  "POST /api/ai-actions/:id/edit": id("action", undefined, [404]), // a photo post, not a message
   "POST /api/ai-actions/:id/approve": id("action"),
   // What removes things, last.
   "POST /api/ai-actions/:id/decline": id("action", undefined, [409]), // approved just above

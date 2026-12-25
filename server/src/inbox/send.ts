@@ -5,7 +5,7 @@ import { imageMime } from "../facebook/imageModels.js";
 import { getPageToken } from "../facebook/pages.js";
 import { getImage, imageBytes } from "../studio/studio.js";
 import type { Attachment } from "./attachments.js";
-import { addSentItem, clearDraft, setItemFlags, type Thread } from "./store.js";
+import { addSentItem, clearAssistantDraft, clearDraft, setItemFlags, type Thread } from "./store.js";
 import { config } from "../config.js";
 import { friendlyError, InboxError, isPermissionError } from "./sync.js";
 import { agentWindowLeftMs, findGaps, windowLeftMs } from "./text.js";
@@ -25,13 +25,13 @@ async function tokenFor(pageId: string) {
 function facebookRefused(e: unknown, permissions: string, what: "text" | "photo" = "text"): never {
   const kept = what === "photo" ? "Your text and photo are kept." : "Your text is kept.";
   const couldnt = what === "photo" ? "Couldn't send the photo" : "Couldn't send";
-  if (isPermissionError(e)) throw new InboxError(`Facebook refused: the Page token needs ${permissions}. ${kept}`, 403);
+  if (isPermissionError(e)) throw new InboxError(`Facebook refused: the Page token needs ${permissions}. ${kept}`, 403, e);
   if (e instanceof GraphError) {
     // 10 / 2018278: the message was sent outside the allowed window.
-    if (e.subcode === 2018278 || e.subcode === 2018108) throw new InboxError(`${couldnt}: Facebook says the reply window closed. ${kept}`, 409);
-    throw new InboxError(`${couldnt}: ${e.friendly} ${kept}`, 502);
+    if (e.subcode === 2018278 || e.subcode === 2018108) throw new InboxError(`${couldnt}: Facebook says the reply window closed. ${kept}`, 409, e);
+    throw new InboxError(`${couldnt}: ${e.friendly} ${kept}`, 502, e);
   }
-  throw new InboxError(`${couldnt}: ${friendlyError(e)} ${kept}`, 502);
+  throw new InboxError(`${couldnt}: ${friendlyError(e)} ${kept}`, 502, e);
 }
 
 /** One photo from the Page's Assets, ready to send. */
@@ -90,9 +90,10 @@ async function record(work: () => Promise<unknown>) {
  * response; from 24 hours to 7 days it goes with Meta's HUMAN_AGENT tag, which is only for replies a person writes
  * and sends (as here: nothing is sent without pressing Send). Facebook refuses the tag unless the app has Meta's
  * Human Agent permission. Messenger has no photo with a caption, so a photo goes first as its own message, then the
- * text. Returns a warning when the photo went out and the text did not.
+ * text. Returns a warning when the photo went out and the text did not. `keepDraft`: the reply was written elsewhere, so
+ * only a draft of the assistant goes, not one a person is writing.
  */
-export async function sendMessage(thread: Thread, text: string, user: User, photo?: ReplyPhoto): Promise<{ warning: string | null }> {
+export async function sendMessage(thread: Thread, text: string, user: User, photo?: ReplyPhoto, o: { keepDraft?: boolean } = {}): Promise<{ warning: string | null }> {
   if (thread.kind !== "message") throw new InboxError("This is a comment thread. Reply publicly instead.", 400);
   checkText(text);
   const standard = windowLeftMs(thread.lastFanAt) > 0;
@@ -138,7 +139,7 @@ export async function sendMessage(thread: Thread, text: string, user: User, phot
     facebookRefused(e, "pages_messaging");
   }
   await record(() => addSentItem(thread.id, r.message_id ?? `local:${Date.now()}`, text, user.id, thread.pageId));
-  await record(() => clearDraft(thread.id));
+  await record(() => (o.keepDraft ? clearAssistantDraft(thread.id) : clearDraft(thread.id)));
   await record(() => personReplied(thread.id, user.id));
   return { warning: null };
 }

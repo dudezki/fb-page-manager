@@ -25,7 +25,7 @@ import { ownPresetRoutes } from "./routes/ownPresets.js";
 import { wardrobeRoutes } from "./routes/wardrobe.js";
 import { MCP_PUBLIC, mcpRoutes } from "./routes/mcp.js";
 import { aiConnectionRoutes } from "./routes/aiConnections.js";
-import { cleanActions, settleLost } from "./aiApps/actions.js";
+import { cleanActions, forgetMessages, settleLost } from "./aiApps/actions.js";
 import { cleanConnections } from "./aiApps/connections.js";
 import { cleanMedia } from "./aiApps/media.js";
 import { settleMovies } from "./aiApps/perform.js";
@@ -37,9 +37,9 @@ const PUBLIC = new Set(["/api/auth/login", "/api/auth/logout", "/api/auth/forgot
 /** Meta calls each Page's webhook without a session; the route checks that Page's own verify token and app secret. */
 const PUBLIC_PREFIXES = ["/api/webhooks/meta/", "/api/webhooks/motion/"];
 
-/** AI apps: finishes large videos, closes requests whose work was cut off, and deletes files that ran out. */
+/** AI apps: finishes large videos, closes requests whose work was cut off, and deletes messages and files no longer needed. */
 async function aiAppsUpkeep() {
-  for (const [what, job] of [["videos", settleMovies], ["requests", settleLost], ["files", cleanMedia]] as const)
+  for (const [what, job] of [["videos", settleMovies], ["requests", settleLost], ["messages", forgetMessages], ["files", cleanMedia]] as const)
     await job().catch((e: unknown) => console.warn(`AI apps, ${what}:`, e instanceof Error ? e.message : e));
 }
 
