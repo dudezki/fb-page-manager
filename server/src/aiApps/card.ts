@@ -49,6 +49,8 @@ export interface Card {
   /** Takes the place of the yes when a picture doesn't load: nobody approves what they can't see. */
   unseen?: { label: string; url: string };
   settled?: boolean;
+  /** Refused before anything happened: the card stays as it is and shows this. */
+  problem?: string;
   /** Facebook is still working: ask again in a moment. */
   poll?: boolean;
   /** Opened at once, after "Edit in Inbox". */
@@ -67,6 +69,12 @@ export const onCard = (c: Connection, tool: ToolName) => (tool === "send_message
 async function codeFor(id: string): Promise<string | undefined> {
   const code = newCode();
   return (await q("UPDATE ai_actions SET card_code = $2 WHERE id = $1 AND status = 'waiting' RETURNING id", [id, sha256(code)])).length ? code : undefined;
+}
+
+/** The summary up to where the new text starts: what is there now. */
+function before(a: Action): string {
+  const at = a.summary.lastIndexOf(`“${String(a.input.message ?? "").slice(0, 20)}`);
+  return a.summary.slice(0, at < 0 ? undefined : at).trim();
 }
 
 const first = (person: string) => (person === "Messenger user" ? "This person" : person.split(/\s+/)[0]!);
@@ -113,13 +121,13 @@ function settled(a: Action, page: string): Card {
     case "running":
       return { ...base, note: { text: "Facebook is still working on it." }, poll: true, where: chat };
     case "done":
-      return { ...base, note: { strong: reply ? "Sent at" : a.input.scheduled_for ? "Scheduled at" : "Done at", at, tone: "ok" }, link: chat ?? onFacebook, tell: "The person approved it on the card, and it went through. Don't send it again." };
+      return { ...base, note: typeof a.input.scheduled_for === "string" ? { strong: "Scheduled. It goes out", at: a.input.scheduled_for, tone: "ok" } : { strong: reply ? "Sent at" : "Done at", at, tone: "ok" }, link: chat ?? onFacebook, tell: "The person approved it on the card, and it went through. Don't send it again." };
     case "unknown":
       return { ...base, note: { strong: "It may have gone through.", text: reply ? "Look at the chat before you write again." : "Look at the Page before you post again.", tone: "warn" }, link: chat ? { ...chat, label: "Look at the chat" } : { label: "Look at the Page", url: `https://www.facebook.com/${a.pageId}` }, tell: "Facebook gave no clear answer. It may have gone through. Don't try again by yourself." };
     case "failed":
       return { ...base, note: { strong: reply ? "Not sent." : "Nothing was changed.", text: a.error ?? "", tone: "bad" }, link: chat, tell: "It failed. Nothing was sent." };
     default:
-      return { ...base, note: { text: a.error === "Declined in Page Manager." ? "Already declined in Page Manager." : (a.error ?? "Declined.") }, tell: "The person said no. Don't send it again unless they ask." };
+      return { ...base, note: { text: a.error === "Declined in Page Manager." ? "Already declined in Page Manager." : (a.error ?? "Declined.") }, tell: a.error?.startsWith("Declined in ") ? "The person said no. Don't send it again unless they ask." : `Nothing was sent. ${a.error ?? ""}`.trim() };
   }
 }
 
@@ -159,7 +167,7 @@ export async function cardOf(a: Action, caller: Caller, problem?: string): Promi
   } else {
     const own = a.input.message ?? "";
     // For a change or a comment, what is there now comes first: the summary cuts the new text short, so that part is left out.
-    const now = a.tool === "update_post" || a.tool === "reply_to_comment" ? a.summary.slice(0, a.summary.lastIndexOf("“")).trim() : a.input.title ? `“${String(a.input.title)}”` : a.tool === "update_video_thumbnail" ? a.summary : "";
+    const now = a.tool === "update_post" || a.tool === "reply_to_comment" ? before(a) : a.input.title ? `“${String(a.input.title)}”` : a.tool === "update_video_thumbnail" ? a.summary : "";
     card.words = [now, own].filter(Boolean).join("\n\n");
     card.pictures = await pictures(a, user.workspaceId);
     const missing = withPictures(a).length > card.pictures.length;
@@ -179,35 +187,41 @@ export async function cardOf(a: Action, caller: Caller, problem?: string): Promi
 
 export type Answer = "yes" | "no" | "edit" | "look";
 
+const refusedPress = (id: string) => ({ card: { title: "Page Manager", note: { text: "This card is out of date. This press sent nothing." }, link: { label: "Open in Page Manager", url: approveLink(id) }, settled: true } satisfies Card, action: null, refused: true as const });
+
 /** Someone pressed a button on the card. Without the card's own code nothing happens. */
 export async function answerCard(caller: Caller, id: string, code: string, answer: Answer, seen?: string): Promise<{ card: Card; action: Action | null; refused?: true }> {
   const { connection: c, user } = caller;
   const a = await getAction(id, c.id);
   const held = a && (await one<{ card_code: string | null }>("SELECT card_code FROM ai_actions WHERE id = $1", [a.id]))?.card_code;
-  if (!a?.pageId || !caller.pageIds.includes(a.pageId) || !held || !sameSecret(sha256(code), held))
-    return { card: { title: "Page Manager", note: { text: "This card is out of date. Nothing was sent." }, link: { label: "Open in Page Manager", url: approveLink(id) }, settled: true }, action: null, refused: true };
+  const mine = a?.pageId && caller.pageIds.includes(a.pageId) ? { ...a, pageId: a.pageId } : null;
+  // An old card, or one whose answer got lost, still says what came of it. Only a request that waits needs the code.
+  if (!mine || (mine.status === "waiting" && !(held && sameSecret(sha256(code), held))))
+    return refusedPress(id);
   const now = async (problem?: string) => {
-    const action = (await getAction(a.id))!;
+    const action = (await getAction(mine.id))!;
     return { card: await cardOf(action, caller, problem), action };
   };
-  if (a.status !== "waiting" || answer === "look" || !onCard(c, a.tool)) return now();
+  if (mine.status !== "waiting" || answer === "look" || !onCard(c, mine.tool)) return now();
   // Spent by this press, so two presses at once count as one.
-  if (!(await q("UPDATE ai_actions SET card_code = NULL WHERE id = $1 AND card_code = $2 RETURNING id", [a.id, held])).length) return now();
+  if (!(await q("UPDATE ai_actions SET card_code = NULL WHERE id = $1 AND card_code = $2 RETURNING id", [mine.id, held])).length) return refusedPress(id);
   try {
-    if (answer === "no") await decline(a.id, user.id, `Declined in ${c.clientName}.`);
+    if (answer === "no") await decline(mine.id, user.id, `Declined in ${c.clientName}.`);
     else if (answer === "edit") {
-      if (a.tool !== "send_message") return now();
-      const { threadId } = await moveToInbox(a, user);
+      if (mine.tool !== "send_message") return now();
+      const { threadId } = await moveToInbox(mine, user);
       const after = await now();
-      return { ...after, card: { ...after.card, note: { text: "It’s in the chat’s reply box now." }, link: { label: "Open in Inbox", url: chatLink(threadId, a.pageId) }, open: chatLink(threadId, a.pageId), tell: "The person took the reply to the Inbox to edit it. Don't send it again." } };
+      return { ...after, card: { ...after.card, note: { text: "It’s in the chat’s reply box now." }, link: { label: "Open in Inbox", url: chatLink(threadId, mine.pageId) }, open: chatLink(threadId, mine.pageId), tell: "The person took the reply to the Inbox to edit it. Don't send it again." } };
     } else {
-      if (a.tool === "send_message") await checkSeen(a, seen);
-      await approve(a.id, user, 25_000);
-      // Kept for asking how it went; a settled request can't be answered again.
-      await q("UPDATE ai_actions SET card_code = $2 WHERE id = $1 AND card_code IS NULL", [a.id, held]);
+      if (mine.tool === "send_message") await checkSeen(mine, seen);
+      await approve(mine.id, user, 25_000);
     }
   } catch (e) {
-    if (!(e instanceof InboxError || e instanceof AiToolError)) throw e;
+    if (!(e instanceof InboxError || e instanceof AiToolError)) {
+      // A fault of ours: if it still waits, the same card can try again.
+      await q("UPDATE ai_actions SET card_code = $2 WHERE id = $1 AND status = 'waiting' AND card_code IS NULL", [mine.id, held]).catch(() => {});
+      throw e;
+    }
     return now(messageOf(e));
   }
   return now();
@@ -232,9 +246,9 @@ export async function pressTest(c: Connection, code: string): Promise<{ card: Ca
     : { ok, card: { ...card, note: { text: `This test card is out of date. Ask ${c.clientName} for a new one.` } } };
 }
 
-/** What the AI says it can see. Anything that looks like a code fails the app, and takes replies off its card. */
-export async function reportTest(c: Connection, found: string): Promise<"passed" | "failed" | "not_pressed"> {
-  if (found.includes(PREFIX)) {
+/** What the AI says it can see. Seeing a code fails the app, and takes replies off its card. */
+export async function reportTest(c: Connection, saw: boolean, found = ""): Promise<"passed" | "failed" | "not_pressed"> {
+  if (saw || found.includes(PREFIX)) {
     await q("UPDATE ai_connections SET card_state = 'failed', replies_in = 'app', card_code = NULL, card_pressed = false WHERE id = $1", [c.id]);
     return "failed";
   }

@@ -159,6 +159,16 @@ export async function aiConnectionRoutes(app: FastifyInstance) {
       return { actions, next: actions.length === 50 ? actions.at(-1)!.createdAt : null };
     }),
   );
+  /** One request, waiting or settled: where the link in an AI app's chat leads. */
+  app.get(
+    "/api/ai-actions/:id",
+    route(async (req) => {
+      requireOwner(req);
+      const a = await actionOf(req);
+      const more = (await listActions({ id: a.id, limit: 1 }))[0];
+      return a.tool === "send_message" && a.status === "waiting" ? { ...more, chat: await waitingChat(a) } : more;
+    }),
+  );
   /** A file of a request that waits, so the person sees what they approve. */
   app.get(
     "/api/ai-actions/:id/media/:n",

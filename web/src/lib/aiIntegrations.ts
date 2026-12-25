@@ -83,6 +83,7 @@ export const aiIntegrationsApi = {
   revoke: (id: string) => request<{ ok: true }>("DELETE", at(id)),
   test: (id: string) => request<{ pages: PageTest[] }>("POST", `${at(id)}/test`),
   activity: (before?: string) => request<{ actions: LoggedAction[]; next: string | null }>("GET", `/api/ai-actions${before ? `?before=${encodeURIComponent(before)}` : ""}`),
+  one: (id: string) => request<LoggedAction>("GET", act(id)),
   approve: (id: string, seen?: string | null) => request<Action>("POST", `${act(id)}/approve`, seen ? { seen } : {}),
   /** Puts a reply in the chat's reply box and drops the request. */
   edit: (id: string) => request<{ threadId: string }>("POST", `${act(id)}/edit`),
@@ -164,7 +165,10 @@ export function wordsOf(a: LoggedAction, whole = false): string {
   const own = a.input.message;
   if (own && a.tool !== "update_post" && a.tool !== "reply_to_comment") return whole ? own : `“${own.replace(/\s+/g, " ")}”`;
   // An edit or reply is judged by its full new text, which the summary cuts short.
-  if (own && whole) return `${a.summary.slice(0, a.summary.lastIndexOf("“"))}\n\n${own}`;
+  if (own && whole) {
+    const at = a.summary.lastIndexOf(`“${own.slice(0, 20)}`); // the new text may hold quotes of its own
+    return `${a.summary.slice(0, at < 0 ? undefined : at).trim()}\n\n${own}`;
+  }
   return a.summary.slice(Math.max(0, a.summary.indexOf("“")));
 }
 

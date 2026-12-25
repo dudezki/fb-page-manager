@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from "vue";
+import { ApiError } from "../api";
 import EmptyState from "../components/EmptyState.vue";
 import SkeletonRegion from "../components/SkeletonRegion.vue";
 import AiWaitingItem from "../components/settings/AiWaitingItem.vue";
@@ -17,13 +18,12 @@ const skeleton = useSkeleton(() => state.value === "loading");
 
 async function load() {
   try {
-    const waiting = (await aiIntegrationsApi.overview()).waiting.find((a) => a.id === props.id);
-    const found = waiting ?? (await aiIntegrationsApi.activity()).actions.find((a) => a.id === props.id);
+    const found = await aiIntegrationsApi.one(props.id);
     // The server drops a message's text once it is answered; here it stays until the person leaves.
-    if (found) action.value = action.value && found.status !== "waiting" ? { ...action.value, ...found, input: action.value.input } : found;
-    state.value = action.value ? "ready" : "gone";
-  } catch {
-    if (!action.value) state.value = "error";
+    action.value = action.value && found.status !== "waiting" ? { ...action.value, ...found, input: action.value.input } : found;
+    state.value = "ready";
+  } catch (e) {
+    if (!action.value) state.value = e instanceof ApiError && e.status === 404 ? "gone" : "error";
   }
 }
 function settled(a: Action) {
@@ -56,7 +56,7 @@ onBeforeUnmount(() => {
       <button type="button" class="font-medium text-accent hover:underline max-md:min-h-11" @click="load">Try again</button>
     </p>
     <ul v-else-if="action" class="fade-in"><AiWaitingItem :action="action" :primary="true" open @settled="settled" @stale="load" /></ul>
-    <EmptyState v-else-if="state === 'gone'" graphic="done" title="Nothing to answer here" text="This request was settled a while ago, or belongs to another workspace.">
+    <EmptyState v-else-if="state === 'gone'" graphic="done" title="Nothing to answer here" text="This request is gone, or belongs to another workspace.">
       <RouterLink :to="{ name: 'ai-integrations' }" class="btn btn-secondary">AI integrations</RouterLink>
     </EmptyState>
   </div>

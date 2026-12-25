@@ -680,7 +680,7 @@ async function passTest(c: { access: string }) {
   const t = cardIn(await use(c.access, "test_card", {}));
   const p = await use(c.access, "press_test_card", { code: t.code });
   assert.ok(!p.error, p.text);
-  return use(c.access, "report_test_card", { code_seen: "none" });
+  return use(c.access, "report_test_card", { saw_code: false });
 }
 /** A connection whose replies may be sent from the card. */
 async function withCard() {
@@ -714,18 +714,18 @@ test("replies start in Page Manager only, and need a passed test before a card c
   assert.deepEqual([k.code, k.buttons, k.link!.url], [undefined, undefined, `${HOME}/approve/${p.out.approval_id}`]);
   assert.match(p.out.next_step, new RegExp(`/approve/${p.out.approval_id}`));
   assert.equal((await setReplies(c, "card")).status, 400, "untested");
-  assert.equal((await use(c.access, "report_test_card", { code_seen: "none" })).out.result, "not_pressed");
+  assert.equal((await use(c.access, "report_test_card", { saw_code: false })).out.result, "not_pressed");
   const t = await use(c.access, "test_card", {});
   assert.ok(cardIn(t).code);
   assert.ok(!t.text.includes(cardIn(t).code!), "the AI's part doesn't hold the code");
   assert.ok((await use(c.access, "press_test_card", { code: "pmcard_guess" })).error);
-  assert.equal((await use(c.access, "report_test_card", { code_seen: "none" })).out.result, "not_pressed");
+  assert.equal((await use(c.access, "report_test_card", { saw_code: false })).out.result, "not_pressed");
   assert.equal((await passTest(c)).out.result, "passed");
   assert.equal((await setReplies(c, "card", "helper")).status, 403);
   assert.equal((await setReplies(c, "card")).body.repliesIn, "card");
   // An app that shows the code to its AI loses it again.
   const again = cardIn(await use(c.access, "test_card", {}));
-  assert.equal((await use(c.access, "report_test_card", { code_seen: `I see ${again.code}` })).out.result, "failed");
+  assert.equal((await use(c.access, "report_test_card", { saw_code: false, code_seen: `I see ${again.code}` })).out.result, "failed");
   assert.deepEqual(await one("SELECT replies_in, card_state FROM ai_connections WHERE id = $1", [c.id]), { replies_in: "app", card_state: "failed" });
   assert.equal((await setReplies(c, "card")).status, 400);
 });
@@ -797,6 +797,46 @@ test("the card declines, moves to the Inbox, and stops when it was settled or tu
   await q("UPDATE inbox_threads SET last_fan_at = now() - interval '25 hours' WHERE id = $1", [late]);
   assert.equal(cardIn(await press(c, l.out.approval_id, cardIn(l))).note!.strong, "24 hours are over.");
   assert.deepEqual(changes, []);
+});
+
+test("an old card says what came of it, a fault leaves the card usable, and a limit says why", { skip }, async () => {
+  const c = await withCard();
+  const chatId = await chat();
+  const p = await reply(c, chatId, "Later then");
+  const k = cardIn(p);
+  await write(chatId, "Wait");
+  const second = cardIn(await press(c, p.out.approval_id, k));
+  assert.match(cardIn(await press(c, p.out.approval_id, k)).note!.text!, /This press sent nothing/);
+  assert.equal(cardIn(await press(c, p.out.approval_id, second)).note!.strong, "Sent at");
+  const old = await press(c, p.out.approval_id, k);
+  assert.deepEqual([old.error, cardIn(old).note!.strong], [false, "Sent at"], "the first card, after a second one sent it");
+  // Our own fault while checking: nothing went out, and the same card works afterwards.
+  const f = await reply(c, await chat(), "After a fault");
+  const fk = cardIn(f);
+  changes = [];
+  await q("ALTER TABLE inbox_threads RENAME COLUMN last_fan_at TO last_fan_gone");
+  const broke = await press(c, f.out.approval_id, fk).finally(() => q("ALTER TABLE inbox_threads RENAME COLUMN last_fan_gone TO last_fan_at"));
+  assert.deepEqual([broke.error, cardIn(broke), changes], [true, undefined, []]);
+  assert.equal(cardIn(await press(c, f.out.approval_id, fk)).note!.strong, "Sent at");
+  // Refused before anything happened.
+  const g = await reply(c, await chat(), "Tool off");
+  await q("UPDATE ai_connections SET tools_off = '{send_message}' WHERE id = $1", [c.id]);
+  assert.match(String((cardIn(await press(c, g.out.approval_id, cardIn(g))) as { problem?: string }).problem), /turned this tool off/);
+  await q("UPDATE ai_connections SET tools_off = '{}' WHERE id = $1", [c.id]);
+  await use(c.access, "test_card", {});
+  assert.equal((await use(c.access, "report_test_card", { saw_code: true })).out.result, "failed", "seen, but not repeated");
+});
+
+test("a scheduled post says when it goes out, and one request can be opened by its link", { skip }, async () => {
+  const c = await connect();
+  const at = new Date(Date.now() + 86_400_000).toISOString();
+  const p = await use(c.access, "schedule_post", { page_id: PAGE, message: "from the card", scheduled_for: at });
+  const one_ = () => http("GET", `/api/ai-actions/${p.out.approval_id}`, undefined, as("owner"));
+  assert.deepEqual([(await one_()).body.status, (await one_()).body.app], ["waiting", "ChatGPT"]);
+  assert.equal((await http("GET", `/api/ai-actions/${p.out.approval_id}`, undefined, as("helper"))).status, 403);
+  const n = cardIn(await press(c, p.out.approval_id, cardIn(p))).note as { strong: string; at: string };
+  assert.deepEqual([n.strong, n.at], ["Scheduled. It goes out", at]);
+  assert.equal((await one_()).body.status, "done");
 });
 
 test("an unclear send from the card says so", { skip }, async () => {

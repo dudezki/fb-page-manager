@@ -64,7 +64,7 @@ button[aria-busy=true]::after{content:"";position:absolute;inset:0;margin:auto;w
 <script>
 (function(){
 "use strict";
-var KEY="page-manager/card", host=window.parent, last=0, open={}, card=null, zone, tongue, polls=0;
+var KEY="page-manager/card", host=window.parent, last=0, open={}, card=null, zone, tongue, polls=0, busy=false, told=false;
 var $=function(id){return document.getElementById(id)};
 var post=function(m){m.jsonrpc="2.0";host.postMessage(m,"*")};
 function ask(method,params,ms){
@@ -84,7 +84,7 @@ function look(c){
   if(v&&v["--font-sans"])document.documentElement.style.setProperty("--font-sans",v["--font-sans"]);
   var s=c.safeAreaInsets;
   if(s)document.body.style.padding=[s.top,s.right,s.bottom,s.left].map(function(n){return(n||0)+"px"}).join(" ");
-  if(card)draw();
+  if(card&&!busy)draw(); // while a press is on its way its buttons stay off
 }
 function text(iso){
   var d=new Date(iso);
@@ -134,11 +134,11 @@ function unseen(im){
   buttons();
 }
 function show(result){
-  var meta=result&&result._meta||{}, alt=window.openai&&window.openai.toolResponseMetadata||{};
+  var meta=result&&result._meta||{}, alt=!card&&window.openai&&window.openai.toolResponseMetadata||{}; // that one is only ever the first result
   var next=meta[KEY]||alt[KEY]||alt._meta&&alt._meta[KEY];
   if(next){
     // Once it is settled the server has forgotten the words; the card keeps them on the screen.
-    if(card&&next.settled)["messages","reply","words","pictures"].forEach(function(k){if(!next[k])next[k]=card[k]});
+    if(card&&next.settled)["messages","reply","words","pictures","code"].forEach(function(k){if(!next[k])next[k]=card[k]});
     card=next;
   }else{
     var out=result&&result.structuredContent, first=result&&result.content&&result.content[0], url=/https:\/\/\S+?\/approve\/[0-9a-f-]+/.exec(out&&out.next_step||"");
@@ -152,17 +152,21 @@ function show(result){
 }
 function call(answer){
   return ask("tools/call",{name:card.test?"press_test_card":"card_answer",arguments:card.test?{code:card.code}:{approval_id:card.id,code:card.code,answer:answer,seen:card.seen||undefined}},answer==="yes"?60000:20000).then(function(r){
+    var next=r&&r._meta&&r._meta[KEY];
+    if(!next)throw new Error("no card"); // nobody knows what came of it
+    busy=false;
+    if(next.problem){card.note={text:next.problem};draw();return}
     show(r);
-    return r;
+    if(card.tell&&!told){told=true;ask("ui/update-model-context",{content:[{type:"text",text:card.tell}]}).catch(function(){})}
   });
 }
 function press(answer,b){
   [].forEach.call(document.querySelectorAll("#actions button"),function(x){x.disabled=true});
   b.setAttribute("aria-busy","true");
+  busy=true;
   polls=0;
-  call(answer).then(function(){
-    if(card.tell)ask("ui/update-model-context",{content:[{type:"text",text:card.tell}]}).catch(function(){});
-  }).catch(function(){
+  call(answer).catch(function(){
+    busy=false;
     var sure=answer!=="yes";
     card.buttons=sure?card.buttons:[];
     card.link=sure?card.link:card.where||card.link;

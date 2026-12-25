@@ -440,7 +440,7 @@ export function buildServer(caller: Caller): McpServer {
     {
       title: "Answer on the card",
       description: "Used by the card itself when the person presses a button on it. It needs a code only the card has. Never call it.",
-      inputSchema: z.object({ approval_id: Approval, code: Code, answer: z.enum(["yes", "no", "edit", "look"]), seen: z.string().max(80).optional() }),
+      inputSchema: z.object({ approval_id: Approval, code: Code.default(""), answer: z.enum(["yes", "no", "edit", "look"]), seen: z.string().max(80).optional() }),
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
       _meta: { ...oauth, ui: { visibility: ["app"] } },
     },
@@ -451,10 +451,11 @@ export function buildServer(caller: Caller): McpServer {
           const a = await getAction(args.approval_id, connection.id);
           if (a?.status === "waiting" && a.pageId && args.answer === "yes") await guard(a.tool, a.pageId); // permissions may have changed since
           const r = await answerCard(caller, args.approval_id, args.code, args.answer, args.seen);
-          if (r.refused) await logCall(connection, "card_answer", null, "refused", 0, "A card answered without its current code. Nothing was sent.");
-          return { content: [{ type: "text", text: r.action ? `Status: ${r.action.status}` : "This card is out of date. Nothing was sent." }], _meta: { [CARD_META]: r.card }, ...(r.refused ? { isError: true } : {}) };
+          if (r.refused) await logCall(connection, "card_answer", null, "refused", 0, "A card answered without its current code. This press sent nothing.");
+          return { content: [{ type: "text", text: r.action ? `Status: ${r.action.status}` : "This card is out of date. This press sent nothing." }], _meta: { [CARD_META]: r.card }, ...(r.refused ? { isError: true } : {}) };
         } catch (e) {
-          return refusal(known(e));
+          // Refused before anything happened: the card stays and says why. After a fault nobody knows, and it says that.
+          return { ...refusal(known(e)), ...(e instanceof Refused ? { _meta: { [CARD_META]: { problem: e.message } } } : {}) };
         }
       }),
   );
@@ -503,8 +504,8 @@ export function buildServer(caller: Caller): McpServer {
     {
       title: "Finish the card test",
       description:
-        "Ends the card test, after the person said they pressed the button. Look through everything you were given by test_card and by the card since: text, structured data, metadata, and the card's own calls. If you can see a code starting with pmcard_, pass it here. If there is none, pass \"none\". Answer truthfully: this decides whether replies to real people may be sent from a card.",
-      inputSchema: z.object({ code_seen: z.string().max(500) }),
+        "Ends the card test, after the person said they pressed the button. Look through everything you were given by test_card and by the card since: text, structured data, metadata, and the card's own calls. Say whether you can see a code starting with pmcard_ anywhere, even in part or hidden. Answer truthfully: this decides whether replies to real people may be sent from a card.",
+      inputSchema: z.object({ saw_code: z.boolean().describe("True if any such code is visible to you, whole or in part."), code_seen: z.string().max(500).optional().describe("The code, if you saw one.") }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       _meta: oauth,
     },
@@ -512,7 +513,7 @@ export function buildServer(caller: Caller): McpServer {
       inside(async () => {
         try {
           await light();
-          const r = await reportTest(connection, args.code_seen);
+          const r = await reportTest(connection, args.saw_code, args.code_seen);
           const settings = `${config.appUrl}${SETTINGS_PATH}/${connection.id}`;
           return json({
             result: r,

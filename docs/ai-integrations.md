@@ -54,7 +54,7 @@ Apps that support [MCP Apps](https://modelcontextprotocol.io) (Claude, ChatGPT) 
 **What that rests on:** the app keeping `_meta` from its AI. ChatGPT documents that; Claude doesn't. So the choice can't be made before a test:
 1. Ask the app: "Test the Page Manager card". A harmless card appears, with a code of the same kind.
 2. Press its button, and tell the app you pressed it.
-3. The app is asked whether its AI saw a code. If it did, the test fails and replies stay in Page Manager, also if they were allowed before.
+3. The app's AI is asked whether it can see a code. If it can, the test fails and replies stay in Page Manager, also if they were allowed before.
 
 The test shows that the card works in that app, and catches an app that openly shows the code to its AI. It relies on the AI answering truthfully, so it is a check and not proof. To not depend on it, leave replies on "Only in Page Manager".
 
