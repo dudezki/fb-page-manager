@@ -55,6 +55,8 @@ const router = createRouter({
     // Named without "settings" because phones get what waits for a yes (App.vue, desktopOnly).
     { path: "/settings/ai-integrations", name: "ai-integrations", component: () => import("./views/SettingsView.vue"), meta: { title: "AI integrations", owner: true } },
     { path: "/settings/ai-integrations/:id", name: "ai-integration", component: () => import("./views/SettingsView.vue"), props: true, meta: { title: "AI integration", owner: true } },
+    // One request an AI app prepared: where the app's link leads (Figma 85 C).
+    { path: "/approve/:id", name: "approve", component: () => import("./views/ApproveView.vue"), props: true, meta: { title: "Waiting for you", owner: true } },
     { path: "/ai-spend", redirect: (to) => ({ name: "ai-spend", query: to.query, hash: to.hash }) },
     { path: "/users", redirect: (to) => ({ name: "users", query: to.query, hash: to.hash }) },
     { path: "/settings", name: "settings", component: () => import("./views/SettingsView.vue"), meta: { title: "Settings", owner: true } },
@@ -101,6 +103,11 @@ router.beforeEach(async (to) => {
   if (to.meta.public) return true;
   if (!store.me && !(await store.loadMe())) return { name: "login", query: to.fullPath !== "/" ? { next: to.fullPath } : {} };
   if (to.meta.owner && !store.isOwner) return { name: "home" };
+  // Links to a chat from outside name its Page, because the Inbox shows one Page at a time.
+  if (to.name === "inbox-thread" && typeof to.query.page === "string") {
+    store.selectPage(to.query.page);
+    return { name: "inbox-thread", params: to.params, replace: true };
+  }
   // Connecting a Page used to be a section of the defaults; keep old links working.
   if (to.name === "settings" && to.hash === "#connect") return { name: "settings-connect" };
   // The AI budget moved from the defaults to the spend pane.

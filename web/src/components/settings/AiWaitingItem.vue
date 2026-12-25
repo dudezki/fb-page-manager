@@ -11,7 +11,7 @@ import Icon from "../Icon.vue";
  * Something an AI app prepared that waits for a yes (Figma 83, A and E). One line on larger screens; pressing it opens
  * the whole text and pictures, or for a message the chat above the reply (Figma 84). Phones always show everything. Once answered, the buttons give way to what came of it.
  */
-const props = defineProps<{ action: LoggedAction; primary: boolean }>();
+const props = defineProps<{ action: LoggedAction; primary: boolean; /** Starts open: the only thing on the screen. */ open?: boolean }>();
 const emit = defineEmits<{ settled: [action: Action]; stale: [] }>();
 const store = useAppStore();
 const router = useRouter();
@@ -24,7 +24,7 @@ onBeforeUnmount(() => query.removeEventListener("change", onSize));
 
 const isReply = computed(() => props.action.tool === "send_message");
 /** A reply is judged with the message it answers, so the first one starts open. */
-const opened = ref(props.primary && isReply.value);
+const opened = ref(props.open || (props.primary && isReply.value));
 const whole = computed(() => phone.value || opened.value);
 const ask = computed(() => askOf(props.action));
 /** Videos have no picture to show here. */

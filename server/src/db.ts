@@ -8,6 +8,7 @@ import { chatStyleMigration, inboxAttachmentsMigration, inboxLiveMigration, inbo
 import { motionMigration } from "./migrations/motion.js";
 import { pageDataMigration } from "./migrations/pageData.js";
 import { spendDurationMigration, spendMigration, spendTokensMigration, textRatingMigration } from "./migrations/spend.js";
+import { aiCardsMigration } from "./migrations/aiCards.js";
 import { aiConnectionsMigration } from "./migrations/aiConnections.js";
 import { photoSetupMigration } from "./migrations/photoSetup.js";
 import { pinnedVideosMigration } from "./migrations/pinnedVideos.js";
@@ -456,6 +457,8 @@ export const migrations: string[] = [
   photoSetupMigration,
   // AI apps connected over MCP: their permissions, sign-in, activity and files. See migrations/aiConnections.ts.
   aiConnectionsMigration,
+  // Approving on a card in the AI app's chat. See migrations/aiCards.ts.
+  aiCardsMigration,
 ];
 
 let readyPromise: Promise<void> | null = null;

@@ -10,7 +10,7 @@ import { AiToolError } from "./facebook.js";
 
 /**
  * Messenger for AI apps, on top of the Inbox. An app reads names, text and times, and prepares one reply to someone who
- * wrote in the last 24 hours. Every reply is sent by a person in Page Manager, who sees the newest messages first:
+ * wrote in the last 24 hours. Every reply is sent by a person, in Page Manager or on a card (card.ts), who sees the newest messages first:
  * strangers write these chats, so what an AI app makes of them is never enough to send something.
  */
 

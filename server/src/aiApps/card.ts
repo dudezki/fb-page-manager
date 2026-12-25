@@ -1,0 +1,257 @@
+import { signedGet } from "../batches/media.js";
+import { config } from "../config.js";
+import { one, q } from "../db.js";
+import { getPage } from "../facebook/pages.js";
+import { sameSecret } from "../sameSecret.js";
+import { randomToken, sha256 } from "../security.js";
+import { approvedInApp, decline, getAction, type Action } from "./actions.js";
+import { toolInfo, type ToolName } from "./catalog.js";
+import type { Caller, Connection } from "./connections.js";
+import { AiToolError } from "./facebook.js";
+import { mediaOf } from "./media.js";
+import { checkSeen, moveToInbox, waitingChat } from "./messages.js";
+import { approve, messageOf } from "./perform.js";
+import { InboxError } from "../inbox/sync.js";
+
+/**
+ * Approving on a card in the AI app's chat (Figma 85). What keeps the AI from pressing the button itself is a code: it
+ * travels only in the tool result's `_meta`, which the app hands to the card and not to its AI, and every press spends it.
+ * The server can't see whether an app keeps that promise, so replies to people stay in Page Manager until a harmless
+ * test card has been through the same path and the AI, asked for the code, had none.
+ */
+
+export const CARD_URI = "ui://page-manager/card-v1.html";
+export const CARD_META = "page-manager/card";
+const PREFIX = "pmcard_";
+const newCode = () => PREFIX + randomToken(24);
+
+/** What the card shows. The page itself is in cardHtml.ts. */
+export interface Card {
+  id?: string;
+  code?: string;
+  seen?: string | null;
+  test?: true;
+  title: string;
+  sub?: string;
+  messages?: { who: string; text: string; at: string; mine: boolean }[];
+  reply?: string;
+  words?: string;
+  pictures?: string[];
+  /** A line under the content that isn't a problem. */
+  more?: string;
+  until?: string | null;
+  goesOut?: string;
+  note?: { strong?: string; text?: string; at?: string | null; tone?: "ok" | "warn" | "bad" };
+  buttons?: { answer: "yes" | "no" | "edit"; label: string; kind?: "first" | "second" }[];
+  link?: { label: string; url: string };
+  /** Where to look when the answer to a yes gets lost. */
+  where?: { label: string; url: string };
+  /** Takes the place of the yes when a picture doesn't load: nobody approves what they can't see. */
+  unseen?: { label: string; url: string };
+  settled?: boolean;
+  /** Refused before anything happened: the card stays as it is and shows this. */
+  problem?: string;
+  /** Facebook is still working: ask again in a moment. */
+  poll?: boolean;
+  /** Opened at once, after "Edit in Inbox". */
+  open?: string;
+  /** What the AI is told once the person answered. Never the code. */
+  tell?: string;
+}
+
+export const approveLink = (id: string) => `${config.appUrl}/approve/${id}`;
+const chatLink = (threadId: string, pageId: string) => `${config.appUrl}/inbox/${threadId}?page=${encodeURIComponent(pageId)}`;
+
+/** Whether this app's card may carry the answer to this request. */
+export const onCard = (c: Connection, tool: ToolName) => (tool === "send_message" ? c.repliesIn === "card" && c.cardState === "passed" : !approvedInApp(c, tool));
+
+/** A new code for a request that waits; the one before stops working. */
+async function codeFor(id: string): Promise<string | undefined> {
+  const code = newCode();
+  return (await q("UPDATE ai_actions SET card_code = $2 WHERE id = $1 AND status = 'waiting' RETURNING id", [id, sha256(code)])).length ? code : undefined;
+}
+
+/** The summary up to where the new text starts: what is there now. */
+function before(a: Action): string {
+  const at = a.summary.lastIndexOf(`“${String(a.input.message ?? "").slice(0, 20)}`);
+  return a.summary.slice(0, at < 0 ? undefined : at).trim();
+}
+
+const first = (person: string) => (person === "Messenger user" ? "This person" : person.split(/\s+/)[0]!);
+const said = (m: { text: string; attached?: string[] }) => [...(m.attached ?? []), m.text].filter(Boolean).join("\n");
+
+const ASK: Partial<Record<ToolName, [title: string, yes: string]>> = {
+  create_text_post: ["Post on", "Post now"],
+  publish_photo: ["Post on", "Post now"],
+  schedule_post: ["Schedule on", "Schedule"],
+  publish_video: ["Video on", "Post now"],
+  publish_reel: ["Reel on", "Post now"],
+  update_post: ["Change a post on", "Change post"],
+  update_video_thumbnail: ["Change a thumbnail on", "Change thumbnail"],
+  reply_to_comment: ["Reply to a comment on", "Send reply"],
+};
+
+const PICTURE_SECONDS = 3600;
+const withPictures = (a: Action) => (["publish_photo", "schedule_post", "update_video_thumbnail"].includes(a.tool) ? (a.input.media ?? []) : []);
+
+/** Links to the pictures that wait, each to one file and for an hour. The bucket stays private. */
+async function pictures(a: Action, workspaceId: string): Promise<string[]> {
+  try {
+    return await Promise.all((await mediaOf(workspaceId, withPictures(a))).map((m) => signedGet(m.path, PICTURE_SECONDS)));
+  } catch (e) {
+    console.warn("[ai apps] no pictures for the card:", e instanceof Error ? e.message : e);
+    return [];
+  }
+}
+
+/** Where those links lead: the only place the card may load anything from. */
+export async function pictureOrigin(): Promise<string[]> {
+  return signedGet("x", 60).then((url) => [new URL(url).origin], () => []);
+}
+
+function settled(a: Action, page: string): Card {
+  const reply = a.tool === "send_message";
+  const at = a.finishedAt;
+  const chat = reply && a.pageId ? { label: "Open in Inbox", url: chatLink(String(a.input.chat_id), a.pageId) } : undefined;
+  const base = { ...head(a, page), settled: true };
+  const permalink = typeof a.result?.permalink === "string" ? a.result.permalink : null;
+  const post = permalink && URL.canParse(permalink, "https://www.facebook.com") ? new URL(permalink, "https://www.facebook.com") : null;
+  const onFacebook = post?.protocol === "https:" && /(^|\.)facebook\.com$/.test(post.hostname) ? { label: "Open on Facebook", url: post.href } : undefined;
+  switch (a.status) {
+    case "running":
+      return { ...base, note: { text: "Facebook is still working on it." }, poll: true, where: chat };
+    case "done":
+      return { ...base, note: typeof a.input.scheduled_for === "string" ? { strong: "Scheduled. It goes out", at: a.input.scheduled_for, tone: "ok" } : { strong: reply ? "Sent at" : "Done at", at, tone: "ok" }, link: chat ?? onFacebook, tell: "The person approved it on the card, and it went through. Don't send it again." };
+    case "unknown":
+      return { ...base, note: { strong: "It may have gone through.", text: reply ? "Look at the chat before you write again." : "Look at the Page before you post again.", tone: "warn" }, link: chat ? { ...chat, label: "Look at the chat" } : { label: "Look at the Page", url: `https://www.facebook.com/${a.pageId}` }, tell: "Facebook gave no clear answer. It may have gone through. Don't try again by yourself." };
+    case "failed":
+      return { ...base, note: { strong: reply ? "Not sent." : "Nothing was changed.", text: a.error ?? "", tone: "bad" }, link: chat, tell: "It failed. Nothing was sent." };
+    default:
+      return { ...base, note: { text: a.error === "Declined in Page Manager." ? "Already declined in Page Manager." : (a.error ?? "Declined.") }, tell: a.error?.startsWith("Declined in ") ? "The person said no. Don't send it again unless they ask." : `Nothing was sent. ${a.error ?? ""}`.trim() };
+  }
+}
+
+const head = (a: Action, page: string): Pick<Card, "id" | "title" | "sub"> => {
+  if (a.tool === "send_message") return { id: a.id, title: `Reply to ${String(a.input.person ?? "a message")}`, sub: `${page} · Messenger` };
+  const ask = ASK[a.tool];
+  return { id: a.id, title: ask ? `${ask[0]} ${page}` : toolInfo(a.tool).title, sub: "Facebook" };
+};
+
+/** The card for a request as it stands now. A request that waits gets a new code, if this app may answer it. */
+export async function cardOf(a: Action, caller: Caller, problem?: string): Promise<Card> {
+  const { connection: c, user } = caller;
+  const page = (a.pageId && (await getPage(a.pageId))?.name) || "your Page";
+  if (a.status !== "waiting") return settled(a, page);
+  const mayPress = onCard(c, a.tool);
+  const inApp = { label: "Open in Page Manager", url: approveLink(a.id) };
+  const card: Card = { ...head(a, page) };
+
+  if (a.tool === "send_message") {
+    const chat = await waitingChat(a);
+    card.reply = String(a.input.message ?? "");
+    if (!chat) return { ...card, note: { text: "This chat is no longer in the Inbox, so the reply can’t be sent." } };
+    const name = first(chat.person);
+    const toChat = { label: "Open the chat", url: chatLink(chat.threadId, a.pageId!) };
+    card.messages = chat.messages.map((m) => ({ who: m.fromPage ? page : name, text: said(m), at: m.at, mine: m.fromPage }));
+    if (!chat.replyUntil) return { ...card, note: { strong: "24 hours are over.", text: `Facebook won’t deliver this reply until ${name === "This person" ? "this person" : name} writes again.`, tone: "warn" }, link: toChat };
+    card.until = chat.replyUntil;
+    card.note = chat.since === "wrote" ? { strong: `${name} wrote again.`, text: "Does your reply still fit?", tone: "warn" }
+      : chat.since === "answered" ? { strong: `${name} already got an answer.`, text: "Does your reply still fit?", tone: "warn" }
+      : problem ? { text: problem }
+      : chat.assistant ? { text: "Your assistant is in this chat. Sending this hands the chat to you." }
+      : undefined;
+    if (!mayPress) return { ...card, link: inApp };
+    card.seen = chat.seen;
+    card.where = { ...toChat, label: "Look at the chat" };
+    card.buttons = [...(chat.since ? [] : [{ answer: "edit" as const, label: "Edit in Inbox" }]), { answer: "no", label: "Decline" }, { answer: "yes", label: chat.since ? "Send anyway" : "Send reply", kind: "first" }];
+  } else {
+    const own = a.input.message ?? "";
+    // For a change or a comment, what is there now comes first: the summary cuts the new text short, so that part is left out.
+    const now = a.tool === "update_post" || a.tool === "reply_to_comment" ? before(a) : a.input.title ? `“${String(a.input.title)}”` : a.tool === "update_video_thumbnail" ? a.summary : "";
+    card.words = [now, own].filter(Boolean).join("\n\n");
+    card.pictures = await pictures(a, user.workspaceId);
+    const missing = withPictures(a).length > card.pictures.length;
+    if (typeof a.input.scheduled_for === "string") card.goesOut = a.input.scheduled_for;
+    if (problem) card.note = { text: problem };
+    if (!mayPress) return { ...card, link: inApp };
+    // A picture that can't be shown here has to be looked at before it is approved.
+    if (missing) return { ...card, note: { text: "The pictures can’t be shown here. Look at them in Page Manager." }, link: inApp };
+    card.unseen = inApp;
+    card.where = { label: "Look at the Page", url: `https://www.facebook.com/${a.pageId}` };
+    card.buttons = [{ answer: "no", label: "Decline" }, { answer: "yes", label: a.input.scheduled_for ? "Schedule" : (ASK[a.tool]?.[1] ?? "Approve"), kind: "first" }];
+  }
+  card.code = await codeFor(a.id);
+  if (card.code) return card;
+  return settled((await getAction(a.id))!, page); // answered elsewhere at this very moment
+}
+
+export type Answer = "yes" | "no" | "edit" | "look";
+
+const refusedPress = (id: string) => ({ card: { title: "Page Manager", note: { text: "This card is out of date. This press sent nothing." }, link: { label: "Open in Page Manager", url: approveLink(id) }, settled: true } satisfies Card, action: null, refused: true as const });
+
+/** Someone pressed a button on the card. Without the card's own code nothing happens. */
+export async function answerCard(caller: Caller, id: string, code: string, answer: Answer, seen?: string): Promise<{ card: Card; action: Action | null; refused?: true }> {
+  const { connection: c, user } = caller;
+  const a = await getAction(id, c.id);
+  const held = a && (await one<{ card_code: string | null }>("SELECT card_code FROM ai_actions WHERE id = $1", [a.id]))?.card_code;
+  const mine = a?.pageId && caller.pageIds.includes(a.pageId) ? { ...a, pageId: a.pageId } : null;
+  // An old card, or one whose answer got lost, still says what came of it. Only a request that waits needs the code.
+  if (!mine || (mine.status === "waiting" && !(held && sameSecret(sha256(code), held))))
+    return refusedPress(id);
+  const now = async (problem?: string) => {
+    const action = (await getAction(mine.id))!;
+    return { card: await cardOf(action, caller, problem), action };
+  };
+  if (mine.status !== "waiting" || answer === "look" || !onCard(c, mine.tool)) return now();
+  // Spent by this press, so two presses at once count as one.
+  if (!(await q("UPDATE ai_actions SET card_code = NULL WHERE id = $1 AND card_code = $2 RETURNING id", [mine.id, held])).length) return refusedPress(id);
+  try {
+    if (answer === "no") await decline(mine.id, user.id, `Declined in ${c.clientName}.`);
+    else if (answer === "edit") {
+      if (mine.tool !== "send_message") return now();
+      const { threadId } = await moveToInbox(mine, user);
+      const after = await now();
+      return { ...after, card: { ...after.card, note: { text: "It’s in the chat’s reply box now." }, link: { label: "Open in Inbox", url: chatLink(threadId, mine.pageId) }, open: chatLink(threadId, mine.pageId), tell: "The person took the reply to the Inbox to edit it. Don't send it again." } };
+    } else {
+      if (mine.tool === "send_message") await checkSeen(mine, seen);
+      await approve(mine.id, user, 25_000);
+    }
+  } catch (e) {
+    if (!(e instanceof InboxError || e instanceof AiToolError)) {
+      // A fault of ours: if it still waits, the same card can try again.
+      await q("UPDATE ai_actions SET card_code = $2 WHERE id = $1 AND status = 'waiting' AND card_code IS NULL", [mine.id, held]).catch(() => {});
+      throw e;
+    }
+    return now(messageOf(e));
+  }
+  return now();
+}
+
+// ---- The test card ---------------------------------------------------------------------------------
+
+/** Starts the test: a card that can do nothing, with a code of the same kind. */
+export async function startTest(c: Connection): Promise<Card> {
+  const code = newCode();
+  await q("UPDATE ai_connections SET card_code = $2, card_pressed = false WHERE id = $1", [c.id, sha256(code)]);
+  return { test: true, code, title: "Test card", sub: "Nothing is posted or sent", words: `This checks that ${c.clientName} can show Page Manager’s cards and keeps their code from its AI.`, buttons: [{ answer: "yes", label: "Press to test", kind: "first" }] };
+}
+
+/** The button on the test card. Answers with another code, so what the app does with a card's own calls is tested too. */
+export async function pressTest(c: Connection, code: string): Promise<{ card: Card; ok: boolean }> {
+  const next = newCode();
+  const ok = (await q("UPDATE ai_connections SET card_code = $3, card_pressed = true WHERE id = $1 AND card_code = $2 RETURNING id", [c.id, sha256(code), sha256(next)])).length > 0;
+  const card: Card = { test: true, settled: true, title: "Test card", sub: "Nothing is posted or sent" };
+  return ok
+    ? { ok, card: { ...card, code: next, note: { strong: "The button works.", text: `Now tell ${c.clientName}: “I pressed it.”`, tone: "ok" } } }
+    : { ok, card: { ...card, note: { text: `This test card is out of date. Ask ${c.clientName} for a new one.` } } };
+}
+
+/** What the AI says it can see. Seeing a code fails the app, and takes replies off its card. */
+export async function reportTest(c: Connection, saw: boolean, found = ""): Promise<"passed" | "failed" | "not_pressed"> {
+  if (saw || found.includes(PREFIX)) {
+    await q("UPDATE ai_connections SET card_state = 'failed', replies_in = 'app', card_code = NULL, card_pressed = false WHERE id = $1", [c.id]);
+    return "failed";
+  }
+  const passed = await q("UPDATE ai_connections SET card_state = 'passed', card_code = NULL, card_pressed = false WHERE id = $1 AND card_pressed RETURNING id", [c.id]);
+  return passed.length ? "passed" : "not_pressed";
+}

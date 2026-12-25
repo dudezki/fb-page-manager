@@ -111,7 +111,7 @@ export async function aiConnectionRoutes(app: FastifyInstance) {
     route(async (req) => {
       const user = requireOwner(req);
       const c = await connectionOf(req);
-      const patch = parse(z.object({ pageIds: PageIds, scopes: Scopes, toolsOff: z.array(z.enum(TOOL_NAMES as [ToolName, ...ToolName[]])).max(TOOL_NAMES.length), approveIn: ApproveIn }).partial().strict(), req.body);
+      const patch = parse(z.object({ pageIds: PageIds, scopes: Scopes, toolsOff: z.array(z.enum(TOOL_NAMES as [ToolName, ...ToolName[]])).max(TOOL_NAMES.length), approveIn: ApproveIn, repliesIn: z.enum(["app", "card"]) }).partial().strict(), req.body);
       const { workspaceId: _w, userId: _u, ...next } = await updateConnection(user, c, patch);
       await dropReplies(c.id);
       return next;
@@ -157,6 +157,16 @@ export async function aiConnectionRoutes(app: FastifyInstance) {
       const { before } = parse(z.object({ before: z.iso.datetime({ offset: true }).optional() }), req.query);
       const actions = await listActions({ before, limit: 50 });
       return { actions, next: actions.length === 50 ? actions.at(-1)!.createdAt : null };
+    }),
+  );
+  /** One request, waiting or settled: where the link in an AI app's chat leads. */
+  app.get(
+    "/api/ai-actions/:id",
+    route(async (req) => {
+      requireOwner(req);
+      const a = await actionOf(req);
+      const more = (await listActions({ id: a.id, limit: 1 }))[0];
+      return a.tool === "send_message" && a.status === "waiting" ? { ...more, chat: await waitingChat(a) } : more;
     }),
   );
   /** A file of a request that waits, so the person sees what they approve. */

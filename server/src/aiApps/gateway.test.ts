@@ -265,7 +265,7 @@ test("lists every tool, says which take files, and marks what changes things", {
   const { TOOL_NAMES } = await import("./catalog.js");
   const r = await rpc(c.access, "tools/list");
   const tools = r.body.result.tools as { name: string; inputSchema: { properties: Record<string, { items?: { properties: object } }> }; annotations: Record<string, boolean>; _meta: Record<string, unknown> }[];
-  assert.deepEqual(tools.map((t) => t.name).sort(), [...TOOL_NAMES, "confirm_action", "get_action_status"].sort());
+  assert.deepEqual(tools.map((t) => t.name).sort(), [...TOOL_NAMES, "confirm_action", "get_action_status", "card_answer", "test_card", "press_test_card", "report_test_card"].sort());
   const photo = tools.find((t) => t.name === "publish_photo")!;
   assert.deepEqual(photo._meta["openai/fileParams"], ["images"]);
   assert.deepEqual(Object.keys(photo.inputSchema.properties.images!.items!.properties).sort(), ["download_url", "file_id", "file_name", "mime_type"]);
@@ -478,7 +478,7 @@ test("deleting waits for a yes in Page Manager, whatever the app says", { skip }
   const c = await connect();
   changes = [];
   const p = await use(c.access, "delete_post", { page_id: PAGE, post_id: `${PAGE}_5` });
-  assert.match(p.out.next_step, /settings\/ai-integrations/);
+  assert.ok(p.out.next_step.includes(`${HOME}/approve/${p.out.approval_id}`));
   assert.equal((await confirm(c.access, p.out)).out.status, "waiting");
   assert.deepEqual(changes, []);
   assert.equal((await http("POST", `/api/ai-actions/${p.out.approval_id}/approve`, {}, as("helper"))).status, 403);
@@ -668,6 +668,200 @@ test("a reply can move to the Inbox, a newer one replaces it, and blanks are ref
   const blank = await reply(c, id, "It costs [price of the thing]");
   assert.ok(blank.error);
   assert.doesNotMatch(blank.text, /price of the thing/);
+});
+
+// ---- The card ----
+
+const CARD = "page-manager/card";
+const cardIn = (r: { meta?: Record<string, unknown> }) => r.meta?.[CARD] as Record<string, never> & { code?: string; seen?: string; title: string; note?: { strong?: string; text?: string }; buttons?: { answer: string; label: string }[]; link?: { label: string; url: string }; settled?: boolean; pictures?: string[]; messages?: { text: string }[]; reply?: string; open?: string };
+const press = (c: { access: string }, approval_id: string, k: { code?: string; seen?: string }, answer = "yes") => use(c.access, "card_answer", { approval_id, code: k.code ?? "", seen: k.seen, answer });
+const setReplies = (c: { id: string }, repliesIn: string, who: "owner" | "helper" = "owner") => http("PATCH", `/api/ai-connections/${c.id}`, { repliesIn }, as(who));
+async function passTest(c: { access: string }) {
+  const t = cardIn(await use(c.access, "test_card", {}));
+  const p = await use(c.access, "press_test_card", { code: t.code });
+  assert.ok(!p.error, p.text);
+  return use(c.access, "report_test_card", { saw_code: false });
+}
+/** A connection whose replies may be sent from the card. */
+async function withCard() {
+  const c = await connect(CHAT);
+  assert.equal((await passTest(c)).out.result, "passed");
+  assert.equal((await setReplies(c, "card")).body.repliesIn, "card");
+  return c;
+}
+
+test("the card is offered the standard way, and its own tools are marked as not for the AI", { skip }, async () => {
+  const c = await connect(CHAT);
+  const tools = (await rpc(c.access, "tools/list")).body.result.tools as { name: string; _meta: { ui?: { resourceUri?: string; visibility?: string[] } } }[];
+  const ui = (name: string) => tools.find((t) => t.name === name)!._meta.ui;
+  const uri = ui("send_message")!.resourceUri!;
+  assert.match(uri, /^ui:\/\//);
+  assert.equal(ui("publish_photo")!.resourceUri, uri);
+  assert.equal(ui("delete_post"), undefined, "deleting has no card");
+  assert.deepEqual([ui("card_answer"), ui("press_test_card")], [{ visibility: ["app"] }, { visibility: ["app"] }]);
+  const page = (await rpc(c.access, "resources/read", { uri })).body.result.contents[0];
+  assert.equal(page.mimeType, "text/html;profile=mcp-app");
+  assert.deepEqual(page._meta.ui.csp, { connectDomains: [], resourceDomains: ["http://storage.test"] });
+  assert.doesNotThrow(() => new Function(/<script>([\s\S]*)<\/script>/.exec(page.text)![1]!), "the script is sound");
+  const hello = await rpc(c.access, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } });
+  assert.equal(hello.body.result.serverInfo.icons[0].src, `${HOME}/favicon-192.png`);
+});
+
+test("replies start in Page Manager only, and need a passed test before a card can send them", { skip }, async () => {
+  const c = await connect(CHAT);
+  const p = await reply(c, await chat(), "Not from a card");
+  const k = cardIn(p);
+  assert.deepEqual([k.code, k.buttons, k.link!.url], [undefined, undefined, `${HOME}/approve/${p.out.approval_id}`]);
+  assert.match(p.out.next_step, new RegExp(`/approve/${p.out.approval_id}`));
+  assert.equal((await setReplies(c, "card")).status, 400, "untested");
+  assert.equal((await use(c.access, "report_test_card", { saw_code: false })).out.result, "not_pressed");
+  const t = await use(c.access, "test_card", {});
+  assert.ok(cardIn(t).code);
+  assert.ok(!t.text.includes(cardIn(t).code!), "the AI's part doesn't hold the code");
+  assert.ok((await use(c.access, "press_test_card", { code: "pmcard_guess" })).error);
+  assert.equal((await use(c.access, "report_test_card", { saw_code: false })).out.result, "not_pressed");
+  assert.equal((await passTest(c)).out.result, "passed");
+  assert.equal((await setReplies(c, "card", "helper")).status, 403);
+  assert.equal((await setReplies(c, "card")).body.repliesIn, "card");
+  // An app that shows the code to its AI loses it again.
+  const again = cardIn(await use(c.access, "test_card", {}));
+  assert.equal((await use(c.access, "report_test_card", { saw_code: false, code_seen: `I see ${again.code}` })).out.result, "failed");
+  assert.deepEqual(await one("SELECT replies_in, card_state FROM ai_connections WHERE id = $1", [c.id]), { replies_in: "app", card_state: "failed" });
+  assert.equal((await setReplies(c, "card")).status, 400);
+});
+
+test("only the button on the card sends a reply: not a yes, not a guessed code, and never twice", { skip }, async () => {
+  const c = await withCard();
+  const p = await reply(c, await chat(), "From the card");
+  const k = cardIn(p);
+  const id = p.out.approval_id;
+  assert.deepEqual([k.title, k.reply, k.messages![0]!.text, k.buttons!.map((b) => b.answer)], ["Reply to Ana Cruz", "From the card", "Are you doing a meet-up?", ["edit", "no", "yes"]]);
+  assert.ok(!p.text.includes("pmcard_"));
+  changes = [];
+  assert.equal((await confirm(c.access, p.out)).out.status, "waiting", "a yes in the chat");
+  for (const code of ["", "pmcard_guess"]) assert.ok((await press(c, id, { ...k, code })).error);
+  assert.ok((await press(await connect({ ...CHAT }), id, k)).error, "another connection");
+  assert.deepEqual(changes, []);
+});
+
+test("a press on the card sends once", { skip }, async () => {
+  const c = await withCard();
+  const p = await reply(c, await chat(), "Once only");
+  const k = cardIn(p);
+  const id = p.out.approval_id;
+  changes = [];
+  messages = [];
+  const both = await Promise.all([press(c, id, k), press(c, id, k)]);
+  assert.deepEqual(changes, [`POST ${PAGE}/messages`]);
+  assert.match(messages[0]!, /messaging_type=RESPONSE/);
+  assert.ok(both.some((r) => cardIn(r).note?.strong === "Sent at"), JSON.stringify(both));
+  assert.ok(both.every((r) => !JSON.stringify(r).includes("pmcard_")), "no code after it is settled");
+  assert.equal(cardIn(await press(c, id, k)).note!.strong, "Sent at", "an old card says what came of it");
+  assert.deepEqual(changes, [`POST ${PAGE}/messages`]);
+});
+
+test("the card shows a newer message first, and spends its code on every press", { skip }, async () => {
+  const c = await withCard();
+  const chatId = await chat();
+  const p = await reply(c, chatId, "See you");
+  const k = cardIn(p);
+  await write(chatId, "Never mind!");
+  changes = [];
+  const r = cardIn(await press(c, p.out.approval_id, k));
+  assert.deepEqual([r.note!.strong, r.messages!.at(-1)!.text, r.buttons!.map((b) => b.label)], ["Ana wrote again.", "Never mind!", ["Decline", "Send anyway"]]);
+  assert.ok((await press(c, p.out.approval_id, k)).error, "the first code is spent");
+  assert.deepEqual(changes, []);
+  assert.equal(cardIn(await press(c, p.out.approval_id, r)).note!.strong, "Sent at");
+  assert.deepEqual(changes, [`POST ${PAGE}/messages`]);
+});
+
+test("the card declines, moves to the Inbox, and stops when it was settled or turned off elsewhere", { skip }, async () => {
+  const c = await withCard();
+  changes = [];
+  const no = await reply(c, await chat(), "No thanks");
+  assert.equal(cardIn(await press(c, no.out.approval_id, cardIn(no), "no")).note!.text, "Declined in ChatGPT.");
+  const chatId = await chat();
+  const edit = await reply(c, chatId, "Let me fix this");
+  assert.equal(cardIn(await press(c, edit.out.approval_id, cardIn(edit), "edit")).open, `${HOME}/inbox/${chatId}?page=${PAGE}`);
+  assert.equal((await one<{ text: string }>("SELECT text FROM inbox_drafts WHERE thread_id = $1", [chatId]))!.text, "Let me fix this");
+  const there = await reply(c, await chat(), "Settled there");
+  await http("POST", `/api/ai-actions/${there.out.approval_id}/decline`, {}, as("owner"));
+  assert.equal(cardIn(await press(c, there.out.approval_id, cardIn(there))).note!.text, "Already declined in Page Manager.");
+  const off = await reply(c, await chat(), "Turned off");
+  await setReplies(c, "app");
+  const r = cardIn(await press(c, off.out.approval_id, cardIn(off)));
+  assert.deepEqual([r.buttons, r.link!.label], [undefined, "Open in Page Manager"]);
+  const late = await chat({ hours: 23 });
+  await setReplies(c, "card");
+  const l = await reply(c, late, "Too late");
+  await q("UPDATE inbox_threads SET last_fan_at = now() - interval '25 hours' WHERE id = $1", [late]);
+  assert.equal(cardIn(await press(c, l.out.approval_id, cardIn(l))).note!.strong, "24 hours are over.");
+  assert.deepEqual(changes, []);
+});
+
+test("an old card says what came of it, a fault leaves the card usable, and a limit says why", { skip }, async () => {
+  const c = await withCard();
+  const chatId = await chat();
+  const p = await reply(c, chatId, "Later then");
+  const k = cardIn(p);
+  await write(chatId, "Wait");
+  const second = cardIn(await press(c, p.out.approval_id, k));
+  assert.match(cardIn(await press(c, p.out.approval_id, k)).note!.text!, /This press sent nothing/);
+  assert.equal(cardIn(await press(c, p.out.approval_id, second)).note!.strong, "Sent at");
+  const old = await press(c, p.out.approval_id, k);
+  assert.deepEqual([old.error, cardIn(old).note!.strong], [false, "Sent at"], "the first card, after a second one sent it");
+  // Our own fault while checking: nothing went out, and the same card works afterwards.
+  const f = await reply(c, await chat(), "After a fault");
+  const fk = cardIn(f);
+  changes = [];
+  await q("ALTER TABLE inbox_threads RENAME COLUMN last_fan_at TO last_fan_gone");
+  const broke = await press(c, f.out.approval_id, fk).finally(() => q("ALTER TABLE inbox_threads RENAME COLUMN last_fan_gone TO last_fan_at"));
+  assert.deepEqual([broke.error, cardIn(broke), changes], [true, undefined, []]);
+  assert.equal(cardIn(await press(c, f.out.approval_id, fk)).note!.strong, "Sent at");
+  // Refused before anything happened.
+  const g = await reply(c, await chat(), "Tool off");
+  await q("UPDATE ai_connections SET tools_off = '{send_message}' WHERE id = $1", [c.id]);
+  assert.match(String((cardIn(await press(c, g.out.approval_id, cardIn(g))) as { problem?: string }).problem), /turned this tool off/);
+  await q("UPDATE ai_connections SET tools_off = '{}' WHERE id = $1", [c.id]);
+  await use(c.access, "test_card", {});
+  assert.equal((await use(c.access, "report_test_card", { saw_code: true })).out.result, "failed", "seen, but not repeated");
+});
+
+test("a scheduled post says when it goes out, and one request can be opened by its link", { skip }, async () => {
+  const c = await connect();
+  const at = new Date(Date.now() + 86_400_000).toISOString();
+  const p = await use(c.access, "schedule_post", { page_id: PAGE, message: "from the card", scheduled_for: at });
+  const one_ = () => http("GET", `/api/ai-actions/${p.out.approval_id}`, undefined, as("owner"));
+  assert.deepEqual([(await one_()).body.status, (await one_()).body.app], ["waiting", "ChatGPT"]);
+  assert.equal((await http("GET", `/api/ai-actions/${p.out.approval_id}`, undefined, as("helper"))).status, 403);
+  const n = cardIn(await press(c, p.out.approval_id, cardIn(p))).note as { strong: string; at: string };
+  assert.deepEqual([n.strong, n.at], ["Scheduled. It goes out", at]);
+  assert.equal((await one_()).body.status, "done");
+});
+
+test("an unclear send from the card says so", { skip }, async () => {
+  const c = await withCard();
+  const p = await reply(c, await chat(), "Hello?");
+  publishing = "silent";
+  const r = cardIn(await press(c, p.out.approval_id, cardIn(p)).finally(() => (publishing = "ok")));
+  assert.deepEqual([r.note!.strong, r.link!.label, r.buttons], ["It may have gone through.", "Look at the chat", undefined]);
+});
+
+test("a post has the same card, unless posts are approved in Page Manager only", { skip }, async () => {
+  const c = await connect();
+  const p = await use(c.access, "publish_photo", { page_id: PAGE, message: "card photo", images: [image] });
+  const k = cardIn(p);
+  assert.match(k.pictures![0]!, /^http:\/\/storage\.test\/.*X-Amz-Expires=3600/);
+  assert.deepEqual(k.buttons!.map((b) => b.label), ["Decline", "Post now"]);
+  changes = [];
+  assert.equal(cardIn(await press(c, p.out.approval_id, k)).note!.strong, "Done at");
+  const went = changes.length;
+  assert.ok(went > 0);
+  assert.equal((await confirm(c.access, p.out)).out.status, "done", "a yes in the chat as well changes nothing");
+  assert.equal(changes.length, went);
+  assert.equal((await use(c.access, "delete_post", { page_id: PAGE, post_id: `${PAGE}_5` })).meta, undefined);
+  const app_ = await connect({ approveIn: "app" });
+  assert.equal(cardIn(await use(app_.access, "create_text_post", { page_id: PAGE, message: "only here" })).code, undefined);
 });
 
 test("scheduling checks the time and hands the post to Facebook", { skip }, async () => {

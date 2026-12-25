@@ -61,8 +61,9 @@ const fromRow = (r: Record<string, unknown>): Action => {
 };
 
 /**
- * Always a yes in Page Manager itself, where no AI app can press the button: deleting, because it can't be undone, and
- * messages, because strangers write the chats and could talk an AI app into sending something.
+ * Never on the AI app's word that the person said yes: deleting, because it can't be undone, and messages, because
+ * strangers write the chats and could talk an AI app into sending something. Deleting is a button in Page Manager;
+ * a message also has one on the card, if the person allowed that (card.ts).
  */
 const ALWAYS_IN_APP: Scope[] = ["pages:delete", "messages:send"];
 export const approvedInApp = (c: Pick<Connection, "approveIn">, tool: ToolName) => c.approveIn === "app" || ALWAYS_IN_APP.includes(toolInfo(tool).scope);
@@ -167,12 +168,12 @@ export async function logCall(c: Connection, tool: string, pageId: string | null
 }
 
 /** The open workspace's log, newest first. `before` is the time of the last one shown. */
-export async function listActions(o: { waiting?: boolean; before?: string; limit?: number }) {
+export async function listActions(o: { id?: string; waiting?: boolean; before?: string; limit?: number }) {
   const rows = await q<Record<string, unknown>>(
     `SELECT ${COLS}, c.client_name, p.name AS page_name FROM ai_actions a JOIN ai_connections c ON c.id = a.connection_id LEFT JOIN pages p ON p.id = a.page_id AND p.workspace_id = a.workspace_id
-     WHERE a.workspace_id = $1 AND ($2::timestamptz IS NULL OR a.created_at < $2) AND (NOT $3 OR (a.status = 'waiting' AND a.expires_at > now()))
+     WHERE a.workspace_id = $1 AND ($2::timestamptz IS NULL OR a.created_at < $2) AND (NOT $3 OR (a.status = 'waiting' AND a.expires_at > now())) AND ($5::uuid IS NULL OR a.id = $5)
      ORDER BY a.created_at DESC LIMIT $4`,
-    [currentWorkspace(), o.before ?? null, o.waiting ?? false, o.limit ?? 50],
+    [currentWorkspace(), o.before ?? null, o.waiting ?? false, o.limit ?? 50, o.id ?? null],
   );
   return rows.map((r) => ({ ...fromRow(r), app: r.client_name as string, pageName: (r.page_name as string | null) ?? null }));
 }

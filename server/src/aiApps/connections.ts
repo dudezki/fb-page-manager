@@ -40,14 +40,18 @@ export interface Connection {
   pageIds: string[];
   scopes: Scope[];
   toolsOff: ToolName[];
-  /** Where publishing is approved: in the chat, or only here in the app. Deleting and messages are always approved here. */
+  /** Where publishing is approved: in the chat, or only here in the app. Deleting is always approved here. */
   approveIn: "chat" | "app";
+  /** Where replies to messages are sent: only here, or also with the button on a card in the chat. Never by a yes in words. */
+  repliesIn: "app" | "card";
+  /** Whether the app kept the test card's code from its AI (card.ts). Replies need "passed". */
+  cardState: "untested" | "passed" | "failed";
   createdAt: string;
   connectedAt: string | null;
   lastUsedAt: string | null;
 }
 
-const COLS = "c.id, c.workspace_id, c.user_id, c.client_id, c.client_name, c.page_ids, c.scopes, c.tools_off, c.approve_in, c.created_at, c.connected_at, c.last_used_at";
+const COLS = "c.id, c.workspace_id, c.user_id, c.client_id, c.client_name, c.page_ids, c.scopes, c.tools_off, c.approve_in, c.replies_in, c.card_state, c.created_at, c.connected_at, c.last_used_at";
 const iso = (d: unknown) => (d instanceof Date ? d.toISOString() : null);
 const fromRow = (r: Record<string, unknown>): Connection => ({
   id: r.id as string,
@@ -59,6 +63,8 @@ const fromRow = (r: Record<string, unknown>): Connection => ({
   scopes: r.scopes as Scope[],
   toolsOff: r.tools_off as ToolName[],
   approveIn: r.approve_in as "chat" | "app",
+  repliesIn: r.replies_in as "app" | "card",
+  cardState: r.card_state as Connection["cardState"],
   createdAt: iso(r.created_at)!,
   connectedAt: iso(r.connected_at),
   lastUsedAt: iso(r.last_used_at),
@@ -264,14 +270,16 @@ export async function getConnection(id: string): Promise<Connection | null> {
 }
 
 /** Changes apply to the app's next call. */
-export async function updateConnection(user: User, c: Connection, patch: Partial<Grant> & { toolsOff?: ToolName[] }): Promise<Connection> {
+export async function updateConnection(user: User, c: Connection, patch: Partial<Grant> & { toolsOff?: ToolName[]; repliesIn?: Connection["repliesIn"] }): Promise<Connection> {
   const next = allowed(user, { pageIds: patch.pageIds ?? c.pageIds, scopes: patch.scopes ?? c.scopes, approveIn: patch.approveIn ?? c.approveIn });
   if (!next.pageIds.length) throw new OAuthProblem("invalid_request", "Choose at least one Page, or revoke access.");
+  if (patch.repliesIn === "card" && c.cardState !== "passed") throw new OAuthProblem("invalid_request", `Test the card in ${c.clientName} first.`);
   // Only what was sent is written: two changes at the same moment must not undo each other.
   const r = await one<Record<string, unknown>>(
-    `UPDATE ai_connections c SET page_ids = COALESCE($2, c.page_ids), scopes = COALESCE($3, c.scopes), tools_off = COALESCE($4, c.tools_off), approve_in = COALESCE($5, c.approve_in)
+    `UPDATE ai_connections c SET page_ids = COALESCE($2, c.page_ids), scopes = COALESCE($3, c.scopes), tools_off = COALESCE($4, c.tools_off), approve_in = COALESCE($5, c.approve_in),
+       replies_in = CASE WHEN $7 = 'card' AND c.card_state <> 'passed' THEN c.replies_in ELSE COALESCE($7, c.replies_in) END
      WHERE c.id = $1 AND c.workspace_id = $6 AND c.revoked_at IS NULL RETURNING ${COLS}`,
-    [c.id, patch.pageIds ? next.pageIds : null, patch.scopes ? next.scopes : null, patch.toolsOff ?? null, patch.approveIn ?? null, currentWorkspace()],
+    [c.id, patch.pageIds ? next.pageIds : null, patch.scopes ? next.scopes : null, patch.toolsOff ?? null, patch.approveIn ?? null, currentWorkspace(), patch.repliesIn ?? null],
   );
   if (!r) throw new OAuthProblem("invalid_request", "This connection has ended.");
   return fromRow(r);
