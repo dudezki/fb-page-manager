@@ -18,9 +18,9 @@ export interface Connection {
   scopes: Scope[];
   toolsOff: string[];
   approveIn: ApproveIn;
-  /** Replies to messages: sent only here, or also with the button on a card in the chat. */
+  /** Replies to messages: sent only here, or ("card") also in the chat, by the app's own question or a card. */
   repliesIn: "app" | "card";
-  /** The card needs a passed test: whether the app keeps the card's code from its AI. */
+  /** A card needs a passed test, the app's own question doesn't: whether the app keeps the card's code from its AI. */
   cardState: "untested" | "passed" | "failed";
   connectedAt: string | null;
   lastUsedAt: string | null;

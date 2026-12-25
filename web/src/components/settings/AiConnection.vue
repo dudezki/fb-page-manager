@@ -54,13 +54,14 @@ function save(patch: ConnectionPatch) {
   });
 }
 
-/** Whether the card may be chosen, and if not, what to do about it. */
-const cardAbout = computed(() => {
-  const app = clientName;
-  if (props.connection.cardState === "passed") return `Only your press on the card sends it. This trusts ${app} to keep the button out of its AI’s reach.`;
-  if (props.connection.cardState === "failed") return `${app} showed the card’s code to its AI in the test, so replies stay here. To try again, ask ${app}: “Test the Page Manager card”.`;
-  return `Test it first: ask ${app} “Test the Page Manager card”, then press the button it shows. Nothing is sent.`;
-});
+/** Claude asks by itself. Another app may only have the card, which works after its test. */
+const chatAbout = computed(() =>
+  props.connection.cardState !== "passed" && maker(clientId) !== "anthropic"
+    ? props.connection.cardState === "failed"
+      ? `${clientName}’s card failed its test, so you may only get a link. To try again, ask it: “Test the Page Manager card”.`
+      : `${clientName} shows the reply with a Send button. First ask it: “Test the Page Manager card”.`
+    : `${clientName} shows the reply and asks: Send it, or Don’t send. If it can’t, you get a link.`,
+);
 
 const flip = <T,>(list: T[], x: T, on: boolean) => (on ? [...list.filter((y) => y !== x), x] : list.filter((y) => y !== x));
 function setPage(id: string, box: HTMLInputElement) {
@@ -213,15 +214,15 @@ const box = "size-[18px] shrink-0 accent-[var(--color-accent)]";
       <h3 :class="head" aria-hidden="true">Where you send replies</h3>
       <label
         v-for="o in [
-          { value: 'app' as const, title: 'Only in Page Manager', about: 'The app gives you a link to the reply.', off: false },
-          { value: 'card' as const, title: 'On a card in the chat too', about: cardAbout, off: connection.cardState !== 'passed' },
+          { value: 'app' as const, title: 'Only in Page Manager', about: 'The app gives you a link to the reply.' },
+          { value: 'card' as const, title: 'In the chat too', about: chatAbout },
         ]"
         :key="o.value"
-        :class="[row, o.off ? 'cursor-default' : 'cursor-pointer hover:bg-raised/40']"
+        :class="[row, 'cursor-pointer hover:bg-raised/40']"
       >
-        <input type="radio" name="replies-in" :class="box" :value="o.value" :checked="now.repliesIn === o.value" :disabled="o.off" @change="save({ repliesIn: o.value })" />
+        <input type="radio" name="replies-in" :class="box" :value="o.value" :checked="now.repliesIn === o.value" @change="save({ repliesIn: o.value })" />
         <span class="min-w-0">
-          <span class="block text-body font-medium" :class="{ 'text-fg-2': o.off }">{{ o.title }}</span>
+          <span class="block text-body font-medium">{{ o.title }}</span>
           <span class="mt-0.5 block text-small text-fg-3">{{ o.about }}</span>
         </span>
       </label>

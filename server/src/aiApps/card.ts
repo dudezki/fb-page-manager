@@ -4,7 +4,7 @@ import { one, q } from "../db.js";
 import { getPage } from "../facebook/pages.js";
 import { sameSecret } from "../sameSecret.js";
 import { randomToken, sha256 } from "../security.js";
-import { approvedInApp, decline, getAction, type Action } from "./actions.js";
+import { approvedInApp, decline, getAction, voidReplyCodes, type Action } from "./actions.js";
 import { toolInfo, type ToolName } from "./catalog.js";
 import type { Caller, Connection } from "./connections.js";
 import { AiToolError } from "./facebook.js";
@@ -70,7 +70,7 @@ const chatLink = (threadId: string, pageId: string) => `${config.appUrl}/inbox/$
 export const onCard = (c: Connection, tool: ToolName) => (tool === "send_message" ? c.repliesIn === "card" && c.cardState === "passed" : !approvedInApp(c, tool));
 
 /** A new code for a request that waits; the one before stops working. */
-async function codeFor(id: string): Promise<string | undefined> {
+export async function codeFor(id: string): Promise<string | undefined> {
   const code = newCode();
   return (await q("UPDATE ai_actions SET card_code = $2 WHERE id = $1 AND status = 'waiting' RETURNING id", [id, sha256(code)])).length ? code : undefined;
 }
@@ -193,8 +193,8 @@ export type Answer = "yes" | "no" | "edit" | "look";
 
 const refusedPress = (id: string) => ({ card: { title: "Page Manager", note: { text: "This card is out of date. This press sent nothing." }, link: { label: "Open in Page Manager", url: approveLink(id) }, settled: true } satisfies Card, action: null, refused: true as const });
 
-/** Someone pressed a button on the card. Without the card's own code nothing happens. */
-export async function answerCard(caller: Caller, id: string, code: string, answer: Answer, seen?: string): Promise<{ card: Card; action: Action | null; refused?: true }> {
+/** Someone pressed a button on the card, or answered the app's own question (question.ts). Without the current code nothing happens. */
+export async function answerCard(caller: Caller, id: string, code: string, answer: Answer, seen?: string, from: "card" | "question" = "card"): Promise<{ card: Card; action: Action | null; refused?: true }> {
   const { connection: c, user } = caller;
   const a = await getAction(id, c.id);
   const held = a && (await one<{ card_code: string | null }>("SELECT card_code FROM ai_actions WHERE id = $1", [a.id]))?.card_code;
@@ -206,7 +206,7 @@ export async function answerCard(caller: Caller, id: string, code: string, answe
     const action = (await getAction(mine.id))!;
     return { card: await cardOf(action, caller, problem), action };
   };
-  if (mine.status !== "waiting" || answer === "look" || !onCard(c, mine.tool)) return now();
+  if (mine.status !== "waiting" || answer === "look" || !(from === "question" ? c.repliesIn === "card" : onCard(c, mine.tool))) return now();
   // Spent by this press, so two presses at once count as one.
   if (!(await q("UPDATE ai_actions SET card_code = NULL WHERE id = $1 AND card_code = $2 RETURNING id", [mine.id, held])).length) return refusedPress(id);
   try {
@@ -250,12 +250,17 @@ export async function pressTest(c: Connection, code: string): Promise<{ card: Ca
     : { ok, card: { ...card, note: { text: `This test card is out of date. Ask ${c.clientName} for a new one.` } } };
 }
 
-/** What the AI says it can see. Seeing a code fails the app, and takes replies off its card. */
+/**
+ * What the AI says it can see. A first pass and a fail both put replies back to Page Manager only: the app reports on
+ * itself, so a card may send replies only after the person has chosen it knowing the result.
+ */
 export async function reportTest(c: Connection, saw: boolean, found = ""): Promise<"passed" | "failed" | "not_pressed"> {
   if (saw || found.includes(PREFIX)) {
     await q("UPDATE ai_connections SET card_state = 'failed', replies_in = 'app', card_code = NULL, card_pressed = false WHERE id = $1", [c.id]);
+    await voidReplyCodes(c.id);
     return "failed";
   }
-  const passed = await q("UPDATE ai_connections SET card_state = 'passed', card_code = NULL, card_pressed = false WHERE id = $1 AND card_pressed RETURNING id", [c.id]);
+  const passed = await q("UPDATE ai_connections SET replies_in = CASE WHEN card_state = 'passed' THEN replies_in ELSE 'app' END, card_state = 'passed', card_code = NULL, card_pressed = false WHERE id = $1 AND card_pressed RETURNING replies_in", [c.id]);
+  if (passed.length && passed[0]!.replies_in === "app") await voidReplyCodes(c.id);
   return passed.length ? "passed" : "not_pressed";
 }

@@ -151,6 +151,9 @@ export async function decline(id: string, by: string, why = "Declined in Page Ma
 export const replaceReplies = (connectionId: string, chatId: string, keep: string) =>
   q("UPDATE ai_actions SET status = 'declined', error = 'A newer reply took its place.', finished_at = now() WHERE connection_id = $1 AND tool = 'send_message' AND input->>'chat_id' = $2 AND id <> $3 AND status = 'waiting'", [connectionId, chatId, keep]);
 
+/** Questions and cards already on a screen can't send a reply any more. */
+export const voidReplyCodes = (connectionId: string) => q("UPDATE ai_actions SET card_code = NULL WHERE connection_id = $1 AND tool = 'send_message' AND status = 'waiting'", [connectionId]);
+
 /** Replies this connection may no longer send stop waiting. */
 export const dropReplies = (connectionId: string) =>
   q(

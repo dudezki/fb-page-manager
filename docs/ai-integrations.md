@@ -13,6 +13,7 @@ Lets an AI app (ChatGPT, Claude) work with the Pages a super admin chose. It is 
 | Carrying out what was approved | `server/src/aiApps/perform.ts` |
 | Reading from Facebook | `server/src/aiApps/facebook.ts` |
 | Messenger: reading chats, replies that wait | `server/src/aiApps/messages.ts` |
+| The question in the chat | `server/src/aiApps/question.ts` |
 | The approval card in the chat | `server/src/aiApps/card.ts` (what it shows, its code), `cardHtml.ts` (the page) |
 | Files from an AI app | `server/src/aiApps/media.ts`, `safeFetch.ts` |
 | Public addresses (discovery, tokens, MCP) | `server/src/routes/mcp.ts` |
@@ -36,25 +37,35 @@ The link an app hands over opens that one request: `/approve/<id>`.
 ## Messages
 Off until the super admin turns on **Read messages** (`list_chats`, `read_chat`) and **Reply to messages** (`send_message`) for that app. What the app reads goes to its maker (OpenAI, Anthropic): names, text and times. Photos appear only as "Photo"; notes, AI insights and comments are not included.
 
-- **Every reply is sent by a person pressing a button**, in Page Manager or on the card (below). A yes in the chat never sends one, whatever "Where you approve posts" says. Strangers write these chats, and one could try to talk the app into sending something.
+- **Every reply is sent by a person's own choice**: in Page Manager, by answering the app's question, or on the card (both below). A yes typed in the chat never sends one, whatever "Where you approve posts" says. Strangers write these chats, and one could try to talk the app into sending something.
 - One reply, to someone who wrote in the last 24 hours, text only. Never with Facebook's `HUMAN_AGENT` tag, which is for replies a person writes.
 - The person opens the chat before sending. The button sends along the newest message on the screen: if a newer one has arrived, nothing goes out until it was shown.
 - The activity log says who was read or answered, not what was said. A reply's text is deleted once it is sent, declined or has run out.
 - "Edit in Inbox" turns the reply into the chat's draft and drops the request.
 - Turning either permission off, or taking the Page away, also drops replies that wait.
 
+## The question in the chat
+With "Where you send replies" on "In the chat too" (off for every app until the super admin chooses it), `send_message` has the app itself ask: the last message, the reply, and **Send it** or **Don't send**. This is [MCP elicitation](https://modelcontextprotocol.io/specification/2026-07-28/client/elicitation), protocol 2026-07-28. Claude documents it for chat on the web, desktop and mobile. We found nothing about it in ChatGPT's documentation; an app that can't ask gets the card or the link.
+
+- We ask only when that very call says the app can. The log line `mcp` has `asks` for each tool call.
+- The answer comes back beside the tool call, not in the arguments the AI writes. It counts only with the question's single-use code (stored as a hash), for the same connection, chat and text.
+- A closed or unanswered question sends nothing and the reply keeps waiting. If a newer message has arrived, it is shown in a new question first. Messages are never cut: what doesn't fit in 4,000 characters gets the link.
+- What this rests on: the app showing the question to the person and not answering it itself. We can't see that from here. To not depend on it, leave replies on "Only in Page Manager".
+
 ## The card in the chat
-Apps that support [MCP Apps](https://modelcontextprotocol.io) (Claude, ChatGPT) can show what waits on a card with buttons. The page is `ui://page-manager/card-v1.html`; it loads nothing except the pictures that wait, through links to one file each that last an hour.
+Apps that support [MCP Apps](https://modelcontextprotocol.io) (Claude, ChatGPT) can show what waits on a card with buttons. The page is `ui://page-manager/card-v2.html`; it loads nothing except the pictures that wait, through links to one file each that last an hour.
 
 - **Posts**: the card follows "Where you approve posts". Deleting has no card.
-- **Replies**: only with "Where you send replies" on "On a card in the chat too". It starts on "Only in Page Manager" for every app and is chosen per app, by the super admin.
+- **Replies**: only with "Where you send replies" on "In the chat too" and after a passed card test. An app that can ask shows its question instead.
 
 **What stops the AI from pressing the button:** a code. It is random, stored as a hash, belongs to one request, and changes with every press. It travels only in the tool result's `_meta`, which an app gives to the card and not to its AI. The tools the card calls (`card_answer`, `press_test_card`) are also marked `visibility: ["app"]`, and without the code they do nothing.
 
-**What that rests on:** the app keeping `_meta` from its AI. ChatGPT documents that; Claude doesn't. So the choice can't be made before a test:
+**What that rests on:** the app keeping `_meta` from its AI. ChatGPT documents that; Claude doesn't. So the card has no buttons for replies before a test:
 1. Ask the app: "Test the Page Manager card". A harmless card appears, with a code of the same kind.
 2. Press its button, and tell the app you pressed it.
 3. The app's AI is asked whether it can see a code. If it can, the test fails and replies stay in Page Manager, also if they were allowed before.
+
+A first pass also puts replies back to "Only in Page Manager": the app reports on itself, so the card may send only after the super admin chose "In the chat too" with the test passed.
 
 The test shows that the card works in that app, and catches an app that openly shows the code to its AI. It relies on the AI answering truthfully, so it is a check and not proof. To not depend on it, leave replies on "Only in Page Manager".
 
