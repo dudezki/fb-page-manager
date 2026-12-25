@@ -61,8 +61,9 @@ const fromRow = (r: Record<string, unknown>): Action => {
 };
 
 /**
- * Always a yes in Page Manager itself, where no AI app can press the button: deleting, because it can't be undone, and
- * messages, because strangers write the chats and could talk an AI app into sending something.
+ * Never on the AI app's word that the person said yes: deleting, because it can't be undone, and messages, because
+ * strangers write the chats and could talk an AI app into sending something. Deleting is a button in Page Manager;
+ * a message also has one on the card, if the person allowed that (card.ts).
  */
 const ALWAYS_IN_APP: Scope[] = ["pages:delete", "messages:send"];
 export const approvedInApp = (c: Pick<Connection, "approveIn">, tool: ToolName) => c.approveIn === "app" || ALWAYS_IN_APP.includes(toolInfo(tool).scope);

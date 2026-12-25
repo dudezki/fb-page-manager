@@ -11,7 +11,7 @@ export const SCOPE_WORDS: Record<Scope, { name: string; about: string }> = {
   "pages:publish": { name: "Publish", about: "Publish and schedule posts, photos, videos and Reels." },
   "pages:manage": { name: "Manage", about: "Edit posts, change thumbnails, reply to and hide comments." },
   "messages:read": { name: "Read messages", about: "Read private Messenger chats: names, text and times." },
-  "messages:send": { name: "Reply to messages", about: "Prepare replies to messages. A person sends each one in Page Manager." },
+  "messages:send": { name: "Reply to messages", about: "Prepare replies to messages. A person presses send for each one." },
   "pages:delete": { name: "Delete", about: "Delete posts from Facebook." },
 };
 

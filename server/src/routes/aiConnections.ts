@@ -111,7 +111,7 @@ export async function aiConnectionRoutes(app: FastifyInstance) {
     route(async (req) => {
       const user = requireOwner(req);
       const c = await connectionOf(req);
-      const patch = parse(z.object({ pageIds: PageIds, scopes: Scopes, toolsOff: z.array(z.enum(TOOL_NAMES as [ToolName, ...ToolName[]])).max(TOOL_NAMES.length), approveIn: ApproveIn }).partial().strict(), req.body);
+      const patch = parse(z.object({ pageIds: PageIds, scopes: Scopes, toolsOff: z.array(z.enum(TOOL_NAMES as [ToolName, ...ToolName[]])).max(TOOL_NAMES.length), approveIn: ApproveIn, repliesIn: z.enum(["app", "card"]) }).partial().strict(), req.body);
       const { workspaceId: _w, userId: _u, ...next } = await updateConnection(user, c, patch);
       await dropReplies(c.id);
       return next;

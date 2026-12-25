@@ -18,6 +18,10 @@ export interface Connection {
   scopes: Scope[];
   toolsOff: string[];
   approveIn: ApproveIn;
+  /** Replies to messages: sent only here, or also with the button on a card in the chat. */
+  repliesIn: "app" | "card";
+  /** The card needs a passed test: whether the app keeps the card's code from its AI. */
+  cardState: "untested" | "passed" | "failed";
   connectedAt: string | null;
   lastUsedAt: string | null;
   by: string;
@@ -56,7 +60,7 @@ export interface Overview {
   waiting: LoggedAction[];
   tools: Tool[];
 }
-export type ConnectionPatch = Partial<Pick<Connection, "pageIds" | "scopes" | "toolsOff" | "approveIn">>;
+export type ConnectionPatch = Partial<Pick<Connection, "pageIds" | "scopes" | "toolsOff" | "approveIn" | "repliesIn">>;
 export interface PageTest {
   id: string;
   name: string;

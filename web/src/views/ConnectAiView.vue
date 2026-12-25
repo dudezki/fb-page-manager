@@ -98,8 +98,9 @@ const label = "block w-full border-b border-line py-2 text-body font-semibold";
     </div>
 
     <SkeletonRegion v-else-if="skeleton" label="Checking the app…">
+      <span class="bone mb-5 h-[44px] w-32 rounded-md" />
       <BoneLine :line="32" class="w-96 max-w-full" />
-      <BoneLine :line="28" class="mt-[18px] w-80 max-w-full" />
+      <BoneLine :line="20" class="mt-2.5 w-80 max-w-full" />
       <div v-for="(rows, i) in [3, 4, 2]" :key="i" class="mt-[18px]">
         <div class="border-b border-line py-2"><BoneLine :line="20" class="w-32" /></div>
         <div v-for="r in rows" :key="r" class="border-b border-line" :class="i === 1 ? 'py-[18px]' : 'py-[8px]'"><BoneLine :line="20" class="w-40" /></div>
@@ -108,8 +109,13 @@ const label = "block w-full border-b border-line py-2 text-body font-semibold";
     </SkeletonRegion>
 
     <form v-else-if="info" class="fade-in" @submit.prevent="answer(true)">
+      <div class="mb-5 flex items-center gap-3" aria-hidden="true">
+        <ModelLogo :provider="maker(info.app.host)" :size="44" />
+        <span class="flex gap-1"><span v-for="i in 3" :key="i" class="size-1 rounded-full bg-fg-3" /></span>
+        <img src="/favicon.svg" alt="" class="size-[44px]" />
+      </div>
       <h1 class="text-[24px] leading-8 font-semibold text-balance">{{ info.app.name }} wants to use your Pages</h1>
-      <p class="mt-[18px] flex items-center gap-2.5 text-body text-fg-2"><ModelLogo :provider="maker(info.app.host)" :size="28" /> From {{ info.app.host }}. Signed in as you, the super admin.</p>
+      <p class="mt-2.5 text-body text-fg-2">From {{ info.app.host }}. Signed in as you, the super admin.</p>
 
       <template v-if="info.pages.length">
         <fieldset ref="pagesBox" class="mt-[18px] min-w-0" :aria-describedby="noPage ? 'no-page' : undefined">

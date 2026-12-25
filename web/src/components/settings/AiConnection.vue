@@ -54,6 +54,14 @@ function save(patch: ConnectionPatch) {
   });
 }
 
+/** Whether the card may be chosen, and if not, what to do about it. */
+const cardAbout = computed(() => {
+  const app = clientName;
+  if (props.connection.cardState === "passed") return `Only your press on the card sends it. This trusts ${app} to keep the button out of its AI’s reach.`;
+  if (props.connection.cardState === "failed") return `${app} showed the card’s code to its AI in the test, so replies stay here. To try again, ask ${app}: “Test the Page Manager card”.`;
+  return `Test it first: ask ${app} “Test the Page Manager card”, then press the button it shows. Nothing is sent.`;
+});
+
 const flip = <T,>(list: T[], x: T, on: boolean) => (on ? [...list.filter((y) => y !== x), x] : list.filter((y) => y !== x));
 function setPage(id: string, box: HTMLInputElement) {
   if (!box.checked && now.value.pageIds.filter((p) => props.overview.pages.some((x) => x.id === p)).length === 1) {
@@ -200,7 +208,25 @@ const box = "size-[18px] shrink-0 accent-[var(--color-accent)]";
         </span>
       </label>
     </fieldset>
-    <p class="border-b border-line px-4 py-3 text-small text-fg-3 lg:px-6">Deleting a post and sending a message are always approved here, never in the chat.</p>
+    <fieldset v-if="now.scopes.includes('messages:send')" class="min-w-0">
+      <legend class="sr-only">Where you send replies</legend>
+      <h3 :class="head" aria-hidden="true">Where you send replies</h3>
+      <label
+        v-for="o in [
+          { value: 'app' as const, title: 'Only in Page Manager', about: 'The app gives you a link to the reply.', off: false },
+          { value: 'card' as const, title: 'On a card in the chat too', about: cardAbout, off: connection.cardState !== 'passed' },
+        ]"
+        :key="o.value"
+        :class="[row, o.off ? 'cursor-default' : 'cursor-pointer hover:bg-raised/40']"
+      >
+        <input type="radio" name="replies-in" :class="box" :value="o.value" :checked="now.repliesIn === o.value" :disabled="o.off" @change="save({ repliesIn: o.value })" />
+        <span class="min-w-0">
+          <span class="block text-body font-medium" :class="{ 'text-fg-2': o.off }">{{ o.title }}</span>
+          <span class="mt-0.5 block text-small text-fg-3">{{ o.about }}</span>
+        </span>
+      </label>
+    </fieldset>
+    <p class="border-b border-line px-4 py-3 text-small text-fg-3 lg:px-6">Deleting a post is always approved here, never in the chat.</p>
 
     <ConfirmDialog
       :open="asking"
