@@ -25,8 +25,9 @@ export class ThumbError extends Error {
   constructor(
     message: string,
     readonly status = 400,
+    options?: ErrorOptions,
   ) {
-    super(message);
+    super(message, options);
   }
 }
 
@@ -208,7 +209,7 @@ async function setPreferred(pageId: string, videoId: string, token: string, imag
   try {
     await graphPost(`${videoId}/thumbnails`, token, form);
   } catch (e) {
-    throw new ThumbError(friendly(e), 502);
+    throw new ThumbError(friendly(e), 502, { cause: e });
   }
   const [{ picture, best }] = await Promise.all([thumbnailOf(videoId, token), changed(image, note)]);
   if (picture) await q("UPDATE posts SET thumbnail_url = $2 WHERE id = $1", [videoId, picture]);

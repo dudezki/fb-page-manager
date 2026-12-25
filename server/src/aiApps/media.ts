@@ -47,7 +47,20 @@ let fetcher: Fetcher = safeFetch;
 /** For tests, which have no public address to download from. */
 export const useFetcher = (f: Fetcher | null) => (fetcher = f ?? safeFetch);
 
+let videosComingIn = 0;
+/** One video at a time per server instance: each is held in memory while it is saved. */
 export async function saveMedia(c: Connection, kind: "image" | "video", address: string): Promise<Media> {
+  if (kind === "image") return save(c, kind, address);
+  if (videosComingIn) throw new MediaError("Another video is still coming in. Try again in a minute.");
+  videosComingIn++;
+  try {
+    return await save(c, kind, address);
+  } finally {
+    videosComingIn--;
+  }
+}
+
+async function save(c: Connection, kind: "image" | "video", address: string): Promise<Media> {
   const image = kind === "image";
   const bytes = await fetcher(address, { maxBytes: image ? MAX_IMAGE_BYTES : MAX_AI_VIDEO_BYTES, timeoutMs: image ? 30_000 : 90_000, redirects: 3 });
   const mime = mediaType(kind, bytes);

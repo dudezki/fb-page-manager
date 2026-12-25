@@ -20,13 +20,13 @@ Nothing in it is specific to ChatGPT except two pieces of metadata other apps ig
 
 ## Publishing takes two steps
 1. The app calls, for example, `publish_photo`. The picture is fetched and stored, the request is written down as **waiting**, and an `approval_id` comes back. Nothing reaches Facebook.
-2. After the person says yes, the app calls `confirm_action`. What runs is what was written down in step 1, not anything sent later.
+2. After the person says yes, the app calls `confirm_action`. What runs is what was written down in step 1, not anything sent later. A movie that was changed, moved or posted in between is refused.
 
 With "Only in Page Manager", step 2 is a button in the app instead. Deleting always is.
 
 **What approval in the chat rests on:** the server can't see the conversation. It relies on the AI app to ask, and on ChatGPT's own confirmation for tools marked as changing things. To not depend on that, choose "Only in Page Manager".
 
-**Never twice.** Only one caller can move a request from waiting to running, and it never goes back. Repeating a request returns the first one's result for 24 hours unless `allow_duplicate` is set. If Facebook gives no clear answer the request ends as **unknown** and is never retried.
+**Never twice.** Only one caller can move a request from waiting to running, and it never goes back. Repeating a request, also from another AI app, returns the first one's result for 24 hours unless `allow_duplicate` is set. If Facebook gives no clear answer the request ends as **unknown** and is never retried.
 
 ## Permissions
 `pages:read` (always), `pages:publish`, `pages:manage`, `pages:delete`. Each call checks: the token, the connection isn't revoked, the person is still an active super admin, the workspace isn't suspended, the permission, the tool's own switch, and the Page. Tokens are stored as hashes; access lasts 1 hour, refresh 60 days and changes on each use. A code or an old refresh token used twice ends the connection.

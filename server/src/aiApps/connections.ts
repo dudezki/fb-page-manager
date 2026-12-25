@@ -265,10 +265,16 @@ export async function getConnection(id: string): Promise<Connection | null> {
 
 /** Changes apply to the app's next call. */
 export async function updateConnection(user: User, c: Connection, patch: Partial<Grant> & { toolsOff?: ToolName[] }): Promise<Connection> {
-  const next = { ...allowed(user, { pageIds: patch.pageIds ?? c.pageIds, scopes: patch.scopes ?? c.scopes, approveIn: patch.approveIn ?? c.approveIn }), toolsOff: patch.toolsOff ?? c.toolsOff };
+  const next = allowed(user, { pageIds: patch.pageIds ?? c.pageIds, scopes: patch.scopes ?? c.scopes, approveIn: patch.approveIn ?? c.approveIn });
   if (!next.pageIds.length) throw new OAuthProblem("invalid_request", "Choose at least one Page, or revoke access.");
-  await q("UPDATE ai_connections SET page_ids = $2, scopes = $3, tools_off = $4, approve_in = $5 WHERE id = $1 AND workspace_id = $6", [c.id, next.pageIds, next.scopes, next.toolsOff, next.approveIn, currentWorkspace()]);
-  return { ...c, ...next };
+  // Only what was sent is written: two changes at the same moment must not undo each other.
+  const r = await one<Record<string, unknown>>(
+    `UPDATE ai_connections c SET page_ids = COALESCE($2, c.page_ids), scopes = COALESCE($3, c.scopes), tools_off = COALESCE($4, c.tools_off), approve_in = COALESCE($5, c.approve_in)
+     WHERE c.id = $1 AND c.workspace_id = $6 AND c.revoked_at IS NULL RETURNING ${COLS}`,
+    [c.id, patch.pageIds ? next.pageIds : null, patch.scopes ? next.scopes : null, patch.toolsOff ?? null, patch.approveIn ?? null, currentWorkspace()],
+  );
+  if (!r) throw new OAuthProblem("invalid_request", "This connection has ended.");
+  return fromRow(r);
 }
 
 export const revokeConnection = (c: Connection) => end(db, [c.id]);

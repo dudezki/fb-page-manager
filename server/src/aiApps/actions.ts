@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { one, q } from "../db.js";
+import { one, q, tx } from "../db.js";
 import { currentWorkspace } from "../workspace.js";
 import { toolInfo, type ToolName } from "./catalog.js";
 import type { Connection } from "./connections.js";
@@ -74,20 +74,20 @@ export async function propose(c: Connection, tool: ToolName, input: ActionInput,
   const hash = hashOf(tool, input, o.files ?? []);
   if (repeats(tool) && !o.allowDuplicate) {
     const before = await one<Record<string, unknown>>(
-      `SELECT ${COLS} FROM ai_actions a WHERE a.workspace_id = $1 AND a.input_hash = $2 AND a.status IN ('done','running','unknown') AND a.created_at > now() - interval '24 hours' ORDER BY a.created_at DESC LIMIT 1`,
+      `SELECT ${COLS} FROM ai_actions a WHERE a.workspace_id = $1 AND a.input_hash = $2 AND a.status IN ('done','running','unknown') AND a.started_at > now() - interval '24 hours' ORDER BY a.created_at DESC LIMIT 1`,
       [c.workspaceId, hash],
     );
     if (before) return { action: fromRow(before), existing: true };
   }
   await q("UPDATE ai_actions SET status = 'declined', error = 'Nobody approved it in time.', finished_at = now() WHERE connection_id = $1 AND input_hash = $2 AND status = 'waiting' AND expires_at < now() + interval '5 minutes'", [c.id, hash]);
   const made = await one<Record<string, unknown>>(
-    `INSERT INTO ai_actions AS a (workspace_id, connection_id, user_id, page_id, tool, status, summary, input, input_hash, expires_at)
-     VALUES ($1, $2, $3, $4, $5, 'waiting', $6, $7, $8, now() + interval '23 hours')
+    `INSERT INTO ai_actions AS a (workspace_id, connection_id, user_id, page_id, tool, status, summary, input, input_hash, again, expires_at)
+     SELECT $1, c.id, $3, $4, $5, 'waiting', $6, $7, $8, $9, now() + interval '23 hours' FROM ai_connections c WHERE c.id = $2 AND c.revoked_at IS NULL
      ON CONFLICT (connection_id, input_hash) WHERE status = 'waiting' DO NOTHING RETURNING ${COLS}`,
-    [c.workspaceId, c.id, c.userId, input.page_id, tool, summary.slice(0, 500), JSON.stringify(input), hash],
+    [c.workspaceId, c.id, c.userId, input.page_id, tool, summary.slice(0, 500), JSON.stringify(input), hash, !!o.allowDuplicate],
   );
   if (made) return { action: fromRow(made), existing: false };
-  const there = await one<Record<string, unknown>>(`SELECT ${COLS} FROM ai_actions a WHERE a.connection_id = $1 AND a.input_hash = $2 AND a.status = 'waiting'`, [c.id, hash]);
+  const there = await one<Record<string, unknown>>(`UPDATE ai_actions a SET again = a.again OR $3 WHERE a.connection_id = $1 AND a.input_hash = $2 AND a.status = 'waiting' RETURNING ${COLS}`, [c.id, hash, !!o.allowDuplicate]);
   if (!there) throw new Error("The request was settled at this very moment. Try again.");
   return { action: fromRow(there), existing: true };
 }
@@ -98,13 +98,31 @@ export async function getAction(id: string, connectionId?: string): Promise<Acti
   return r ? fromRow(r) : null;
 }
 
-/** Takes a waiting action to run it. Null when someone else did, or it has run out. */
+/**
+ * Takes a waiting action to run it. Null when someone else did, it has run out, access was taken away, or the same post
+ * went out meanwhile, for example from another AI app; that last one is then marked as refused.
+ */
 export async function claim(id: string, approvedBy: string): Promise<Action | null> {
-  const r = await one<Record<string, unknown>>(
-    `UPDATE ai_actions a SET status = 'running', started_at = now(), approved_by = $3 WHERE a.id = $1 AND a.workspace_id = $2 AND a.status = 'waiting' AND a.expires_at > now() RETURNING ${COLS}`,
-    [id, currentWorkspace(), approvedBy],
-  );
-  return r ? fromRow(r) : null;
+  const workspace = currentWorkspace();
+  return tx(async (c) => {
+    const w = (await c.query<{ input_hash: string; again: boolean; tool: ToolName }>("SELECT input_hash, again, tool FROM ai_actions WHERE id = $1 AND workspace_id = $2 AND status = 'waiting'", [id, workspace])).rows[0];
+    if (!w) return null;
+    // Equal requests are taken one after the other, so the second sees the first.
+    await c.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`ai-post:${workspace}:${w.input_hash}`]);
+    if (repeats(w.tool) && !w.again) {
+      const same = await c.query("SELECT 1 FROM ai_actions WHERE workspace_id = $1 AND input_hash = $2 AND id <> $3 AND status IN ('done','running','unknown') AND started_at > now() - interval '24 hours' LIMIT 1", [workspace, w.input_hash, id]);
+      if (same.rows.length) {
+        await c.query("UPDATE ai_actions SET status = 'refused', error = 'The same post already went out, or may have, in the last 24 hours. Nothing new was posted.', finished_at = now() WHERE id = $1 AND status = 'waiting'", [id]);
+        return null;
+      }
+    }
+    const r = await c.query<Record<string, unknown>>(
+      `UPDATE ai_actions a SET status = 'running', started_at = now(), approved_by = $3 FROM ai_connections k
+       WHERE a.id = $1 AND a.workspace_id = $2 AND a.status = 'waiting' AND a.expires_at > now() AND k.id = a.connection_id AND k.revoked_at IS NULL RETURNING ${COLS}`,
+      [id, workspace, approvedBy],
+    );
+    return r.rows[0] ? fromRow(r.rows[0]) : null;
+  });
 }
 
 export async function finish(id: string, status: "done" | "failed" | "unknown", o: { result?: Record<string, unknown>; error?: string }) {

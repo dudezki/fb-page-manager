@@ -246,10 +246,14 @@ export async function setPassword(token: string, password: string, name?: string
 
 /** Counts one attempt under `key`. False when `max` attempts were already made in the last `minutes`. */
 export async function allow(key: string, max: number, minutes: number): Promise<boolean> {
-  const r = await one<{ n: string }>("SELECT count(*) AS n FROM login_attempts WHERE key = $1 AND at > now() - make_interval(mins => $2)", [key, minutes]);
-  if (Number(r?.n ?? 0) >= max) return false;
-  await q("INSERT INTO login_attempts (key) VALUES ($1)", [key]);
-  return true;
+  return tx(async (c) => {
+    // One at a time per key, or attempts made at the same moment would all count before any is written down.
+    await c.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`allow:${key}`]);
+    const r = await c.query<{ n: string }>("SELECT count(*) AS n FROM login_attempts WHERE key = $1 AND at > now() - make_interval(mins => $2)", [key, minutes]);
+    if (Number(r.rows[0]?.n ?? 0) >= max) return false;
+    await c.query("INSERT INTO login_attempts (key) VALUES ($1)", [key]);
+    return true;
+  });
 }
 
 /** Like allow(), but refuses with 429. Keys are kept for a day (see runScheduledWork), so windows can be up to 24 hours. */

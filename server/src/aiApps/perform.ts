@@ -4,15 +4,15 @@ import { createBatch, getBatch, updateBatch, type Batch } from "../batches/repos
 import { config } from "../config.js";
 import { one, q } from "../db.js";
 import { GraphError, graphDelete, graphPost } from "../facebook/graph.js";
-import { continueUpload, publish } from "../facebook/publish.js";
-import { applyImageFile } from "../facebook/thumbnails.js";
+import { continueUpload, MOVIE_CHANGED, publish, PublishError } from "../facebook/publish.js";
+import { applyImageFile, ThumbError } from "../facebook/thumbnails.js";
 import { addSentItem, setItemFlags } from "../inbox/store.js";
 import { cancelSchedule, createDraft, getPhotoPost, publishDraft, scheduleDraft, updateDraft } from "../studio/photoPosts.js";
-import { addPostPhoto } from "../studio/studio.js";
+import { addPostPhoto, StudioError } from "../studio/studio.js";
 import { inWorkspace } from "../workspace.js";
 import { claim, finish, getAction, note, type Action } from "./actions.js";
 import { AiToolError, commentOnPage, onPage, pageToken } from "./facebook.js";
-import { handOver, mediaBytes, mediaOf } from "./media.js";
+import { handOver, mediaBytes, MediaError, mediaOf } from "./media.js";
 
 /** Carries out what a person approved, from what was written down when it was proposed, never from what the app says later. */
 
@@ -51,23 +51,42 @@ const movieResult = (b: Batch): Result => ({
 const movie: Work = async (a, user) => {
   let id = text(a, "upload_id");
   const at = text(a, "scheduled_for") || null;
+  const pageId = a.input.page_id;
+  const format = a.tool === "publish_reel" ? ("reel" as const) : ("video" as const);
+  const title = text(a, "title") || "Video from an AI app";
+  const caption = text(a, "message");
+  const hashtags = a.input.ai_label === true ? ["#AIGenerated"] : [];
+  let videoPath = text(a, "video_path");
+  const thumbPath = text(a, "thumb_path") || null;
   if (!id) {
     const [file] = await mediaOf(user.workspaceId, a.input.media ?? []);
     if (!file) throw new AiToolError("There is no video to publish.");
-    const made = await createBatch({ title: text(a, "title") || "Video from an AI app", format: a.tool === "publish_reel" ? "reel" : "video", durationSec: null, width: null, height: null, uploadedBy: user.id });
+    const made = await createBatch({ title, format, durationSec: null, width: null, height: null, uploadedBy: user.id });
     id = made.id;
-    await updateBatch(id, { pageId: a.input.page_id, videoPath: file.path, videoName: `${id}.mp4`, videoBytes: file.bytes });
+    videoPath = file.path;
+    await updateBatch(id, { pageId, videoPath, videoName: `${id}.mp4`, videoBytes: file.bytes, caption, hashtags });
     await handOver(file);
+  } else {
+    // Only a movie that is still the one approved, and that nobody is posting, gets the approved words.
+    const mine = await q(
+      `UPDATE batches SET page_id = $3, title = $4, caption = $5, hashtags = $6, updated_at = now()
+       WHERE id = $1 AND workspace_id = $2 AND status NOT IN ('uploading','scheduled','published','removed') AND fb_video_id IS NULL
+         AND (page_id IS NULL OR page_id = $3) AND format = $7 AND video_path = $8 AND thumb_path IS NOT DISTINCT FROM $9 RETURNING id`,
+      [id, user.workspaceId, pageId, title, caption, JSON.stringify(hashtags), format, videoPath, thumbPath],
+    );
+    if (!mine.length) throw new AiToolError(MOVIE_CHANGED);
   }
-  const caption = text(a, "message");
-  if (caption) await updateBatch(id, { caption, hashtags: a.input.ai_label === true ? ["#AIGenerated"] : [] });
   await note(a.id, { upload_id: id });
   const started = Date.now();
-  let b = await publish(id, at);
-  while (b.status === "uploading" && Date.now() - started < VIDEO_BUDGET_MS) {
-    const next = await continueUpload(id);
-    if (next.updatedAt === b.updatedAt) await new Promise((r) => setTimeout(r, 2_000)); // someone else is sending it
-    b = next;
+  let b = await publish(id, at, { pageId, format, videoPath, thumbPath, title, caption });
+  try {
+    while (b.status === "uploading" && Date.now() - started < VIDEO_BUDGET_MS) {
+      const next = await continueUpload(id);
+      if (next.updatedAt === b.updatedAt) await new Promise((r) => setTimeout(r, 2_000)); // someone else is sending it
+      b = next;
+    }
+  } catch (e) {
+    throw new MaybeSent(messageOf(e));
   }
   if (b.status === "failed") throw new MaybeSent(b.error ?? "Facebook didn't take the video.");
   if (b.status === "uploading") throw new StillSending();
@@ -127,28 +146,36 @@ export async function hideComment(pageId: string, id: string, hidden: boolean) {
   return { status: hidden ? "hidden" : "shown", comment_id: id };
 }
 
-/** Whether Facebook clearly said no. Anything else, such as no answer, may have gone through. */
+/**
+ * Whether nothing was posted, for certain: Facebook said no, or one of our own checks stopped it first. Anything else may
+ * have gone through, such as no answer, or our database failing just after Facebook took the post.
+ */
 function refused(e: unknown): boolean {
-  if (e instanceof MaybeSent) return false;
+  let root = e;
   for (let x = e; x instanceof Error; x = x.cause) {
+    root = x;
     if (x instanceof GraphError) return x.httpStatus < 500 && x.code !== 1 && x.code !== 2; // 1 and 2: Facebook had a problem of its own
     if (x.name === "TimeoutError" || x.name === "AbortError" || x instanceof TypeError) return false;
   }
-  return true;
+  return [AiToolError, MediaError, StudioError, PublishError, ThumbError].some((known) => root instanceof known);
 }
 export const messageOf = (e: unknown) => (e instanceof GraphError ? e.friendly : e instanceof Error ? e.message : String(e));
 
 async function work(a: Action, user: User) {
+  let result: Result;
   try {
     const fn = WORK[a.tool];
     if (!fn) throw new AiToolError("This can't be carried out.");
-    await finish(a.id, "done", { result: await fn(a, user) });
+    result = await fn(a, user);
   } catch (e) {
     if (e instanceof StillSending) return;
     const known = refused(e);
     console.warn(JSON.stringify({ event: "ai_action_failed", action: a.id, tool: a.tool, known, error: messageOf(e) }));
     await finish(a.id, known ? "failed" : "unknown", { error: known ? messageOf(e) : `Facebook didn't confirm this, so it may have gone through. Check the Page before trying again. (${messageOf(e)})` });
+    return;
   }
+  // Outside the try: if this can't be written down, the request stays "running" and settleLost() calls it unclear.
+  await finish(a.id, "done", { result });
 }
 
 /** Carries out a waiting action for the person who approved it. Waits a while for the result; a slow one goes on by itself. */
@@ -167,8 +194,10 @@ export async function approve(id: string, user: User, waitMs = 45_000): Promise<
 /** Large videos whose first go ended before the last piece: sends on, and closes those that are through. Runs every 5 minutes. */
 export async function settleMovies(budgetMs = 60_000) {
   const started = Date.now();
-  const rows = await q<{ id: string; workspace_id: string; upload_id: string }>(
-    "SELECT id, workspace_id, result->>'upload_id' AS upload_id FROM ai_actions WHERE status = 'running' AND result ? 'upload_id' AND started_at < now() - interval '4 minutes' ORDER BY started_at LIMIT 20",
+  // The one left alone longest goes first, so one large video can't keep the others waiting.
+  const rows = await q<{ id: string; workspace_id: string; upload_id: string; late: boolean }>(
+    `SELECT a.id, a.workspace_id, a.result->>'upload_id' AS upload_id, a.started_at < now() - interval '10 minutes' AS late
+     FROM ai_actions a LEFT JOIN batches b ON b.id = a.result->>'upload_id' WHERE a.status = 'running' AND a.result ? 'upload_id' AND a.started_at < now() - interval '4 minutes' ORDER BY b.updated_at NULLS FIRST LIMIT 20`,
   );
   for (const r of rows) {
     if (Date.now() - started > budgetMs) return;
@@ -177,7 +206,8 @@ export async function settleMovies(budgetMs = 60_000) {
       if (b?.status === "uploading") b = await continueUpload(b.id);
       if (!b) return finish(r.id, "unknown", { error: "The movie was removed from Page Manager. Check the Page." });
       if (b.status === "published" || b.status === "scheduled") return finish(r.id, "done", { result: movieResult(b) });
-      if (b.status !== "uploading") return finish(r.id, "unknown", { error: b.error ?? "The video didn't finish. Check the Page before trying again." });
+      // A Reel is sent in one go, so one still "uploading" by now was cut off.
+      if (b.status !== "uploading" || (b.format === "reel" && r.late)) return finish(r.id, "unknown", { error: b.error ?? "The video didn't finish. Check the Page before trying again." });
     }).catch((e) => console.warn("AI app video failed:", messageOf(e)));
   }
 }

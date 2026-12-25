@@ -6,7 +6,6 @@ import { config } from "../config.js";
 import { getPage, listPages, type Page } from "../facebook/pages.js";
 import { preflight } from "../facebook/publish.js";
 import { scheduleTimeProblem } from "../facebook/scheduleWindow.js";
-import { videoOnPage } from "../facebook/thumbnails.js";
 import { timezoneFor } from "../pageSettings.js";
 import { requestContext } from "../spend/context.js";
 import { approvedInApp, getAction, logCall, propose, type Action, type ActionInput } from "./actions.js";
@@ -259,16 +258,20 @@ export function buildServer(caller: Caller): McpServer {
   const video = (format: "video" | "reel") => async (a: z.output<typeof VideoIn>, page: Page) => {
     if (!a.video === !a.upload_id) throw new fb.AiToolError("Give either `video` or `upload_id`.");
     const at = a.scheduled_for && time(a.scheduled_for);
+    let movie: object = {};
     if (a.upload_id) {
       const b = await getBatch(a.upload_id);
       if (!b || (b.pageId && b.pageId !== page.id)) throw new fb.AiToolError("There is no such movie for this Page. Use list_uploads.");
       if (b.format !== format) throw new fb.AiToolError(`That movie is set up as a ${b.format}. Use publish_${b.format}.`);
+      if (b.fbVideoId) throw new fb.AiToolError("This movie was already sent to Facebook once, so it may be on the Page. The person can check and retry it in Page Manager, under Uploads.");
       const { errors } = await preflight({ ...b, pageId: page.id, caption: a.message }, at ?? null);
       if (errors.length) throw new fb.AiToolError(errors.join(" "));
+      // What is approved is this file with this thumbnail, not whatever the movie holds later.
+      movie = { upload_id: b.id, video_path: b.videoPath, thumb_path: b.thumbPath };
     }
     const files = a.video ? await filesFrom("video", [a.video]) : [];
     return {
-      input: { title: a.title, message: a.message, ai_label: a.ai_label, ...(a.upload_id ? { upload_id: a.upload_id } : {}), ...(at ? { scheduled_for: at } : {}) },
+      input: { title: a.title, message: a.message, ai_label: a.ai_label, ...movie, ...(at ? { scheduled_for: at } : {}) },
       summary: `${at ? "Schedule" : "Post"} the ${format === "reel" ? "Reel" : "video"} “${a.title}” on ${page.name}${at ? ` for ${at}` : ""}: “${short(a.message)}”`,
       files,
       again: a.allow_duplicate,
@@ -278,7 +281,7 @@ export function buildServer(caller: Caller): McpServer {
   proposal("publish_reel", "Prepares a Reel for a Page, now or at a set time.", VideoIn, video("reel"), ["video"]);
   tool("list_uploads", "Movies uploaded in Page Manager that aren't on Facebook yet, for publish_video and publish_reel.", z.object({ page_id: PageId }), async (a) => ({
     uploads: (await listBatches())
-      .filter((b) => (b.pageId === a.page_id || !b.pageId) && b.videoPath && ["new", "in_progress", "failed"].includes(b.status))
+      .filter((b) => (b.pageId === a.page_id || !b.pageId) && b.videoPath && !b.fbVideoId && ["new", "in_progress", "failed"].includes(b.status))
       .slice(0, 50)
       .map((b) => ({ upload_id: b.id, title: b.title, format: b.format, seconds: b.durationSec, megabytes: b.videoBytes && Math.round(b.videoBytes / 1024 ** 2), caption: b.caption, has_thumbnail: !!b.thumbPath })),
   }));
@@ -303,7 +306,7 @@ export function buildServer(caller: Caller): McpServer {
     z.object({ page_id: PageId, video_id: VideoId, image: FileParam.optional().describe("An image from this conversation. JPEG or PNG."), image_url: z.url().max(4000).optional().describe("A public https address, when the app can't pass files.") }),
     async (a, page) => {
       if (!a.image === !a.image_url) throw new fb.AiToolError("Give either `image` or `image_url`.");
-      const v = await videoOnPage(a.page_id, a.video_id, await fb.pageToken(a.page_id));
+      const v = await fb.pageVideo(a.page_id, a.video_id);
       const files = await filesFrom("image", a.image && [a.image], a.image_url ? [a.image_url] : []);
       return { input: { video_id: a.video_id }, summary: `Change the thumbnail of “${short(v.title || v.description || "a video", 80)}” on ${page.name}`, files };
     },
@@ -334,9 +337,10 @@ export function buildServer(caller: Caller): McpServer {
 
   // ---- Approvals ----
   const Approval = z.uuid().describe("approval_id from the tool that prepared it.");
-  const mine = async (id: string) => {
-    const a = await getAction(id, connection.id);
-    if (!a || !a.expiresAt || !a.pageId || !caller.pageIds.includes(a.pageId)) throw new Refused("There is no such request in this connection.");
+  /** `settled`: also the result of the same post from another AI app, which a repeated request is answered with. */
+  const mine = async (id: string, settled = false) => {
+    const a = await getAction(id);
+    if (!a || (a.connectionId !== connection.id && !(settled && a.status !== "waiting")) || !a.expiresAt || !a.pageId || !caller.pageIds.includes(a.pageId)) throw new Refused("There is no such request in this connection.");
     return a;
   };
   server.registerTool(
@@ -377,7 +381,7 @@ export function buildServer(caller: Caller): McpServer {
       inside(async () => {
         try {
           if (!(await allow(`ai:${connection.id}`, CALLS_PER_MINUTE, 1))) throw new Refused("Too many requests. Wait a minute and try again.");
-          return answer(actionOut(await mine(args.approval_id), caller));
+          return answer(actionOut(await mine(args.approval_id, true), caller));
         } catch (e) {
           return refusal(known(e)) as never;
         }

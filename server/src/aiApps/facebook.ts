@@ -10,6 +10,13 @@ import { postInsight } from "../studio/postStats.js";
 
 export class AiToolError extends Error {}
 
+/** One of the Page's videos. Stricter than the app's own lookup: a video that doesn't say whose it is, isn't taken. */
+export async function pageVideo(pageId: string, videoId: string) {
+  const v = await videoOnPage(pageId, videoId, await pageToken(pageId));
+  if ((v as { from?: { id?: string } }).from?.id !== pageId) throw new AiToolError("There is no such video on this Page.");
+  return v;
+}
+
 export async function pageToken(pageId: string): Promise<string> {
   const token = await getPageToken(pageId);
   if (!token) throw new AiToolError("This Page has no token. Connect it in Page Manager's Settings.");
@@ -88,7 +95,7 @@ const REEL = ["blue_reels_play_count", "fb_reels_total_plays", "fb_reels_replay_
 const VIDEO = ["total_video_views", "total_video_avg_time_watched", "total_video_reactions_by_type_total"];
 export async function reelInsights(pageId: string, videoId: string) {
   const token = await pageToken(pageId);
-  const v = await videoOnPage(pageId, videoId, token);
+  const v = await pageVideo(pageId, videoId);
   // Facebook files many long videos as Reels, and each kind answers only to its own names, so both are asked.
   const m = await insightsFor(videoId, token, [...REEL, ...VIDEO]);
   const n = (...names: string[]) => names.map((x) => sum(m[x])).find((x) => x !== null) ?? null;

@@ -524,7 +524,7 @@ export async function cancelSchedule(post: PhotoPost) {
     } else if (fbId && there) await graphDelete(fbId, token);
   } catch (e) {
     if (e instanceof StudioError) throw e;
-    throw new StudioError(`Still scheduled. ${friendly(e)}`, 502);
+    throw new StudioError(`Still scheduled. ${friendly(e)}`, 502, { cause: e });
   }
   if (live) throw new StudioError("Facebook has already published this post.", 409);
   const r = await backToDraft(post.id);

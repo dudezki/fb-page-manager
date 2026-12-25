@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS ai_actions (
   summary       text NOT NULL DEFAULT '',
   input         jsonb NOT NULL DEFAULT '{}',
   input_hash    text,
+  again         boolean NOT NULL DEFAULT false, -- the person wants the same post a second time
   result        jsonb,
   error         text,
   approved_by   uuid REFERENCES users(id) ON DELETE SET NULL,

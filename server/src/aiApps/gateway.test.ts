@@ -369,6 +369,107 @@ test("a video and a Reel go out once, piece by piece, and leave no copy behind",
   }
 });
 
+/** A movie uploaded in Page Manager, its file already in the bucket. */
+async function upload(id: string, page: string | null, over: Record<string, unknown> = {}) {
+  bucket.set(`/b/movies/${id}.mp4`, MP4);
+  await q("INSERT INTO batches (id, title, format, page_id, video_path, video_name, video_bytes, workspace_id, uploaded_by, fb_video_id, status) VALUES ($1, 'Its own title', 'video', $2, $3, 'v.mp4', $4, $5, $6, $7, $8)", [
+    id, page, `movies/${id}.mp4`, MP4.length, FIRST_WORKSPACE, HELPER, over.fbVideoId ?? null, over.status ?? "new",
+  ]);
+  return { page_id: PAGE, title: "Approved title", message: `Watch this ${id}`, upload_id: id };
+}
+
+test("an uploaded movie goes out only as it was approved, to the Page it was approved for", { skip }, async () => {
+  const c = await connect();
+  // No Page yet: it gets the approved one, with the approved words.
+  const free = await use(c.access, "publish_video", await upload("free", null));
+  assert.equal((await confirm(c.access, free.out)).out.status, "done");
+  assert.deepEqual(await one("SELECT page_id, title, caption, status FROM batches WHERE id = 'free'"), { page_id: PAGE, title: "Approved title", caption: "Watch this free", status: "published" });
+
+  for (const [id, change] of [["moved", `page_id = '${OTHER}'`], ["swapped", "video_path = 'movies/other.mp4'"], ["covered", "thumb_path = 'movies/new.jpg'"], ["reshaped", "format = 'reel'"], ["sending", "status = 'uploading'"], ["posted", "status = 'published'"]] as const) {
+    const p = await use(c.access, "publish_video", await upload(id, PAGE));
+    assert.equal(p.out?.status, "waiting", p.text);
+    await q(`UPDATE batches SET ${change} WHERE id = $1`, [id]);
+    changes = [];
+    const r = await confirm(c.access, p.out);
+    assert.equal(r.out.status, "failed", id);
+    assert.match(r.out.error, /changed or posted/);
+    assert.deepEqual(changes, [], id);
+    assert.equal((await one<{ caption: string }>("SELECT caption FROM batches WHERE id = $1", [id]))!.caption, "", "someone else's movie keeps its words");
+  }
+
+  const tried = await upload("tried", PAGE, { fbVideoId: "8801", status: "failed" });
+  assert.match((await use(c.access, "publish_video", tried)).text, /may be on the Page/);
+  const listed = (await use(c.access, "list_uploads", { page_id: PAGE })).out.uploads.map((u: { upload_id: string }) => u.upload_id);
+  assert.ok(!listed.includes("tried") && !listed.includes("moved"));
+});
+
+test("a post Facebook took is never called failed, even when our database breaks right after", { skip }, async () => {
+  const c = await connect();
+  await q(`CREATE FUNCTION break_it() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.fb_post_id LIKE '${PAGE}%' THEN RAISE EXCEPTION 'connection lost'; END IF; RETURN NEW; END $$`);
+  await q("CREATE TRIGGER break_it BEFORE UPDATE ON photo_posts FOR EACH ROW EXECUTE FUNCTION break_it()");
+  try {
+    const args = { page_id: PAGE, message: "Broken afterwards" };
+    changes = [];
+    const p = await use(c.access, "create_text_post", args);
+    assert.equal((await confirm(c.access, p.out)).out.status, "unknown");
+    assert.equal(changes.length, 1);
+    assert.equal((await use(c.access, "create_text_post", args)).out.status, "unknown", "asking again gives the same answer, not a new post");
+  } finally {
+    await q("DROP TRIGGER break_it ON photo_posts");
+    await q("DROP FUNCTION break_it()");
+  }
+});
+
+test("the same post waiting twice goes out once, unless a second one was asked for", { skip }, async () => {
+  const c = await connect();
+  const second = await one<{ id: string }>("INSERT INTO ai_connections (workspace_id, user_id, client_id, client_name, page_ids, scopes, connected_at) VALUES ($1, $2, 'https://claude.ai/x', 'Claude', $3, $4, now()) RETURNING id", [FIRST_WORKSPACE, OWNER, [PAGE], ["pages:read", "pages:publish"]]);
+  const p = await use(c.access, "create_text_post", { page_id: PAGE, message: "From two apps" });
+  const twin = async (again: boolean) =>
+    (await one<{ id: string }>("INSERT INTO ai_actions (workspace_id, connection_id, user_id, page_id, tool, status, input, input_hash, again, expires_at) SELECT workspace_id, $2, user_id, page_id, tool, 'waiting', input, input_hash, $3, expires_at FROM ai_actions WHERE id = $1 RETURNING id", [p.out.approval_id, second!.id, again]))!.id;
+  const other = await twin(false);
+  changes = [];
+  const [a, b] = await Promise.all([confirm(c.access, p.out), http("POST", `/api/ai-actions/${other}/approve`, {}, as("owner"))]);
+  assert.deepEqual([a.out.status, b.body.status].sort(), ["done", "refused"]);
+  assert.equal(changes.length, 1);
+  const wanted = await twin(true);
+  assert.equal((await http("POST", `/api/ai-actions/${wanted}/approve`, {}, as("owner"))).body.status, "done");
+  assert.equal(changes.length, 2);
+
+  // Access taken away while something still waits, as when a file was coming in at that moment.
+  const late = await twin(true);
+  await q("UPDATE ai_connections SET revoked_at = now() WHERE id = $1", [second!.id]);
+  await http("POST", `/api/ai-actions/${late}/approve`, {}, as("owner"));
+  assert.equal(changes.length, 2);
+  await q("DELETE FROM ai_connections WHERE id = $1", [second!.id]);
+});
+
+test("limits hold for calls made at the same moment, and calls come one per request", { skip }, async () => {
+  const { allow } = await import("../auth.js");
+  const let_in = await Promise.all(Array.from({ length: 12 }, () => allow("test-burst", 3, 1)));
+  assert.equal(let_in.filter(Boolean).length, 3);
+  const c = await connect();
+  const call = { jsonrpc: "2.0", id: 1, method: "tools/list" };
+  assert.equal((await app.inject({ method: "POST", url: "/api/mcp", headers: { authorization: `Bearer ${c.access}` }, payload: [call, call] })).statusCode, 400);
+});
+
+test("two settings changes at the same moment both stay", { skip }, async () => {
+  const c = await connect();
+  const change = (body: object) => http("PATCH", `/api/ai-connections/${c.id}`, body, as("owner"));
+  await Promise.all([change({ scopes: ["pages:read"] }), change({ toolsOff: ["get_posts"] }), change({ approveIn: "app" })]);
+  assert.deepEqual(await one("SELECT scopes, tools_off, approve_in FROM ai_connections WHERE id = $1", [c.id]), { scopes: ["pages:read"], tools_off: ["get_posts"], approve_in: "app" });
+});
+
+test("a Reel that was cut off is settled as unclear", { skip }, async () => {
+  const c = await connect();
+  const p = await use(c.access, "create_text_post", { page_id: PAGE, message: "Stands for a Reel" });
+  await upload("cut", PAGE, { status: "uploading" });
+  await q("UPDATE batches SET format = 'reel' WHERE id = 'cut'");
+  await q("UPDATE ai_actions SET status = 'running', started_at = now() - interval '11 minutes', result = '{\"upload_id\":\"cut\"}' WHERE id = $1", [p.out.approval_id]);
+  const { settleMovies } = await import("./perform.js");
+  await settleMovies();
+  assert.equal((await use(c.access, "get_action_status", { approval_id: p.out.approval_id })).out.status, "unknown");
+});
+
 test("deleting waits for a yes in Page Manager, whatever the app says", { skip }, async () => {
   const c = await connect();
   changes = [];
@@ -447,5 +548,5 @@ test("files go once they are used or have run out", { skip }, async () => {
   assert.equal((await q("SELECT 1 FROM ai_media")).length, 0);
   // A movie whose post was unclear keeps its video, as in Uploads, until someone retries or deletes it.
   const movies = (await q<{ video_path: string }>("SELECT video_path FROM batches WHERE video_path IS NOT NULL")).map((b) => `/b/${b.video_path}`);
-  assert.deepEqual([...bucket.keys()].filter((k) => k.includes("ai-media")).sort(), movies.sort());
+  assert.deepEqual([...bucket.keys()].filter((k) => k.includes("ai-media")).sort(), movies.filter((k) => k.includes("ai-media")).sort());
 });

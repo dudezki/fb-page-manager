@@ -103,6 +103,8 @@ export async function mcpRoutes(app: FastifyInstance) {
     // Guesses are slowed by address; a working connection has its own limit per call.
     const caller = await callerOf(token);
     if (!caller) return (await slowDown(req, reply)) ? reply : signIn(reply, "invalid_token");
+    // The protocol dropped batches; many calls in one request would also get past the limits.
+    if (Array.isArray(req.body)) return reply.code(400).send({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Send one request at a time." } });
     const headers = new Headers({ "content-type": "application/json" });
     for (const [k, v] of Object.entries(req.headers)) if (typeof v === "string" && (k === "accept" || k.startsWith("mcp-"))) headers.set(k, v);
     const res = await answerMcp(new Request(mcpUrl(), { method: "POST", headers, body: JSON.stringify(req.body) }), req.body, caller);
