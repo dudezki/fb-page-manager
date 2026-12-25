@@ -42,9 +42,9 @@ export interface Connection {
   toolsOff: ToolName[];
   /** Where publishing is approved: in the chat, or only here in the app. Deleting is always approved here. */
   approveIn: "chat" | "app";
-  /** Where replies to messages are sent: only here, or also with the button on a card in the chat. Never by a yes in words. */
+  /** Where replies to messages are sent: only here, or ("card") also in the chat, by the app's own question or the button on a card. Never by a yes in words. */
   repliesIn: "app" | "card";
-  /** Whether the app kept the test card's code from its AI (card.ts). Replies need "passed". */
+  /** Whether the app kept the test card's code from its AI (card.ts). Replies on a card need "passed"; the app's own question doesn't. */
   cardState: "untested" | "passed" | "failed";
   createdAt: string;
   connectedAt: string | null;
@@ -273,15 +273,16 @@ export async function getConnection(id: string): Promise<Connection | null> {
 export async function updateConnection(user: User, c: Connection, patch: Partial<Grant> & { toolsOff?: ToolName[]; repliesIn?: Connection["repliesIn"] }): Promise<Connection> {
   const next = allowed(user, { pageIds: patch.pageIds ?? c.pageIds, scopes: patch.scopes ?? c.scopes, approveIn: patch.approveIn ?? c.approveIn });
   if (!next.pageIds.length) throw new OAuthProblem("invalid_request", "Choose at least one Page, or revoke access.");
-  if (patch.repliesIn === "card" && c.cardState !== "passed") throw new OAuthProblem("invalid_request", `Test the card in ${c.clientName} first.`);
   // Only what was sent is written: two changes at the same moment must not undo each other.
   const r = await one<Record<string, unknown>>(
     `UPDATE ai_connections c SET page_ids = COALESCE($2, c.page_ids), scopes = COALESCE($3, c.scopes), tools_off = COALESCE($4, c.tools_off), approve_in = COALESCE($5, c.approve_in),
-       replies_in = CASE WHEN $7 = 'card' AND c.card_state <> 'passed' THEN c.replies_in ELSE COALESCE($7, c.replies_in) END
+       replies_in = COALESCE($7, c.replies_in)
      WHERE c.id = $1 AND c.workspace_id = $6 AND c.revoked_at IS NULL RETURNING ${COLS}`,
     [c.id, patch.pageIds ? next.pageIds : null, patch.scopes ? next.scopes : null, patch.toolsOff ?? null, patch.approveIn ?? null, currentWorkspace(), patch.repliesIn ?? null],
   );
   if (!r) throw new OAuthProblem("invalid_request", "This connection has ended.");
+  // Turned back on later, a question from before must not count.
+  if (patch.repliesIn === "app") await q("UPDATE ai_actions SET card_code = NULL WHERE connection_id = $1 AND tool = 'send_message' AND status = 'waiting'", [c.id]);
   return fromRow(r);
 }
 

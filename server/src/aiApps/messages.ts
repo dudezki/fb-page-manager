@@ -15,7 +15,7 @@ import { AiToolError } from "./facebook.js";
  */
 
 const READ = 30;
-/** What the person sees of the chat above a reply that waits. */
+/** What the person sees of the chat above a reply that waits: at least this many, and everything new since it was prepared. */
 const SHOWN = 3;
 /** Kept free before the window closes, so a reply never slips past it on its way to Facebook. */
 const MARGIN_MS = 15_000;
@@ -98,10 +98,14 @@ export interface WaitingChat {
 export async function waitingChat(a: Action): Promise<WaitingChat | null> {
   const t = a.pageId ? await chatOn(a.pageId, String(a.input.chat_id)).catch(() => null) : null;
   if (!t) return null;
-  const items = await listItems(t.id, SHOWN);
-  const start = items.findIndex((i) => !i.fromPage);
-  const last = items.at(-1);
+  const recent = await listItems(t.id, READ);
+  const last = recent.at(-1);
   const theirs = await newestFrom(t.id);
+  // One that arrived late can sit above the Page's own last message, so theirs is looked up by itself.
+  const at = (itemId: unknown) => recent.findIndex((i) => i.id === itemId);
+  const from = [Math.max(0, recent.length - SHOWN), at(theirs?.id), at(a.input.answers) + 1].filter((n) => n >= 0 && n < recent.length);
+  const items = recent.slice(Math.min(...from, recent.length));
+  const start = items.findIndex((i) => !i.fromPage);
   return {
     threadId: t.id,
     person: nameOf(t),
