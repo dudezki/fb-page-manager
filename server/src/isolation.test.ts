@@ -73,6 +73,9 @@ const idsOf = (letter: "a" | "b") => {
     photo: id(22),
     change: id(23),
     preset: `own-${id(24)}`,
+    connection: id(25),
+    action: id(26),
+    media: id(27),
     video: "123456789",
   };
 };
@@ -95,9 +98,10 @@ interface Case {
   ok?: number[];
 }
 const id = (key: keyof Ids, body?: Case["body"], ok?: number[]): Case => ({ about: "id", url: (x) => x[key], body, ok });
-const own_ = (body?: Case["body"], query = ""): Case => ({ about: "own", body, url: () => query });
+const own_ = (body?: Case["body"], query = "", ok?: number[]): Case => ({ about: "own", body, url: () => query, ok });
 const at = (url: (x: Ids) => string, body?: Case["body"], ok?: number[]): Case => ({ about: "id", url, body, ok });
 
+const AI_REQUEST = { response_type: "code", client_id: "https://unknown.test/app.json", redirect_uri: "https://unknown.test/back", code_challenge: "x".repeat(43), code_challenge_method: "S256" };
 const DESIGN = { style: "comic", font: "bangers", colors: ["#FF6F91", "#FFFFFF"], size: 0.9, second: 0.65, opacity: 1, shade: 0, col: 1, row: 1, dx: 0, dy: 0.03 };
 
 let graph: object;
@@ -303,7 +307,18 @@ const cases = (): Record<string, Case> => ({
   "POST /api/pages/:id/week-plans/prompt": id("page", (x) => ({ start: DAY, tz: "Asia/Manila", posts: 2, characterId: x.character })),
   "POST /api/pages/:id/week-plans": id("page", (x) => ({ start: DAY, tz: "Asia/Manila", posts: 2, characterId: x.character })),
   "GET /api/week-plans/:id": id("plan"),
+  "POST /api/ai-connections/request": own_(() => AI_REQUEST, "", [400]), // the app's document can't be fetched here
+  "POST /api/ai-connections/approve": own_(() => ({ request: AI_REQUEST, pageIds: [A.page], scopes: [], approveIn: "chat" }), "", [400]),
+  "POST /api/ai-connections/deny": own_(() => ({ request: AI_REQUEST }), "", [400]),
+  "GET /api/ai-connections": own_(),
+  "PATCH /api/ai-connections/:id": id("connection", () => ({ scopes: ["pages:read"] })),
+  "POST /api/ai-connections/:id/test": id("connection"),
+  "GET /api/ai-actions": own_(),
+  "GET /api/ai-actions/:id/media/:n": at((x) => `/api/ai-actions/${x.action}/media/0`),
+  "POST /api/ai-actions/:id/approve": id("action"),
   // What removes things, last.
+  "POST /api/ai-actions/:id/decline": id("action", undefined, [409]), // approved just above
+  "DELETE /api/ai-connections/:id": id("connection"),
   "POST /api/photo-posts/:id/clear": id("post"),
   "DELETE /api/access-requests/:id": id("request"),
   "DELETE /api/batches/:id/artwork/:artId": at((x) => `/api/batches/${x.batch}/artwork/${x.movieArt}`),
@@ -331,6 +346,15 @@ const WITHOUT_SESSION = [
   "GET /api/webhooks/meta/:pageId",
   "POST /api/webhooks/meta/:pageId",
   "POST /api/webhooks/motion/:id",
+  // AI apps: aiApps/gateway.test.ts.
+  "GET /.well-known/oauth-protected-resource",
+  "GET /.well-known/oauth-protected-resource/api/mcp",
+  "GET /.well-known/oauth-authorization-server",
+  "POST /api/oauth/token",
+  "POST /api/oauth/revoke",
+  "POST /api/mcp",
+  "GET /api/mcp",
+  "DELETE /api/mcp",
 ];
 /** Tried on its own below, with a stand-in Facebook. */
 const CONNECT = "POST /api/pages/connect";
@@ -414,6 +438,11 @@ async function fill(x: Ids) {
   ]);
   await q("INSERT INTO wardrobe_outfits (id, kind, name, group_name, custom, sort, workspace_id, image, image_at) VALUES ($1, 'saved', $2, 'Saved', $3, 1, $4, $5, now())", [x.outfit, `Outfit ${s}`, JSON.stringify({ pieces: [{ id: "baby-tee" }], layered: false }), x.workspace, png]);
   await q("INSERT INTO photo_presets (id, workspace_id, kind, name, prompt, image) VALUES ($1, $2, 'shot', $3, 'a wide shot', $4)", [x.preset, x.workspace, `Preset ${s}`, png]);
+  await q("INSERT INTO ai_connections (id, workspace_id, user_id, client_id, client_name, page_ids, scopes, connected_at) VALUES ($1, $2, $3, 'https://chatgpt.com/x', $4, ARRAY[$5], ARRAY['pages:read','pages:publish'], now())", [x.connection, x.workspace, x.owner, `App ${s}`, x.page]);
+  await q("INSERT INTO ai_media (id, connection_id, workspace_id, path, mime, bytes, sha256, expires_at) VALUES ($1, $2, $3, $4, 'image/png', 10, 'x', now() + interval '1 day')", [x.media, x.connection, x.workspace, `ai-media/${x.media}.png`]);
+  await q("INSERT INTO ai_actions (id, workspace_id, connection_id, user_id, page_id, tool, status, summary, input, input_hash, expires_at) VALUES ($1, $2, $3, $4, $5, 'publish_photo', 'waiting', $6, $7, 'h', now() + interval '1 hour')", [
+    x.action, x.workspace, x.connection, x.owner, x.page, `Post ${s}`, JSON.stringify({ page_id: x.page, message: s, media: [x.media] }),
+  ]);
   await q("INSERT INTO access_requests (id, email, name) VALUES ($1, $2, $3)", [x.request, `asks-${x.letter.repeat(8)}@isolation.test`, `Asks ${s}`]);
 }
 

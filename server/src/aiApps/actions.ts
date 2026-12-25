@@ -1,0 +1,147 @@
+import { createHash } from "node:crypto";
+import { one, q } from "../db.js";
+import { currentWorkspace } from "../workspace.js";
+import { toolInfo, type ToolName } from "./catalog.js";
+import type { Connection } from "./connections.js";
+
+/**
+ * Everything an AI app asked for, kept as one list: it is the activity log, the queue of what waits for a yes, and the
+ * guard against posting twice. A change to Facebook is first written down as "waiting". Only one caller can move it to
+ * "running", and from there it never goes back, so repeating a request or losing an answer can't publish again.
+ */
+
+export type ActionStatus = "waiting" | "running" | "done" | "failed" | "unknown" | "refused" | "declined";
+
+export interface ActionInput {
+  page_id: string;
+  /** Ids in ai_media. */
+  media?: string[];
+  [key: string]: unknown;
+}
+
+export interface Action {
+  id: string;
+  connectionId: string;
+  pageId: string | null;
+  tool: ToolName;
+  status: ActionStatus;
+  summary: string;
+  input: ActionInput;
+  result: Record<string, unknown> | null;
+  error: string | null;
+  durationMs: number | null;
+  createdAt: string;
+  expiresAt: string | null;
+  startedAt: string | null;
+  finishedAt: string | null;
+}
+
+const COLS = "a.id, a.connection_id, a.page_id, a.tool, a.status, a.summary, a.input, a.result, a.error, a.duration_ms, a.created_at, a.expires_at, a.started_at, a.finished_at";
+const iso = (d: unknown) => (d instanceof Date ? d.toISOString() : null);
+const fromRow = (r: Record<string, unknown>): Action => {
+  const expired = r.status === "waiting" && (r.expires_at as Date) < new Date();
+  return {
+    id: r.id as string,
+    connectionId: r.connection_id as string,
+    pageId: (r.page_id as string | null) ?? null,
+    tool: r.tool as ToolName,
+    status: expired ? "declined" : (r.status as ActionStatus),
+    summary: r.summary as string,
+    input: r.input as ActionInput,
+    result: (r.result as Record<string, unknown> | null) ?? null,
+    error: expired ? "Nobody approved it in time." : ((r.error as string | null) ?? null),
+    durationMs: (r.duration_ms as number | null) ?? null,
+    createdAt: iso(r.created_at)!,
+    expiresAt: iso(r.expires_at),
+    startedAt: iso(r.started_at),
+    finishedAt: iso(r.finished_at),
+  };
+};
+
+/** Deleting can't be undone, so it always needs a yes in Page Manager itself, where no AI app can press the button. */
+export const approvedInApp = (c: Pick<Connection, "approveIn">, tool: ToolName) => c.approveIn === "app" || toolInfo(tool).scope === "pages:delete";
+
+const sorted = (v: unknown): unknown =>
+  Array.isArray(v) ? v.map(sorted) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).filter(([, x]) => x !== undefined).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, x]) => [k, sorted(x)])) : v;
+/** The same request gives the same hash. Files count by content: the app sends a new link each time. */
+export const hashOf = (tool: ToolName, input: ActionInput, files: string[]) => createHash("sha256").update(JSON.stringify(sorted({ tool, ...input, media: files }))).digest("hex");
+
+/** Tools where doing the same thing twice puts something on the Page twice. */
+const repeats = (tool: ToolName) => toolInfo(tool).scope === "pages:publish" || tool === "reply_to_comment";
+
+/** Writes a request down to wait for a yes. The same request again gives back the one already there. */
+export async function propose(c: Connection, tool: ToolName, input: ActionInput, summary: string, o: { files?: string[]; allowDuplicate?: boolean } = {}): Promise<{ action: Action; existing: boolean }> {
+  const hash = hashOf(tool, input, o.files ?? []);
+  if (repeats(tool) && !o.allowDuplicate) {
+    const before = await one<Record<string, unknown>>(
+      `SELECT ${COLS} FROM ai_actions a WHERE a.workspace_id = $1 AND a.input_hash = $2 AND a.status IN ('done','running','unknown') AND a.created_at > now() - interval '24 hours' ORDER BY a.created_at DESC LIMIT 1`,
+      [c.workspaceId, hash],
+    );
+    if (before) return { action: fromRow(before), existing: true };
+  }
+  await q("UPDATE ai_actions SET status = 'declined', error = 'Nobody approved it in time.', finished_at = now() WHERE connection_id = $1 AND input_hash = $2 AND status = 'waiting' AND expires_at < now() + interval '5 minutes'", [c.id, hash]);
+  const made = await one<Record<string, unknown>>(
+    `INSERT INTO ai_actions AS a (workspace_id, connection_id, user_id, page_id, tool, status, summary, input, input_hash, expires_at)
+     VALUES ($1, $2, $3, $4, $5, 'waiting', $6, $7, $8, now() + interval '23 hours')
+     ON CONFLICT (connection_id, input_hash) WHERE status = 'waiting' DO NOTHING RETURNING ${COLS}`,
+    [c.workspaceId, c.id, c.userId, input.page_id, tool, summary.slice(0, 500), JSON.stringify(input), hash],
+  );
+  if (made) return { action: fromRow(made), existing: false };
+  const there = await one<Record<string, unknown>>(`SELECT ${COLS} FROM ai_actions a WHERE a.connection_id = $1 AND a.input_hash = $2 AND a.status = 'waiting'`, [c.id, hash]);
+  if (!there) throw new Error("The request was settled at this very moment. Try again.");
+  return { action: fromRow(there), existing: true };
+}
+
+/** An action of the open workspace; with a connection, only one of its own. */
+export async function getAction(id: string, connectionId?: string): Promise<Action | null> {
+  const r = await one<Record<string, unknown>>(`SELECT ${COLS} FROM ai_actions a WHERE a.id = $1 AND a.workspace_id = $2 AND ($3::uuid IS NULL OR a.connection_id = $3)`, [id, currentWorkspace(), connectionId ?? null]);
+  return r ? fromRow(r) : null;
+}
+
+/** Takes a waiting action to run it. Null when someone else did, or it has run out. */
+export async function claim(id: string, approvedBy: string): Promise<Action | null> {
+  const r = await one<Record<string, unknown>>(
+    `UPDATE ai_actions a SET status = 'running', started_at = now(), approved_by = $3 WHERE a.id = $1 AND a.workspace_id = $2 AND a.status = 'waiting' AND a.expires_at > now() RETURNING ${COLS}`,
+    [id, currentWorkspace(), approvedBy],
+  );
+  return r ? fromRow(r) : null;
+}
+
+export async function finish(id: string, status: "done" | "failed" | "unknown", o: { result?: Record<string, unknown>; error?: string }) {
+  await q(
+    `UPDATE ai_actions SET status = $2, result = COALESCE($3, result), error = $4, finished_at = now(), duration_ms = LEAST(2147483647, extract(epoch FROM now() - started_at) * 1000)::int WHERE id = $1 AND status = 'running'`,
+    [id, status, o.result ? JSON.stringify(o.result) : null, o.error ?? null],
+  );
+}
+
+/** Notes something about a running action, such as the movie it is sending. */
+export const note = (id: string, result: Record<string, unknown>) => q("UPDATE ai_actions SET result = $2 WHERE id = $1 AND status = 'running'", [id, JSON.stringify(result)]);
+
+export async function decline(id: string, by: string): Promise<boolean> {
+  return (await q("UPDATE ai_actions SET status = 'declined', approved_by = $3, error = 'Declined in Page Manager.', finished_at = now() WHERE id = $1 AND workspace_id = $2 AND status = 'waiting' RETURNING id", [id, currentWorkspace(), by])).length > 0;
+}
+
+/** One line in the log for a call that changed nothing: a read, or one that was refused. */
+export async function logCall(c: Connection, tool: string, pageId: string | null, status: "done" | "failed" | "refused", ms: number, error?: string) {
+  await q("INSERT INTO ai_actions (workspace_id, connection_id, user_id, page_id, tool, status, error, duration_ms, finished_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now())", [
+    c.workspaceId, c.id, c.userId, pageId, tool, status, error?.slice(0, 500) ?? null, Math.round(ms),
+  ]);
+}
+
+/** The open workspace's log, newest first. `before` is the time of the last one shown. */
+export async function listActions(o: { waiting?: boolean; before?: string; limit?: number }) {
+  const rows = await q<Record<string, unknown>>(
+    `SELECT ${COLS}, c.client_name, p.name AS page_name FROM ai_actions a JOIN ai_connections c ON c.id = a.connection_id LEFT JOIN pages p ON p.id = a.page_id AND p.workspace_id = a.workspace_id
+     WHERE a.workspace_id = $1 AND ($2::timestamptz IS NULL OR a.created_at < $2) AND (NOT $3 OR (a.status = 'waiting' AND a.expires_at > now()))
+     ORDER BY a.created_at DESC LIMIT $4`,
+    [currentWorkspace(), o.before ?? null, o.waiting ?? false, o.limit ?? 50],
+  );
+  return rows.map((r) => ({ ...fromRow(r), app: r.client_name as string, pageName: (r.page_name as string | null) ?? null }));
+}
+
+/** Running for so long that its function is gone. Facebook may or may not have it, so it is never tried again. */
+export async function settleLost() {
+  await q("UPDATE ai_actions SET status = 'unknown', error = 'It stopped before Facebook answered. Check the Page before trying again.', finished_at = now() WHERE status = 'running' AND started_at < now() - interval '10 minutes' AND NOT COALESCE(result, '{}') ? 'upload_id'");
+}
+
+export const cleanActions = () => q("DELETE FROM ai_actions WHERE created_at < now() - interval '90 days'");

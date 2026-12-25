@@ -8,6 +8,7 @@ import { chatStyleMigration, inboxAttachmentsMigration, inboxLiveMigration, inbo
 import { motionMigration } from "./migrations/motion.js";
 import { pageDataMigration } from "./migrations/pageData.js";
 import { spendDurationMigration, spendMigration, spendTokensMigration, textRatingMigration } from "./migrations/spend.js";
+import { aiConnectionsMigration } from "./migrations/aiConnections.js";
 import { photoSetupMigration } from "./migrations/photoSetup.js";
 import { pinnedVideosMigration } from "./migrations/pinnedVideos.js";
 import { thumbnailResultsMigration } from "./migrations/thumbnailResults.js";
@@ -453,6 +454,8 @@ export const migrations: string[] = [
   textPostsMigration,
   // What was picked for each photo, and presets made from your own photos. See migrations/photoSetup.ts.
   photoSetupMigration,
+  // AI apps connected over MCP: their permissions, sign-in, activity and files. See migrations/aiConnections.ts.
+  aiConnectionsMigration,
 ];
 
 let readyPromise: Promise<void> | null = null;

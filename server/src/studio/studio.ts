@@ -28,8 +28,9 @@ export class StudioError extends Error {
   constructor(
     message: string,
     readonly status = 400,
+    options?: ErrorOptions,
   ) {
-    super(message);
+    super(message, options);
   }
 }
 
@@ -262,6 +263,17 @@ export async function uploadImage(o: { pageId: string; userId: string; purpose: 
     `INSERT INTO ai_images (id, page_id, character_id, purpose, source, image, in_set, created_by, post_id)
      VALUES ($1,$2,$3,$4,'upload',$5,$6,$7,$8) RETURNING ${IMG_COLS}`,
     [randomUUID(), o.pageId, o.characterId, o.purpose, o.jpeg, inSet, o.userId, o.postId ?? null],
+  );
+  return imgRow(r!);
+}
+
+/** Adds a finished photo to a draft as it is, for a file that didn't come through the browser. JPEG or PNG, up to what Facebook takes. */
+export async function addPostPhoto(o: { pageId: string; userId: string; postId: string; bytes: Buffer }) {
+  const mime = imageMime(o.bytes);
+  if ((mime !== "image/jpeg" && mime !== "image/png") || o.bytes.length > 10 * 1024 ** 2) throw new StudioError("Facebook takes JPEG or PNG photos up to 10 MB.", 415);
+  const r = await one<Record<string, unknown>>(
+    `INSERT INTO ai_images (id, page_id, purpose, source, image, in_set, created_by, post_id) VALUES ($1, $2, 'post', 'upload', $3, false, $4, $5) RETURNING ${IMG_COLS}`,
+    [randomUUID(), o.pageId, o.bytes, o.userId, o.postId],
   );
   return imgRow(r!);
 }

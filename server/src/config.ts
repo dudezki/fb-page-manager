@@ -43,6 +43,8 @@ const Env = z.object({
   // Whether a Page's Inbox assistant may be switched On, which sends replies to customers by itself. Off until a message
   // from a Facebook account with no role on the Meta app has been received and answered (docs/inbox-automation-plan.md).
   AUTOMATIC_SENDING: z.enum(["on", "off"]).default("off"),
+  // Hosts of the AI apps that may ask to be connected (Settings > AI Integrations), separated by commas.
+  AI_CLIENT_HOSTS: z.string().default("chatgpt.com,claude.ai"),
   AI_PROVIDER: z.enum(["anthropic", "ollama", "gateway"]).default("anthropic"),
   // Vercel AI Gateway model for text, as "creator/model". On Vercel the Gateway signs in by itself;
   // elsewhere it needs AI_GATEWAY_API_KEY.
@@ -76,6 +78,7 @@ export const config = {
   cronSecret: env.CRON_SECRET,
   liveSocket: env.LIVE_SOCKET === "on",
   automaticSending: env.AUTOMATIC_SENDING === "on",
+  aiClientHosts: env.AI_CLIENT_HOSTS.split(",").map((h) => h.trim().toLowerCase()).filter(Boolean),
   facebook: { graphVersion: env.FB_GRAPH_VERSION },
   ai: {
     defaultProvider: env.AI_PROVIDER,

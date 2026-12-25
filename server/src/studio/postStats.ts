@@ -31,7 +31,7 @@ interface Insights {
 
 const COUNT_FIELDS = "reactions.summary(total_count).limit(0),comments.summary(total_count).limit(0),shares";
 
-async function insight(postId: string, token: string, metric: string): Promise<number | null> {
+export async function postInsight(postId: string, token: string, metric: string): Promise<number | null> {
   try {
     const r = await graphGet<Insights>(`${postId}/insights`, token, { metric, period: "lifetime" });
     const v = r.data.find((d) => d.name === metric)?.values[0]?.value;
@@ -63,7 +63,7 @@ export async function photoPostStats(id: string): Promise<PostStats> {
     throw new StudioError(e instanceof GraphError ? e.friendly : "Facebook didn't answer. Try again later.", 502);
   }
   try {
-    const [views, viewers] = await Promise.all([insight(postId, token, "post_media_view"), insight(postId, token, "post_total_media_view_unique")]);
+    const [views, viewers] = await Promise.all([postInsight(postId, token, "post_media_view"), postInsight(postId, token, "post_total_media_view_unique")]);
     return {
       gone: false,
       reactions: counts.reactions?.summary?.total_count ?? null,

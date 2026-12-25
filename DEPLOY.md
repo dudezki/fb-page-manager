@@ -46,6 +46,7 @@ The **platform admin** is the first workspace's super admin (`users.is_platform_
 | Search Content: movies, photo and text posts, and the Page’s videos on Facebook (older ones are read from Facebook in batches) | ✓ | Only the movies they can see |
 | Pin a video or Reel to the top of Content › Published (shared by everyone who can open that tab; kept in this app, nothing changes on Facebook) | ✓ | – |
 | Thumbnail results (Content › Published): whether each thumbnail changed here brought more views, and put an earlier one back on Facebook. Each sync saves every listed video's running views; the replaced and new thumbnails are kept in the private bucket under `thumbnails/` | ✓ | – |
+| AI apps (ChatGPT, Claude) through `/api/mcp`: connect one, choose its Pages and permissions, approve what it prepared, see its activity, revoke it. A connection acts as the person who made it and stops working when they stop being super admin. See `docs/ai-integrations.md` | ✓ | – |
 | See Home stats and movies | All Pages | Assigned Pages only |
 | See contributor figures on Home (uploads by status and views per person, last 28 days) | ✓ | – |
 | See AI spend and set the monthly AI budget (Settings › AI spend and budget) | ✓ | – |
