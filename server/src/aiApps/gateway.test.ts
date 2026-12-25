@@ -1,0 +1,552 @@
+import assert from "node:assert/strict";
+import { createHash, randomBytes } from "node:crypto";
+import { after, before, test } from "node:test";
+import type { FastifyInstance } from "fastify";
+import pg from "pg";
+import { dropTestDatabase } from "../testDatabase.js";
+
+/**
+ * The gateway for AI apps from the first request to a published post, over HTTP, with a stand-in Facebook: signing in,
+ * what each permission lets through, approval, never posting twice, and taking access away.
+ *
+ * Needs TEST_DATABASE_URL: a throwaway local Postgres. It makes a database of its own there and drops it at the end.
+ */
+const TEST_DB = process.env.TEST_DATABASE_URL;
+if (TEST_DB && !/@?(localhost|127\.0\.0\.1)[:/]/.test(TEST_DB)) throw new Error("TEST_DATABASE_URL must be on this computer.");
+const NAME = `ai_apps_test_${process.pid}`;
+const own = new URL(TEST_DB ?? "postgres://nobody@127.0.0.1:1/none");
+own.pathname = `/${NAME}`;
+const HOME = "https://pages.test";
+Object.assign(process.env, {
+  VERCEL: "",
+  DATABASE_URL: own.href,
+  TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString("base64"),
+  APP_URL: HOME,
+  CRON_SECRET: "cron",
+  R2_ENDPOINT: "http://storage.test",
+  R2_ACCESS_KEY_ID: "k",
+  R2_SECRET_ACCESS_KEY: "s",
+  R2_BUCKET: "b",
+});
+
+const skip = !TEST_DB && "needs TEST_DATABASE_URL";
+const db = await import("../db.js");
+const { q, one } = db;
+const { FIRST_WORKSPACE } = await import("../migrations/workspaces.js");
+const { useFetcher } = await import("./media.js");
+const { aiClient } = await import("./clients.js");
+
+const OWNER = "aaaaaaaa-0000-4000-8000-000000000001";
+const HELPER = "aaaaaaaa-0000-4000-8000-000000000002";
+const PAGE = "7100000001";
+const OTHER = "7100000002";
+const TOKEN = "facebook-page-token-that-must-never-show";
+const CLIENT = "https://chatgpt.com/oauth/client.json";
+const BACK = "https://chatgpt.com/connector_platform_oauth_redirect";
+const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(60, 7)]);
+const MP4 = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from("ftypisom"), Buffer.alloc(88, 9)]);
+const LINK = "https://files.example/secret-download-link";
+
+let app: FastifyInstance;
+const cookies: Record<string, string> = {};
+const realFetch = globalThis.fetch;
+/** What Facebook was asked to change, and what the bucket holds. */
+let changes: string[] = [];
+const bucket = new Map<string, Buffer>();
+/** How the next publish goes: works, is refused, or gets no answer. */
+let publishing: "ok" | "refused" | "silent" = "ok";
+let posts = 0;
+let downloads = 0;
+/** What the app's download link leads to. */
+let file = PNG;
+
+async function outside(input: unknown, init?: RequestInit): Promise<Response> {
+  const req = input instanceof Request ? input : new Request(String(input), init);
+  const url = new URL(req.url);
+  if (url.hostname === "storage.test") {
+    const key = url.pathname;
+    if (req.method === "PUT") bucket.set(key, Buffer.from(await req.arrayBuffer()));
+    if (req.method === "DELETE") bucket.delete(key);
+    if (req.method === "POST") for (const m of (await req.text()).matchAll(/<Key>(.*?)<\/Key>/g)) bucket.delete(`/b/${m[1]}`);
+    const found = bucket.get(key);
+    if (req.method === "HEAD") return new Response(null, found ? { headers: { "content-length": String(found.length), "content-type": "video/mp4" } } : { status: 404 });
+    const part = req.headers.get("range")?.match(/bytes=(\d+)-(\d+)/);
+    if (req.method === "GET" && found && part) return new Response(new Uint8Array(found.subarray(Number(part[1]), Number(part[2]) + 1)), { status: 206 });
+    if (req.method === "GET") return found ? new Response(new Uint8Array(found)) : new Response("", { status: 404 });
+    return new Response("<DeleteResult/>");
+  }
+  if (url.hostname === "rupload.facebook.com") {
+    changes.push(`reel file ${(await req.arrayBuffer()).byteLength}`);
+    return Response.json({ success: true });
+  }
+  assert.equal(url.hostname, "graph.facebook.com");
+  assert.ok(!req.url.includes(TOKEN), "the token must not be in an address");
+  assert.ok(req.headers.get("authorization")?.endsWith(TOKEN));
+  const path = url.pathname.replace(/^\/v[\d.]+\//, "");
+  if (path === "debug_token") return Response.json({ data: { is_valid: true, expires_at: 0, scopes: ["pages_manage_posts", "read_insights"] } });
+  if (req.method !== "GET") {
+    if (/\/(videos|video_reels)$/.test(path)) {
+      const sent = Object.fromEntries(await req.formData());
+      const phase = String(sent.upload_phase);
+      changes.push(`${path.split("/")[1]} ${phase}`);
+      if (phase === "finish") {
+        if (publishing === "silent") throw new TypeError("fetch failed");
+        assert.match(String(sent.description), /Watch this/);
+      }
+      // Two pieces, so a video takes more than one step.
+      const from = phase === "transfer" ? Number(sent.start_offset) + 50 : 0;
+      return Response.json({ video_id: "8800", upload_url: "https://rupload.facebook.com/video-upload/8800", upload_session_id: "s1", start_offset: String(from), end_offset: String(Math.min(from + 50, MP4.length)), success: true });
+    }
+    changes.push(`${req.method} ${path}`);
+    if (publishing === "silent") throw new TypeError("fetch failed");
+    if (publishing === "refused") return Response.json({ error: { message: `No, ${TOKEN}`, code: 200 } }, { status: 403 });
+    return Response.json({ id: `${PAGE}_${++posts}`, post_id: `${PAGE}_${posts}`, success: true });
+  }
+  if (path.endsWith("/published_posts")) return Response.json({ data: [{ id: `${PAGE}_5`, message: "Hello", created_time: new Date().toISOString().replace("Z", "+0000"), reactions: { summary: { total_count: 4 } } }] });
+  if (path === `${OTHER}_1`) return Response.json({ id: path, message: "not yours", from: { id: OTHER } });
+  if (path.startsWith(`${PAGE}_`)) return Response.json({ id: path, message: "Hello", from: { id: PAGE }, permalink_url: `https://www.facebook.com/${path}`, like: { summary: { total_count: 3 } } });
+  return Response.json({ id: path });
+}
+
+const http = async (method: "GET" | "POST" | "PATCH" | "DELETE", url: string, body?: object | string, headers: Record<string, string> = {}) => {
+  const r = await app.inject({ method, url, headers, ...(body ? { payload: body } : {}) });
+  assert.ok(!r.body.includes(TOKEN), `${url} shows the Facebook token`);
+  assert.ok(!r.body.includes(LINK), `${url} shows a download link`);
+  // Anything a test reads out of an answer is up to that test.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  return { status: r.statusCode, headers: r.headers, body: (r.body.startsWith("{") ? r.json() : r.body) as any };
+};
+const as = (who: "owner" | "helper") => ({ cookie: cookies[who]! });
+const form = (o: Record<string, string>) => http("POST", "/api/oauth/token", new URLSearchParams(o).toString(), { "content-type": "application/x-www-form-urlencoded" });
+
+const ask = (over: Record<string, string> = {}) => {
+  const verifier = randomBytes(32).toString("base64url");
+  return {
+    verifier,
+    request: { response_type: "code", client_id: CLIENT, redirect_uri: BACK, code_challenge: createHash("sha256").update(verifier).digest("base64url"), code_challenge_method: "S256", resource: `${HOME}/api/mcp`, state: "st&te", ...over },
+  };
+};
+interface Grant {
+  pageIds: string[];
+  scopes: string[];
+  approveIn: "chat" | "app";
+}
+const ALL: Grant = { pageIds: [PAGE], scopes: ["pages:publish", "pages:manage", "pages:delete"], approveIn: "chat" };
+async function codeFor(grant: Partial<Grant> = {}) {
+  const { verifier, request } = ask();
+  const r = await http("POST", "/api/ai-connections/approve", { request, ...ALL, ...grant }, as("owner"));
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const url = new URL(r.body.redirectTo);
+  assert.equal(url.origin + url.pathname, BACK);
+  assert.equal(url.searchParams.get("state"), "st&te");
+  assert.equal(url.searchParams.get("iss"), HOME);
+  return { grant_type: "authorization_code", code: url.searchParams.get("code")!, client_id: CLIENT, redirect_uri: BACK, code_verifier: verifier, resource: `${HOME}/api/mcp` };
+}
+async function connect(grant: Partial<Grant> = {}) {
+  const r = await form(await codeFor(grant));
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const id = (await one<{ id: string }>("SELECT id FROM ai_connections WHERE revoked_at IS NULL AND connected_at IS NOT NULL ORDER BY connected_at DESC LIMIT 1"))!.id;
+  return { id, access: r.body.access_token as string, refresh: r.body.refresh_token as string };
+}
+const rpc = async (access: string, method: string, params: object = {}) => {
+  const r = await http("POST", "/api/mcp", { jsonrpc: "2.0", id: 1, method, params }, { authorization: `Bearer ${access}`, accept: "application/json, text/event-stream", "mcp-protocol-version": "2025-06-18" });
+  // Apps on the older protocol get the answer as a one-event stream.
+  return typeof r.body === "string" && r.body.includes("data:") ? { ...r, body: JSON.parse(r.body.split("\n").find((l) => l.startsWith("data:"))!.slice(5)) } : r;
+};
+/** Calls a tool; gives back its answer and whether it was an error. */
+async function use(access: string, name: string, args: object) {
+  const r = await rpc(access, "tools/call", { name, arguments: args });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const said = r.body;
+  assert.ok(said.result, JSON.stringify(said));
+  const text = said.result.content[0].text as string;
+  return { error: !!said.result.isError, meta: said.result._meta, text, out: text.startsWith("{") ? JSON.parse(text) : null };
+}
+const image = { download_url: LINK, file_id: "file_1", mime_type: "image/png" };
+const confirm = (access: string, a: { approval_id: string; page_id: string; tool: string }) => use(access, "confirm_action", { approval_id: a.approval_id, page_id: a.page_id, tool: a.tool });
+
+before(async () => {
+  if (!TEST_DB) return;
+  const admin = new pg.Client({ connectionString: TEST_DB });
+  await admin.connect();
+  await admin.query(`CREATE DATABASE ${NAME}`);
+  await admin.end();
+  await db.ready();
+  globalThis.fetch = outside as typeof fetch;
+  useFetcher(async () => {
+    downloads++;
+    return file;
+  });
+  // So the app's public document needn't be fetched.
+  await aiClient(CLIENT, async () => Buffer.from(JSON.stringify({ client_id: CLIENT, client_name: "ChatGPT", redirect_uris: [BACK] })));
+  const { encryptSecret } = await import("../security.js");
+  for (const [id, role] of [[OWNER, "owner"], [HELPER, "contributor"]] as const) {
+    await q("INSERT INTO users (id, email, name, role) VALUES ($1, $2, $3, 'contributor')", [id, `${role}@ai.test`, role]);
+    await q("INSERT INTO workspace_members (workspace_id, user_id, role, status, uploads_per_day, ai_per_day, accepted_at) VALUES ($1, $2, $3, 'active', 5, 5, now())", [FIRST_WORKSPACE, id, role]);
+  }
+  for (const id of [PAGE, OTHER]) await q("INSERT INTO pages (id, name, token_enc, workspace_id) VALUES ($1, $2, $3, $4)", [id, `Page ${id}`, encryptSecret(TOKEN), FIRST_WORKSPACE]);
+  const { createSession, COOKIE } = await import("../auth.js");
+  cookies.owner = `${COOKIE}=${await createSession(OWNER, FIRST_WORKSPACE)}`;
+  cookies.helper = `${COOKIE}=${await createSession(HELPER, FIRST_WORKSPACE)}`;
+  const { buildApp } = await import("../app.js");
+  app = await buildApp();
+  await app.ready();
+});
+after(async () => {
+  globalThis.fetch = realFetch;
+  useFetcher(null);
+  await app?.close();
+  await db.pool.end();
+  if (!TEST_DB) return;
+  const admin = new pg.Client({ connectionString: TEST_DB });
+  await admin.connect();
+  await dropTestDatabase(admin, NAME);
+  await admin.end();
+});
+
+test("an app that isn't signed in is told where to sign in", { skip }, async () => {
+  const r = await http("POST", "/api/mcp", { jsonrpc: "2.0", id: 1, method: "tools/list" });
+  assert.equal(r.status, 401);
+  assert.match(String(r.headers["www-authenticate"]), /resource_metadata="https:\/\/pages\.test\/\.well-known\/oauth-protected-resource\/api\/mcp"/);
+  const doc = await http("GET", "/.well-known/oauth-protected-resource/api/mcp");
+  assert.equal(doc.body.resource, `${HOME}/api/mcp`);
+  const server = await http("GET", "/.well-known/oauth-authorization-server");
+  assert.equal(server.body.issuer, HOME);
+  assert.deepEqual(server.body.code_challenge_methods_supported, ["S256"]);
+  assert.equal(server.body.client_id_metadata_document_supported, true);
+  assert.equal((await http("GET", "/api/mcp")).status, 405);
+  assert.equal((await http("POST", "/api/mcp", { jsonrpc: "2.0", id: 1, method: "tools/list" }, { origin: "https://evil.example" })).status, 403);
+});
+
+test("only a request from a known app that adds up can be approved, and only by the super admin", { skip }, async () => {
+  for (const bad of [{ client_id: "https://evil.example/client.json" }, { client_id: "https://chatgpt.com.evil.example/c" }, { redirect_uri: "https://chatgpt.com/other" }, { code_challenge_method: "plain" }, { resource: "https://elsewhere.test/mcp" }, { response_type: "token" }])
+    assert.equal((await http("POST", "/api/ai-connections/approve", { request: ask(bad).request, ...ALL }, as("owner"))).status, 400, JSON.stringify(bad));
+  assert.equal((await http("POST", "/api/ai-connections/approve", { request: ask().request, ...ALL }, as("helper"))).status, 403);
+  assert.equal((await http("POST", "/api/ai-connections/approve", { request: ask().request, ...ALL })).status, 401);
+  assert.equal((await http("POST", "/api/ai-connections/approve", { request: ask().request, ...ALL, pageIds: ["999"] }, as("owner"))).status, 400);
+  const shown = await http("POST", "/api/ai-connections/request", ask({ scope: "pages:read pages:publish" }).request, as("owner"));
+  assert.equal(shown.body.app.host, "chatgpt.com");
+  assert.deepEqual(shown.body.scopes.filter((s: { asked: boolean }) => s.asked).map((s: { id: string }) => s.id), ["pages:read", "pages:publish"]);
+});
+
+test("a code works once, with its own verifier; using it twice ends the connection", { skip }, async () => {
+  const wrong = await codeFor();
+  assert.equal((await form({ ...wrong, code_verifier: "x".repeat(43) })).body.error, "invalid_grant");
+  assert.equal((await form(wrong)).body.error, "invalid_grant", "a failed try spends the code");
+  const good = await codeFor();
+  const first = await form(good);
+  assert.equal(first.status, 200);
+  assert.equal((await rpc(first.body.access_token, "tools/list")).status, 200);
+  assert.equal((await form(good)).body.error, "invalid_grant");
+  assert.equal((await rpc(first.body.access_token, "tools/list")).status, 401);
+  const kept = JSON.stringify(await q("SELECT t.*, c.* FROM ai_tokens t, ai_auth_codes c"));
+  assert.ok(!kept.includes(first.body.access_token) && !kept.includes(good.code), "only hashes are stored");
+});
+
+test("refreshing changes the token; an old one used later ends the connection", { skip }, async () => {
+  const c = await connect();
+  const again = { grant_type: "refresh_token", refresh_token: c.refresh, client_id: CLIENT };
+  assert.equal((await form({ ...again, client_id: "https://claude.ai/x" })).body.error, "invalid_grant");
+  const next = await form(again);
+  assert.equal(next.status, 200);
+  assert.notEqual(next.body.refresh_token, c.refresh);
+  assert.equal((await form(again)).status, 200, "a lost answer may be asked for again at once");
+  await q("UPDATE ai_tokens SET used_at = now() - interval '5 minutes' WHERE used_at IS NOT NULL");
+  assert.equal((await form(again)).body.error, "invalid_grant");
+  assert.equal((await rpc(next.body.access_token, "tools/list")).status, 401);
+});
+
+test("lists every tool, says which take files, and marks what changes things", { skip }, async () => {
+  const c = await connect();
+  const { TOOL_NAMES } = await import("./catalog.js");
+  const r = await rpc(c.access, "tools/list");
+  const tools = r.body.result.tools as { name: string; inputSchema: { properties: Record<string, { items?: { properties: object } }> }; annotations: Record<string, boolean>; _meta: Record<string, unknown> }[];
+  assert.deepEqual(tools.map((t) => t.name).sort(), [...TOOL_NAMES, "confirm_action", "get_action_status"].sort());
+  const photo = tools.find((t) => t.name === "publish_photo")!;
+  assert.deepEqual(photo._meta["openai/fileParams"], ["images"]);
+  assert.deepEqual(Object.keys(photo.inputSchema.properties.images!.items!.properties).sort(), ["download_url", "file_id", "file_name", "mime_type"]);
+  assert.equal(tools.find((t) => t.name === "confirm_action")!.annotations.destructiveHint, true);
+  assert.equal(tools.find((t) => t.name === "get_posts")!.annotations.readOnlyHint, true);
+});
+
+test("speaks the current protocol too, where every call stands alone", { skip }, async () => {
+  const c = await connect();
+  const r = await http(
+    "POST",
+    "/api/mcp",
+    { jsonrpc: "2.0", id: 1, method: "tools/list", params: { _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientInfo": { name: "t", version: "1" }, "io.modelcontextprotocol/clientCapabilities": {} } } },
+    { authorization: `Bearer ${c.access}`, accept: "application/json, text/event-stream", "mcp-protocol-version": "2026-07-28", "mcp-method": "tools/list" },
+  );
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.ok(r.body.result.tools.length > 20);
+});
+
+test("reads only the Pages it was given", { skip }, async () => {
+  const c = await connect();
+  assert.deepEqual((await use(c.access, "list_pages", {})).out.pages.map((p: { page_id: string }) => p.page_id), [PAGE]);
+  assert.equal((await use(c.access, "get_posts", { page_id: PAGE })).out.posts[0].reactions, 4);
+  assert.equal((await use(c.access, "get_reactions", { page_id: PAGE, post_id: `${PAGE}_5` })).out.total, 3);
+  assert.equal((await use(c.access, "check_token_status", { page_id: PAGE })).out.expires_at, "never");
+  assert.equal((await use(c.access, "check_page_permissions", { page_id: PAGE })).out.permissions.find((p: { permission: string }) => p.permission === "pages_manage_engagement").granted, false);
+  assert.equal((await use(c.access, "get_star_senders", { page_id: PAGE })).out.supported, false);
+  assert.ok((await use(c.access, "get_posts", { page_id: OTHER })).error);
+  assert.ok((await use(c.access, "get_post_details", { page_id: PAGE, post_id: `${OTHER}_1` })).error, "another Page's post under this Page's id");
+  assert.ok((await use(c.access, "create_text_post", { page_id: OTHER, message: "x" })).error);
+});
+
+test("a photo is posted once: after a yes, however often it is confirmed or sent again", { skip }, async () => {
+  const c = await connect();
+  changes = [];
+  const args = { page_id: PAGE, message: "Merry Christmas", images: [image] };
+  const p = await use(c.access, "publish_photo", args);
+  assert.equal(p.out.status, "waiting", p.text);
+  assert.deepEqual(changes, [], "nothing reaches Facebook before the yes");
+  assert.equal((await use(c.access, "publish_photo", args)).out.approval_id, p.out.approval_id, "the same request waits once");
+  const both = await Promise.all([confirm(c.access, p.out), confirm(c.access, p.out)]);
+  assert.equal(changes.filter((x) => x.endsWith("/photos")).length, 1);
+  const done = both.map((b) => b.out).find((o) => o.status === "done");
+  assert.match(done.result.post_id, new RegExp(`^${PAGE}_\\d+$`));
+  assert.match(done.result.permalink, /^https:\/\/www\.facebook\.com\//);
+  assert.deepEqual((await confirm(c.access, p.out)).out.result, done.result);
+  const repeat = await use(c.access, "publish_photo", args);
+  assert.equal(repeat.out.status, "done");
+  assert.equal(repeat.out.approval_id, p.out.approval_id);
+  assert.equal((await use(c.access, "publish_photo", { ...args, allow_duplicate: true })).out.status, "waiting");
+  assert.equal(changes.filter((x) => x.endsWith("/photos")).length, 1);
+  assert.ok(downloads > 0);
+  const kept = JSON.stringify([await q("SELECT * FROM ai_actions"), await q("SELECT * FROM ai_media")]);
+  assert.ok(!kept.includes(LINK) && !kept.includes(TOKEN), "no download link or token is stored");
+});
+
+test("a refused post says why; one without an answer is never tried again", { skip }, async () => {
+  const c = await connect();
+  publishing = "refused";
+  const no = await confirm(c.access, (await use(c.access, "create_text_post", { page_id: PAGE, message: "refused" })).out);
+  assert.equal(no.out.status, "failed");
+  assert.match(no.out.error, /permission/);
+  publishing = "silent";
+  const lost = await use(c.access, "create_text_post", { page_id: PAGE, message: "lost" });
+  assert.equal((await confirm(c.access, lost.out)).out.status, "unknown");
+  publishing = "ok";
+  changes = [];
+  assert.equal((await confirm(c.access, lost.out)).out.status, "unknown");
+  assert.equal((await use(c.access, "create_text_post", { page_id: PAGE, message: "lost" })).out.status, "unknown");
+  assert.deepEqual(changes, []);
+});
+
+test("a video and a Reel go out once, piece by piece, and leave no copy behind", { skip }, async () => {
+  const c = await connect();
+  file = MP4;
+  try {
+    const video = { download_url: LINK, file_id: "file_2", mime_type: "video/mp4" };
+    for (const [tool, steps] of [["publish_video", ["videos start", "videos transfer", "videos transfer", "videos finish"]], ["publish_reel", ["video_reels start", "reel file 100", "video_reels finish"]]] as const) {
+      changes = [];
+      publishing = "ok";
+      const p = await use(c.access, tool, { page_id: PAGE, title: "A movie", message: `Watch this ${tool}`, video });
+      assert.equal(p.out?.status, "waiting", p.text);
+      assert.deepEqual(changes, []);
+      const done = await confirm(c.access, p.out);
+      assert.equal(done.out.status, "done", done.text);
+      assert.equal(done.out.result.video_id, "8800");
+      await confirm(c.access, p.out);
+      assert.deepEqual(changes, steps);
+
+      changes = [];
+      publishing = "silent";
+      const lost = await use(c.access, tool, { page_id: PAGE, title: "A movie", message: `Watch this ${tool} again`, video });
+      assert.equal((await confirm(c.access, lost.out)).out.status, "unknown", "Facebook may have it, so it isn't called failed");
+      const sent = changes.length;
+      await confirm(c.access, lost.out);
+      assert.equal(changes.length, sent, "never sent again by itself");
+    }
+    file = PNG;
+    assert.ok((await use(c.access, "publish_video", { page_id: PAGE, title: "A movie", message: "Not a video", video: { ...video, file_id: "file_3" } })).error);
+    const kept = await q<{ status: string; video_path: string | null }>("SELECT status, video_path FROM batches ORDER BY created_at");
+    assert.deepEqual(kept.map((b) => [b.status, !!b.video_path]), [["published", false], ["failed", true], ["published", false], ["failed", true]]);
+  } finally {
+    file = PNG;
+    publishing = "ok";
+  }
+});
+
+/** A movie uploaded in Page Manager, its file already in the bucket. */
+async function upload(id: string, page: string | null, over: Record<string, unknown> = {}) {
+  bucket.set(`/b/movies/${id}.mp4`, MP4);
+  await q("INSERT INTO batches (id, title, format, page_id, video_path, video_name, video_bytes, workspace_id, uploaded_by, fb_video_id, status) VALUES ($1, 'Its own title', 'video', $2, $3, 'v.mp4', $4, $5, $6, $7, $8)", [
+    id, page, `movies/${id}.mp4`, MP4.length, FIRST_WORKSPACE, HELPER, over.fbVideoId ?? null, over.status ?? "new",
+  ]);
+  return { page_id: PAGE, title: "Approved title", message: `Watch this ${id}`, upload_id: id };
+}
+
+test("an uploaded movie goes out only as it was approved, to the Page it was approved for", { skip }, async () => {
+  const c = await connect();
+  // No Page yet: it gets the approved one, with the approved words.
+  const free = await use(c.access, "publish_video", await upload("free", null));
+  assert.equal((await confirm(c.access, free.out)).out.status, "done");
+  assert.deepEqual(await one("SELECT page_id, title, caption, status FROM batches WHERE id = 'free'"), { page_id: PAGE, title: "Approved title", caption: "Watch this free", status: "published" });
+
+  for (const [id, change] of [["moved", `page_id = '${OTHER}'`], ["swapped", "video_path = 'movies/other.mp4'"], ["covered", "thumb_path = 'movies/new.jpg'"], ["reshaped", "format = 'reel'"], ["sending", "status = 'uploading'"], ["posted", "status = 'published'"]] as const) {
+    const p = await use(c.access, "publish_video", await upload(id, PAGE));
+    assert.equal(p.out?.status, "waiting", p.text);
+    await q(`UPDATE batches SET ${change} WHERE id = $1`, [id]);
+    changes = [];
+    const r = await confirm(c.access, p.out);
+    assert.equal(r.out.status, "failed", id);
+    assert.match(r.out.error, /changed or posted/);
+    assert.deepEqual(changes, [], id);
+    assert.equal((await one<{ caption: string }>("SELECT caption FROM batches WHERE id = $1", [id]))!.caption, "", "someone else's movie keeps its words");
+  }
+
+  const tried = await upload("tried", PAGE, { fbVideoId: "8801", status: "failed" });
+  assert.match((await use(c.access, "publish_video", tried)).text, /may be on the Page/);
+  const listed = (await use(c.access, "list_uploads", { page_id: PAGE })).out.uploads.map((u: { upload_id: string }) => u.upload_id);
+  assert.ok(!listed.includes("tried") && !listed.includes("moved"));
+});
+
+test("a post Facebook took is never called failed, even when our database breaks right after", { skip }, async () => {
+  const c = await connect();
+  await q(`CREATE FUNCTION break_it() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.fb_post_id LIKE '${PAGE}%' THEN RAISE EXCEPTION 'connection lost'; END IF; RETURN NEW; END $$`);
+  await q("CREATE TRIGGER break_it BEFORE UPDATE ON photo_posts FOR EACH ROW EXECUTE FUNCTION break_it()");
+  try {
+    const args = { page_id: PAGE, message: "Broken afterwards" };
+    changes = [];
+    const p = await use(c.access, "create_text_post", args);
+    assert.equal((await confirm(c.access, p.out)).out.status, "unknown");
+    assert.equal(changes.length, 1);
+    assert.equal((await use(c.access, "create_text_post", args)).out.status, "unknown", "asking again gives the same answer, not a new post");
+  } finally {
+    await q("DROP TRIGGER break_it ON photo_posts");
+    await q("DROP FUNCTION break_it()");
+  }
+});
+
+test("the same post waiting twice goes out once, unless a second one was asked for", { skip }, async () => {
+  const c = await connect();
+  const second = await one<{ id: string }>("INSERT INTO ai_connections (workspace_id, user_id, client_id, client_name, page_ids, scopes, connected_at) VALUES ($1, $2, 'https://claude.ai/x', 'Claude', $3, $4, now()) RETURNING id", [FIRST_WORKSPACE, OWNER, [PAGE], ["pages:read", "pages:publish"]]);
+  const p = await use(c.access, "create_text_post", { page_id: PAGE, message: "From two apps" });
+  const twin = async (again: boolean) =>
+    (await one<{ id: string }>("INSERT INTO ai_actions (workspace_id, connection_id, user_id, page_id, tool, status, input, input_hash, again, expires_at) SELECT workspace_id, $2, user_id, page_id, tool, 'waiting', input, input_hash, $3, expires_at FROM ai_actions WHERE id = $1 RETURNING id", [p.out.approval_id, second!.id, again]))!.id;
+  const other = await twin(false);
+  changes = [];
+  const [a, b] = await Promise.all([confirm(c.access, p.out), http("POST", `/api/ai-actions/${other}/approve`, {}, as("owner"))]);
+  assert.deepEqual([a.out.status, b.body.status].sort(), ["done", "refused"]);
+  assert.equal(changes.length, 1);
+  const wanted = await twin(true);
+  assert.equal((await http("POST", `/api/ai-actions/${wanted}/approve`, {}, as("owner"))).body.status, "done");
+  assert.equal(changes.length, 2);
+
+  // Access taken away while something still waits, as when a file was coming in at that moment.
+  const late = await twin(true);
+  await q("UPDATE ai_connections SET revoked_at = now() WHERE id = $1", [second!.id]);
+  await http("POST", `/api/ai-actions/${late}/approve`, {}, as("owner"));
+  assert.equal(changes.length, 2);
+  await q("DELETE FROM ai_connections WHERE id = $1", [second!.id]);
+});
+
+test("limits hold for calls made at the same moment, and calls come one per request", { skip }, async () => {
+  const { allow } = await import("../auth.js");
+  const let_in = await Promise.all(Array.from({ length: 12 }, () => allow("test-burst", 3, 1)));
+  assert.equal(let_in.filter(Boolean).length, 3);
+  const c = await connect();
+  const call = { jsonrpc: "2.0", id: 1, method: "tools/list" };
+  assert.equal((await app.inject({ method: "POST", url: "/api/mcp", headers: { authorization: `Bearer ${c.access}` }, payload: [call, call] })).statusCode, 400);
+});
+
+test("two settings changes at the same moment both stay", { skip }, async () => {
+  const c = await connect();
+  const change = (body: object) => http("PATCH", `/api/ai-connections/${c.id}`, body, as("owner"));
+  await Promise.all([change({ scopes: ["pages:read"] }), change({ toolsOff: ["get_posts"] }), change({ approveIn: "app" })]);
+  assert.deepEqual(await one("SELECT scopes, tools_off, approve_in FROM ai_connections WHERE id = $1", [c.id]), { scopes: ["pages:read"], tools_off: ["get_posts"], approve_in: "app" });
+});
+
+test("a Reel that was cut off is settled as unclear", { skip }, async () => {
+  const c = await connect();
+  const p = await use(c.access, "create_text_post", { page_id: PAGE, message: "Stands for a Reel" });
+  await upload("cut", PAGE, { status: "uploading" });
+  await q("UPDATE batches SET format = 'reel' WHERE id = 'cut'");
+  await q("UPDATE ai_actions SET status = 'running', started_at = now() - interval '11 minutes', result = '{\"upload_id\":\"cut\"}' WHERE id = $1", [p.out.approval_id]);
+  const { settleMovies } = await import("./perform.js");
+  await settleMovies();
+  assert.equal((await use(c.access, "get_action_status", { approval_id: p.out.approval_id })).out.status, "unknown");
+});
+
+test("deleting waits for a yes in Page Manager, whatever the app says", { skip }, async () => {
+  const c = await connect();
+  changes = [];
+  const p = await use(c.access, "delete_post", { page_id: PAGE, post_id: `${PAGE}_5` });
+  assert.match(p.out.next_step, /settings\/ai-integrations/);
+  assert.equal((await confirm(c.access, p.out)).out.status, "waiting");
+  assert.deepEqual(changes, []);
+  assert.equal((await http("POST", `/api/ai-actions/${p.out.approval_id}/approve`, {}, as("helper"))).status, 403);
+  const yes = await http("POST", `/api/ai-actions/${p.out.approval_id}/approve`, {}, as("owner"));
+  assert.equal(yes.body.status, "done", JSON.stringify(yes.body));
+  assert.deepEqual(changes, [`DELETE ${PAGE}_5`]);
+  assert.equal((await http("POST", `/api/ai-actions/${p.out.approval_id}/approve`, {}, as("owner"))).status, 409);
+});
+
+test("permissions, tool switches and approval place apply from the next call", { skip }, async () => {
+  const c = await connect({ scopes: [] });
+  const no = await use(c.access, "create_text_post", { page_id: PAGE, message: "hi" });
+  assert.ok(no.error);
+  assert.match(no.meta["mcp/www_authenticate"][0], /insufficient_scope/);
+  const change = (patch: object) => http("PATCH", `/api/ai-connections/${c.id}`, patch, as("owner"));
+  assert.equal((await change({ scopes: ["pages:publish"], approveIn: "app" })).status, 200);
+  const p = await use(c.access, "create_text_post", { page_id: PAGE, message: "in the app" });
+  assert.equal((await confirm(c.access, p.out)).out.status, "waiting");
+  await change({ approveIn: "chat", toolsOff: ["create_text_post"] });
+  assert.ok((await confirm(c.access, p.out)).error, "switched off after it was prepared");
+  await change({ toolsOff: [], scopes: [] });
+  assert.ok((await confirm(c.access, p.out)).error, "permission taken back after it was prepared");
+  await change({ pageIds: [OTHER], scopes: ["pages:publish"] });
+  assert.ok((await confirm(c.access, p.out)).error, "Page taken back after it was prepared");
+  assert.equal((await http("POST", `/api/ai-actions/${p.out.approval_id}/decline`, {}, as("owner"))).status, 200);
+  assert.equal((await change({ pageIds: [] })).status, 400);
+});
+
+test("scheduling checks the time and hands the post to Facebook", { skip }, async () => {
+  const c = await connect();
+  assert.ok((await use(c.access, "schedule_post", { page_id: PAGE, message: "soon", scheduled_for: new Date(Date.now() + 60_000).toISOString() })).error);
+  const p = await use(c.access, "schedule_post", { page_id: PAGE, message: "later", scheduled_for: new Date(Date.now() + 86_400_000).toISOString() });
+  const r = await confirm(c.access, p.out);
+  assert.equal(r.out.result?.status, "scheduled", r.text);
+});
+
+test("the log shows what happened, and a waiting photo can be looked at", { skip }, async () => {
+  const c = await connect();
+  const p = await use(c.access, "publish_photo", { page_id: PAGE, message: "look first", images: [image] });
+  const pic = await app.inject({ url: `/api/ai-actions/${p.out.approval_id}/media/0`, headers: as("owner") });
+  assert.equal(pic.headers["content-type"], "image/png");
+  assert.deepEqual(pic.rawPayload, PNG);
+  const s = await http("GET", "/api/ai-connections", undefined, as("owner"));
+  assert.equal(s.body.endpoint, `${HOME}/api/mcp`);
+  assert.equal(s.body.connections.filter((x: { clientId: string }) => x.clientId === CLIENT).length, 1, "connecting again replaces the earlier one");
+  assert.ok(s.body.waiting.some((a: { id: string }) => a.id === p.out.approval_id));
+  const log = await http("GET", "/api/ai-actions", undefined, as("owner"));
+  assert.ok(log.body.actions.some((a: { tool: string; status: string }) => a.tool === "publish_photo" && a.status === "waiting"));
+  assert.equal((await http("POST", `/api/ai-connections/${c.id}/test`, {}, as("owner"))).body.pages[0].token.status, "working");
+});
+
+test("revoking works at once and drops what was waiting; losing the role does too", { skip }, async () => {
+  const c = await connect();
+  const p = await use(c.access, "create_text_post", { page_id: PAGE, message: "too late" });
+  assert.equal((await http("DELETE", `/api/ai-connections/${c.id}`, undefined, as("owner"))).status, 200);
+  assert.equal((await rpc(c.access, "tools/list")).status, 401);
+  assert.equal((await form({ grant_type: "refresh_token", refresh_token: c.refresh, client_id: CLIENT })).body.error, "invalid_grant");
+  assert.equal((await one<{ status: string }>("SELECT status FROM ai_actions WHERE id = $1", [p.out.approval_id]))!.status, "declined");
+  const d = await connect();
+  await q("UPDATE workspace_members SET role = 'contributor' WHERE user_id = $1", [OWNER]);
+  assert.equal((await rpc(d.access, "tools/list")).status, 401);
+  await q("UPDATE workspace_members SET role = 'owner' WHERE user_id = $1", [OWNER]);
+  await http("POST", "/api/oauth/revoke", new URLSearchParams({ token: d.refresh }).toString(), { "content-type": "application/x-www-form-urlencoded" });
+  assert.equal((await rpc(d.access, "tools/list")).status, 401);
+});
+
+test("files go once they are used or have run out", { skip }, async () => {
+  const { cleanMedia } = await import("./media.js");
+  await q("UPDATE ai_media SET expires_at = now() - interval '1 minute'");
+  await cleanMedia();
+  assert.equal((await q("SELECT 1 FROM ai_media")).length, 0);
+  // A movie whose post was unclear keeps its video, as in Uploads, until someone retries or deletes it.
+  const movies = (await q<{ video_path: string }>("SELECT video_path FROM batches WHERE video_path IS NOT NULL")).map((b) => `/b/${b.video_path}`);
+  assert.deepEqual([...bucket.keys()].filter((k) => k.includes("ai-media")).sort(), movies.filter((k) => k.includes("ai-media")).sort());
+});

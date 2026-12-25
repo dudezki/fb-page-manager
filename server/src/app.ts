@@ -23,13 +23,25 @@ import { studioRoutes } from "./routes/studio.js";
 import { thumbnailResultRoutes } from "./routes/thumbnailResults.js";
 import { ownPresetRoutes } from "./routes/ownPresets.js";
 import { wardrobeRoutes } from "./routes/wardrobe.js";
+import { MCP_PUBLIC, mcpRoutes } from "./routes/mcp.js";
+import { aiConnectionRoutes } from "./routes/aiConnections.js";
+import { cleanActions, settleLost } from "./aiApps/actions.js";
+import { cleanConnections } from "./aiApps/connections.js";
+import { cleanMedia } from "./aiApps/media.js";
+import { settleMovies } from "./aiApps/perform.js";
 import { weekPlanRoutes } from "./routes/weekPlan.js";
 import { FIRST_WORKSPACE } from "./migrations/workspaces.js";
 import { inPageWorkspace, openContext } from "./workspace.js";
 
-const PUBLIC = new Set(["/api/auth/login", "/api/auth/logout", "/api/auth/forgot", "/api/auth/request-access", "/api/auth/link", "/api/auth/set-password", "/api/cron/sync", "/api/cron/automation"]);
+const PUBLIC = new Set(["/api/auth/login", "/api/auth/logout", "/api/auth/forgot", "/api/auth/request-access", "/api/auth/link", "/api/auth/set-password", "/api/cron/sync", "/api/cron/automation", ...MCP_PUBLIC]);
 /** Meta calls each Page's webhook without a session; the route checks that Page's own verify token and app secret. */
 const PUBLIC_PREFIXES = ["/api/webhooks/meta/", "/api/webhooks/motion/"];
+
+/** AI apps: finishes large videos, closes requests whose work was cut off, and deletes files that ran out. */
+async function aiAppsUpkeep() {
+  for (const [what, job] of [["videos", settleMovies], ["requests", settleLost], ["files", cleanMedia]] as const)
+    await job().catch((e: unknown) => console.warn(`AI apps, ${what}:`, e instanceof Error ? e.message : e));
+}
 
 /** Sync every connected Page, oldest first, until the time budget runs out. Safe to call repeatedly. */
 export async function runScheduledWork(budgetMs = 240_000) {
@@ -49,6 +61,8 @@ export async function runScheduledWork(budgetMs = 240_000) {
   await q("DELETE FROM login_attempts WHERE at < now() - interval '1 day'");
   await q("DELETE FROM invites WHERE expires_at < now() - interval '7 days'");
   await q("DELETE FROM usage_events WHERE at < now() - interval '30 days'");
+  await cleanConnections();
+  await cleanActions();
   // Storage clean-up: videos already on Facebook don't need the stored copy.
   const videosRemoved = await releasePostedVideos().catch((e) => {
     console.warn("Video clean-up failed:", e instanceof Error ? e.message : e);
@@ -118,9 +132,11 @@ export async function buildApp(onRoute?: (r: { method: string; url: string }) =>
       console.warn("Post automation failed:", e instanceof Error ? e.message : e);
       return null;
     });
+    const upkeep = aiAppsUpkeep();
     try {
       return { ...(await sweep()), posts: await planning };
     } finally {
+      await upkeep;
       await planning; // a failed sweep must not end the job halfway through a week
     }
   });
@@ -138,6 +154,8 @@ export async function buildApp(onRoute?: (r: { method: string; url: string }) =>
   await app.register(calendarRoutes);
   await app.register(weekPlanRoutes);
   await app.register(thumbnailResultRoutes);
+  await app.register(mcpRoutes);
+  await app.register(aiConnectionRoutes);
   app.setNotFoundHandler((_req, reply) => reply.code(404).send({ error: "Not found." }));
   return app;
 }

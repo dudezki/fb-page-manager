@@ -430,7 +430,7 @@ export async function publishDraft(post: PhotoPost, hashtags: string[]) {
     } else res = await sendToFeed(post.pageId, token, photos, {}, { message });
   } catch (e) {
     await backToDraft(post.id);
-    throw new StudioError(friendly(e), 502);
+    throw new StudioError(friendly(e), 502, { cause: e });
   }
   const fbPostId = res.post_id ?? res.id;
   const permalink = await graphGet<{ permalink_url?: string }>(fbPostId, token, { fields: "permalink_url" })
@@ -473,7 +473,7 @@ export async function scheduleDraft(post: PhotoPost, hashtags: string[], at: Dat
     fbPostId = await holdOnFacebook(post.pageId, token, photos, message, at);
   } catch (e) {
     await backToDraft(post.id);
-    throw new StudioError(friendly(e), 502);
+    throw new StudioError(friendly(e), 502, { cause: e });
   }
   const r = await one<Record<string, unknown>>(`UPDATE photo_posts SET fb_post_id = $2, updated_at = now() WHERE id = $1 RETURNING ${COLS}`, [post.id, fbPostId]);
   return row(r!);
@@ -524,7 +524,7 @@ export async function cancelSchedule(post: PhotoPost) {
     } else if (fbId && there) await graphDelete(fbId, token);
   } catch (e) {
     if (e instanceof StudioError) throw e;
-    throw new StudioError(`Still scheduled. ${friendly(e)}`, 502);
+    throw new StudioError(`Still scheduled. ${friendly(e)}`, 502, { cause: e });
   }
   if (live) throw new StudioError("Facebook has already published this post.", 409);
   const r = await backToDraft(post.id);

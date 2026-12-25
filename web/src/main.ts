@@ -15,6 +15,8 @@ const router = createRouter({
     // The sign-in view again, so the panel beside the form carries on between the two.
     { path: "/request-access", name: "request-access", component: () => import("./views/LoginView.vue"), meta: { title: "Request access", public: true } },
     { path: "/set-password", name: "set-password", component: () => import("./views/SetPasswordView.vue"), meta: { title: "Set your password", public: true } },
+    // An AI app sends the person here to say yes. `bare`: signed in, but without the app around it. Contributors are told whose job it is.
+    { path: "/connect-ai", name: "connect-ai", component: () => import("./views/ConnectAiView.vue"), meta: { title: "Connect an AI app", bare: true } },
     { path: "/", name: "home", component: () => import("./views/HomeView.vue"), meta: { title: "Home" } },
     // Uploads, Posts and Videos are one page, Content (Figma 72). Route names are kept; the old addresses redirect below.
     { path: "/content", name: "batches", component: () => import("./views/ContentView.vue"), meta: { title: "Content" } },
@@ -50,6 +52,9 @@ const router = createRouter({
     // People and AI spend are panes of Settings (Figma 72 F). The old addresses redirect below.
     { path: "/settings/people", name: "users", component: () => import("./views/SettingsView.vue"), meta: { title: "People", owner: true } },
     { path: "/settings/ai-spend", name: "ai-spend", component: () => import("./views/SettingsView.vue"), meta: { title: "AI spend and budget", owner: true } },
+    // Named without "settings" because phones get what waits for a yes (App.vue, desktopOnly).
+    { path: "/settings/ai-integrations", name: "ai-integrations", component: () => import("./views/SettingsView.vue"), meta: { title: "AI integrations", owner: true } },
+    { path: "/settings/ai-integrations/:id", name: "ai-integration", component: () => import("./views/SettingsView.vue"), props: true, meta: { title: "AI integration", owner: true } },
     { path: "/ai-spend", redirect: (to) => ({ name: "ai-spend", query: to.query, hash: to.hash }) },
     { path: "/users", redirect: (to) => ({ name: "users", query: to.query, hash: to.hash }) },
     { path: "/settings", name: "settings", component: () => import("./views/SettingsView.vue"), meta: { title: "Settings", owner: true } },
@@ -130,7 +135,9 @@ setSignedOutHandler(() => {
   // (redirecting from here too would loop with the guard's own sign-in check).
   const wasSignedIn = !!store.me;
   store.reset();
-  if (wasSignedIn && !router.currentRoute.value.meta.public) void router.push({ name: "login" });
+  const at = router.currentRoute.value;
+  // An AI app's request to connect would be lost without its address, so sign-in leads back to it.
+  if (wasSignedIn && !at.meta.public) void router.push({ name: "login", query: at.meta.bare ? { next: at.fullPath } : {} });
 });
 
 installMediaLoading();

@@ -1,0 +1,191 @@
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { z } from "zod";
+import { decline, getAction, listActions, type Action } from "../aiApps/actions.js";
+import { SCOPE_WORDS, SCOPES, TOOL_NAMES, TOOLS, type ToolName } from "../aiApps/catalog.js";
+import { approveRequest, checkRequest, getConnection, listConnections, mcpUrl, OAuthProblem, returnTo, revokeConnection, updateConnection } from "../aiApps/connections.js";
+import { permissions, tokenStatus } from "../aiApps/facebook.js";
+import { mediaBytes, mediaOf, MediaError } from "../aiApps/media.js";
+import { approve, messageOf } from "../aiApps/perform.js";
+import { requireOwner, throttle } from "../auth.js";
+import { listPages } from "../facebook/pages.js";
+import { errorReply, HttpError, parse } from "./api.js";
+
+/**
+ * The person's side of AI apps: saying yes to a connection, what each may do, what waits for approval, and the log.
+ * Super admin only, like publishing itself (role table in DEPLOY.md).
+ */
+
+const Id = z.object({ id: z.uuid() });
+const Request_ = z.object({
+  response_type: z.string().max(40),
+  client_id: z.string().max(500),
+  redirect_uri: z.string().max(500),
+  code_challenge: z.string().max(200),
+  code_challenge_method: z.string().max(20),
+  resource: z.string().max(500).optional(),
+  scope: z.string().max(500).optional(),
+  state: z.string().max(2000).optional(),
+});
+const PageIds = z.array(z.string().max(64)).max(200);
+const Scopes = z.array(z.enum(SCOPES)).max(SCOPES.length);
+const ApproveIn = z.enum(["chat", "app"]);
+
+export async function aiConnectionRoutes(app: FastifyInstance) {
+  const route =
+    <T>(fn: (req: FastifyRequest, reply: FastifyReply) => Promise<T>) =>
+    async (req: FastifyRequest, reply: FastifyReply) => {
+      try {
+        return await fn(req, reply);
+      } catch (error) {
+        if (error instanceof OAuthProblem) return reply.code(400).send({ error: error.message });
+        if (error instanceof MediaError) return reply.code(404).send({ error: error.message });
+        return errorReply(reply, error);
+      }
+    };
+  const connectionOf = async (req: FastifyRequest) => {
+    const c = await getConnection(parse(Id, req.params).id);
+    if (!c) throw new HttpError(404, "Connection not found.");
+    return c;
+  };
+  const actionOf = async (req: FastifyRequest): Promise<Action> => {
+    const a = await getAction(parse(Id, req.params).id);
+    if (!a || !a.expiresAt) throw new HttpError(404, "Request not found.");
+    return a;
+  };
+  const myPages = async (ids: string[]) => (await listPages()).filter((p) => ids.includes(p.id)).map((p) => ({ id: p.id, name: p.name, connected: p.connected, needsReconnect: p.needsReconnect }));
+
+  // ---- Saying yes ----
+  /** What the consent page shows. Checked again when the person answers. */
+  app.post(
+    "/api/ai-connections/request",
+    route(async (req) => {
+      const user = requireOwner(req);
+      const r = parse(Request_, req.body);
+      await throttle(`ai-connect:${user.id}`, 30, 10);
+      const client = await checkRequest(r);
+      const asked = SCOPES.filter((s) => r.scope?.split(" ").includes(s));
+      return { app: { name: client.name, host: client.host }, scopes: SCOPES.map((id) => ({ id, ...SCOPE_WORDS[id], asked: !asked.length || asked.includes(id) })), pages: await myPages(user.pageIds) };
+    }),
+  );
+  app.post(
+    "/api/ai-connections/approve",
+    route(async (req) => {
+      const user = requireOwner(req);
+      const b = parse(z.object({ request: Request_, pageIds: PageIds.min(1, "Choose at least one Page."), scopes: Scopes, approveIn: ApproveIn }), req.body);
+      const client = await checkRequest(b.request);
+      return { redirectTo: await approveRequest(user, client, b.request, b) };
+    }),
+  );
+  app.post(
+    "/api/ai-connections/deny",
+    route(async (req) => {
+      requireOwner(req);
+      const { request } = parse(z.object({ request: Request_ }), req.body);
+      await checkRequest(request);
+      return { redirectTo: returnTo(request, { error: "access_denied", error_description: "The person said no." }) };
+    }),
+  );
+
+  // ---- Settings ----
+  app.get(
+    "/api/ai-connections",
+    route(async (req) => {
+      const user = requireOwner(req);
+      const [connections, pages, waiting] = await Promise.all([listConnections(), myPages(user.pageIds), listActions({ waiting: true })]);
+      return {
+        endpoint: mcpUrl(),
+        connections: connections.map(({ workspaceId: _w, userId, ...c }) => ({ ...c, mine: userId === user.id })),
+        pages,
+        waiting,
+        scopes: SCOPES.map((id) => ({ id, ...SCOPE_WORDS[id] })),
+        tools: TOOL_NAMES.map((name) => ({ name, ...TOOLS[name] })),
+      };
+    }),
+  );
+  app.patch(
+    "/api/ai-connections/:id",
+    route(async (req) => {
+      const user = requireOwner(req);
+      const c = await connectionOf(req);
+      const patch = parse(z.object({ pageIds: PageIds, scopes: Scopes, toolsOff: z.array(z.enum(TOOL_NAMES as [ToolName, ...ToolName[]])).max(TOOL_NAMES.length), approveIn: ApproveIn }).partial().strict(), req.body);
+      const { workspaceId: _w, userId: _u, ...next } = await updateConnection(user, c, patch);
+      return next;
+    }),
+  );
+  app.delete(
+    "/api/ai-connections/:id",
+    route(async (req) => {
+      requireOwner(req);
+      await revokeConnection(await connectionOf(req));
+      return { ok: true };
+    }),
+  );
+  /** Tries every Page of a connection against Facebook, reading only. */
+  app.post(
+    "/api/ai-connections/:id/test",
+    route(async (req) => {
+      const user = requireOwner(req);
+      const c = await connectionOf(req);
+      await throttle(`ai-test:${user.id}`, 10, 5);
+      const pages = (await listPages()).filter((p) => c.pageIds.includes(p.id));
+      return {
+        pages: await Promise.all(
+          pages.map(async (p) => {
+            try {
+              const token = await tokenStatus(p);
+              return { id: p.id, name: p.name, token, permissions: token.status === "working" ? await permissions(p.id) : null };
+            } catch (e) {
+              return { id: p.id, name: p.name, token: { status: "unreachable", detail: messageOf(e) }, permissions: null };
+            }
+          }),
+        ),
+      };
+    }),
+  );
+
+  // ---- Waiting and done ----
+  app.get(
+    "/api/ai-actions",
+    route(async (req) => {
+      requireOwner(req);
+      // Not strict: Vercel's rewrite adds its own `path` to every query.
+      const { before } = parse(z.object({ before: z.iso.datetime({ offset: true }).optional() }), req.query);
+      const actions = await listActions({ before, limit: 50 });
+      return { actions, next: actions.length === 50 ? actions.at(-1)!.createdAt : null };
+    }),
+  );
+  /** A file of a request that waits, so the person sees what they approve. */
+  app.get(
+    "/api/ai-actions/:id/media/:n",
+    route(async (req, reply) => {
+      const user = requireOwner(req);
+      const a = await actionOf(req);
+      const { n } = parse(z.object({ n: z.coerce.number().int().min(0).max(9) }), req.params);
+      const mediaId = a.input.media?.[n];
+      if (!mediaId) throw new HttpError(404, "File not found.");
+      const [m] = await mediaOf(user.workspaceId, [mediaId]);
+      if (!m!.mime.startsWith("image/")) throw new HttpError(415, "Only pictures can be shown here.");
+      const bytes = await mediaBytes(m!); // before the type is set, so a storage problem is still answered in words
+      return reply.type(m!.mime).header("cache-control", "private, max-age=3600").send(bytes);
+    }),
+  );
+  app.post(
+    "/api/ai-actions/:id/approve",
+    route(async (req) => {
+      const user = requireOwner(req);
+      const a = await actionOf(req);
+      if (a.status !== "waiting") throw new HttpError(409, "This request was already settled.");
+      if (!a.pageId || !user.pageIds.includes(a.pageId)) throw new HttpError(404, "Request not found.");
+      return approve(a.id, user);
+    }),
+  );
+  app.post(
+    "/api/ai-actions/:id/decline",
+    route(async (req) => {
+      const user = requireOwner(req);
+      const a = await actionOf(req);
+      if (!(await decline(a.id, user.id))) throw new HttpError(409, "This request was already settled.");
+      return { ok: true };
+    }),
+  );
+}

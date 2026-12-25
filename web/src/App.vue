@@ -34,9 +34,11 @@ const booting = ref(true);
 void router.isReady().finally(() => (booting.value = false));
 const bootSkeleton = useSkeleton(booting);
 // The bones are the signed-in app's frame, so a signed-out visitor never sees them.
-const bootsIntoApp = store.wasSignedIn() && !router.resolve(window.location.pathname).meta.public;
+const bootMeta = router.resolve(window.location.pathname).meta;
+const bootsIntoApp = store.wasSignedIn() && !bootMeta.public && !bootMeta.bare;
 
-const signedIn = computed(() => !route.meta.public && !!store.me);
+/** The app around the screen; not there on the sign-in screens, nor while saying yes to an AI app. */
+const signedIn = computed(() => !route.meta.public && !route.meta.bare && !!store.me);
 const nav = computed(() => {
   const items: { to: string; label: string; icon: IconName }[] = [
     { to: "/", label: "Home", icon: "home" },
@@ -65,7 +67,7 @@ const tabs = computed(() => {
 });
 const showTabs = computed(() => route.name !== "batch" && route.name !== "new-batch" && route.name !== "post" && route.name !== "inbox-thread");
 /** Settings, People and Characters are desktop tools; phones get a short note instead. */
-const desktopOnly = computed(() => typeof route.name === "string" && (route.name === "users" || route.name === "characters" || route.name === "assets" || route.name === "page-data" || route.name === "audience" || route.name.startsWith("settings")));
+const desktopOnly = computed(() => typeof route.name === "string" && (route.name === "users" || route.name === "characters" || route.name === "assets" || route.name === "page-data" || route.name === "audience" || route.name === "ai-integration" || route.name.startsWith("settings")));
 /** Screens that fill the main area and set their own insets. */
 const edgeToEdge = computed(() => typeof route.name === "string" && (route.name.startsWith("inbox") || route.name.startsWith("automation")));
 const sheetOpen = ref(false);

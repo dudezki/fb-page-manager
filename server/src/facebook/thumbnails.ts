@@ -25,8 +25,9 @@ export class ThumbError extends Error {
   constructor(
     message: string,
     readonly status = 400,
+    options?: ErrorOptions,
   ) {
-    super(message);
+    super(message, options);
   }
 }
 
@@ -208,7 +209,7 @@ async function setPreferred(pageId: string, videoId: string, token: string, imag
   try {
     await graphPost(`${videoId}/thumbnails`, token, form);
   } catch (e) {
-    throw new ThumbError(friendly(e), 502);
+    throw new ThumbError(friendly(e), 502, { cause: e });
   }
   const [{ picture, best }] = await Promise.all([thumbnailOf(videoId, token), changed(image, note)]);
   if (picture) await q("UPDATE posts SET thumbnail_url = $2 WHERE id = $1", [videoId, picture]);
@@ -483,6 +484,15 @@ export async function applyUploaded(pageId: string, videoId: string, jpeg: Buffe
   const token = await tokenFor(pageId);
   await videoOnPage(pageId, videoId, token);
   return { thumbnail: await setPreferred(pageId, videoId, token, new Blob([new Uint8Array(jpeg)], { type: "image/jpeg" }), "upload.jpg", { kind, userId }) };
+}
+
+/** Uses a finished image as it is, JPEG or PNG, for a file that didn't come through the browser. */
+export async function applyImageFile(pageId: string, videoId: string, bytes: Buffer, userId: string) {
+  const type = imageMime(bytes);
+  if (type !== "image/jpeg" && type !== "image/png") throw new ThumbError("Facebook takes JPEG or PNG thumbnails.", 415);
+  const token = await tokenFor(pageId);
+  await videoOnPage(pageId, videoId, token);
+  return { thumbnail: await setPreferred(pageId, videoId, token, new Blob([new Uint8Array(bytes)], { type }), `upload.${type.split("/")[1]}`, { kind: "upload", userId }) };
 }
 
 /** Puts back the thumbnail that a change replaced, from the copy kept then. */

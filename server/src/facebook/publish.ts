@@ -27,6 +27,11 @@ export function fullCaption(b: Pick<Batch, "caption" | "hashtags">) {
   return [b.caption.trim(), b.hashtags.join(" ")].filter(Boolean).join("\n\n");
 }
 
+/** What a person approved, for a movie posted by an AI app. */
+export type ApprovedMovie = Pick<Batch, "pageId" | "format" | "videoPath" | "thumbPath" | "title" | "caption">;
+const sameMovie = (b: Batch, a: ApprovedMovie) => (Object.keys(a) as (keyof ApprovedMovie)[]).every((k) => b[k] === a[k]);
+export const MOVIE_CHANGED = "This movie was changed or posted after it was prepared. Prepare it again.";
+
 /** Everything that can be checked before calling Facebook. */
 export async function preflight(b: Batch, scheduledFor: string | null) {
   const errors: string[] = [];
@@ -268,11 +273,13 @@ export async function continueUpload(batchId: string): Promise<Batch> {
  * Starts posting. Reels upload and post within this request. Regular videos open a resumable
  * session and send the first round; the browser calls continueUpload() for the rest.
  * A conditional status update guarantees only one upload per batch at a time.
+ * With `approved`, it posts only if the movie is still exactly what a person said yes to.
  */
-export async function publish(batchId: string, scheduledFor: string | null): Promise<Batch> {
+export async function publish(batchId: string, scheduledFor: string | null, approved?: ApprovedMovie): Promise<Batch> {
   const startedAt = Date.now();
   const b = await getBatch(batchId);
   if (!b) throw new PublishError("Batch not found.", 404);
+  if (approved && !sameMovie(b, approved)) throw new PublishError(MOVIE_CHANGED, 409);
   const { errors, warnings } = await preflight(b, scheduledFor);
   if (errors.length) throw new PublishError(errors.join(" "));
   // Upload links outlive the check made when a file was attached, so look at the stored files again before posting.
@@ -285,10 +292,12 @@ export async function publish(batchId: string, scheduledFor: string | null): Pro
   const claimed = await q(
     `UPDATE batches SET status = 'uploading', error = NULL, warnings = $2, scheduled_for = $3, submitted_at = now(), updated_at = now(),
        upload_session_id = NULL, upload_from = NULL, upload_to = NULL, upload_lease_until = now() + interval '4 minutes'
-     WHERE id = $1 AND status NOT IN ('uploading','scheduled','published') RETURNING id`,
-    [batchId, JSON.stringify(warnings), scheduledFor],
+     WHERE id = $1 AND status NOT IN ('uploading','scheduled','published')
+       AND ($4::jsonb IS NULL OR (page_id = $4->>'pageId' AND format = $4->>'format' AND video_path = $4->>'videoPath' AND thumb_path IS NOT DISTINCT FROM $4->>'thumbPath' AND title = $4->>'title' AND caption = $4->>'caption'))
+     RETURNING id`,
+    [batchId, JSON.stringify(warnings), scheduledFor, approved ? JSON.stringify(approved) : null],
   );
-  if (!claimed.length) throw new PublishError("This batch is already being posted.", 409);
+  if (!claimed.length) throw new PublishError(approved ? MOVIE_CHANGED : "This batch is already being posted.", 409);
 
   const token = (await getPageToken(b.pageId!))!;
   if (b.format === "video") {
