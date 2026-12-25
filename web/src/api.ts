@@ -1,4 +1,5 @@
 import type { Design } from "./lib/coverText";
+import type { YouTubeAsk } from "./lib/youtubeApi";
 import type { CustomOutfit } from "./lib/wardrobeApi";
 
 export type BatchStatus = "new" | "in_progress" | "uploading" | "scheduled" | "published" | "failed" | "removed";
@@ -109,6 +110,8 @@ export interface Me {
     aiReady: AiProviderId[];
     timezone: string;
     minPostsForStrategy: number;
+    /** YouTube channels can be connected (GOOGLE_CLIENT_ID and YOUTUBE_SYNC on the server). */
+    youtube: boolean;
     mailConfigured: boolean;
     storageConfigured: boolean;
   };
@@ -852,8 +855,9 @@ export const api = {
   /** `id` is the AI request that wrote the caption. */
   rateCaption: (id: string, rating: number | null) => request<{ rating: number | null }>("PUT", `/api/captions/${enc(id)}/rating`, { rating }),
   slots: (id: string) => request<Slots>("GET", `/api/batches/${enc(id)}/slots`),
-  publish: (id: string, mode: "now" | "schedule", scheduledFor?: string) =>
-    request<{ batch: Batch }>("POST", `/api/batches/${enc(id)}/publish`, { mode, scheduledFor }),
+  /** `youtube`: its copy for the Page's channel, or null for Facebook only. */
+  publish: (id: string, mode: "now" | "schedule", scheduledFor: string | undefined, youtube: YouTubeAsk | null) =>
+    request<{ batch: Batch }>("POST", `/api/batches/${enc(id)}/publish`, { mode, scheduledFor, youtube }),
   continueUpload: (id: string) => request<{ batch: Batch }>("POST", `/api/batches/${enc(id)}/publish/continue`, {}),
 
   // Settings

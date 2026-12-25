@@ -110,6 +110,8 @@ import { getPageSettings, PageSettingsFormSchema, PageSettingsSchema, savePageSe
 import { defaultSystemInstruction, getSettings, saveSettings, SettingsSchema } from "../settings.js";
 import { StudioError } from "../studio/studio.js";
 import { WardrobeError } from "../studio/wardrobe.js";
+import { YouTubeError } from "../youtube/google.js";
+import { YouTubeAskSchema } from "./youtubeAsk.js";
 import { saveThumbnailDefault, ThumbnailDesignSchema, thumbnailDefaults } from "../thumbnailDefaults.js";
 
 const IdParam = z.object({ id: z.string().min(1).max(120) });
@@ -161,7 +163,8 @@ export function errorReply(reply: FastifyReply, error: unknown) {
     error instanceof ThumbError ||
     error instanceof ModelListError ||
     error instanceof StudioError ||
-    error instanceof WardrobeError
+    error instanceof WardrobeError ||
+    error instanceof YouTubeError
   ) {
     return reply.code(error.status).send({ error: error.message });
   }
@@ -352,6 +355,8 @@ export async function apiRoutes(app: FastifyInstance) {
           minPostsForStrategy: MIN_POSTS_FOR_STRATEGY,
           mailConfigured: mailConfigured(),
           storageConfigured: storageReady(),
+          /** Channels can be connected and videos sent. */
+          youtube: config.youtube.on,
         },
       };
     }),
@@ -783,9 +788,9 @@ export async function apiRoutes(app: FastifyInstance) {
     route(async (req) => {
       requireOwner(req);
       const p = parse(IdParam, req.params);
-      const body = parse(z.object({ mode: z.enum(["now", "schedule"]), scheduledFor: z.iso.datetime({ offset: true }).optional() }).strict(), req.body);
+      const body = parse(z.object({ mode: z.enum(["now", "schedule"]), scheduledFor: z.iso.datetime({ offset: true }).optional(), youtube: YouTubeAskSchema.nullish() }).strict(), req.body);
       if (body.mode === "schedule" && !body.scheduledFor) throw new HttpError(400, "Pick a time to schedule.");
-      return { batch: outward(await publish(p.id, body.mode === "schedule" ? body.scheduledFor! : null)) };
+      return { batch: outward(await publish(p.id, body.mode === "schedule" ? body.scheduledFor! : null, undefined, body.youtube === undefined ? "automatic" : body.youtube)) };
     }),
   );
 

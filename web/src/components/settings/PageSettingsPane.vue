@@ -21,6 +21,7 @@ import AiKeyNotice from "../AiKeyNotice.vue";
 import { useAiReady } from "../../lib/aiReady";
 import TextModelPicker from "./TextModelPicker.vue";
 import MessengerWebhook from "./MessengerWebhook.vue";
+import YouTubeChannel from "./YouTubeChannel.vue";
 import SavedReplies from "./SavedReplies.vue";
 
 /** Everything that belongs to one Page: its profile, persona and role, caption instruction, rules, model and time zone. */
@@ -81,6 +82,7 @@ const pageSections = [
   { title: "Saved replies", note: 1, body: 28.5 },
   { title: "AI Gateway key", note: 0, body: 84.75 },
   { title: "Inbox webhook", note: 2, body: 277.75 },
+  ...(store.me?.app.youtube ? [{ title: "YouTube", note: 1, body: 84 }] : []),
 ];
 const rulesText = ref("");
 const workspace = ref<Settings | null>(null);
@@ -578,6 +580,8 @@ onBeforeUnmount(() => window.removeEventListener("beforeunload", beforeUnload));
       <AiGatewayKey :page-id="page.id" :page-name="page.name" />
 
       <MessengerWebhook :page-id="page.id" :page-name="page.name" />
+
+      <YouTubeChannel :page-id="page.id" :page-name="page.name" />
 
       <div class="sticky bottom-0 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line bg-app/95 py-3 backdrop-blur-sm">
         <button class="btn btn-primary" :disabled="saveBusy || !dirty || !!problem">{{ saveBusy ? "Saving…" : "Save Page settings" }}</button>

@@ -21,6 +21,10 @@ import StatusBadge from "../components/StatusBadge.vue";
 import { bytes, duration, toLocalInput, when } from "../format";
 import { useAppStore } from "../stores/app";
 import { useUploadsStore } from "../stores/uploads";
+import YouTubeCopyPanel from "../components/YouTubeCopyPanel.vue";
+import YouTubeNotice from "../components/YouTubeNotice.vue";
+import { useYouTubeCopy } from "../composables/useYouTubeCopy";
+import { visibilityName } from "../lib/youtubeApi";
 import AiKeyNotice from "../components/AiKeyNotice.vue";
 import { useAiReady } from "../lib/aiReady";
 import { uploadFile } from "../upload";
@@ -248,6 +252,13 @@ watch(
 
 const scheduledIso = computed(() => (pickedTime.value ? new Date(pickedTime.value).toISOString() : null));
 
+// The Page's YouTube twin: this movie can go there too, once Facebook has it.
+const youtube = useYouTubeCopy(
+  () => (store.isOwner && store.me?.app.youtube && batch.value && !locked.value ? form.value.pageId : null),
+  () => ({ title: form.value.title, text: [form.value.caption.trim(), hashtags.value.join(" ")].filter(Boolean).join("\n\n") }),
+);
+const { ask: youtubeAsk, problem: youtubeProblem, twin: youtubeTwin } = youtube;
+
 async function openConfirm() {
   if (!(await save())) return;
   // Re-check with the chosen time so the dialog shows real blockers.
@@ -297,7 +308,7 @@ async function publish() {
   error.value = null;
   // Runs in the shared store: the upload job (and the ring) appear at once, and a regular video
   // keeps sending in rounds while you move around the app.
-  const started = uploads.publish(batch.value, mode.value, mode.value === "schedule" ? (scheduledIso.value ?? undefined) : undefined);
+  const started = uploads.publish(batch.value, mode.value, mode.value === "schedule" ? (scheduledIso.value ?? undefined) : undefined, youtubeAsk.value);
   started.catch(() => undefined); // handled below, after the animation
   await flyToRing();
   confirmOpen.value = false;
@@ -713,6 +724,8 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
           </template>
         </section>
 
+        <YouTubeCopyPanel v-if="store.isOwner && form.pageId" :copy="youtube" :page-id="form.pageId" />
+
         <p v-if="!store.isOwner" class="rounded-md bg-raised px-3 py-2 text-small text-fg-2">
           When the caption is ready, save it. The Page owner reviews it and schedules the post.
         </p>
@@ -772,6 +785,15 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
           <dd class="text-fg-2">
             {{ foldPreview }}<template v-if="form.caption.length > 125">… <span class="text-fg-3">(See more)</span></template>
           </dd>
+          <template v-if="youtubeAsk && youtubeTwin">
+            <dt class="text-fg-3">YouTube</dt>
+            <dd class="min-w-0 break-words">
+              {{ youtubeTwin.title }} ·
+              {{ mode === "schedule" && youtubeAsk.visibility === "public" ? "private until the same time, then public" : visibilityName(youtubeAsk.visibility) }}
+              <span class="block text-fg-2">{{ youtubeAsk.title }}</span>
+              <span v-if="mode === 'schedule' && youtubeAsk.visibility === 'public'" class="block text-cap text-fg-3">To change or cancel it later, use YouTube Studio as well.</span>
+            </dd>
+          </template>
         </dl>
         <ul v-if="preflight.errors.length" class="notice notice-bad mt-4 space-y-1">
           <li v-for="e in preflight.errors" :key="e">{{ e }}</li>
@@ -779,16 +801,18 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
         <ul v-if="preflight.warnings.length" class="notice notice-warn mt-3 space-y-1">
           <li v-for="w in preflight.warnings" :key="w">{{ w }}</li>
         </ul>
+        <p v-if="youtubeProblem" role="alert" class="notice notice-warn mt-3">{{ youtubeProblem }}</p>
         <p class="mt-4 text-cap text-fg-3">
           Posts are public. The server sends the video and thumbnail to Facebook; keep this tab open until it finishes (up to a few minutes).
         </p>
+        <YouTubeNotice v-if="youtubeAsk" class="mt-3" />
         <div class="mt-5 flex justify-end gap-2 max-md:flex-col-reverse">
           <button type="button" class="btn btn-ghost" @click="confirmOpen = false">Cancel</button>
           <button
             type="button"
             class="btn btn-primary"
             :disabled="
-              publishing || (mode === 'schedule' && !pickedTime) || preflight.errors.some((e) => !e.startsWith('Schedule') && !e.includes('scheduled'))
+              publishing || !!youtubeProblem || (mode === 'schedule' && !pickedTime) || preflight.errors.some((e) => !e.startsWith('Schedule') && !e.includes('scheduled'))
             "
             @click="publish"
           >

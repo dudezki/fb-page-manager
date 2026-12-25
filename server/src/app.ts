@@ -32,8 +32,11 @@ import { settleMovies } from "./aiApps/perform.js";
 import { weekPlanRoutes } from "./routes/weekPlan.js";
 import { FIRST_WORKSPACE } from "./migrations/workspaces.js";
 import { inPageWorkspace, openContext } from "./workspace.js";
+import { youtubeRoutes } from "./routes/youtube.js";
+import { channelUpkeep } from "./youtube/channels.js";
+import { runUploads } from "./youtube/upload.js";
 
-const PUBLIC = new Set(["/api/auth/login", "/api/auth/logout", "/api/auth/forgot", "/api/auth/request-access", "/api/auth/link", "/api/auth/set-password", "/api/cron/sync", "/api/cron/automation", ...MCP_PUBLIC]);
+const PUBLIC = new Set(["/api/auth/login", "/api/auth/logout", "/api/auth/forgot", "/api/auth/request-access", "/api/auth/link", "/api/auth/set-password", "/api/cron/sync", "/api/cron/automation", "/api/cron/youtube", "/api/youtube/callback", ...MCP_PUBLIC]);
 /** Meta calls each Page's webhook without a session; the route checks that Page's own verify token and app secret. */
 const PUBLIC_PREFIXES = ["/api/webhooks/meta/", "/api/webhooks/motion/"];
 
@@ -141,6 +144,16 @@ export async function buildApp(onRoute?: (r: { method: string; url: string }) =>
     }
   });
 
+  /** Sends movies to YouTube in rounds, checks its connections, and drops files it no longer needs. Every 5 minutes (vercel.json). */
+  app.get("/api/cron/youtube", async (req, reply) => {
+    if (!config.cronSecret || !sameSecret(req.headers.authorization, `Bearer ${config.cronSecret}`)) return reply.code(401).send({ error: "Unauthorized." });
+    const channels = await channelUpkeep().catch((e: unknown) => {
+      console.warn("YouTube channel check failed:", e instanceof Error ? e.message : e);
+      return null;
+    });
+    return { channels, ...(await runUploads()) };
+  });
+
   await app.register(apiRoutes);
   await app.register(studioRoutes);
   await app.register(wardrobeRoutes);
@@ -156,6 +169,7 @@ export async function buildApp(onRoute?: (r: { method: string; url: string }) =>
   await app.register(thumbnailResultRoutes);
   await app.register(mcpRoutes);
   await app.register(aiConnectionRoutes);
+  await app.register(youtubeRoutes);
   app.setNotFoundHandler((_req, reply) => reply.code(404).send({ error: "Not found." }));
   return app;
 }

@@ -45,6 +45,11 @@ const Env = z.object({
   AUTOMATIC_SENDING: z.enum(["on", "off"]).default("off"),
   // Hosts of the AI apps that may ask to be connected (Settings > AI Integrations), separated by commas.
   AI_CLIENT_HOSTS: z.string().default("chatgpt.com,claude.ai"),
+  // Google web client that connects a Page's YouTube channel (docs/youtube.md). Without both, YouTube stays hidden.
+  GOOGLE_CLIENT_ID: z.string().default(""),
+  GOOGLE_CLIENT_SECRET: z.string().default(""),
+  // Whether channels can be connected and videos sent to YouTube. "off" stops both at once; disconnecting always works.
+  YOUTUBE_SYNC: z.enum(["on", "off"]).default("off"),
   AI_PROVIDER: z.enum(["anthropic", "ollama", "gateway"]).default("anthropic"),
   // Vercel AI Gateway model for text, as "creator/model". On Vercel the Gateway signs in by itself;
   // elsewhere it needs AI_GATEWAY_API_KEY.
@@ -79,6 +84,11 @@ export const config = {
   liveSocket: env.LIVE_SOCKET === "on",
   automaticSending: env.AUTOMATIC_SENDING === "on",
   aiClientHosts: env.AI_CLIENT_HOSTS.split(",").map((h) => h.trim().toLowerCase()).filter(Boolean),
+  youtube: {
+    clientId: env.GOOGLE_CLIENT_ID.trim(),
+    clientSecret: env.GOOGLE_CLIENT_SECRET.trim(),
+    on: env.YOUTUBE_SYNC === "on" && !!env.GOOGLE_CLIENT_ID.trim() && !!env.GOOGLE_CLIENT_SECRET.trim(),
+  },
   facebook: { graphVersion: env.FB_GRAPH_VERSION },
   ai: {
     defaultProvider: env.AI_PROVIDER,
