@@ -1,0 +1,154 @@
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref } from "vue";
+import { RouterLink, useRoute } from "vue-router";
+import { ApiError } from "../api";
+import ModelLogo from "../components/ModelLogo.vue";
+import SkeletonRegion from "../components/SkeletonRegion.vue";
+import BoneLine from "../components/skeletons/BoneLine.vue";
+import { useSkeleton } from "../composables/useSkeleton";
+import { aiIntegrationsApi, maker, SCOPE_NAMES, type ApproveIn, type ConnectInfo, type ConnectRequest, type Scope } from "../lib/aiIntegrations";
+import { useAppStore } from "../stores/app";
+
+/**
+ * Where an AI app sends the person to say yes (Figma 83, C and D). The app's request is checked by the server before
+ * anything is shown, and again with the answer; only the server decides where the browser goes next.
+ */
+const store = useAppStore();
+const route = useRoute();
+
+const FIELDS = ["response_type", "client_id", "redirect_uri", "code_challenge", "code_challenge_method", "resource", "scope", "state"];
+const request: ConnectRequest = Object.fromEntries(FIELDS.flatMap((k) => (typeof route.query[k] === "string" ? [[k, route.query[k] as string]] : [])));
+
+const info = ref<ConnectInfo | null>(null);
+/** `known`: the server said no, so trying again won't help. */
+const problem = ref<{ known: boolean; text: string } | null>(null);
+const loading = ref(false);
+const skeleton = useSkeleton(loading);
+const chosen = reactive({ pageIds: [] as string[], scopes: [] as Scope[], approveIn: "chat" as ApproveIn });
+const ABOUT: Record<Scope, string> = {
+  "pages:read": "See posts, comments, reactions and numbers",
+  "pages:publish": "Post and schedule, after you say yes",
+  "pages:manage": "Edit posts, reply to and hide comments",
+  "pages:delete": "Delete posts, approved in Page Manager",
+};
+const options = computed(() => info.value?.scopes.filter((s) => s.id !== "pages:read") ?? []);
+
+async function load() {
+  if (!store.isOwner) return;
+  loading.value = true;
+  problem.value = null;
+  try {
+    const i = await aiIntegrationsApi.connectInfo(request);
+    chosen.scopes = i.scopes.filter((s) => s.asked && s.id !== "pages:delete").map((s) => s.id);
+    // With more Pages the person picks, so none is shared by accident.
+    chosen.pageIds = i.pages.length === 1 ? [i.pages[0]!.id] : [];
+    info.value = i;
+  } catch (e) {
+    problem.value = { known: e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 429, text: e instanceof Error ? e.message : String(e) };
+  } finally {
+    loading.value = false;
+  }
+}
+onMounted(load);
+
+const busy = ref<"yes" | "no" | null>(null);
+const error = ref<string | null>(null);
+const noPage = ref(false);
+const pagesBox = ref<HTMLElement | null>(null);
+async function answer(yes: boolean) {
+  if (busy.value) return;
+  error.value = null;
+  if (yes && !chosen.pageIds.length) {
+    noPage.value = true;
+    pagesBox.value?.querySelector("input")?.focus();
+    return;
+  }
+  busy.value = yes ? "yes" : "no";
+  try {
+    const { redirectTo } = yes ? await aiIntegrationsApi.connect({ request, ...chosen }) : await aiIntegrationsApi.deny(request);
+    window.location.assign(redirectTo); // stays busy until the browser has left
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : String(e);
+    busy.value = null;
+  }
+}
+
+const line = "flex min-h-[37px] items-center gap-3 border-b border-line py-[9px] max-md:min-h-[45px] max-md:py-[13px]";
+const box = "size-[18px] shrink-0 accent-[var(--color-accent)]";
+const label = "block w-full border-b border-line py-2 text-body font-semibold";
+</script>
+
+<template>
+  <main class="mx-auto w-full max-w-[600px] px-5 pt-6 pb-10 md:px-11 md:pt-[72px]">
+    <template v-if="!store.isOwner">
+      <h1 class="text-page font-semibold text-balance">Only the super admin can connect AI apps</h1>
+      <p class="mt-2.5 text-body text-fg-2">Ask them to connect it.</p>
+      <RouterLink to="/" class="btn btn-secondary mt-5">Go to Page Manager</RouterLink>
+    </template>
+
+    <div v-else-if="problem" role="alert">
+      <h1 class="text-page font-semibold text-balance">{{ problem.known ? "This app can’t be connected" : "Couldn’t check this app" }}</h1>
+      <p class="mt-2.5 text-body wrap-anywhere text-fg-2">{{ problem.text }}{{ problem.known ? " Nothing was shared." : "" }}</p>
+      <RouterLink v-if="problem.known" to="/" class="btn btn-secondary mt-5">Go to Page Manager</RouterLink>
+      <button v-else type="button" class="btn btn-secondary mt-5" @click="load">Try again</button>
+    </div>
+
+    <SkeletonRegion v-else-if="skeleton" label="Checking the app…">
+      <BoneLine :line="32" class="w-96 max-w-full" />
+      <BoneLine :line="28" class="mt-[18px] w-80 max-w-full" />
+      <div v-for="(rows, i) in [3, 4, 2]" :key="i" class="mt-[18px]">
+        <div class="border-b border-line py-2"><BoneLine :line="20" class="w-32" /></div>
+        <div v-for="r in rows" :key="r" class="border-b border-line" :class="i === 1 ? 'py-[18px]' : 'py-[8px]'"><BoneLine :line="20" class="w-40" /></div>
+      </div>
+      <span class="bone mt-[18px] h-[46px] w-36 rounded-md" />
+    </SkeletonRegion>
+
+    <form v-else-if="info" class="fade-in" @submit.prevent="answer(true)">
+      <h1 class="text-[24px] leading-8 font-semibold text-balance">{{ info.app.name }} wants to use your Pages</h1>
+      <p class="mt-[18px] flex items-center gap-2.5 text-body text-fg-2"><ModelLogo :provider="maker(info.app.host)" :size="28" /> From {{ info.app.host }}. Signed in as you, the super admin.</p>
+
+      <template v-if="info.pages.length">
+        <fieldset ref="pagesBox" class="mt-[18px] min-w-0" :aria-describedby="noPage ? 'no-page' : undefined">
+          <legend :class="label">Which Pages?<span v-if="noPage" id="no-page" role="alert" class="ml-3 text-small font-medium text-bad">Choose at least one.</span></legend>
+          <label v-for="p in info.pages" :key="p.id" :class="line" class="cursor-pointer">
+            <input v-model="chosen.pageIds" type="checkbox" :value="p.id" :class="box" @change="noPage = false" />
+            <span class="min-w-0 text-body wrap-anywhere">{{ p.name }}</span>
+          </label>
+        </fieldset>
+
+        <fieldset class="mt-[18px] min-w-0">
+          <legend :class="label">What may it do?</legend>
+          <div :class="line">
+            <span class="min-w-0 flex-1"
+              ><span class="block text-body">{{ SCOPE_NAMES["pages:read"] }}</span><span class="mt-0.5 block text-small text-fg-3">{{ ABOUT["pages:read"] }}</span></span
+            >
+            <span class="text-small text-fg-3">Always</span>
+          </div>
+          <label v-for="s in options" :key="s.id" :class="line" class="cursor-pointer">
+            <input v-model="chosen.scopes" type="checkbox" :value="s.id" :class="box" />
+            <span class="min-w-0"
+              ><span class="block text-body">{{ SCOPE_NAMES[s.id] }}</span><span class="mt-0.5 block text-small text-fg-3">{{ ABOUT[s.id] }}</span></span
+            >
+          </label>
+        </fieldset>
+
+        <fieldset class="mt-[18px] min-w-0">
+          <legend :class="label">Where do you approve posts?</legend>
+          <label :class="line" class="cursor-pointer"><input v-model="chosen.approveIn" type="radio" name="approve" value="chat" :class="box" /><span class="text-body">In the chat</span></label>
+          <label :class="line" class="cursor-pointer"><input v-model="chosen.approveIn" type="radio" name="approve" value="app" :class="box" /><span class="text-body">Only in Page Manager</span></label>
+        </fieldset>
+
+        <div class="mt-[18px] flex gap-2.5 max-md:flex-col">
+          <button class="btn btn-primary h-[46px] px-5" :disabled="!!busy">{{ busy === "yes" ? "Connecting…" : `Connect ${info.app.name}` }}</button>
+          <button type="button" class="btn btn-ghost h-[46px] px-5" :disabled="!!busy" @click="answer(false)">Cancel</button>
+        </div>
+        <p v-if="error" role="alert" class="result-bad mt-[18px] text-small">{{ error }}</p>
+        <p v-else class="mt-[18px] text-small text-fg-3">You can change this or take it back at any time in Settings › AI integrations.</p>
+      </template>
+      <template v-else>
+        <p class="mt-[18px] text-body text-fg-2">Connect a Facebook Page first, then come back from {{ info.app.name }}.</p>
+        <RouterLink :to="{ name: 'settings-connect' }" class="btn btn-primary mt-5">Connect a Page</RouterLink>
+      </template>
+    </form>
+  </main>
+</template>

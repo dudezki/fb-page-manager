@@ -15,6 +15,7 @@ Lets an AI app (ChatGPT, Claude) work with the Pages a super admin chose. It is 
 | Files from an AI app | `server/src/aiApps/media.ts`, `safeFetch.ts` |
 | Public addresses (discovery, tokens, MCP) | `server/src/routes/mcp.ts` |
 | Settings and consent | `server/src/routes/aiConnections.ts` |
+| Its screens | `web/src/views/ConnectAiView.vue` (consent), `web/src/components/settings/Ai*.vue` (Settings › AI integrations) |
 
 Nothing in it is specific to ChatGPT except two pieces of metadata other apps ignore (`openai/fileParams`, `mcp/www_authenticate`).
 

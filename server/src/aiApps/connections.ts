@@ -82,7 +82,7 @@ const sameResource = (r: string | undefined) => !r || r.replace(/\/$/, "") === m
 /** Checks a request to connect. Until this passes, nothing may be sent to the address it wants to return to. */
 export async function checkRequest(r: AuthorizeRequest, find: (id: string) => Promise<AiClient | null> = aiClient): Promise<AiClient> {
   const client = await find(r.client_id);
-  if (!client) throw new OAuthProblem("invalid_client", "This app isn't one Page Manager knows, so it can't be connected.");
+  if (!client) throw new OAuthProblem("invalid_client", `${URL.canParse(r.client_id) ? new URL(r.client_id).hostname || "This" : "This"} isn’t an AI app Page Manager knows, or it couldn’t be checked just now.`);
   if (!client.redirectUris.includes(r.redirect_uri)) throw new OAuthProblem("invalid_request", `${client.name} asked to return to an address it hasn't registered.`);
   if (r.response_type !== "code") throw new OAuthProblem("unsupported_response_type", "Only the authorization code flow is supported.");
   if (r.code_challenge_method !== "S256" || !/^[A-Za-z0-9_-]{43}$/.test(r.code_challenge)) throw new OAuthProblem("invalid_request", "A PKCE S256 code challenge is needed.");
