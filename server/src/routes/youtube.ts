@@ -7,7 +7,7 @@ import { getPage } from "../facebook/pages.js";
 import { inWorkspace } from "../workspace.js";
 import { youtubeOpen } from "../youtube/access.js";
 import { confirmChannel, disconnectChannel, dropAttempts, finishConnect, getTwin, otherConnectedPages, pendingChannel, saveTwinSettings, startConnect, type ConnectOutcome } from "../youtube/channels.js";
-import { copiesOn, dropFile, facebookCopy, finishFile, laterState, sendLater, startFile } from "../youtube/later.js";
+import { copiesOn, dropFile, facebookCopy, finishFile, laterState, sendLater, startFile, uploadsNow } from "../youtube/later.js";
 import { cancelCopy, getCopy, retryCopy } from "../youtube/plan.js";
 import { releaseCopy, sweepFiles } from "../youtube/upload.js";
 import { errorReply, HttpError, parse } from "./api.js";
@@ -149,6 +149,15 @@ export async function youtubeRoutes(app: FastifyInstance) {
       await cancelCopy(id);
       await releaseCopy(id);
       return { copy: await getCopy(id) };
+    }),
+  );
+
+  /** For the progress ring: every Page's uploads at once. */
+  app.get(
+    "/api/youtube/uploads",
+    route(async (req) => {
+      requireOwner(req);
+      return { uploads: await uploadsNow() };
     }),
   );
 

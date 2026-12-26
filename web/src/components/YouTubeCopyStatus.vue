@@ -3,6 +3,7 @@ import { computed, onUnmounted, ref, watch } from "vue";
 import { when } from "../format";
 import { isAway, onBack } from "../lib/attention";
 import { visibilityName, youtubeApi, type LaterState, type Posted, type YouTubeCopy } from "../lib/youtubeApi";
+import { useYouTubeStore } from "../stores/youtube";
 import Icon from "./Icon.vue";
 
 /**
@@ -80,6 +81,7 @@ async function act(work: () => ReturnType<typeof ask>) {
   error.value = null;
   try {
     show(await work());
+    void useYouTubeStore().check();
     clearTimeout(timer);
     if (moving.value) timer = setTimeout(() => !isAway() && void load(), 30_000);
   } catch (e) {

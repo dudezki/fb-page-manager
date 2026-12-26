@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useUploadsStore, type UploadJob } from "../stores/uploads";
 import Icon from "./Icon.vue";
+import ProgressRing from "./ProgressRing.vue";
 
 /** Top-right ring: overall % of running uploads plus a count badge, refreshed every 2 seconds. Click for the list. */
 const uploads = useUploadsStore();
@@ -32,10 +33,6 @@ watch(
 const visible = computed(() => uploads.jobs.length > 0);
 const failed = computed(() => uploads.jobs.some((j) => j.status === "failed"));
 const allDone = computed(() => uploads.running.length === 0 && !failed.value);
-
-const R = 15;
-const C = 2 * Math.PI * R;
-const dash = computed(() => `${(allDone.value ? 1 : shownPct.value / 100) * C} ${C}`);
 
 const stageLabel = (j: UploadJob) =>
   j.status === "failed"
@@ -85,20 +82,7 @@ onBeforeUnmount(() => window.removeEventListener("beforeunload", beforeUnload));
         aria-haspopup="dialog"
         @click="open = !open"
       >
-        <svg viewBox="0 0 36 36" class="absolute inset-0 size-full -rotate-90" aria-hidden="true">
-          <circle cx="18" cy="18" :r="R" fill="none" stroke="var(--color-line-strong)" stroke-width="3" />
-          <circle
-            cx="18"
-            cy="18"
-            :r="R"
-            fill="none"
-            :stroke="failed && !uploads.running.length ? 'var(--color-bad)' : allDone ? 'var(--color-ok)' : 'var(--color-accent)'"
-            stroke-width="3"
-            stroke-linecap="round"
-            :stroke-dasharray="dash"
-            class="transition-[stroke-dasharray] duration-700 ease-out motion-reduce:transition-none"
-          />
-        </svg>
+        <ProgressRing :pct="allDone ? 100 : shownPct" :tone="failed && !uploads.running.length ? 'bad' : allDone ? 'ok' : 'accent'" />
         <Icon v-if="allDone" name="check" class="text-ok" />
         <Icon v-else-if="failed && !uploads.running.length" name="alert" class="text-bad" />
         <span v-else class="tnum relative text-[11px] font-semibold text-fg">{{ shownPct }}%</span>

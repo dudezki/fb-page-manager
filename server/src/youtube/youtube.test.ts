@@ -908,6 +908,32 @@ test("a movie posted to Facebook only keeps its original 7 days, where a channel
   assert.deepEqual([list.canSend, list.copies[video].status, list.copies[video].url], [true, "done", "https://www.youtube.com/watch?v=vid0"]);
 });
 
+test("the ring's list: what is on its way or just ended, for super admins of that workspace only", { skip }, async () => {
+  await connect();
+  const list = async () => (await call("owner", "GET", "/api/youtube/uploads")).body.uploads;
+  assert.deepEqual(await list(), []);
+  await send("4001");
+  const [u] = await list();
+  assert.deepEqual([u.title, u.status, u.progress, u.pageId, u.videoId, u.batchId], [ask().title, "queued", null, PAGE, "4001", null]);
+  assert.ok(u.bytes > 0);
+  await q("UPDATE youtube_uploads SET status = 'uploading', bytes_total = 200, bytes_sent = 84");
+  assert.deepEqual((await list()).map((x: { progress: number }) => x.progress), [0.42]);
+  assert.equal((await call("helper", "GET", "/api/youtube/uploads")).status, 403);
+  assert.deepEqual((await call("stranger", "GET", "/api/youtube/uploads")).body.uploads, []);
+  // Nothing to watch: it waits for tomorrow, for a new connection, or YouTube is off here.
+  await q("UPDATE youtube_uploads SET note = 'It goes up tomorrow.'");
+  assert.deepEqual(await list(), []);
+  await q("UPDATE youtube_uploads SET note = NULL, workspace_id = $1", [OTHER_WORKSPACE]);
+  assert.deepEqual(await list(), []);
+  await q("UPDATE youtube_uploads SET workspace_id = (SELECT workspace_id FROM youtube_channels LIMIT 1), status = 'done', youtube_id = 'abc'");
+  assert.deepEqual((await list()).map((x: { url: string }) => x.url), ["https://www.youtube.com/watch?v=abc"]);
+  await q("UPDATE youtube_uploads SET updated_at = now() - interval '16 minutes'");
+  assert.deepEqual(await list(), []);
+  await q("UPDATE youtube_uploads SET updated_at = now()");
+  Object.assign(config.youtube, { workspaces: [OTHER_WORKSPACE] });
+  assert.deepEqual(await list(), []);
+});
+
 test("an original nobody sent goes after 7 days, and at once when the channel is disconnected or YouTube is closed", { skip }, async () => {
   await connect();
   const [old, closed, cut] = [await posted(), await posted(), await posted()];
