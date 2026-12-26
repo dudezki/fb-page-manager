@@ -5,7 +5,7 @@ import { accessFor, getTwin } from "./channels.js";
 import { imageMime, type Aspect } from "../facebook/imageModels.js";
 import { artworkImage, generateChannelArtwork, getArtwork, isJpeg, listChannelArtwork, markChannelArtworkUsed, TITLED_MAX_BYTES, type ArtDirection, type Artwork, type VideoKind } from "../facebook/thumbnails.js";
 import type { ArtworkRefs } from "../studio/artworkReference.js";
-import { channelWithTotals, GoogleError, setThumbnail, uploadsPage, videoWords, videosById, YouTubeError, type ListedVideo } from "./google.js";
+import { changeVideo, channelWithTotals, deleteVideo, GoogleError, heldVideo, setThumbnail, uploadsPage, videoWords, videosById, YouTubeError, type ListedVideo, type VideoChange } from "./google.js";
 import { thumbnailRefusal } from "./later.js";
 
 /**
@@ -108,6 +108,77 @@ async function putThumbnail(pageId: string, videoId: string, image: Buffer, mime
   }
   // A note on its upload here only says why YouTube has no thumbnail of its own.
   await q("UPDATE youtube_uploads SET note = NULL WHERE workspace_id = $1 AND channel_ref = $2 AND youtube_id = $3 AND status = 'done'", [currentWorkspace(), twin.ref, videoId]);
+}
+
+// ---- Changing and deleting a channel video (needs the wider access a channel may give) ------------------
+
+export interface ChannelVideoDetails {
+  title: string;
+  description: string;
+  visibility: "private" | "unlisted" | "public";
+  /** Private until this time, then public. */
+  publishAt: string | null;
+  /** The channel gave the access that changing and deleting need. Without it the video can only be read. */
+  canChange: boolean;
+}
+const NO_ACCESS = "This channel was connected for uploading only. Reconnect to change or delete videos from here.";
+
+/** The Page's channel and one of its videos as YouTube holds it now. Refuses a video that isn't on this channel. */
+async function heldOwn(pageId: string, videoId: string) {
+  const twin = await channelOf(pageId);
+  if (twin.needsReconnect) throw new YouTubeError("YouTube is disconnected.", 409);
+  try {
+    const access = await accessFor(twin.ref);
+    const held = await heldVideo(access, videoId);
+    if (held?.channelId !== twin.id) throw new YouTubeError("That video isn't on this channel.", 404);
+    return { twin, access, held };
+  } catch (e) {
+    if (e instanceof GoogleError && e.lostAccess) throw new YouTubeError("YouTube is disconnected.", 409);
+    return inWords(e);
+  }
+}
+/** Google's refusal of a change, in words for the person. */
+function changeRefusal(e: unknown, doing: "change" | "delete"): never {
+  if (!(e instanceof GoogleError)) throw e;
+  if (e.lostAccess) throw new YouTubeError("YouTube is disconnected.", 409);
+  if (e.status === 404 || e.reason === "videoNotFound") throw new YouTubeError("YouTube no longer has this video.", 404);
+  if (e.reason === "insufficientPermissions" || e.reason === "ACCESS_TOKEN_SCOPE_INSUFFICIENT") throw new YouTubeError(NO_ACCESS, 409);
+  if (e.status === 403 && !e.outOfQuota) throw new YouTubeError(`YouTube didn't allow this ${doing}.`, 403);
+  if (e.status === 400) throw new YouTubeError(doing === "change" ? "YouTube didn't accept these words. Check the title and description." : "YouTube didn't accept this.", 400);
+  return inWords(e);
+}
+
+/** What the edit drawer shows: the words and setting as YouTube holds them now, never a copy kept here. */
+export async function channelVideoDetails(pageId: string, videoId: string): Promise<ChannelVideoDetails> {
+  const { twin, held } = await heldOwn(pageId, videoId);
+  return { title: held.title, description: held.description, visibility: held.visibility, publishAt: held.publishAt, canChange: twin.access.manage };
+}
+
+/** Changes a video on the Page's own channel. Its Facebook post, where it has one, is never touched. */
+export async function changeChannelVideo(pageId: string, videoId: string, to: VideoChange): Promise<ChannelVideoDetails> {
+  const { twin, access, held } = await heldOwn(pageId, videoId);
+  if (!twin.access.manage) throw new YouTubeError(NO_ACCESS, 409);
+  try {
+    await changeVideo(access, videoId, held, to);
+  } catch (e) {
+    return changeRefusal(e, "change");
+  }
+  return { title: to.title, description: to.description, visibility: to.visibility, publishAt: to.visibility === "private" ? held.publishAt : null, canChange: true };
+}
+
+/**
+ * Deletes a video from the Page's own channel, for good. The Facebook post stays. What this app noted about the copy
+ * goes too, so no movie keeps saying it is on YouTube; its artwork drafts are cleaned up with the others.
+ */
+export async function deleteChannelVideo(pageId: string, videoId: string): Promise<void> {
+  const { twin, access } = await heldOwn(pageId, videoId);
+  if (!twin.access.manage) throw new YouTubeError(NO_ACCESS, 409);
+  try {
+    await deleteVideo(access, videoId);
+  } catch (e) {
+    return changeRefusal(e, "delete");
+  }
+  await q("DELETE FROM youtube_uploads WHERE workspace_id = $1 AND channel_ref = $2 AND youtube_id = $3", [currentWorkspace(), twin.ref, videoId]);
 }
 
 // ---- AI artwork for a channel video (the same drawer as on the Facebook side) ---------------------------

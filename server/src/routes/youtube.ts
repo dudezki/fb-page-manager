@@ -8,7 +8,7 @@ import { inWorkspace } from "../workspace.js";
 import { youtubeOpen } from "../youtube/access.js";
 import { confirmChannel, disconnectChannel, dropAttempts, finishConnect, getTwin, otherConnectedPages, pendingChannel, saveTwinSettings, startConnect, type ConnectOutcome } from "../youtube/channels.js";
 import { copiesOn, dropFile, facebookCopy, finishFile, laterState, sendLater, startFile, thumbnailOnYouTube, uploadsNow } from "../youtube/later.js";
-import { channelVideos, setChannelThumbnail } from "../youtube/library.js";
+import { changeChannelVideo, channelVideoDetails, channelVideos, deleteChannelVideo, setChannelThumbnail } from "../youtube/library.js";
 import { cancelCopy, getCopy, retryCopy } from "../youtube/plan.js";
 import { releaseCopy, sweepFiles } from "../youtube/upload.js";
 import { keepWords, savedWords, writeWords } from "../youtube/words.js";
@@ -153,6 +153,39 @@ export async function youtubeRoutes(app: FastifyInstance) {
       const { jpeg } = parse(z.object({ jpeg: z.string().min(4).max(4_000_000).regex(/^[A-Za-z0-9+/=]+$/) }).strict(), req.body);
       await throttle(`youtube-thumbnail:${user.id}`, 30, 60);
       await setChannelThumbnail(pageId, videoId, Buffer.from(jpeg, "base64"));
+      return { ok: true };
+    }),
+  );
+
+  /**
+   * One video on the Page's channel: read its words, change them, or delete it. Changing and deleting need the wider
+   * access (`canChange`), cost 50 quota units each, and act on YouTube only; the Facebook post is never touched.
+   */
+  const CHANNEL_VIDEO = "/api/pages/:id/youtube/videos/:videoId";
+  const channelVideoOf = async (req: FastifyRequest) => ({ ...(await pageOf(req)), ...parse(z.object({ videoId: z.string().regex(/^[A-Za-z0-9_-]{6,20}$/, "Invalid video id") }), req.params) });
+  app.get(
+    CHANNEL_VIDEO,
+    route(async (req) => {
+      const { user, pageId, videoId } = await channelVideoOf(req);
+      await throttle(`youtube-videos:${user.id}`, 300, 60);
+      return channelVideoDetails(pageId, videoId);
+    }),
+  );
+  app.put(
+    CHANNEL_VIDEO,
+    route(async (req) => {
+      const { user, pageId, videoId } = await channelVideoOf(req);
+      const to = parse(YouTubeAskSchema.pick({ title: true, description: true, visibility: true }).strict(), req.body);
+      await throttle(`youtube-change:${user.id}`, 30, 60);
+      return changeChannelVideo(pageId, videoId, to);
+    }),
+  );
+  app.delete(
+    CHANNEL_VIDEO,
+    route(async (req) => {
+      const { user, pageId, videoId } = await channelVideoOf(req);
+      await throttle(`youtube-change:${user.id}`, 30, 60);
+      await deleteChannelVideo(pageId, videoId);
       return { ok: true };
     }),
   );
