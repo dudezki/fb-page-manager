@@ -185,9 +185,32 @@ const isScheduled = (v: ChannelVideo) => !!v.publishAt && Date.parse(v.publishAt
 /** YouTube gives no number: likes hidden, comments off, or not live yet. */
 const figure = (n: number | null) => (n === null ? "–" : num(n));
 // ---- Thumbnails: an image, or a frame where the app can reach the video ----------------------------------
-// YouTube gives no file to take a frame from, so "Take a frame" is there only for a video that is also on the
-// Page: Facebook's copy is the same video.
-const frameSrc = (v: ChannelVideo) => (page.value && v.facebook?.videoId ? api.videoFile(page.value.id, v.facebook.videoId) : null);
+// YouTube gives no file to take a frame from. A video that is also on the Page uses Facebook's copy, the same
+// video. Any other is read from the file the person picks on this computer: it stays in the browser, and only the
+// finished picture is sent.
+const local = ref<{ id: string; url: string } | null>(null);
+const frameSrc = (v: ChannelVideo) => (local.value?.id === v.id ? local.value.url : page.value && v.facebook?.videoId ? api.videoFile(page.value.id, v.facebook.videoId) : null);
+const videoInput = ref<HTMLInputElement | null>(null);
+let videoFor: ChannelVideo | null = null;
+/** Opens the frame maker, asking for the video file first where the app has none. */
+function takeFrame(v: ChannelVideo) {
+  if (frameSrc(v)) return void make(v);
+  videoFor = v;
+  videoInput.value?.click();
+}
+async function videoChosen(e: Event) {
+  const input = e.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = "";
+  const v = videoFor;
+  if (!file || !v) return;
+  if (local.value) URL.revokeObjectURL(local.value.url);
+  local.value = { id: v.id, url: URL.createObjectURL(file) };
+  making.value = null; // a maker opened for this video before had no video to read
+  await nextTick();
+  void make(v);
+}
+const FILE_HINT = "Take a frame from the video file on this computer. The file is not uploaded.";
 const SHORT_NOTE = "YouTube may keep showing a frame of its own for a Short. After using one, open the Short to check.";
 const making = ref<ChannelVideo | null>(null);
 const makerOpen = ref(false);
@@ -270,6 +293,7 @@ async function saveMade(jpeg: Blob) {
 onBeforeUnmount(() => {
   clearTimeout(doneTimer);
   Object.values(sent.value).forEach((u) => URL.revokeObjectURL(u));
+  if (local.value) URL.revokeObjectURL(local.value.url);
 });
 
 const NUMBERS = [
@@ -394,7 +418,7 @@ const COLS = "md:grid md:grid-cols-[88px_minmax(0,1fr)_72px_72px] lg:grid-cols-[
               <div class="relative z-10 mt-2 flex flex-wrap gap-1.5 md:hidden">
                 <button type="button" class="btn btn-secondary h-8 text-small max-md:h-[44px]" aria-haspopup="dialog" :aria-label="`Generate artwork for ${v.title}`" @click="openArt(v)"><Icon name="sparkles" /> Generate</button>
                 <button type="button" class="btn btn-secondary h-8 text-small max-md:h-[44px]" aria-haspopup="dialog" :aria-label="`Upload a thumbnail for ${v.title}`" @click="chooseImage(v)"><Icon name="upload" /> Upload</button>
-                <button v-if="frameSrc(v)" type="button" class="btn btn-secondary h-8 text-small max-md:h-[44px]" aria-haspopup="dialog" :aria-label="`Take a frame as the thumbnail for ${v.title}`" @click="make(v)"><Icon name="film" /> Take a frame</button>
+                <button type="button" class="btn btn-secondary h-8 text-small max-md:h-[44px]" aria-haspopup="dialog" :aria-label="`Take a frame as the thumbnail for ${v.title}`" :title="frameSrc(v) ? undefined : FILE_HINT" @click="takeFrame(v)"><Icon name="film" /> Take a frame</button>
               </div>
             </div>
             <span class="truncate text-cap max-xl:hidden" :class="mark(v)?.tone">{{ mark(v)?.text }}</span>
@@ -421,7 +445,7 @@ const COLS = "md:grid md:grid-cols-[88px_minmax(0,1fr)_72px_72px] lg:grid-cols-[
             <div class="absolute inset-y-0 right-0 z-10 flex items-center gap-1.5 bg-[linear-gradient(to_right,transparent,var(--color-surface)_2.5rem)] pr-2 pl-14 transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100 max-md:hidden hoverable:opacity-0" :class="drawerId === v.id && 'opacity-100!'">
               <button type="button" class="btn btn-secondary h-8 text-small max-md:h-[44px]" aria-haspopup="dialog" :aria-label="`Generate artwork for ${v.title}`" @click="openArt(v)"><Icon name="sparkles" /> Generate</button>
                 <button type="button" class="btn btn-secondary h-8 text-small max-md:h-[44px]" aria-haspopup="dialog" :aria-label="`Upload a thumbnail for ${v.title}`" @click="chooseImage(v)"><Icon name="upload" /> Upload</button>
-                <button v-if="frameSrc(v)" type="button" class="btn btn-secondary h-8 text-small max-md:h-[44px]" aria-haspopup="dialog" :aria-label="`Take a frame as the thumbnail for ${v.title}`" @click="make(v)"><Icon name="film" /> Take a frame</button>
+                <button type="button" class="btn btn-secondary h-8 text-small max-md:h-[44px]" aria-haspopup="dialog" :aria-label="`Take a frame as the thumbnail for ${v.title}`" :title="frameSrc(v) ? undefined : FILE_HINT" @click="takeFrame(v)"><Icon name="film" /> Take a frame</button>
             </div>
           </li>
         </ul>
@@ -453,7 +477,7 @@ const COLS = "md:grid md:grid-cols-[88px_minmax(0,1fr)_72px_72px] lg:grid-cols-[
                 <div class="absolute top-2 right-2 z-10 flex gap-1.5">
                   <button type="button" class="grid size-8 place-items-center rounded-md border border-line-strong bg-app/85 text-fg hover:bg-hover max-md:size-[44px]" aria-haspopup="dialog" :aria-label="`Generate artwork for ${v.title}`" title="Generate artwork" @click="openArt(v)"><Icon name="sparkles" /></button>
                   <button type="button" class="grid size-8 place-items-center rounded-md border border-line-strong bg-app/85 text-fg hover:bg-hover max-md:size-[44px]" aria-haspopup="dialog" :aria-label="`Upload a thumbnail for ${v.title}`" title="Upload a thumbnail" @click="chooseImage(v)"><Icon name="upload" /></button>
-                  <button v-if="frameSrc(v)" type="button" class="grid size-8 place-items-center rounded-md border border-line-strong bg-app/85 text-fg hover:bg-hover max-md:hidden" aria-haspopup="dialog" :aria-label="`Take a frame as the thumbnail for ${v.title}`" title="Take a frame" @click="make(v)"><Icon name="film" /></button>
+                  <button type="button" class="grid size-8 place-items-center rounded-md border border-line-strong bg-app/85 text-fg hover:bg-hover max-md:hidden" aria-haspopup="dialog" :aria-label="`Take a frame as the thumbnail for ${v.title}`" :title="frameSrc(v) ? 'Take a frame' : FILE_HINT" @click="takeFrame(v)"><Icon name="film" /></button>
                 </div>
                 <component
                   :is="facebookTo(v)!.is"
@@ -529,6 +553,7 @@ const COLS = "md:grid md:grid-cols-[88px_minmax(0,1fr)_72px_72px] lg:grid-cols-[
         <span v-else-if="videos.length && !narrowed" class="tnum ml-auto max-md:hidden">{{ next ? `Newest ${videos.length.toLocaleString()}` : `All ${videos.length.toLocaleString()}` }} shown</span>
       </StatusBar>
     </template>
+    <input ref="videoInput" type="file" accept="video/*" class="hidden" @change="videoChosen" />
     <input ref="imageInput" type="file" accept="image/jpeg,image/png,image/webp" class="hidden" @change="imageChosen" />
     <ThumbnailMaker
       v-if="making && page"
