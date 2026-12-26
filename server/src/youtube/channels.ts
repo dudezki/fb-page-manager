@@ -211,10 +211,10 @@ export async function saveTwinSettings(user: User, pageId: string, channelId: st
  */
 export async function disconnectChannel(pageId: string): Promise<{ toldGoogle: boolean; movies: string[] }> {
   const { token, movies } = await tx(async (c) => {
-    const held = await c.query<{ batch_id: string }>("SELECT u.batch_id FROM youtube_uploads u JOIN youtube_channels c ON c.id = u.channel_ref WHERE c.page_id = $1 AND c.workspace_id = $2", [pageId, currentWorkspace()]);
+    const held = await c.query<{ id: string }>("SELECT id FROM batches WHERE page_id = $1 AND workspace_id = $2 AND status IN ('published','scheduled','removed') AND video_path IS NOT NULL", [pageId, currentWorkspace()]);
     const r = await c.query<{ refresh_token_enc: string | null }>("DELETE FROM youtube_channels WHERE page_id = $1 AND workspace_id = $2 RETURNING refresh_token_enc", [pageId, currentWorkspace()]);
     if (!r.rowCount) throw new YouTubeError("No channel is connected.", 404);
-    return { token: r.rows[0]!.refresh_token_enc, movies: held.rows.map((h) => h.batch_id) };
+    return { token: r.rows[0]!.refresh_token_enc, movies: held.rows.map((h) => h.id) };
   });
   if (!token) return { toldGoogle: true, movies }; // Google had already ended it
   const readable = readToken(token);

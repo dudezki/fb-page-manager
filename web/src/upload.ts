@@ -38,7 +38,7 @@ const PARALLEL_PARTS = 4;
 const PART_TRIES = 3;
 
 /** PUTs bytes to a signed storage URL, reporting bytes sent. Resolves with the ETag storage returns. */
-export function putBytes(url: string, body: Blob, contentType: string | null, onSent: (bytes: number) => void): Promise<string> {
+export function putBytes(url: string, body: Blob, contentType: string | null, onSent: (bytes: number) => void, signal?: AbortSignal): Promise<string> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("PUT", url);
@@ -52,6 +52,10 @@ export function putBytes(url: string, body: Blob, contentType: string | null, on
     };
     xhr.onerror = () => reject(new ApiError("The upload lost its connection.", 0));
     xhr.ontimeout = xhr.onerror;
+    const stopped = () => reject(new ApiError("The upload was stopped.", 400));
+    if (signal?.aborted) return stopped();
+    xhr.onabort = stopped;
+    signal?.addEventListener("abort", () => xhr.abort(), { once: true });
     xhr.send(body);
   });
 }
@@ -69,6 +73,31 @@ async function withRetries<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
+export type UploadStart = { mode: "single"; url: string } | { mode: "multipart"; partSize: number; urls: string[] };
+export type UploadPart = { partNumber: number; etag: string };
+/** Sends a file to the links the server gave for it. Resolves with the parts of a big one, which the server then joins. */
+export async function putFile(start: UploadStart, file: File, contentType: string, onProgress?: (pct: number) => void, signal?: AbortSignal): Promise<UploadPart[]> {
+  const sent = new Map<number, number>();
+  const report = () => onProgress?.(Math.min(100, ([...sent.values()].reduce((a, b) => a + b, 0) / file.size) * 100));
+  if (start.mode === "single") {
+    await withRetries(() => putBytes(start.url, file, contentType, (n) => (sent.set(1, n), report()), signal));
+    return [];
+  }
+  const parts: UploadPart[] = [];
+  let next = 0;
+  const worker = async () => {
+    while (next < start.urls.length) {
+      const i = next++;
+      const part = file.slice(i * start.partSize, Math.min(file.size, (i + 1) * start.partSize));
+      const etag = await withRetries(() => putBytes(start.urls[i]!, part, null, (n) => (sent.set(i, n), report()), signal));
+      if (!etag) throw new ApiError("Storage didn't confirm a part of the upload. Check the bucket's CORS settings.", 0);
+      parts.push({ partNumber: i + 1, etag });
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(PARALLEL_PARTS, start.urls.length) }, worker));
+  return parts;
+}
+
 /** Uploads straight from the browser to private storage, then records it on the movie. */
 export async function uploadFile(
   batch: Pick<Batch, "id">,
@@ -79,30 +108,12 @@ export async function uploadFile(
 ) {
   const contentType = file.type || (kind === "video" ? "video/mp4" : "image/jpeg");
   const start = await api.startUpload({ batchId: batch.id, kind, name: file.name, size: file.size, contentType });
-  const sent = new Map<number, number>();
-  const report = () => onProgress?.(Math.min(100, ([...sent.values()].reduce((a, b) => a + b, 0) / file.size) * 100));
-
-  if (start.mode === "single") {
-    await withRetries(() => putBytes(start.url, file, contentType, (n) => (sent.set(1, n), report())));
-  } else {
-    const etags: { partNumber: number; etag: string }[] = [];
-    let next = 0;
-    const worker = async () => {
-      while (next < start.urls.length) {
-        const i = next++;
-        const part = file.slice(i * start.partSize, Math.min(file.size, (i + 1) * start.partSize));
-        const etag = await withRetries(() => putBytes(start.urls[i]!, part, null, (n) => (sent.set(i, n), report())));
-        if (!etag) throw new ApiError("Storage didn't confirm a part of the upload. Check the bucket's CORS settings.", 0);
-        etags.push({ partNumber: i + 1, etag });
-      }
-    };
-    try {
-      await Promise.all(Array.from({ length: Math.min(PARALLEL_PARTS, start.urls.length) }, worker));
-      await api.completeUpload({ batchId: batch.id, key: start.key, uploadId: start.uploadId, parts: etags });
-    } catch (e) {
-      void api.abortUpload({ batchId: batch.id, key: start.key, uploadId: start.uploadId }).catch(() => undefined);
-      throw e;
-    }
+  try {
+    const parts = await putFile(start, file, contentType, onProgress);
+    if (start.mode === "multipart") await api.completeUpload({ batchId: batch.id, key: start.key, uploadId: start.uploadId, parts });
+  } catch (e) {
+    if (start.mode === "multipart") void api.abortUpload({ batchId: batch.id, key: start.key, uploadId: start.uploadId }).catch(() => undefined);
+    throw e;
   }
   return api.attachFile(batch.id, { kind, pathname: start.key, name: file.name, ...meta });
 }

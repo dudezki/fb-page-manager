@@ -1,4 +1,5 @@
 import { request } from "../api";
+import type { UploadPart, UploadStart } from "../upload";
 
 /** A Page's YouTube twin and each movie's copy there. Mirrors server/src/youtube. Super admin only. */
 export type Visibility = "private" | "unlisted" | "public";
@@ -53,9 +54,25 @@ export interface YouTubeCopy {
   hold: "reconnect" | "off" | null;
   canStop: boolean;
 }
+/** A video on Facebook, posted here or not. */
+export interface Posted {
+  pageId: string;
+  videoId: string;
+}
+/** Whether that video can go to YouTube now, and from what. */
+export interface LaterState {
+  copy: YouTubeCopy | null;
+  /** Null when the Page has none, or YouTube is off for the workspace. */
+  channel: { title: string; needsReconnect: boolean } | null;
+  /** The file it was posted with, while it is kept. */
+  original: { bytes: number; until: string } | null;
+  canSend: boolean;
+}
+export type CopyMark = Pick<YouTubeCopy, "status" | "progress" | "url">;
 
 const page = (id: string, path = "") => `/api/pages/${encodeURIComponent(id)}/youtube${path}`;
 const movie = (id: string, path = "") => `/api/batches/${encodeURIComponent(id)}/youtube${path}`;
+const video = (v: Posted, path = "") => `/api/pages/${encodeURIComponent(v.pageId)}/videos/${encodeURIComponent(v.videoId)}/youtube${path}`;
 export const youtubeApi = {
   get: (pageId: string) => request<TwinState>("GET", page(pageId)),
   connect: (pageId: string) => request<{ url: string }>("POST", page(pageId, "/connect"), { agreed: true }),
@@ -66,6 +83,16 @@ export const youtubeApi = {
   copy: (batchId: string) => request<{ copy: YouTubeCopy | null }>("GET", movie(batchId)),
   retry: (batchId: string) => request<{ copy: YouTubeCopy }>("POST", movie(batchId, "/retry"), {}),
   cancel: (batchId: string) => request<{ copy: YouTubeCopy }>("DELETE", movie(batchId)),
+  /** By Facebook's video id. */
+  copies: (pageId: string) => request<{ canSend: boolean; copies: Record<string, CopyMark> }>("GET", page(pageId, "/copies")),
+  later: (v: Posted) => request<LaterState>("GET", video(v)),
+  facebookFile: (v: Posted) => request<{ file: { bytes: number } | null }>("GET", video(v, "/facebook-file")),
+  send: (v: Posted, body: YouTubeAsk & { source: "stored" | "facebook" | "upload"; file?: string }) => request<LaterState>("POST", video(v), body),
+  retryVideo: (v: Posted) => request<LaterState>("POST", video(v, "/retry"), {}),
+  cancelVideo: (v: Posted) => request<LaterState>("DELETE", video(v)),
+  startFile: (v: Posted, f: { name: string; size: number; contentType: string }) => request<UploadStart & { key: string }>("POST", video(v, "/file"), f),
+  finishFile: (v: Posted, key: string, parts: UploadPart[]) => request<{ ok: true }>("POST", video(v, "/file/complete"), { key, parts }),
+  dropFile: (v: Posted, key: string) => request<{ ok: true }>("POST", video(v, "/file/drop"), { key }),
 };
 
 export const VISIBILITIES = [
@@ -79,6 +106,15 @@ export const channelUrl = (c: Channel) => `https://www.youtube.com/channel/${enc
 export const TITLE_MAX = 100;
 export const DESCRIPTION_MAX_BYTES = 5000;
 export const bytesOf = (s: string) => new TextEncoder().encode(s).length;
+/** What is still missing before a video can go up. The server checks the same. */
+export function askProblem(title: string, description: string, choices: YouTubeChoices): string | null {
+  if (!title.trim()) return "Give the YouTube video a title.";
+  if ([...title.trim()].length > TITLE_MAX) return `The YouTube title is over ${TITLE_MAX} characters.`;
+  if (bytesOf(description.trim()) > DESCRIPTION_MAX_BYTES) return "The YouTube description is too long.";
+  if (/[<>]/.test(title + description)) return "YouTube doesn't take < or > in the title or description.";
+  if (choices.madeForKids === null || choices.syntheticMedia === null) return "Answer both YouTube questions.";
+  return null;
+}
 /** A movie's title and caption as YouTube takes them: a suggestion the person sees and can change before posting. */
 export function forYouTube(title: string, text: string) {
   const plain = (s: string) => s.replace(/[<>]/g, "").trim();

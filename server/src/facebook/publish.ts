@@ -4,7 +4,8 @@ import { blobInfo, deleteBlobs, readAll, readBuffer, readRange, storedFileProble
 import { GraphError, graphGet, graphPost, rawPost } from "./graph.js";
 import { getPageToken } from "./pages.js";
 import { inWorkspace } from "../workspace.js";
-import { NEEDS_FILE, planFor, savePlan, youtubeNeedsFile, type YouTubeAsk } from "../youtube/plan.js";
+import { openWorkspaces } from "../youtube/access.js";
+import { keepsFile, planFor, savePlan, youtubeNeedsFile, type YouTubeAsk } from "../youtube/plan.js";
 import { MAX_AHEAD_MS, MIN_LEAD_MS } from "./scheduleWindow.js";
 
 const VIDEO_MAX_AHEAD_MS = 180 * 24 * 3600_000;
@@ -226,7 +227,8 @@ async function videoRound(batchId: string, startedAt: number): Promise<Batch> {
  * Facebook now holds the video, so the stored copy is deleted to save storage. The movie keeps its
  * Facebook video id and permalink (the link to the real post) plus the file's name, size and length.
  * The thumbnail stays; it is small and the app's lists show it. A failed delete keeps the file and the
- * path, so nothing points at a missing file. While its YouTube copy still needs the file (7 days at most), it stays.
+ * path, so nothing points at a missing file. It stays while its YouTube copy needs it,
+ * and for 7 days on a Page with a YouTube channel, in case the person sends it there later.
  */
 export async function releaseVideo(batch: Batch): Promise<Batch> {
   if (!batch.videoPath || !["published", "scheduled", "removed"].includes(batch.status)) return batch;
@@ -244,8 +246,8 @@ export async function releaseVideo(batch: Batch): Promise<Batch> {
 /** Clears stored copies of videos that are already on Facebook (posted before auto-delete, or a delete that failed). Runs from the daily job. */
 export async function releasePostedVideos(limit = 50) {
   const rows = await q<{ id: string; workspace_id: string }>(
-    `SELECT id, workspace_id FROM batches b WHERE status IN ('published','scheduled','removed') AND video_path IS NOT NULL AND fb_video_id IS NOT NULL AND NOT ${NEEDS_FILE} ORDER BY updated_at LIMIT $1`,
-    [limit],
+    `SELECT id, workspace_id FROM batches b WHERE status IN ('published','scheduled','removed') AND video_path IS NOT NULL AND fb_video_id IS NOT NULL AND NOT ${keepsFile("$2")} ORDER BY updated_at LIMIT $1`,
+    [limit, openWorkspaces()],
   );
   let removed = 0;
   for (const { id, workspace_id } of rows) {

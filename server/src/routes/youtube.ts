@@ -7,10 +7,11 @@ import { getPage } from "../facebook/pages.js";
 import { inWorkspace } from "../workspace.js";
 import { youtubeOpen } from "../youtube/access.js";
 import { confirmChannel, disconnectChannel, dropAttempts, finishConnect, getTwin, otherConnectedPages, pendingChannel, saveTwinSettings, startConnect, type ConnectOutcome } from "../youtube/channels.js";
+import { copiesOn, dropFile, facebookCopy, finishFile, laterState, sendLater, startFile } from "../youtube/later.js";
 import { cancelCopy, getCopy, retryCopy } from "../youtube/plan.js";
-import { releaseCopy } from "../youtube/upload.js";
+import { releaseCopy, sweepFiles } from "../youtube/upload.js";
 import { errorReply, HttpError, parse } from "./api.js";
-import { ChannelId, Visibility } from "./youtubeAsk.js";
+import { ChannelId, Visibility, YouTubeAskSchema } from "./youtubeAsk.js";
 
 /** A Page's YouTube channel and each movie's copy there. Super admin only, like publishing (role table in DEPLOY.md). */
 
@@ -31,6 +32,11 @@ export async function youtubeRoutes(app: FastifyInstance) {
     const page = await getPage(parse(Id, req.params).id);
     if (!page) throw new HttpError(404, "Page not found.");
     return { user, pageId: page.id };
+  };
+  /** A video on the Page, posted here or not. */
+  const videoOf = async (req: FastifyRequest) => {
+    const { pageId } = await pageOf(req);
+    return { pageId, videoId: parse(z.object({ id: z.string(), videoId: z.string().regex(/^\d{1,40}$/) }), req.params).videoId };
   };
   const movieOf = async (req: FastifyRequest) => {
     requireOwner(req);
@@ -118,6 +124,7 @@ export async function youtubeRoutes(app: FastifyInstance) {
       const { toldGoogle, movies } = await disconnectChannel(pageId);
       // One that can't be deleted now goes with the daily clean-up.
       for (const m of movies) await releaseCopy(m).catch((e: unknown) => req.log.warn(e));
+      await sweepFiles().catch((e: unknown) => req.log.warn(e));
       return { ...(await state(user.id, pageId)), toldGoogle };
     }),
   );
@@ -142,6 +149,72 @@ export async function youtubeRoutes(app: FastifyInstance) {
       await cancelCopy(id);
       await releaseCopy(id);
       return { copy: await getCopy(id) };
+    }),
+  );
+
+  // ---- Any video already on Facebook ----
+  app.get(
+    "/api/pages/:id/youtube/copies",
+    route(async (req) => {
+      const { pageId } = await pageOf(req);
+      const [twin, copies] = await Promise.all([getTwin(pageId), copiesOn(pageId)]);
+      return { canSend: youtubeOpen() && !!twin && !twin.needsReconnect, copies };
+    }),
+  );
+  const VIDEO = "/api/pages/:id/videos/:videoId/youtube";
+  app.get(
+    VIDEO,
+    route(async (req) => laterState(await videoOf(req))),
+  );
+  app.get(
+    `${VIDEO}/facebook-file`,
+    route(async (req) => ({ file: await facebookCopy(await videoOf(req)) })),
+  );
+  app.post(
+    VIDEO,
+    route(async (req) => {
+      const v = await videoOf(req);
+      const { source, file, ...ask } = parse(YouTubeAskSchema.extend({ source: z.enum(["stored", "facebook", "upload"]), file: z.string().max(400).optional() }), req.body);
+      await sendLater(v, ask, source, file);
+      return laterState(v);
+    }),
+  );
+  app.post(
+    `${VIDEO}/retry`,
+    route(async (req) => {
+      const v = await videoOf(req);
+      await retryCopy(v);
+      return laterState(v);
+    }),
+  );
+  app.delete(
+    VIDEO,
+    route(async (req) => {
+      const v = await videoOf(req);
+      const { movie } = await cancelCopy(v);
+      if (movie) await releaseCopy(movie);
+      await sweepFiles().catch((e: unknown) => req.log.warn(e));
+      return laterState(v);
+    }),
+  );
+  app.post(
+    `${VIDEO}/file`,
+    route(async (req) => startFile(await videoOf(req), parse(z.object({ name: z.string().trim().min(1).max(200), size: z.number().int().positive(), contentType: z.string().max(100) }).strict(), req.body))),
+  );
+  app.post(
+    `${VIDEO}/file/complete`,
+    route(async (req) => {
+      const v = await videoOf(req);
+      const body = parse(z.object({ key: z.string().min(1).max(400), parts: z.array(z.object({ partNumber: z.number().int().min(1).max(10_000), etag: z.string().min(1).max(200) }).strict()).min(1).max(10_000) }).strict(), req.body);
+      await finishFile(v, body.key, body.parts);
+      return { ok: true };
+    }),
+  );
+  app.post(
+    `${VIDEO}/file/drop`,
+    route(async (req) => {
+      await dropFile(await videoOf(req), parse(z.object({ key: z.string().min(1).max(400) }).strict(), req.body).key);
+      return { ok: true };
     }),
   );
 }

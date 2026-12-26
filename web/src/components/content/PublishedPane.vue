@@ -14,6 +14,7 @@ import Icon, { type IconName } from "../Icon.vue";
 import SkeletonRegion from "../SkeletonRegion.vue";
 import ThumbnailMaker from "../ThumbnailMaker.vue";
 import Modal from "../Modal.vue";
+import PostToYouTubeDrawer from "../PostToYouTubeDrawer.vue";
 import VideoDialog from "../VideoDialog.vue";
 import VideoPlayer from "../VideoPlayer.vue";
 import ThumbnailMark from "./ThumbnailMark.vue";
@@ -29,6 +30,8 @@ import NoPage from "../NoPage.vue";
 import StatusBar from "../StatusBar.vue";
 import MatchLine from "./MatchLine.vue";
 import { useOlderVideos } from "../../composables/useOlderVideos";
+import { isAway } from "../../lib/attention";
+import { youtubeApi, type CopyMark } from "../../lib/youtubeApi";
 import { usePlayerStore } from "../../stores/player";
 import { matches, postText, wordsOf } from "../../lib/search";
 
@@ -419,6 +422,46 @@ function putBack(videoId: string, thumbnail: string | null) {
   const v = [...pool.value, ...pinnedVideos.value].find((x) => x.id === videoId);
   if (v) updated(v, thumbnail);
 }
+// ---- YouTube (Figma 86): which videos are there or on their way, and sending one -----------------------------
+const copies = ref<Record<string, CopyMark>>({});
+const canSendToYouTube = ref(false);
+let copiesTimer: ReturnType<typeof setTimeout> | undefined;
+async function loadCopies() {
+  clearTimeout(copiesTimer);
+  const id = page.value?.id;
+  if (!id || !store.isOwner) return;
+  try {
+    const r = await youtubeApi.copies(id);
+    if (page.value?.id !== id) return;
+    copies.value = r.copies;
+    canSendToYouTube.value = r.canSend;
+  } catch {
+    // The list does its job without them.
+  }
+  clearTimeout(copiesTimer);
+  if (Object.values(copies.value).some((c) => MOVING.has(c.status))) copiesTimer = setTimeout(() => (isAway() ? (copiesTimer = setTimeout(loadCopies, 30_000)) : void loadCopies()), 30_000);
+}
+const MOVING = new Set(["waiting", "queued", "uploading", "processing"]);
+watch(() => page.value?.id, () => ((copies.value = {}), (canSendToYouTube.value = false), void loadCopies()), { immediate: true });
+onBeforeUnmount(() => clearTimeout(copiesTimer));
+const failedCopy = (v: PageVideo) => ["failed", "refused"].includes(copies.value[v.id]?.status ?? "");
+const copyText = (v: PageVideo) => {
+  const c = copies.value[v.id]!;
+  return c.status === "uploading" ? `YouTube ${Math.floor((c.progress ?? 0) * 100)}%` : c.status === "processing" ? "YouTube processing" : "YouTube waiting";
+};
+const offersYouTube = (v: PageVideo) => canSendToYouTube.value && !planned(v) && !copies.value[v.id];
+const youtubeFor = ref<PageVideo | null>(null);
+const youtubeOpen = ref(false);
+async function toYouTube(v: PageVideo) {
+  youtubeFor.value = v;
+  await nextTick(); // the drawer has to be there, closed, to slide in and load
+  youtubeOpen.value = true;
+}
+const youtubeInfo = computed(() => {
+  const v = youtubeFor.value!;
+  return { title: label(v), text: v.description ?? "", about: [about(v), day(v.createdAt)].filter(Boolean).join(" · "), thumbnail: v.thumbnail };
+});
+
 const compactFmt = new Intl.NumberFormat(undefined, {
   notation: "compact",
   maximumFractionDigits: 1,
@@ -818,8 +861,9 @@ function onMenuKey(e: KeyboardEvent) {
     closeMenu(true);
   } else if (e.key === "Tab") closeMenu();
 }
-function pick(v: PageVideo, action: Action | "pin") {
+function pick(v: PageVideo, action: Action | "pin" | "youtube") {
   closeMenu();
+  if (action === "youtube") return toYouTube(v);
   if (action === "pin") return void togglePin(v);
   act(v, action);
 }
@@ -978,7 +1022,10 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
               <a v-if="v.permalink" :href="v.permalink" target="_blank" rel="noopener noreferrer" class="ml-1 inline-flex items-center gap-0.5 hover:text-fg">
                 · Facebook <Icon name="arrow-up-right" :size="12" />
               </a>
+              <span v-if="copies[v.id] && !failedCopy(v)" class="whitespace-nowrap"> · <a v-if="copies[v.id]!.url" :href="copies[v.id]!.url!" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-0.5 hover:text-fg">YouTube <Icon name="arrow-up-right" :size="12" /></a
+                      ><template v-else>{{ copyText(v) }}</template></span>
             </p>
+            <p v-if="failedCopy(v) && !planned(v)" class="mt-0.5 text-cap text-bad">YouTube upload failed. <button type="button" class="font-medium underline max-md:min-h-[44px]" aria-haspopup="dialog" @click="toYouTube(v)">See why</button></p>
             <p v-if="refused[v.id] || pinFailed[v.id]" role="alert" class="mt-1 text-cap text-bad">{{ refused[v.id] || pinFailed[v.id] }}</p>
             <p v-if="(counts(v) || marks.has(v.id)) && !planned(v)" class="tnum mt-1.5 flex items-center gap-3 text-cap text-fg-2">
               <template v-for="c in counts(v) ?? []" :key="c.unit">
@@ -1010,6 +1057,7 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
             <button type="button" class="btn btn-secondary h-8 text-small" :data-video-focus="v.id" :aria-label="`${pinnedIds.has(v.id) ? 'Unpin' : 'Pin to top:'} ${label(v)}`" @click="togglePin(v)">
               <Icon :name="pinnedIds.has(v.id) ? 'unpin' : 'pin'" /> {{ pinnedIds.has(v.id) ? "Unpin" : "Pin" }}
             </button>
+            <button v-if="offersYouTube(v)" type="button" class="btn btn-secondary h-8 text-small" aria-haspopup="dialog" :aria-label="`Post to YouTube: ${label(v)}`" @click="toYouTube(v)"><Icon name="send" /> YouTube</button>
             <button
               v-for="a in ACTIONS"
               :key="a.mode"
@@ -1082,11 +1130,14 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
                   <p v-else-if="v.createdAt || v.permalink || pinnedIds.has(v.id)" class="tnum mt-0.5 text-cap text-fg-2">
                     <template v-if="pinnedIds.has(v.id)"><Icon name="pin" :size="14" class="mr-1 inline-block align-[-2px] text-fg" /><span class="text-fg max-md:sr-only">Pinned</span><span class="max-md:hidden"> · </span></template>
                     <span class="max-md:hidden">{{ day(v.createdAt) }}</span><span class="md:hidden">{{ day(v.createdAt, false) }}</span>
-                    {{ " " }}<a v-if="v.permalink" :href="v.permalink" target="_blank" rel="noopener noreferrer" class="pointer-events-auto mr-1.5 inline-flex items-center gap-0.5 hover:text-fg">
+                    {{ " " }}<a v-if="v.permalink" :href="v.permalink" target="_blank" rel="noopener noreferrer" class="pointer-events-auto mr-1 inline-flex items-center gap-0.5 hover:text-fg">
                       <template v-if="v.createdAt">· </template>Facebook <Icon name="arrow-up-right" :size="12" />
                     </a>
+                    <span v-if="copies[v.id] && !failedCopy(v)" class="mr-1.5 whitespace-nowrap">· <a v-if="copies[v.id]!.url" :href="copies[v.id]!.url!" target="_blank" rel="noopener noreferrer" class="pointer-events-auto inline-flex items-center gap-0.5 hover:text-fg">YouTube <Icon name="arrow-up-right" :size="12" /></a
+                      ><template v-else>{{ copyText(v) }}</template></span>
                     <ThumbnailMark v-if="marks.has(v.id)" :class="quietId !== v.id && 'pointer-events-auto'" :change="marks.get(v.id)!" @open="resultFor = marks.get(v.id)!" />
                   </p>
+                  <p v-if="failedCopy(v) && !planned(v)" class="mt-0.5 text-cap text-bad">YouTube upload failed. <button type="button" class="pointer-events-auto font-medium underline max-md:min-h-[44px]" aria-haspopup="dialog" @click="toYouTube(v)">See why</button></p>
                   <!-- Beside the play button there is no room for it on phones once Post now is there. -->
                   <p v-if="v.playable === false" class="tnum mt-0.5 text-cap text-fg-2">{{ about(v) }}</p>
                   <p v-else-if="hasAction(v)" class="tnum mt-0.5 text-cap text-fg-2 md:hidden">{{ about(v) }}</p>
@@ -1153,6 +1204,16 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
                     @click="pick(v, 'pin')"
                   >
                     <Icon :name="pinnedIds.has(v.id) ? 'unpin' : 'pin'" class="text-fg-2" /> {{ pinnedIds.has(v.id) ? "Unpin" : "Pin to top" }}
+                  </button>
+                  <button
+                    v-if="offersYouTube(v)"
+                    type="button"
+                    role="menuitem"
+                    aria-haspopup="dialog"
+                    class="flex h-8 w-full items-center gap-2 rounded-sm px-2.5 text-left text-small text-fg hover:bg-hover focus-visible:bg-hover focus-visible:outline-none max-md:h-[44px] max-md:text-body"
+                    @click="pick(v, 'youtube')"
+                  >
+                    <Icon name="send" class="text-fg-2" /> Post to YouTube
                   </button>
                 </div>
                 <button
@@ -1424,6 +1485,7 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
     </template>
   </Drawer>
 
+  <PostToYouTubeDrawer v-if="youtubeFor && page" :open="youtubeOpen" :video="{ pageId: page.id, videoId: youtubeFor.id }" :info="youtubeInfo" @close="youtubeOpen = false" @changed="loadCopies" />
   <ThumbnailResultDrawer :change="resultFor" @close="resultFor = null" @put-back="putBack" />
 
   <p class="sr-only" role="status">{{ announce }}</p>

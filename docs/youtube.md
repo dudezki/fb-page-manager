@@ -26,6 +26,7 @@ Settings › a Page › YouTube, super admin only. The text above **Connect YouT
 - **Every upload has its own yes**, in the dialog before posting: channel, title, description, visibility and both answers, on a button that names YouTube. A scheduled post is confirmed when it is scheduled. A request without those details, such as from a tab opened before an update, posts to Facebook only, and so do posts confirmed through AI apps.
 - **Per video:** "Also post to YouTube" on the movie's page, with its own title, description and visibility. It starts off and private, and both questions (made for kids, realistic AI content) must be answered. After Facebook refuses a post, trying again keeps the last yes or no to YouTube.
 - **Automatic sync** only switches "Also post to YouTube" on beforehand for each new movie. It is off until turned on in a dialog that names the channel and the settings, and can be switched off per video. While it is on, who turned it on, when and with which settings is stored; changing the settings asks again.
+- **Later, for a video already on Facebook:** "Post to YouTube" on a posted movie's page and in Content › Published, also for videos not posted from this app. One video at a time, each with its own yes, once per video; subscribers aren't notified. It sends the original while that is kept, otherwise Facebook's copy (already compressed) or the original uploaded again. Facebook doesn't offer a file for every video. If its file changes during an upload, the upload starts over (`server/src/youtube/later.ts`, `facebookFile.ts`).
 - YouTube starts only after Facebook has accepted the video, and nothing on YouTube changes the Facebook post. A scheduled public video goes up private with the same publish time. Changing or cancelling the Facebook post later doesn't change YouTube.
 - A cut-off upload goes on from the last byte YouTube has. If the very end isn't confirmed, the app stops and asks the person to look in YouTube Studio, so a video never goes up twice by itself.
 - Google allows 100 uploads a day for the whole app, counted from midnight Pacific time; a workspace may use 10 (`server/src/youtube/quota.ts`). The rest wait for the next day.
@@ -33,7 +34,9 @@ Settings › a Page › YouTube, super admin only. The text above **Connect YouT
 ## What is stored, and for how long
 | | Kept |
 |---|---|
-| The stored video | Until YouTube is done with it, at most 7 days after posting |
+| The stored video, when it also goes to YouTube | Until YouTube is done with it, at most 7 days after the yes |
+| The stored video of a movie posted to Facebook only, on a Page with a channel | 7 days after it went live, so it can still go to YouTube; less when YouTube is off for the workspace |
+| An original uploaded again for YouTube | Until YouTube is done with it or it is stopped, at most 7 days; a day when it was never sent |
 | Google's token (encrypted), the channel's name, handle and picture, settings, upload records | Until disconnected |
 | A sign-in nobody confirmed | 10 minutes |
 
@@ -57,5 +60,6 @@ If Google doesn't confirm, try step 3 later, or ask the person to remove the acc
 
 ## Limits
 - Tested against a stand-in Google only (`server/src/youtube/youtube.test.ts`), never the real one.
-- Older videos, statistics, and changing or deleting videos on YouTube aren't included.
+- Facebook's copy of a real video was never sent yet: whether Facebook gives a usable file for older videos is unproven.
+- Statistics, and changing or deleting videos on YouTube aren't included.
 - Thumbnails: JPG or PNG up to 2 MB, and the channel's phone number must be verified. Videos over 15 minutes need that too.

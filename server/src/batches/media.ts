@@ -80,9 +80,9 @@ function store() {
 const objectUrl = (key: string) => `${store().base}/${key.split("/").map(encodeURIComponent).join("/")}`;
 
 /** A storage key for a new upload: the movie's folder, a random part, then a tidy file name. */
-export function newKey(batchId: string, fileName: string) {
+export function newKey(batchId: string, fileName: string, folder = pathPrefix(batchId)) {
   const safe = fileName.toLowerCase().replace(/[^a-z0-9.]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80) || "file";
-  return `${pathPrefix(batchId)}${randomBytes(8).toString("hex")}-${safe}`;
+  return `${folder}${randomBytes(8).toString("hex")}-${safe}`;
 }
 
 async function call(method: string, key: string, init: { query?: Record<string, string>; headers?: Record<string, string>; body?: string | Uint8Array } = {}) {

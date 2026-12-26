@@ -6,7 +6,7 @@ import { ThumbError, videoPlayLink } from "./thumbnails.js";
  * a browser lets a page copy frames only from a video the page's own site serves, and Facebook's link is another site.
  * The link comes from Facebook, never from the request, and only Facebook's media servers are ever asked.
  */
-const PIECE = 4 * 1024 ** 2; // under Vercel's 4.5 MB response limit; players ask for the next piece
+export const PIECE = 4 * 1024 ** 2; // under Vercel's 4.5 MB response limit; players ask for the next piece
 const LINK_MS = 10 * 60_000; // one scrub asks for many pieces; Facebook's links live for hours
 const LINKS_KEPT = 200;
 const links = new Map<string, { url: string; until: number }>();

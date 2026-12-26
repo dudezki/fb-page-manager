@@ -1,12 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { blobInfo, readAll, readRange, storedFileProblem } from "../batches/media.js";
+import { abortMultipart, blobInfo, deleteBlobs, readAll, readRange, storedFileProblem } from "../batches/media.js";
 import { getBatch, type Batch } from "../batches/repository.js";
 import { config } from "../config.js";
 import { one, q } from "../db.js";
 import { releaseVideo } from "../facebook/publish.js";
+import { ThumbError } from "../facebook/thumbnails.js";
 import { decryptSecret, encryptSecret } from "../security.js";
 import { inWorkspace } from "../workspace.js";
 import { accessFor } from "./channels.js";
+import { facebookFile, FileChanged, readFacebook } from "./facebookFile.js";
 import { askUpload, GoogleError, openUpload, sendPart, setThumbnail, videoState, type Standing } from "./google.js";
 import { NEXT_DAY, returnUpload, takeUpload } from "./quota.js";
 
@@ -27,7 +29,14 @@ interface Row {
   id: string;
   workspace_id: string;
   channel_ref: string;
-  batch_id: string;
+  /** The movie, when the video was posted from here. */
+  batch_id: string | null;
+  page_id: string | null;
+  fb_video_id: string | null;
+  source: "stored" | "facebook" | "upload";
+  file_path: string | null;
+  fingerprint: string | null;
+  notify: boolean;
   title: string;
   description: string;
   visibility: "private" | "unlisted" | "public";
@@ -36,11 +45,14 @@ interface Row {
   publish_at: Date | null;
   status: "waiting" | "queued" | "uploading" | "processing";
   upload_url_enc: string | null;
+  bytes_total: string | null;
   bytes_sent: string;
   last_part_sent: boolean;
   youtube_id: string | null;
   attempts: number;
   lease_id: string;
+  /** Opened in this very round, so its file was just looked at. */
+  opened?: boolean;
 }
 
 /** The claim was taken away: the person stopped it, disconnected the channel, or another round has it. */
@@ -66,8 +78,8 @@ const RELEASE = "lease_id = NULL, lease_until = NULL";
 const claim = () =>
   one<Row>(
     `UPDATE youtube_uploads SET lease_id = $1, lease_until = now() + ${LEASE} WHERE id = (
-       SELECT u.id FROM youtube_uploads u JOIN batches b ON b.id = u.batch_id JOIN youtube_channels c ON c.id = u.channel_ref JOIN workspaces w ON w.id = u.workspace_id
-       WHERE u.status IN ('waiting','queued','uploading','processing') AND b.status IN ('published','scheduled','removed') AND u.next_try_at <= now() AND u.keep_until > now()
+       SELECT u.id FROM youtube_uploads u LEFT JOIN batches b ON b.id = u.batch_id JOIN youtube_channels c ON c.id = u.channel_ref JOIN workspaces w ON w.id = u.workspace_id
+       WHERE u.status IN ('waiting','queued','uploading','processing') AND (u.batch_id IS NULL OR b.status IN ('published','scheduled','removed')) AND u.next_try_at <= now() AND u.keep_until > now()
          AND (u.lease_until IS NULL OR u.lease_until < now()) AND c.refresh_token_enc IS NOT NULL AND w.suspended_at IS NULL
          AND ($2::uuid[] IS NULL OR u.workspace_id = ANY($2)) -- the ones YouTube is switched on for
        ORDER BY u.next_try_at, u.updated_at LIMIT 1 FOR UPDATE OF u SKIP LOCKED) RETURNING *`,
@@ -105,9 +117,29 @@ async function startOrRefund<T>(start: () => Promise<T>): Promise<T> {
   }
 }
 
-async function open(r: Row, b: Batch): Promise<void> {
-  const problem = b.videoPath ? storedFileProblem("video", await blobInfo(b.videoPath), b.videoBytes) : "The stored video is gone.";
+const GONE = "The stored video is gone.";
+const NOT_OFFERED = "Facebook doesn't offer this video's file. Send the original instead.";
+/** Where the stored file is, for an upload that has one. */
+const storedAt = (r: Row, b: Batch | null) => (r.source === "upload" ? { path: r.file_path, bytes: Number(r.bytes_total) } : { path: b?.videoPath ?? null, bytes: b?.videoBytes ?? 0 });
+
+/** The file as it is now, or an end when there is none to send. */
+async function look(r: Row, b: Batch | null): Promise<{ bytes: number; fingerprint: string | null }> {
+  if (r.source === "facebook") {
+    try {
+      return await facebookFile(r.page_id!, r.fb_video_id!);
+    } catch (e) {
+      if (e instanceof ThumbError && e.status === 404) throw new Ends(NOT_OFFERED, true);
+      throw e;
+    }
+  }
+  const { path, bytes } = storedAt(r, b);
+  const problem = path ? storedFileProblem("video", await blobInfo(path), bytes) : GONE;
   if (problem) throw new Ends(problem.replace(" Upload it again.", ""), true);
+  return { bytes, fingerprint: null };
+}
+
+async function open(r: Row, b: Batch | null): Promise<void> {
+  const file = await look(r, b);
   const access = await accessFor(r.channel_ref);
   const taken = await takeUpload();
   if (taken !== "ok") {
@@ -116,14 +148,22 @@ async function open(r: Row, b: Batch): Promise<void> {
   }
   // A time that has passed meanwhile means now.
   const publishAt = r.publish_at && r.publish_at.getTime() > Date.now() + 60_000 ? r.publish_at.toISOString() : null;
-  const address = await startOrRefund(() => openUpload(access, { title: r.title, description: r.description, visibility: r.visibility, madeForKids: r.made_for_kids, syntheticMedia: r.synthetic_media, publishAt }, b.videoBytes!));
-  await save(r, "status = 'uploading', upload_url_enc = $3, bytes_total = $4, bytes_sent = 0, last_part_sent = false, note = NULL", [encryptSecret(address), b.videoBytes]);
-  Object.assign(r, { status: "uploading", upload_url_enc: encryptSecret(address), bytes_sent: "0", last_part_sent: false });
+  const address = await startOrRefund(() => openUpload(access, { title: r.title, description: r.description, visibility: r.visibility, madeForKids: r.made_for_kids, syntheticMedia: r.synthetic_media, publishAt, notify: r.notify }, file.bytes));
+  await save(r, "status = 'uploading', upload_url_enc = $3, bytes_total = $4, bytes_sent = 0, last_part_sent = false, fingerprint = $5, note = NULL", [encryptSecret(address), file.bytes, file.fingerprint]);
+  Object.assign(r, { status: "uploading", upload_url_enc: encryptSecret(address), bytes_total: String(file.bytes), bytes_sent: "0", last_part_sent: false, fingerprint: file.fingerprint, opened: true });
 }
 
-async function transfer(r: Row, b: Batch, deadline: number): Promise<void> {
-  const total = b.videoBytes!;
+const START_OVER = `status = 'queued', upload_url_enc = NULL, bytes_sent = 0, attempts = attempts + 1, next_try_at = now() + interval '5 minutes', ${RELEASE}`;
+
+async function transfer(r: Row, b: Batch | null, deadline: number): Promise<void> {
+  const total = Number(r.bytes_total);
   const address = decryptSecret(r.upload_url_enc!);
+  const facebook = r.source === "facebook";
+  // Going on with another file would make a broken video. Once the last part is out, YouTube is only asked how it stands.
+  if (facebook && !r.opened && !r.last_part_sent) {
+    const now = await look(r, b);
+    if (now.bytes !== total || now.fingerprint !== r.fingerprint) throw new FileChanged();
+  }
   // Always from what YouTube has: the answer to an earlier part may have been lost.
   let at: Standing = await askUpload(address, total);
   while (at !== "expired" && !("videoId" in at)) {
@@ -133,8 +173,9 @@ async function transfer(r: Row, b: Batch, deadline: number): Promise<void> {
     if (Date.now() > deadline) return save(r, `next_try_at = now(), ${RELEASE}`);
     const to = Math.min(from + PART_BYTES, total);
     if (from >= total) throw new GoogleError(503, "notFinished", "YouTube has the whole file but hasn't confirmed it.");
-    if (!b.videoPath) throw new Ends("The stored video is gone.", true);
-    const part = await readRange(b.videoPath, from, to - 1);
+    const { path } = storedAt(r, b);
+    if (!facebook && !path) throw new Ends(GONE, true);
+    const part = facebook ? await readFacebook(r.page_id!, r.fb_video_id!, from, to - 1, total) : await readRange(path!, from, to - 1);
     // From here on the video may exist even if no answer comes, so it is never simply started over.
     if (to === total) await save(r, `last_part_sent = true, lease_until = now() + ${LEASE}`);
     const next = await sendPart(address, part, from, total);
@@ -144,19 +185,19 @@ async function transfer(r: Row, b: Batch, deadline: number): Promise<void> {
   if (at === "expired") {
     if (r.last_part_sent || (await one("SELECT 1 FROM youtube_uploads WHERE id = $1 AND last_part_sent", [r.id])))
       throw new Ends("YouTube didn't confirm the upload. Look in YouTube Studio before trying again, or it may appear twice.");
-    return save(r, `status = 'queued', upload_url_enc = NULL, bytes_sent = 0, attempts = attempts + 1, next_try_at = now() + interval '5 minutes', ${RELEASE}`);
+    return save(r, START_OVER);
   }
   await save(r, `status = 'processing', youtube_id = $3, upload_url_enc = NULL, bytes_sent = bytes_total, attempts = 0, next_try_at = now() + interval '2 minutes', note = NULL, ${RELEASE}`, [at.videoId]);
 }
 
-async function followUp(r: Row, b: Batch): Promise<void> {
+async function followUp(r: Row, b: Batch | null): Promise<void> {
   const access = await accessFor(r.channel_ref);
   const s = await videoState(access, r.youtube_id!);
   if (s.state === "missing") throw new Ends("The video is no longer on YouTube.", true);
   if (s.state === "failed") throw new Ends(FAILURES[s.reason] ?? "YouTube couldn't process this video.");
   if (s.state === "rejected") throw new Ends(REJECTIONS[s.reason] ?? "YouTube refused this video.", true);
   if (s.state === "working") return save(r, `attempts = attempts + 1, next_try_at = now() + LEAST(60, 5 * power(2, LEAST(attempts, 6))) * interval '1 minute', ${RELEASE}`);
-  await save(r, `status = 'done', note = $3, ${RELEASE}`, [b.thumbPath ? await thumbnail(access, r.youtube_id!, b.thumbPath) : null]);
+  await save(r, `status = 'done', note = $3, ${RELEASE}`, [b?.thumbPath ? await thumbnail(access, r.youtube_id!, b.thumbPath) : null]);
 }
 
 /** The movie's own thumbnail. The video is up whatever happens here, so a problem is only noted. */
@@ -175,11 +216,11 @@ async function thumbnail(access: string, videoId: string, path: string): Promise
 }
 
 async function step(r: Row, deadline: number) {
-  const b = await getBatch(r.batch_id);
+  const b = r.batch_id ? await getBatch(r.batch_id) : null;
   try {
-    if (!b) throw new Stopped();
+    if (r.batch_id && !b) throw new Stopped();
     if (r.status === "processing") return await followUp(r, b);
-    if (b.status === "removed") throw new Ends("The post was removed from Facebook, so it wasn't sent to YouTube.", true);
+    if (b?.status === "removed") throw new Ends("The post was removed from Facebook, so it wasn't sent to YouTube.", true);
     if (!r.upload_url_enc) await open(r, b);
     if (r.status === "uploading") await transfer(r, b, deadline);
   } catch (e) {
@@ -188,19 +229,21 @@ async function step(r: Row, deadline: number) {
       if (!(s instanceof Stopped)) throw s;
     });
   } finally {
-    await releaseCopy(r.batch_id);
+    if (r.batch_id) await releaseCopy(r.batch_id);
   }
 }
 
 /** Decides what a problem means for the copy: wait, try again later, or end. */
 async function settle(r: Row, e: unknown): Promise<void> {
   if (e instanceof Ends) return save(r, `status = $3, error = $4, upload_url_enc = NULL, note = NULL, ${RELEASE}`, [e.final ? "refused" : "failed", e.message]);
+  // Nothing whole has reached YouTube yet, so what arrived there is thrown away.
+  if (e instanceof FileChanged && !r.last_part_sent) return save(r, START_OVER);
   if (e instanceof GoogleError) {
-    console.warn(JSON.stringify({ event: "youtube_upload_problem", batch: r.batch_id, at: r.status, status: e.status, reason: e.reason }));
+    console.warn(JSON.stringify({ event: "youtube_upload_problem", batch: r.batch_id ?? r.fb_video_id, at: r.status, status: e.status, reason: e.reason }));
     if (e.lostAccess) return save(r, `note = NULL, ${RELEASE}`); // Settings and the movie ask for a reconnect; the claim skips it until then
     if (e.outOfQuota) return save(r, `next_try_at = ${NEXT_DAY}, note = 'YouTube takes no more uploads today. It continues tomorrow.', ${RELEASE}`);
     if (!e.passing && r.status !== "processing") return save(r, `status = 'failed', error = $3, upload_url_enc = NULL, note = NULL, ${RELEASE}`, [`YouTube refused it: ${e.message}`]);
-  } else console.warn(`YouTube copy of ${r.batch_id}:`, e instanceof Error ? e.message : e);
+  } else console.warn(`YouTube copy of ${r.batch_id ?? r.fb_video_id}:`, e instanceof Error ? e.message : e);
   // Once YouTube has the video it is only being asked how it is doing, so that never turns into "try again".
   if (r.status !== "processing" && r.attempts + 1 >= MAX_TRIES)
     return save(r, `status = 'failed', error = 'It couldn''t be sent after several tries. Look in YouTube Studio before trying again.', upload_url_enc = NULL, note = NULL, ${RELEASE}`);
@@ -215,15 +258,36 @@ export async function releaseCopy(batchId: string) {
 
 /** Copies whose 7 days are over: said so, and their files deleted. Runs also while YouTube is switched off. */
 async function expire() {
-  const over = await q<{ batch_id: string; workspace_id: string }>(
+  const over = await q<{ batch_id: string | null; workspace_id: string }>(
     `UPDATE youtube_uploads SET status = CASE WHEN status = 'processing' THEN 'done' ELSE 'refused' END, upload_url_enc = NULL, ${RELEASE}, updated_at = now(),
        note = CASE WHEN status = 'processing' THEN 'YouTube has the video but hasn''t finished with it. Look in YouTube Studio.' END,
-       error = CASE WHEN last_part_sent AND status = 'uploading' THEN 'YouTube never confirmed the upload. Look in YouTube Studio: the video may be there.' WHEN status <> 'processing' THEN COALESCE(error || ' ', '') || 'It wasn''t sent within 7 days, so the stored video was deleted.' END
+       error = CASE WHEN last_part_sent AND status = 'uploading' THEN 'YouTube never confirmed the upload. Look in YouTube Studio: the video may be there.' WHEN status <> 'processing' THEN COALESCE(error || ' ', '') || 'It wasn''t sent within 7 days' || CASE WHEN source = 'facebook' THEN '.' ELSE ', so the stored video was deleted.' END END
      WHERE status IN ('waiting','queued','uploading','processing','failed') AND keep_until <= now() AND (lease_until IS NULL OR lease_until < now())
        AND NOT EXISTS (SELECT 1 FROM batches b WHERE b.id = batch_id AND b.status = 'uploading') RETURNING batch_id, workspace_id`,
   );
-  for (const o of over) await inWorkspace(o.workspace_id, () => releaseCopy(o.batch_id));
+  for (const o of over) await inWorkspace(o.workspace_id, async () => o.batch_id && (await releaseCopy(o.batch_id)));
   return over.length;
+}
+
+/**
+ * Deletes originals uploaded for YouTube alone once nothing needs them: YouTube is done, the upload ended or is gone, or
+ * nobody pressed Upload within a day. One that can't be deleted now keeps its row, and the next pass tries again.
+ */
+export async function sweepFiles(limit = 20) {
+  const loose = await q<{ path: string; multipart_id: string | null }>(
+    `SELECT path, multipart_id FROM youtube_files f WHERE (used_at IS NOT NULL OR created_at < now() - interval '1 day')
+       AND NOT EXISTS (SELECT 1 FROM youtube_uploads u WHERE u.file_path = f.path AND (u.status NOT IN ('done','refused','cancelled') OR u.lease_until > now())) ORDER BY created_at LIMIT $1`,
+    [limit],
+  );
+  for (const f of loose) {
+    try {
+      if (f.multipart_id) await abortMultipart(f.path, f.multipart_id);
+      await deleteBlobs([f.path], { throwOnError: true });
+      await q("DELETE FROM youtube_files WHERE path = $1", [f.path]);
+    } catch (e) {
+      console.warn("A file sent for YouTube couldn't be deleted yet:", e instanceof Error ? e.message : e);
+    }
+  }
 }
 
 /** One pass of the cron job: works through what is due until its time is up. */
@@ -237,5 +301,6 @@ export async function runUploads(budgetMs = ROUND_BUDGET_MS) {
     rounds++;
     await inWorkspace(r.workspace_id, () => step(r, deadline));
   }
+  await sweepFiles();
   return { rounds, expired };
 }

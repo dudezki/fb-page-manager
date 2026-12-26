@@ -139,10 +139,12 @@ export interface NewVideo {
   syntheticMedia: boolean;
   /** Goes public at this time; until then it is private. */
   publishAt: string | null;
+  /** Tell the channel's subscribers. */
+  notify: boolean;
 }
 /** Opens a resumable upload. Nothing exists on YouTube until its last byte has arrived. */
 export async function openUpload(access: string, v: NewVideo, bytes: number): Promise<string> {
-  const res = await send(`${UPLOAD}/videos?uploadType=resumable&part=snippet,status`, {
+  const res = await send(`${UPLOAD}/videos?uploadType=resumable&part=snippet,status${v.notify ? "" : "&notifySubscribers=false"}`, {
     method: "POST",
     headers: { ...bearer(access), "content-type": "application/json; charset=UTF-8", "x-upload-content-length": String(bytes), "x-upload-content-type": "video/mp4" },
     body: JSON.stringify({

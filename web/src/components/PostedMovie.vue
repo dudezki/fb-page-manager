@@ -5,6 +5,7 @@ import { bytes, duration, when } from "../format";
 import { useAppStore } from "../stores/app";
 import FacebookCard from "./FacebookCard.vue";
 import Icon from "./Icon.vue";
+import PostToYouTubeDrawer from "./PostToYouTubeDrawer.vue";
 import VideoPlayer from "./VideoPlayer.vue";
 import YouTubeCopyStatus from "./YouTubeCopyStatus.vue";
 
@@ -51,6 +52,17 @@ const ratio = computed(() => {
 });
 // Only the super admin may play a Page's videos from Facebook or read their numbers (DEPLOY.md, roles).
 const playsFromFacebook = computed(() => !props.batch.videoPath && !!props.batch.fbVideoId && !!props.batch.pageId && !gone.value && !sending.value && store.isOwner);
+
+// ---- YouTube, now or later (Figma 86) ----
+const live = computed(() => (props.batch.status === "published" && !gone.value && props.batch.pageId && props.batch.fbVideoId ? { pageId: props.batch.pageId, videoId: props.batch.fbVideoId } : null));
+const youtube = ref<InstanceType<typeof YouTubeCopyStatus> | null>(null);
+const sendingToYouTube = ref(false);
+const asVideo = computed(() => ({
+  title: props.batch.title,
+  text: text.value,
+  about: [props.batch.format === "reel" ? "Reel" : "Video", props.batch.durationSec !== null ? duration(props.batch.durationSec) : "", new Date(liveAt.value).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })].filter(Boolean).join(" · "),
+  thumbnail: props.batch.thumbPath ? mediaUrl(props.batch, "thumbnail") : null,
+}));
 
 const stats = ref<VideoStats | null>(null);
 const statsAt = ref("");
@@ -196,7 +208,7 @@ const count = (n: number | null | undefined, one: string) => (n == null ? [] : [
     </aside>
 
     <div class="flex min-w-0 flex-col divide-y divide-line lg:col-start-1 lg:row-start-2">
-      <YouTubeCopyStatus v-if="store.isOwner" :batch-id="batch.id" :batch-status="batch.status" :page-id="batch.pageId" />
+      <YouTubeCopyStatus v-if="store.isOwner" :batch-id="batch.id" :batch-status="batch.status" :page-id="batch.pageId" ref="youtube" :video="live" @send="sendingToYouTube = true" />
       <section v-if="batch.caption.trim() || batch.hashtags.length" aria-labelledby="pm-caption" class="flex flex-col gap-2 py-4">
         <h2 id="pm-caption" class="text-body font-semibold">
           Caption <span v-if="batch.captionProvider" class="ml-1 text-cap font-normal text-fg-3">Draft {{ batch.captionDraft }} by {{ batch.captionProvider }}</span>
@@ -225,6 +237,8 @@ const count = (n: number | null | undefined, one: string) => (n == null ? [] : [
       </section>
     </div>
   </div>
+
+  <PostToYouTubeDrawer v-if="live && store.isOwner" afresh :open="sendingToYouTube" :video="live" :info="asVideo" @close="sendingToYouTube = false" @changed="youtube?.load()" />
 
   <template v-if="link">
     <div class="h-20 md:hidden" aria-hidden="true" />
