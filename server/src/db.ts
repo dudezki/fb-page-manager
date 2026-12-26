@@ -8,6 +8,7 @@ import { chatStyleMigration, inboxAttachmentsMigration, inboxLiveMigration, inbo
 import { motionMigration } from "./migrations/motion.js";
 import { pageDataMigration } from "./migrations/pageData.js";
 import { spendDurationMigration, spendMigration, spendTokensMigration, textRatingMigration } from "./migrations/spend.js";
+import { artworkReferenceMigration } from "./migrations/artworkReference.js";
 import { aiCardsMigration } from "./migrations/aiCards.js";
 import { aiLabelOffMigration } from "./migrations/aiLabelOff.js";
 import { aiConnectionsMigration } from "./migrations/aiConnections.js";
@@ -466,6 +467,8 @@ export const migrations: string[] = [
   aiLabelOffMigration,
   youtubeMigration,
   youtubeLaterMigration,
+  // Thumbnail artwork made with a reference photo. See migrations/artworkReference.ts.
+  artworkReferenceMigration,
 ];
 
 let readyPromise: Promise<void> | null = null;

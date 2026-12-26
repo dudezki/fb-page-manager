@@ -569,6 +569,8 @@ test("A's things can't be used from inside B either", { skip }, async () => {
     ["PATCH", `/api/batches/${B.batch}`, { pageId: A.page }],
     ["GET", `/api/batches/${B.batch}/artwork/${A.movieArt}/image`],
     ["DELETE", `/api/batches/${B.batch}/artwork/${A.movieArt}`],
+    ["POST", `/api/batches/${B.batch}/artwork`, { aspect: "9:16", reference: { characterId: A.character } }],
+    ["POST", `/api/batches/${B.batch}/artwork`, { aspect: "9:16", reference: { assetId: A.photo } }],
     ["POST", "/api/uploads/abort", { batchId: B.batch, key: `uploads/${A.batch}/a.mp4`, uploadId: "u" }],
     ["POST", `/api/batches/${B.batch}/files`, { kind: "video", pathname: `uploads/${A.batch}/a.mp4`, name: "a.mp4" }],
     ["PATCH", `/api/photo-posts/${B.post}`, { characterId: A.character }],

@@ -5,7 +5,8 @@ import { getPageSettings } from "../pageSettings.js";
 import { one, q } from "../db.js";
 import { currentWorkspace, pageInWorkspace } from "../workspace.js";
 import { GraphError, graphGet, graphPost } from "./graph.js";
-import { aspectWords, drawWith, ImageModelError, imageMime, type Aspect } from "./imageModels.js";
+import { aspectWords, drawWith, ImageModelError, imageMime, takesReferences, type Aspect, type ReferenceImage } from "./imageModels.js";
+import { referenceNote } from "../studio/referenceNote.js";
 import { recordSpend } from "../spend/spend.js";
 import { resolveImageModel } from "./imageModelList.js";
 import { insightsFor, sum } from "./insights.js";
@@ -249,6 +250,14 @@ Rules:
 Also write "title": the words printed on the thumbnail, like a film poster. 2 to 5 words, at most 32 characters, in the same language as the film's title. Use the film's own title when it is already short; otherwise distil its hook into a punchy title (e.g. "The Summoner's Curse", "Beastbound"). No hashtags, emojis, quotation marks or ending punctuation.
 Reply with JSON: {"prompt": "...", "title": "..."}.`;
 
+/** Added when a reference photo goes to the image model. The writer never sees it, so it must not make up a face. */
+const ART_REFERENCE = `
+
+A reference photo of the main character goes to the image model with your prompt; you can't see it. So:
+- The focal subject is that person. Refer to them only as "the person in the reference photo", with their face clearly visible, unless the user's direction places them otherwise.
+- Do not describe or guess their face, hair, skin, eyes, age, gender or build, even when the description of the film does.
+- Do describe their clothes, pose, expression and what they are doing, to suit the film. Other characters may still be invented.`;
+
 export interface Artwork {
   id: string;
   videoId: string | null;
@@ -261,6 +270,8 @@ export interface Artwork {
   costUsd: number | null;
   rating: number | null;
   aspect: Aspect | null;
+  /** Images of a person that went with the prompt (a reference photo, or a character's). */
+  refsUsed: number;
   createdAt: string;
   appliedAt: string | null;
   /** Who generated it (display name only), for comparing drafts. */
@@ -268,7 +279,7 @@ export interface Artwork {
 }
 
 const ART_COLS =
-  "id, video_id, prompt, title, model, lettered, tokens_in, tokens_out, cost_usd, rating, aspect, created_at, applied_at, " +
+  "id, video_id, prompt, title, model, lettered, tokens_in, tokens_out, cost_usd, rating, aspect, refs_used, created_at, applied_at, " +
   "(SELECT nullif(u.name, '') FROM users u WHERE u.id = video_artwork.created_by) AS created_by_name";
 
 /** Poster title from the model: strip hashtags, emoji-like symbols, quotes and trailing punctuation; cap at a word boundary. */
@@ -298,6 +309,7 @@ const artRow = (r: Record<string, unknown>): Artwork => ({
   costUsd: r.cost_usd == null ? null : Number(r.cost_usd),
   rating: (r.rating as number | null) ?? null,
   aspect: (r.aspect as Aspect | null) ?? null,
+  refsUsed: Number(r.refs_used ?? 0),
   createdAt: (r.created_at as Date).toISOString(),
   appliedAt: r.applied_at ? (r.applied_at as Date).toISOString() : null,
   createdByName: (r.created_by_name as string | null) ?? null,
@@ -314,11 +326,12 @@ export async function generateArtwork(
   unlimited = false,
   stop?: AbortSignal,
   direction?: ArtDirection,
+  refs?: ReferenceImage[],
 ): Promise<Artwork> {
   await checkArtworkCap(pageId, unlimited);
   const token = await tokenFor(pageId);
   const v = await videoOnPage(pageId, videoId, token);
-  return paint({ pageId, videoId, batchId: null, title: v.title ?? "", description: v.description ?? "", kind, userId, modelId, aspect, direction }, stop);
+  return paint({ pageId, videoId, batchId: null, title: v.title ?? "", description: v.description ?? "", kind, userId, modelId, aspect, direction, refs }, stop);
 }
 
 /** The same, for a movie that isn't on Facebook yet: works from its title and description. Counts toward its Page's daily cap. */
@@ -330,9 +343,10 @@ export async function generateMovieArtwork(
   unlimited: boolean,
   stop?: AbortSignal,
   direction?: ArtDirection,
+  refs?: ReferenceImage[],
 ): Promise<Artwork> {
   await checkArtworkCap(movie.pageId, unlimited);
-  return paint({ pageId: movie.pageId, videoId: null, batchId: movie.id, title: movie.title, description: movie.description, kind: movie.kind, userId, modelId, aspect, direction }, stop);
+  return paint({ pageId: movie.pageId, videoId: null, batchId: movie.id, title: movie.title, description: movie.description, kind: movie.kind, userId, modelId, aspect, direction, refs }, stop);
 }
 
 /**
@@ -362,9 +376,13 @@ async function paint(o: {
   aspect: Aspect;
   /** The person's own words for the generator: the title to letter (empty lets the AI pick) and extra direction. */
   direction?: ArtDirection;
+  /** Images of the person to show; none lets the AI invent someone. */
+  refs?: ReferenceImage[];
 }, stop?: AbortSignal): Promise<Artwork> {
   const { modelId, aspect, kind } = o;
   const model = await resolveImageModel(modelId); // refuse a removed model before spending on the prompt
+  const refs = o.refs ?? [];
+  if (refs.length && !takesReferences(model.saved.gateway, model.saved.api)) throw new ThumbError(`${model.label} can't use reference photos. Pick a model that can, or remove the photo.`);
   const provider = await getProvider("Artwork idea", await getPageSettings(o.pageId), o.pageId);
   const ownTitle = posterTitle(o.direction?.title ?? "");
   const notes = (o.direction?.instructions ?? "").replace(/\s+/g, " ").trim().slice(0, MAX_ART_INSTRUCTIONS);
@@ -372,7 +390,7 @@ async function paint(o: {
   let artTitle: string;
   try {
     const r = await provider.generateJson({
-      system: ART_SYSTEM,
+      system: refs.length ? ART_SYSTEM + ART_REFERENCE : ART_SYSTEM,
       prompt: [
         `Film title: ${o.title.trim() || "(untitled)"}`,
         `Format: ${aspectWords(aspect)} thumbnail for a Facebook ${kind === "reel" ? "Reel" : "video"}. Compose for this frame shape: keep the subject and focal point inside it, with room in the lower third for a title.`,
@@ -396,11 +414,12 @@ async function paint(o: {
   const lettered = !!artTitle;
   const fullPrompt =
     prompt.replace(/[^.]*\b(no|without)\b[^.]*\b(text|letters|titles?|typography)\b[^.]*\.?/gi, "").trim() +
+    (refs.length ? `\n\n${referenceNote({ character: refs.length })}` : "") +
     (lettered ? `\n\nTypography: letter the film title "${artTitle}" in the lower third as bold, cinematic movie-poster lettering that suits the art (metallic, carved or glowing). Spell it exactly as given, letter for letter. No other text, logos or watermarks anywhere.` : "") +
     (notes ? `\n\nDirection from the user: ${notes}` : "");
   let drawn;
   try {
-    drawn = await drawWith({ gateway: model.saved.gateway, api: model.saved.api, ...model.price }, fullPrompt, aspect, model.label, stop, [], o.pageId);
+    drawn = await drawWith({ gateway: model.saved.gateway, api: model.saved.api, ...model.price }, fullPrompt, aspect, model.label, stop, refs, o.pageId);
   } catch (e) {
     if (stop?.aborted) throw stopped(true);
     if (e instanceof ImageModelError) throw new ThumbError(e.message, e.status);
@@ -411,10 +430,10 @@ async function paint(o: {
   // Drafts live in the database (a few hundred KB each), so artwork doesn't depend on file storage.
   if (stop?.aborted) throw stopped(true);
   const row = await one<Record<string, unknown>>(
-    `INSERT INTO video_artwork (id, page_id, video_id, batch_id, image, prompt, title, model, lettered, tokens_in, tokens_out, cost_usd, created_by, aspect)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+    `INSERT INTO video_artwork (id, page_id, video_id, batch_id, image, prompt, title, model, lettered, tokens_in, tokens_out, cost_usd, created_by, aspect, refs_used)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
      RETURNING ${ART_COLS}`,
-    [randomUUID(), o.pageId, o.videoId, o.batchId, drawn.image, fullPrompt, artTitle || null, modelId, lettered, drawn.tokensIn, drawn.tokensOut, drawn.costUsd, o.userId, aspect],
+    [randomUUID(), o.pageId, o.videoId, o.batchId, drawn.image, fullPrompt, artTitle || null, modelId, lettered, drawn.tokensIn, drawn.tokensOut, drawn.costUsd, o.userId, aspect, refs.length],
   );
   return artRow(row!);
 }

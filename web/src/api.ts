@@ -447,6 +447,13 @@ export interface ArtDirection {
   /** Added to the prompt the AI writes from the movie. */
   instructions: string;
 }
+/** Who the artwork shows: an uploaded photo (never stored), one from Assets, or a character. The last two are the super admin's. */
+export type ArtworkReference = { jpeg: string } | { assetId: string } | { characterId: string };
+export interface ArtworkRequest extends ArtDirection {
+  model: string;
+  aspect: NonNullable<Artwork["aspect"]>;
+  reference?: ArtworkReference;
+}
 export const ART_TITLE_MAX = 60;
 export const ART_INSTRUCTIONS_MAX = 600;
 
@@ -462,6 +469,8 @@ export interface Artwork {
   costUsd: number | null;
   rating: number | null;
   aspect: "16:9" | "9:16" | "1:1" | "4:5" | null;
+  /** Images of a person that went with the prompt. */
+  refsUsed: number;
   createdAt: string;
   appliedAt: string | null;
   createdByName: string | null;
@@ -758,11 +767,9 @@ export const api = {
     pageId: string,
     videoId: string,
     kind: VideoKind,
-    model: string,
-    aspect: NonNullable<Artwork["aspect"]>,
-    direction: ArtDirection,
+    body: ArtworkRequest,
     signal?: AbortSignal,
-  ) => request<{ artwork: Artwork }>("POST", `/api/pages/${enc(pageId)}/videos/${enc(videoId)}/artwork`, { kind, model, aspect, ...direction }, signal),
+  ) => request<{ artwork: Artwork }>("POST", `/api/pages/${enc(pageId)}/videos/${enc(videoId)}/artwork`, { kind, ...body }, signal),
   rateArtwork: (id: string, rating: number | null) => request<{ artwork: Artwork }>("POST", `/api/artwork/${enc(id)}/rating`, { rating }),
   deleteArtwork: (id: string) => request<{ ok: true }>("DELETE", `/api/artwork/${enc(id)}`),
   imageModels: () => request<{ models: ImageModel[]; defaultId: string }>("GET", "/api/image-models"),
@@ -776,8 +783,8 @@ export const api = {
     request<{ thumbnail: string | null }>("POST", `/api/artwork/${enc(id)}/apply`, titledJpeg ? { titledJpeg } : {}),
   facebookStatus: (id: string) => request<{ status: FacebookStatus }>("GET", `/api/batches/${enc(id)}/facebook-status`),
   movieArtwork: (id: string) => request<{ artwork: Artwork[] }>("GET", `/api/batches/${enc(id)}/artwork`),
-  generateMovieArtwork: (id: string, model: string, aspect: NonNullable<Artwork["aspect"]>, direction: ArtDirection, signal?: AbortSignal) =>
-    request<{ artwork: Artwork }>("POST", `/api/batches/${enc(id)}/artwork`, { model, aspect, ...direction }, signal),
+  generateMovieArtwork: (id: string, body: ArtworkRequest, signal?: AbortSignal) =>
+    request<{ artwork: Artwork }>("POST", `/api/batches/${enc(id)}/artwork`, body, signal),
   deleteMovieArtwork: (id: string, artId: string) => request<{ ok: true }>("DELETE", `/api/batches/${enc(id)}/artwork/${enc(artId)}`),
   setMovieThumbnail: (id: string, body: { jpeg: string; source: "upload" | "frame" | "artwork"; artworkId?: string }) =>
     request<{ batch: Batch; preflight: Preflight }>("POST", `/api/batches/${enc(id)}/thumbnail-image`, body),

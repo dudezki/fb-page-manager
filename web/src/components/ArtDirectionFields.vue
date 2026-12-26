@@ -8,6 +8,7 @@ import { ART_INSTRUCTIONS_MAX, ART_TITLE_MAX } from "../api";
  */
 const title = defineModel<string>("title", { required: true });
 const instructions = defineModel<string>("instructions", { required: true });
+defineProps<{ disabled?: boolean }>();
 const id = useId();
 </script>
 
@@ -20,12 +21,13 @@ const id = useId();
         v-model="title"
         type="text"
         :maxlength="ART_TITLE_MAX"
-        class="field"
+        class="field disabled:opacity-60 max-md:min-h-[44px]"
         placeholder="AI picks a short title"
         autocomplete="off"
+        :disabled="disabled"
         :aria-describedby="`${id}-title-hint`"
       />
-      <p :id="`${id}-title-hint`" class="mt-1 text-cap text-fg-3">The model paints this into the next image you generate.</p>
+      <p :id="`${id}-title-hint`" class="mt-1 text-cap text-fg-3 max-md:hidden">The model paints this into the next image you generate.</p>
     </div>
     <div>
       <label :for="`${id}-notes`" class="label mb-1 block">Your instructions <span class="ml-1 font-normal text-fg-3">Optional</span></label>
@@ -33,12 +35,13 @@ const id = useId();
         :id="`${id}-notes`"
         v-model="instructions"
         rows="3"
+        :disabled="disabled"
         :maxlength="ART_INSTRUCTIONS_MAX"
-        class="field block resize-y"
+        class="field block resize-y disabled:opacity-60"
         placeholder="e.g. Hero on the left, storm behind him. Gold title with a purple glow."
         :aria-describedby="`${id}-notes-hint`"
       />
-      <p :id="`${id}-notes-hint`" class="mt-1 text-cap text-fg-3">Added to the prompt the AI writes from the movie.</p>
+      <p :id="`${id}-notes-hint`" class="mt-1 text-cap text-fg-3 max-md:hidden">Added to the prompt the AI writes from the movie.</p>
     </div>
   </div>
 </template>

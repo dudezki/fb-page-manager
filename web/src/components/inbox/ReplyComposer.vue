@@ -722,7 +722,7 @@ function onBoxKey(e: KeyboardEvent) {
       </div>
     </template>
 
-    <PhotoPicker v-if="canAttach" :open="photoOpen" :page-id="thread.pageId" :message="isMessage" @close="photoOpen = false" @pick="setPhoto" />
+    <PhotoPicker v-if="canAttach" :open="photoOpen" :page-id="thread.pageId" :note="isMessage ? 'One photo per reply. Messenger sends it before your text.' : 'One photo per reply, posted together with your text.'" @close="photoOpen = false" @pick="setPhoto" />
 
     <Drawer :open="promptOpen" title="The AI's prompt" :subtitle="promptText?.provider" @close="promptOpen = false">
       <p v-if="promptError" role="alert" class="text-small text-bad">{{ promptError }}</p>
