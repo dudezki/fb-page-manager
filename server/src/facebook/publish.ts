@@ -4,6 +4,7 @@ import { blobInfo, deleteBlobs, readAll, readBuffer, readRange, storedFileProble
 import { GraphError, graphGet, graphPost, rawPost } from "./graph.js";
 import { getPageToken } from "./pages.js";
 import { inWorkspace } from "../workspace.js";
+import { NEEDS_FILE, planFor, savePlan, youtubeNeedsFile, type YouTubeAsk } from "../youtube/plan.js";
 import { MAX_AHEAD_MS, MIN_LEAD_MS } from "./scheduleWindow.js";
 
 const VIDEO_MAX_AHEAD_MS = 180 * 24 * 3600_000;
@@ -225,10 +226,11 @@ async function videoRound(batchId: string, startedAt: number): Promise<Batch> {
  * Facebook now holds the video, so the stored copy is deleted to save storage. The movie keeps its
  * Facebook video id and permalink (the link to the real post) plus the file's name, size and length.
  * The thumbnail stays; it is small and the app's lists show it. A failed delete keeps the file and the
- * path, so nothing points at a missing file.
+ * path, so nothing points at a missing file. While its YouTube copy still needs the file (7 days at most), it stays.
  */
-async function releaseVideo(batch: Batch): Promise<Batch> {
-  if (!batch.videoPath || !["published", "scheduled"].includes(batch.status)) return batch;
+export async function releaseVideo(batch: Batch): Promise<Batch> {
+  if (!batch.videoPath || !["published", "scheduled", "removed"].includes(batch.status)) return batch;
+  if (await youtubeNeedsFile(batch.id)) return batch;
   try {
     await deleteBlobs([batch.videoPath], { throwOnError: true });
   } catch (error) {
@@ -242,7 +244,7 @@ async function releaseVideo(batch: Batch): Promise<Batch> {
 /** Clears stored copies of videos that are already on Facebook (posted before auto-delete, or a delete that failed). Runs from the daily job. */
 export async function releasePostedVideos(limit = 50) {
   const rows = await q<{ id: string; workspace_id: string }>(
-    "SELECT id, workspace_id FROM batches WHERE status IN ('published','scheduled') AND video_path IS NOT NULL AND fb_video_id IS NOT NULL ORDER BY updated_at LIMIT $1",
+    `SELECT id, workspace_id FROM batches b WHERE status IN ('published','scheduled','removed') AND video_path IS NOT NULL AND fb_video_id IS NOT NULL AND NOT ${NEEDS_FILE} ORDER BY updated_at LIMIT $1`,
     [limit],
   );
   let removed = 0;
@@ -274,8 +276,9 @@ export async function continueUpload(batchId: string): Promise<Batch> {
  * session and send the first round; the browser calls continueUpload() for the rest.
  * A conditional status update guarantees only one upload per batch at a time.
  * With `approved`, it posts only if the movie is still exactly what a person said yes to.
+ * `youtube` is its copy for the Page's channel, as the person approved it (youtube/plan.ts); without it nothing goes there.
  */
-export async function publish(batchId: string, scheduledFor: string | null, approved?: ApprovedMovie): Promise<Batch> {
+export async function publish(batchId: string, scheduledFor: string | null, approved?: ApprovedMovie, youtube: YouTubeAsk | null = null): Promise<Batch> {
   const startedAt = Date.now();
   const b = await getBatch(batchId);
   if (!b) throw new PublishError("Batch not found.", 404);
@@ -289,6 +292,8 @@ export async function publish(batchId: string, scheduledFor: string | null, appr
   ].filter((p): p is string => !!p);
   if (changed.length) throw new PublishError(changed.join(" "));
 
+  const copy = await planFor(b, youtube);
+
   const claimed = await q(
     `UPDATE batches SET status = 'uploading', error = NULL, warnings = $2, scheduled_for = $3, submitted_at = now(), updated_at = now(),
        upload_session_id = NULL, upload_from = NULL, upload_to = NULL, upload_lease_until = now() + interval '4 minutes'
@@ -300,6 +305,11 @@ export async function publish(batchId: string, scheduledFor: string | null, appr
   if (!claimed.length) throw new PublishError(approved ? MOVIE_CHANGED : "This batch is already being posted.", 409);
 
   const token = (await getPageToken(b.pageId!))!;
+  try {
+    await savePlan(b, copy, scheduledFor);
+  } catch (error) {
+    return failUpload(batchId, error, warnings);
+  }
   if (b.format === "video") {
     try {
       await startVideo(b, token);

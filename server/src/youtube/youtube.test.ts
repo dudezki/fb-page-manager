@@ -1,0 +1,860 @@
+import assert from "node:assert/strict";
+import { after, before, beforeEach, test } from "node:test";
+import type { FastifyInstance } from "fastify";
+import pg from "pg";
+import { dropTestDatabase } from "../testDatabase.js";
+
+/**
+ * A Page's YouTube twin, end to end against a stand-in Google, YouTube, Facebook and storage. Nothing leaves this
+ * computer: any other address fails the test. Needs TEST_DATABASE_URL (a throwaway local Postgres).
+ */
+const TEST_DB = process.env.TEST_DATABASE_URL;
+if (TEST_DB && !/@?(localhost|127\.0\.0\.1)[:/]/.test(TEST_DB)) throw new Error("TEST_DATABASE_URL must be on this computer.");
+const NAME = `youtube_test_${process.pid}`;
+const own = new URL(TEST_DB ?? "postgres://nobody@127.0.0.1:1/none");
+own.pathname = `/${NAME}`;
+const PART = 256 * 1024;
+Object.assign(process.env, {
+  VERCEL: "",
+  DATABASE_URL: own.href,
+  TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString("base64"),
+  CRON_SECRET: "cron",
+  APP_URL: "https://app.test",
+  R2_ENDPOINT: "http://storage.test",
+  R2_ACCESS_KEY_ID: "k",
+  R2_SECRET_ACCESS_KEY: "s",
+  R2_BUCKET: "b",
+  GOOGLE_CLIENT_ID: "client-id",
+  GOOGLE_CLIENT_SECRET: "client-secret",
+  YOUTUBE_SYNC: "on",
+  YOUTUBE_WORKSPACES: "aaaa-mistyped, AAAAAAAA-0000-4000-8000-00000000FFFF",
+  PRIVACY_URL: "https://policies.test/privacy",
+  TERMS_URL: "https://policies.test/terms",
+  YOUTUBE_PART_BYTES: String(PART),
+});
+const skip = !TEST_DB && "needs TEST_DATABASE_URL";
+const db = await import("../db.js");
+const { q, one } = db;
+const { config } = await import("../config.js");
+const { FIRST_WORKSPACE } = await import("../migrations/workspaces.js");
+const { inWorkspace } = await import("../workspace.js");
+const { publish, releasePostedVideos } = await import("../facebook/publish.js");
+const { removeChannel } = await import("./remove.js");
+const CONFIGURED = config.youtube.workspaces;
+const { APP_UPLOADS_PER_DAY, WORKSPACE_UPLOADS_PER_DAY } = await import("./quota.js");
+
+const OTHER_WORKSPACE = "bbbbbbbb-0000-4000-8000-000000000001";
+const [OWNER, HELPER, SECOND, STRANGER] = [1, 2, 3, 4].map((n) => `aaaaaaaa-0000-4000-8000-00000000000${n}`) as [string, string, string, string];
+const [PAGE, PAGE2, THEIRS] = ["7100000001", "7100000002", "7200000001"];
+const VIDEO = Buffer.alloc(PART * 2 + 1000, 7);
+const SCOPES = "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly";
+
+// ---- The stand-ins ----
+interface Session { meta: { snippet: { title: string; description: string }; status: Record<string, unknown> }; received: number; total: number; videoId: string | null; gone: boolean; by: string }
+let files: Map<string, { bytes: Buffer; type: string }>;
+let sessions: Session[];
+let google: {
+  scope: string; /** Google can't take a withdrawal just now. */ busy: boolean; refresh: string | null; channel: { id: string; title: string } | null; lost: boolean; /** Tokens Google no longer takes. */ dead: string[]; /** Whose channel a token is for, when there are several. */ owners: Record<string, { id: string; title: string }>; revoked: string[]; exchanged: URLSearchParams[]; thumbnails: string[]; thumbnailStatus: number;
+  /** Called for each part before it is taken: throw, or answer something else. */
+  onPart: ((s: Session, from: number) => Response | void) | null;
+  /** The part arrives, but its answer is lost. */
+  loseAnswer: boolean; openError: { status: number; reason: string } | null; state: { uploadStatus: string; failureReason?: string; rejectionReason?: string };
+};
+let facebook: { fail: boolean; posts: string[]; onFinish: (() => void) | null };
+const realFetch = globalThis.fetch;
+const no = (status: number, reason: string) => Response.json({ error: { code: status, message: `stand-in: ${reason}`, errors: [{ reason }] } }, { status });
+
+async function standIn(input: unknown, init?: RequestInit): Promise<Response> {
+  const req = input instanceof Request ? input : null;
+  const url = new URL(req ? req.url : String(input));
+  const method = req?.method ?? init?.method ?? "GET";
+  const headers = req?.headers ?? new Headers(init?.headers);
+  if (url.hostname === "storage.test") {
+    const key = decodeURIComponent(url.pathname.slice(3));
+    const f = files.get(key);
+    if (method === "DELETE") return files.delete(key), new Response(null, { status: 204 });
+    if (!f) return new Response(null, { status: 404 });
+    if (method === "HEAD") return new Response(null, { headers: { "content-length": String(f.bytes.length), "content-type": f.type } });
+    const m = /bytes=(\d+)-(\d+)/.exec(headers.get("range") ?? "");
+    return new Response(new Uint8Array(m ? f.bytes.subarray(Number(m[1]), Number(m[2]) + 1) : f.bytes), { status: m ? 206 : 200, headers: { "content-type": f.type } });
+  }
+  if (url.hostname === "graph.facebook.com" || url.hostname === "rupload.test") {
+    if (method === "GET") return Response.json({ permalink_url: "/reel/1" });
+    const body = init?.body instanceof URLSearchParams ? init.body : new URLSearchParams();
+    if (body.get("upload_phase") === "start") return Response.json({ video_id: "900", upload_url: "https://rupload.test/x" });
+    if (body.get("upload_phase") === "finish") {
+      facebook.onFinish?.();
+      if (facebook.fail) return Response.json({ error: { message: "no", code: 1 } }, { status: 400 });
+      facebook.posts.push(body.get("video_state")!);
+    }
+    return Response.json({ success: true });
+  }
+  if (url.href === "https://oauth2.googleapis.com/token") {
+    const f = new URLSearchParams(String(init!.body));
+    if (f.get("grant_type") === "refresh_token") return google.lost || google.dead.includes(f.get("refresh_token")!) ? Response.json({ error: "invalid_grant" }, { status: 400 }) : Response.json({ access_token: `access ${f.get("refresh_token")}` });
+    google.exchanged.push(f);
+    return Response.json({ access_token: `access ${google.refresh ?? "only"}`, refresh_token: google.refresh ?? undefined, scope: google.scope });
+  }
+  if (url.href === "https://oauth2.googleapis.com/revoke" && google.busy) return new Response("{}", { status: 503 });
+  if (url.href === "https://oauth2.googleapis.com/revoke") return google.revoked.push(new URLSearchParams(String(init!.body)).get("token")!), new Response("{}");
+  if (url.hostname !== "www.googleapis.com") throw new Error(`The app called ${url.href}`);
+  if (url.pathname === "/session") {
+    const s = sessions[Number(url.searchParams.get("n"))]!;
+    if (method === "DELETE") return (s.gone = true), new Response(null, { status: 499 });
+    if (s.gone) return new Response(null, { status: 404 });
+    const answer = () => (s.videoId ? Response.json({ id: s.videoId }, { status: 201 }) : new Response(null, { status: 308, headers: s.received ? { range: `bytes=0-${s.received - 1}` } : {} }));
+    const m = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(headers.get("content-range")!);
+    if (!m) return answer();
+    const early = google.onPart?.(s, Number(m[1]));
+    if (early) return early;
+    assert.equal(Number(m[1]), s.received, "a part starts where YouTube stopped");
+    const size = (init!.body as Blob).size;
+    assert.equal(size, Number(m[2]) - Number(m[1]) + 1);
+    s.received += size;
+    if (s.received === s.total) s.videoId = `vid${sessions.indexOf(s)}`;
+    else assert.equal(size % PART, 0, "parts are multiples of 256 KB");
+    if (google.loseAnswer) throw new Error("connection lost");
+    return answer();
+  }
+  const by = /^Bearer access (.+)$/.exec(headers.get("authorization") ?? "")?.[1];
+  assert.ok(by);
+  const channel = google.owners[by] ?? google.channel;
+  if (url.pathname.endsWith("/channels")) return channel ? Response.json({ items: [{ id: channel.id, snippet: { title: channel.title, customUrl: "@twin", thumbnails: { default: { url: "https://yt3.test/p.jpg" } } } }] }) : no(401, "youtubeSignupRequired");
+  if (url.pathname === "/upload/youtube/v3/videos") {
+    if (google.openError) return no(google.openError.status, google.openError.reason);
+    sessions.push({ meta: JSON.parse(String(init!.body)), received: 0, total: Number(headers.get("x-upload-content-length")), videoId: null, gone: false, by });
+    return new Response(null, { headers: { location: `https://www.googleapis.com/session?n=${sessions.length - 1}` } });
+  }
+  if (url.pathname.endsWith("/thumbnails/set")) return google.thumbnails.push(url.searchParams.get("videoId")!), google.thumbnailStatus === 200 ? Response.json({}) : no(google.thumbnailStatus, "forbidden");
+  if (url.pathname === "/youtube/v3/videos") return Response.json({ items: [{ status: google.state }] });
+  throw new Error(`Unknown Google address ${url.href}`);
+}
+
+// ---- Helpers ----
+let app: FastifyInstance;
+const cookies: Record<string, string> = {};
+async function call(who: string | null, method: string, url: string, body?: object) {
+  const r = await app.inject({ method: method as "GET", url, headers: who === "cron" ? { authorization: "Bearer cron" } : who ? { cookie: cookies[who]! } : {}, ...(body ? { payload: body } : {}) });
+  return { status: r.statusCode, body: r.headers["content-type"]?.toString().includes("json") ? r.json() : null, to: r.headers.location as string | undefined, text: r.body };
+}
+/** Signs in at Google and comes back. Returns where the browser lands. */
+async function toGoogleAndBack(who = "owner", page = PAGE, answer: Record<string, string> = { code: "the-code" }) {
+  const { body } = await call(who, "POST", `/api/pages/${page}/youtube/connect`, { agreed: true });
+  const state = new URL(body.url).searchParams.get("state")!;
+  return { url: new URL(body.url), state, landed: (await call(who, "GET", `/api/youtube/callback?${new URLSearchParams({ state, ...answer })}`)).to };
+}
+async function connect(who = "owner", page = PAGE) {
+  await toGoogleAndBack(who, page);
+  const r = await call(who, "POST", `/api/pages/${page}/youtube/confirm`, { channelId: google.channel!.id });
+  assert.equal(r.status, 200, r.text);
+}
+let made = 0;
+async function movie(o: { page?: string; workspace?: string; thumb?: string } = {}) {
+  const id = `movie-${++made}`;
+  files.set(`batches/${id}/v.mp4`, { bytes: VIDEO, type: "video/mp4" });
+  if (o.thumb) files.set(`batches/${id}/t`, { bytes: Buffer.alloc(500, 1), type: o.thumb });
+  await q("INSERT INTO batches (id, title, description, caption, hashtags, page_id, workspace_id, format, video_path, video_bytes, thumb_path) VALUES ($1, 'A title', '', 'A caption', '[\"#tag\"]', $2, $3, 'reel', $4, $5, $6)", [
+    id, o.page ?? PAGE, o.workspace ?? FIRST_WORKSPACE, `batches/${id}/v.mp4`, VIDEO.length, o.thumb ? `batches/${id}/t` : null,
+  ]);
+  return id;
+}
+const ask = (o: object = {}) => ({ channelId: "UC1", title: "On YouTube", description: "Hello", visibility: "public", madeForKids: false, syntheticMedia: true, ...o });
+const post = (id: string, youtube?: object | null, scheduledFor?: string) =>
+  call("owner", "POST", `/api/batches/${id}/publish`, { mode: scheduledFor ? "schedule" : "now", ...(scheduledFor ? { scheduledFor } : {}), ...(youtube === undefined ? {} : { youtube }) });
+const cron = async () => {
+  await q("UPDATE youtube_uploads SET next_try_at = now() WHERE next_try_at < now() + interval '3 hours'");
+  const r = await call("cron", "GET", "/api/cron/youtube");
+  assert.equal(r.status, 200, r.text);
+  return r.body;
+};
+const copy = async (id: string) => (await call("owner", "GET", `/api/batches/${id}/youtube`)).body.copy;
+const stored = (id: string) => files.has(`batches/${id}/v.mp4`);
+const inHours = (h: number) => new Date(Date.now() + h * 3600_000).toISOString();
+
+before(async () => {
+  if (!TEST_DB) return;
+  const admin = new pg.Client({ connectionString: TEST_DB });
+  await admin.connect();
+  await admin.query(`CREATE DATABASE ${NAME}`);
+  await admin.end();
+  await db.ready();
+  const { encryptSecret } = await import("../security.js");
+  const { createSession, COOKIE } = await import("../auth.js");
+  await q("INSERT INTO workspaces (id, name) VALUES ($1, 'Other')", [OTHER_WORKSPACE]);
+  for (const [id, name, role, w] of [[OWNER, "owner", "owner", FIRST_WORKSPACE], [HELPER, "helper", "contributor", FIRST_WORKSPACE], [STRANGER, "stranger", "owner", OTHER_WORKSPACE], [SECOND, "second", "contributor", FIRST_WORKSPACE]] as const) {
+    await q("INSERT INTO users (id, email, name, role) VALUES ($1, $2, $3, 'contributor')", [id, `${name}@youtube.test`, name]);
+    await q("INSERT INTO workspace_members (workspace_id, user_id, role, status, uploads_per_day, ai_per_day, accepted_at) VALUES ($1, $2, $3, 'active', 9, 9, now())", [w, id, role]);
+    cookies[name] = `${COOKIE}=${await createSession(id, w)}`;
+  }
+  for (const [p, w] of [[PAGE, FIRST_WORKSPACE], [PAGE2, FIRST_WORKSPACE], [THEIRS, OTHER_WORKSPACE]] as const) await q("INSERT INTO pages (id, name, token_enc, workspace_id) VALUES ($1, 'Page', $2, $3)", [p, encryptSecret("t"), w]);
+  await q("INSERT INTO user_pages (user_id, page_id) VALUES ($1, $2)", [HELPER, PAGE]);
+  globalThis.fetch = standIn as typeof fetch;
+  const { buildApp } = await import("../app.js");
+  app = await buildApp();
+  await app.ready();
+});
+beforeEach(async () => {
+  files = new Map();
+  sessions = [];
+  google = { scope: SCOPES, busy: false, refresh: "refresh-token", channel: { id: "UC1", title: "Twin" }, lost: false, dead: [], owners: {}, revoked: [], exchanged: [], thumbnails: [], thumbnailStatus: 200, onPart: null, loseAnswer: false, openError: null, state: { uploadStatus: "processed" } };
+  facebook = { fail: false, posts: [], onFinish: null };
+  Object.assign(config.youtube, { on: true, workspaces: [FIRST_WORKSPACE, OTHER_WORKSPACE] });
+  if (TEST_DB) for (const t of ["youtube_channels", "youtube_connect_attempts", "youtube_daily_use", "batches", "login_attempts"]) await q(`DELETE FROM ${t}`);
+});
+after(async () => {
+  globalThis.fetch = realFetch;
+  await app?.close();
+  await db.pool.end();
+  if (!TEST_DB) return;
+  const admin = new pg.Client({ connectionString: TEST_DB });
+  await admin.connect();
+  await dropTestDatabase(admin, NAME);
+  await admin.end();
+});
+
+// ---- Connecting ----
+test("connecting asks Google for two permissions only, and links nothing until the channel is confirmed", { skip }, async () => {
+  const { url, landed } = await toGoogleAndBack();
+  assert.equal(url.origin + url.pathname, "https://accounts.google.com/o/oauth2/v2/auth");
+  assert.equal(url.searchParams.get("scope"), SCOPES);
+  assert.equal(url.searchParams.get("redirect_uri"), "https://app.test/api/youtube/callback");
+  assert.equal(url.searchParams.get("access_type"), "offline");
+  assert.equal(url.searchParams.get("code_challenge_method"), "S256");
+  assert.ok(!url.href.includes("client-secret"));
+  const { createHash } = await import("node:crypto");
+  assert.equal(createHash("sha256").update(google.exchanged[0]!.get("code_verifier")!).digest("base64url"), url.searchParams.get("code_challenge"));
+  assert.equal(landed, `/settings/pages/${PAGE}?youtube=confirm`);
+
+  let s = await call("owner", "GET", `/api/pages/${PAGE}/youtube`);
+  assert.equal(s.body.channel, null);
+  assert.equal(s.body.pending.title, "Twin");
+  assert.equal((await call("owner", "POST", `/api/pages/${PAGE}/youtube/confirm`, { channelId: "UC-other" })).status, 409, "a yes to another channel links nothing");
+  s = await call("owner", "POST", `/api/pages/${PAGE}/youtube/confirm`, { channelId: "UC1" });
+  assert.equal(s.status, 200);
+  assert.deepEqual([s.body.channel.id, s.body.channel.visibility, s.body.channel.madeForKids, s.body.channel.syntheticMedia, s.body.channel.autoSync, s.body.pending], ["UC1", "private", null, null, false, null], "safe defaults");
+  assert.ok(!s.text.includes("refresh-token"));
+  const row = await one<{ x: string }>("SELECT c::text AS x FROM youtube_channels c");
+  assert.ok(!row!.x.includes("refresh-token"), "the token is encrypted");
+});
+
+test("Google's answer counts once, in time, and only for the person who started", { skip }, async () => {
+  const start = async () => new URL((await call("owner", "POST", `/api/pages/${PAGE}/youtube/connect`, { agreed: true })).body.url).searchParams.get("state")!;
+  const back = async (who: string | null, state: string) => (await call(who, "GET", `/api/youtube/callback?code=c&state=${state}`)).to;
+  const state = await start();
+  for (const who of [null, "helper", "stranger"]) assert.equal(await back(who, state), "/settings?youtube=expired", String(who));
+  assert.equal(await back("owner", "made-up"), "/settings?youtube=expired");
+  assert.equal(google.exchanged.length, 0);
+  assert.equal(await back("owner", state), `/settings/pages/${PAGE}?youtube=confirm`);
+  assert.equal(await back("owner", state), "/settings?youtube=expired", "used twice");
+  const late = await start();
+  await q("UPDATE youtube_connect_attempts SET expires_at = now() - interval '1 second'");
+  assert.equal(await back("owner", late), "/settings?youtube=expired");
+  assert.equal(google.exchanged.length, 1);
+});
+
+test("a refusal, a missing permission and an account without a channel each say so and keep nothing", { skip }, async () => {
+  assert.equal((await toGoogleAndBack("owner", PAGE, { error: "access_denied" })).landed, `/settings/pages/${PAGE}?youtube=denied`);
+  google.scope = SCOPES.split(" ")[0]!;
+  assert.equal((await toGoogleAndBack()).landed, `/settings/pages/${PAGE}?youtube=permissions`);
+  google.scope = SCOPES;
+  google.refresh = null;
+  assert.equal((await toGoogleAndBack()).landed, `/settings/pages/${PAGE}?youtube=permissions`);
+  google.refresh = "refresh-token";
+  google.channel = null;
+  assert.equal((await toGoogleAndBack()).landed, `/settings/pages/${PAGE}?youtube=no-channel`);
+  assert.deepEqual(google.revoked, ["refresh-token", "access only", "refresh-token"], "what Google handed over is given back");
+  assert.deepEqual(await q("SELECT 1 FROM youtube_connect_attempts"), []);
+});
+
+test("only the super admin of the Page's own workspace gets anywhere", { skip }, async () => {
+  await connect();
+  const id = await movie();
+  const at = `/api/pages/${PAGE}/youtube`;
+  const calls: [string, string, object?][] = [
+    ["GET", at], ["POST", `${at}/connect`], ["POST", `${at}/confirm`, { channelId: "UC1" }], ["DELETE", `${at}/pending`], ["DELETE", at],
+    ["PUT", at, { channelId: "UC1", visibility: "public", madeForKids: false, syntheticMedia: false, autoSync: false }],
+    ["GET", `/api/batches/${id}/youtube`], ["POST", `/api/batches/${id}/youtube/retry`], ["DELETE", `/api/batches/${id}/youtube`],
+  ];
+  for (const [method, url, body] of calls) {
+    assert.equal((await call("helper", method, url, body)).status, 403, `helper ${method} ${url}`);
+    assert.equal((await call("stranger", method, url, body)).status, 404, `stranger ${method} ${url}`);
+    assert.equal((await call(null, method, url, body)).status, 401, `nobody ${method} ${url}`);
+  }
+  assert.equal((await call("owner", "GET", at)).body.channel.visibility, "private");
+  assert.equal((await call(null, "GET", "/api/cron/youtube")).status, 401);
+});
+
+test("a channel belongs to one Page, and a Page to one channel", { skip }, async () => {
+  await connect();
+  for (const [who, page] of [["owner", PAGE2], ["stranger", THEIRS]] as const) {
+    await toGoogleAndBack(who, page);
+    const r = await call(who, "POST", `/api/pages/${page}/youtube/confirm`, { channelId: "UC1" });
+    assert.equal(r.status, 409);
+    assert.match(r.text, /already connected to another Page/);
+    await call(who, "DELETE", `/api/pages/${page}/youtube/pending`);
+  }
+  assert.deepEqual(google.revoked, [], "giving that permission back would cut off the connected channel");
+  google.channel = { id: "UC2", title: "Second" };
+  await toGoogleAndBack();
+  assert.match((await call("owner", "POST", `/api/pages/${PAGE}/youtube/confirm`, { channelId: "UC2" })).text, /already has another channel/);
+  assert.equal((await call("owner", "GET", `/api/pages/${PAGE}/youtube`)).body.channel.id, "UC1");
+});
+
+test("two Pages keep their own channel, settings and uploads, and disconnecting one leaves the other", { skip }, async () => {
+  const at = (page: string) => `/api/pages/${page}/youtube`;
+  const see = async (page: string) => (await call("owner", "GET", at(page))).body;
+  google.owners = { "token-1": { id: "UC1", title: "One" }, "token-2": { id: "UC2", title: "Two" } };
+  // Both sign-ins at once, in two tabs, coming back in the other order.
+  const start = async (page: string) => new URL((await call("owner", "POST", `${at(page)}/connect`, { agreed: true })).body.url).searchParams.get("state")!;
+  const [first, second] = [await start(PAGE), await start(PAGE2)];
+  for (const [state, token, page] of [[second, "token-2", PAGE2], [first, "token-1", PAGE]] as const) {
+    google.refresh = token;
+    assert.equal((await call("owner", "GET", `/api/youtube/callback?state=${state}&code=c`)).to, `/settings/pages/${page}?youtube=confirm`);
+  }
+  assert.deepEqual([(await see(PAGE)).pending.id, (await see(PAGE2)).pending.id], ["UC1", "UC2"]);
+  assert.equal((await call("owner", "POST", `${at(PAGE)}/confirm`, { channelId: "UC2" })).status, 409, "the other Page's channel");
+  await call("owner", "POST", `${at(PAGE)}/confirm`, { channelId: "UC1" });
+  let two = await see(PAGE2);
+  assert.deepEqual([two.channel, two.pending.id, two.others], [null, "UC2", ["Page"]], "connecting one Page leaves the other waiting");
+  await call("owner", "POST", `${at(PAGE2)}/confirm`, { channelId: "UC2" });
+
+  const s = { visibility: "public", madeForKids: false, syntheticMedia: true, autoSync: true, agreed: true };
+  assert.equal((await call("owner", "PUT", at(PAGE), { channelId: "UC2", ...s })).status, 409);
+  assert.equal((await call("owner", "PUT", at(PAGE), { channelId: "UC1", ...s })).status, 200);
+  two = await see(PAGE2);
+  assert.deepEqual([two.channel.id, two.channel.visibility, two.channel.madeForKids, two.channel.autoSync], ["UC2", "private", null, false]);
+
+  const [a, b] = [await movie(), await movie({ page: PAGE2 })];
+  assert.equal((await post(b, ask())).status, 409, "a movie can't go to another Page's channel");
+  await post(a, ask({ title: "For one" }));
+  await post(b, ask({ title: "For two", channelId: "UC2" }));
+  await cron();
+  assert.deepEqual(sessions.map((x) => [x.meta.snippet.title, x.by]).sort(), [["For one", "token-1"], ["For two", "token-2"]]);
+
+  const waiting = await movie({ page: PAGE2 });
+  await post(waiting, ask({ channelId: "UC2" }));
+  const gone = await call("owner", "DELETE", at(PAGE));
+  assert.deepEqual([gone.body.channel, google.revoked], [null, ["token-1"]]);
+  await cron();
+  two = await see(PAGE2);
+  assert.deepEqual([two.channel.id, two.channel.needsReconnect, two.others], ["UC2", false, []]);
+  assert.equal(sessions[2]!.by, "token-2");
+  assert.equal(await copy(a), null);
+  assert.ok(await copy(b));
+});
+
+test("disconnecting names the other Pages, and one cut off with it says so after the next round", { skip }, async () => {
+  google.owners = { "token-1": { id: "UC1", title: "One" }, "token-2": { id: "UC2", title: "Two" } };
+  google.refresh = "token-1";
+  await connect();
+  google.refresh = "token-2";
+  google.channel = { id: "UC2", title: "Two" };
+  await connect("owner", PAGE2);
+  assert.deepEqual((await call("owner", "GET", `/api/pages/${PAGE}/youtube`)).body.others, ["Page"]);
+  await call("owner", "DELETE", `/api/pages/${PAGE}/youtube`);
+  google.dead = ["token-1", "token-2"]; // both channels were under one Google account
+  await cron();
+  const two = (await call("owner", "GET", `/api/pages/${PAGE2}/youtube`)).body.channel;
+  assert.deepEqual([two.id, two.needsReconnect], ["UC2", true]);
+});
+
+// ---- Consent ----
+test("automatic sync needs both answers and an express yes, and what was agreed is kept", { skip }, async () => {
+  await connect();
+  const put = (o: object) => call("owner", "PUT", `/api/pages/${PAGE}/youtube`, { channelId: "UC1", visibility: "public", madeForKids: false, syntheticMedia: true, autoSync: true, ...o });
+  assert.equal((await put({})).status, 400, "no yes");
+  assert.equal((await put({ agreed: true, madeForKids: null })).status, 400, "an answer is missing");
+  assert.equal((await put({ agreed: true, channelId: "UC9" })).status, 409, "a yes for another channel");
+  assert.equal((await put({ agreed: true })).body.channel.autoSync, true);
+  const kept = (await one<{ auto_consent: Record<string, unknown> }>("SELECT auto_consent FROM youtube_channels"))!.auto_consent;
+  assert.deepEqual({ ...kept, at: typeof kept.at }, { by: OWNER, at: "string", channelId: "UC1", visibility: "public", madeForKids: false, syntheticMedia: true });
+  assert.equal((await put({ autoSync: false })).body.channel.autoSync, false);
+  assert.equal((await one<{ auto_consent: unknown }>("SELECT auto_consent FROM youtube_channels"))!.auto_consent, null);
+});
+
+test("a video goes to YouTube only with the details confirmed for that very post, automatic sync or not", { skip }, async () => {
+  await connect();
+  await call("owner", "PUT", `/api/pages/${PAGE}/youtube`, { channelId: "UC1", visibility: "public", madeForKids: false, syntheticMedia: true, autoSync: true, agreed: true });
+  const [confirmed, scheduled, declined, unsaid, byAi] = [await movie(), await movie(), await movie(), await movie(), await movie()];
+  assert.equal((await post(confirmed, ask({ title: "Seen", description: "Read", visibility: "unlisted" }))).status, 200);
+  assert.equal((await post(scheduled, ask({ title: "Later" }), inHours(5))).status, 200);
+  assert.equal((await post(declined, null)).status, 200);
+  assert.equal((await post(unsaid)).status, 200, "a tab from before this version doesn't mention YouTube");
+  await inWorkspace(FIRST_WORKSPACE, () => publish(byAi, null)); // as aiApps/perform.ts calls it
+  assert.equal(facebook.posts.length, 5, "Facebook gets them all");
+  // The yes was given at scheduling time: later changes in Settings don't touch it, and nothing is asked or added later.
+  await call("owner", "PUT", `/api/pages/${PAGE}/youtube`, { channelId: "UC1", visibility: "private", madeForKids: true, syntheticMedia: false, autoSync: false });
+  for (const id of [declined, unsaid, byAi]) assert.equal(await copy(id), null);
+  const kept = await q("SELECT batch_id, approved_by FROM youtube_uploads ORDER BY title");
+  assert.deepEqual(kept, [{ batch_id: scheduled, approved_by: OWNER }, { batch_id: confirmed, approved_by: OWNER }]);
+  await cron();
+  assert.deepEqual(sessions.map((x) => x.meta.snippet).sort((x, y) => x.title.localeCompare(y.title)), [{ title: "Later", description: "Hello" }, { title: "Seen", description: "Read" }]);
+  const later = sessions.find((x) => x.meta.snippet.title === "Later")!.meta.status;
+  assert.deepEqual([later.privacyStatus, typeof later.publishAt, later.selfDeclaredMadeForKids, later.containsSyntheticMedia], ["private", "string", false, true]);
+  assert.equal(sessions.find((x) => x.meta.snippet.title === "Seen")!.meta.status.privacyStatus, "unlisted", "as confirmed, not as in Settings");
+});
+
+test("a copy needs every answer and text YouTube accepts, before anything goes to Facebook", { skip }, async () => {
+  await connect();
+  const id = await movie();
+  const { madeForKids: _, ...unanswered } = ask();
+  for (const bad of [unanswered, ask({ syntheticMedia: null }), ask({ title: "" }), ask({ title: "x".repeat(101) }), ask({ title: "<b>" }), ask({ description: "é".repeat(2501) }), ask({ visibility: "secret" })]) assert.equal((await post(id, bad)).status, 400, JSON.stringify(bad).slice(0, 90));
+  assert.equal((await post(id, ask({ channelId: "UC9" }))).status, 409);
+  (config.youtube as { on: boolean }).on = false;
+  assert.equal((await post(id, ask())).status, 409);
+  assert.deepEqual(facebook.posts, []);
+  assert.equal((await one<{ status: string }>("SELECT status FROM batches WHERE id = $1", [id]))!.status, "new");
+});
+
+// ---- Sending ----
+test("a post goes to Facebook first, then to YouTube in parts, and the file goes once YouTube is done", { skip }, async () => {
+  await connect();
+  const id = await movie({ thumb: "image/jpeg" });
+  facebook.onFinish = () => assert.equal(sessions.length, 0);
+  const r = await post(id, ask());
+  assert.equal(r.body.batch.status, "published", r.text);
+  assert.equal((await copy(id)).status, "waiting");
+  assert.ok(stored(id), "kept for YouTube");
+  assert.equal(await releasePostedVideos(), 0, "the daily clean-up leaves it alone");
+  await cron();
+  assert.equal((await copy(id)).status, "processing");
+  assert.equal(sessions[0]!.received, VIDEO.length);
+  assert.ok(stored(id));
+  await cron();
+  const c = await copy(id);
+  assert.deepEqual([c.status, c.url, c.note, c.channel], ["done", "https://www.youtube.com/watch?v=vid0", null, "Twin"]);
+  assert.deepEqual(google.thumbnails, ["vid0"]);
+  assert.ok(!stored(id), "the stored video is deleted");
+  assert.ok(files.has(`batches/${id}/t`), "the thumbnail stays");
+  await cron();
+  assert.equal(sessions.length, 1);
+});
+
+test("nothing goes to YouTube when Facebook refuses, and a second try sends the newer details once", { skip }, async () => {
+  await connect();
+  const id = await movie();
+  facebook.fail = true;
+  assert.equal((await post(id, ask())).body.batch.status, "failed");
+  await cron();
+  assert.equal(sessions.length, 0);
+  facebook.fail = false;
+  await post(id, ask({ title: "Second try" }));
+  await cron();
+  assert.deepEqual(sessions.map((s) => s.meta.snippet.title), ["Second try"]);
+  const other = await movie();
+  facebook.fail = true;
+  await post(other, ask());
+  facebook.fail = false;
+  await post(other, null);
+  assert.equal(await copy(other), null, "changed their mind");
+});
+
+test("a round that is cut off goes on where YouTube stopped", { skip }, async () => {
+  await connect();
+  const id = await movie();
+  await post(id, ask());
+  google.onPart = (_s, from) => {
+    if (from === PART) throw new Error("connection lost");
+  };
+  await cron();
+  assert.deepEqual([(await copy(id)).status, sessions[0]!.received], ["uploading", PART]);
+  google.onPart = null;
+  await cron();
+  assert.deepEqual([(await copy(id)).status, sessions.length], ["processing", 1]);
+});
+
+test("a lost last answer never makes a second video", { skip }, async () => {
+  await connect();
+  const id = await movie();
+  await post(id, ask());
+  google.onPart = (s) => void (google.loseAnswer = s.total - s.received <= PART);
+  await cron();
+  assert.equal((await copy(id)).status, "uploading");
+  google.loseAnswer = false;
+  await cron();
+  assert.deepEqual([(await copy(id)).url, sessions.length], ["https://www.youtube.com/watch?v=vid0", 1]);
+
+  // The same, but YouTube has forgotten the upload by the time it is asked: the person decides, not the app.
+  const two = await movie();
+  await post(two, ask());
+  await cron();
+  sessions[1]!.gone = true;
+  google.loseAnswer = false;
+  google.onPart = null;
+  await cron();
+  const c = await copy(two);
+  assert.equal(c.status, "failed");
+  assert.match(c.error, /Look in YouTube Studio before trying again/);
+  await cron();
+  assert.equal(sessions.length, 2);
+});
+
+test("a part that always fails is given up after ten tries, not sent for days", { skip }, async () => {
+  await connect();
+  const id = await movie();
+  await post(id, ask());
+  let sent = 0;
+  google.onPart = (_s, from) => {
+    if (from === PART) {
+      sent++;
+      throw new Error("connection lost");
+    }
+  };
+  for (let i = 0; i < 14; i++) await cron();
+  assert.equal((await copy(id)).status, "failed");
+  assert.equal(sent, 10);
+});
+
+test("an end YouTube never confirms can't be stopped, and is never called unsent", { skip }, async () => {
+  await connect();
+  const id = await movie();
+  await post(id, ask());
+  google.onPart = (s) => void (google.loseAnswer = s.total - s.received <= PART);
+  await cron();
+  assert.equal((await copy(id)).canStop, false);
+  assert.equal((await call("owner", "DELETE", `/api/batches/${id}/youtube`)).status, 409);
+  await q("UPDATE youtube_uploads SET keep_until = now() - interval '1 second', next_try_at = now() + interval '1 day'");
+  await cron();
+  assert.match((await copy(id)).error, /may be there/);
+  assert.ok(!stored(id));
+});
+
+test("an upload address that ran out before the end starts over", { skip }, async () => {
+  await connect();
+  const id = await movie();
+  await post(id, ask());
+  google.onPart = (s, from) => (from === PART ? ((s.gone = true), new Response(null, { status: 404 })) : undefined);
+  await cron();
+  google.onPart = null;
+  await cron();
+  assert.deepEqual([(await copy(id)).status, sessions.length, sessions[1]!.received], ["processing", 2, VIDEO.length]);
+});
+
+test("two rounds at once send one video", { skip }, async () => {
+  await connect();
+  const id = await movie();
+  await post(id, ask());
+  await Promise.all([cron(), cron(), cron()]);
+  assert.equal(sessions.length, 1);
+});
+
+test("a scheduled movie goes up privately with the same time; only a public one gets a time", { skip }, async () => {
+  await connect();
+  const time = inHours(5);
+  const ids = [await movie(), await movie(), await movie()];
+  await post(ids[0]!, ask({ title: "public" }), time);
+  await post(ids[1]!, ask({ title: "unlisted", visibility: "unlisted" }), time);
+  await post(ids[2]!, ask({ title: "late" }), time);
+  await q("UPDATE youtube_uploads SET publish_at = now() - interval '1 minute' WHERE batch_id = $1", [ids[2]]);
+  await cron();
+  const by = Object.fromEntries(sessions.map((s) => [s.meta.snippet.title, s.meta.status]));
+  assert.deepEqual([by.public!.privacyStatus, by.public!.publishAt], ["private", time]);
+  assert.deepEqual([by.unlisted!.privacyStatus, by.unlisted!.publishAt], ["unlisted", undefined]);
+  assert.deepEqual([by.late!.privacyStatus, by.late!.publishAt], ["public", undefined], "the time passed while it waited");
+  assert.equal((await one<{ status: string }>("SELECT status FROM batches WHERE id = $1", [ids[0]]))!.status, "scheduled");
+});
+
+test("a post taken off Facebook before its turn isn't sent", { skip }, async () => {
+  await connect();
+  const id = await movie();
+  await post(id, ask());
+  await q("UPDATE batches SET status = 'removed' WHERE id = $1", [id]);
+  await cron();
+  assert.equal((await copy(id)).status, "refused");
+  assert.equal(sessions.length, 0);
+  assert.ok(!stored(id));
+});
+
+// ---- Limits ----
+test("each workspace has its share of the day, and the rest waits for tomorrow", { skip }, async () => {
+  await connect();
+  const day = "(now() AT TIME ZONE 'America/Los_Angeles')::date";
+  await q(`INSERT INTO youtube_daily_use VALUES (${day}, $1, $2)`, [FIRST_WORKSPACE, WORKSPACE_UPLOADS_PER_DAY - 1]);
+  const ids = [await movie(), await movie()];
+  for (const id of ids) await post(id, ask());
+  await cron();
+  assert.equal(sessions.length, 1);
+  const waits = (await Promise.all(ids.map(copy))).find((c) => c.status === "queued");
+  assert.match(waits.note, /tomorrow/);
+  const next = (await one<{ h: number }>("SELECT extract(epoch FROM next_try_at - now()) / 3600 AS h FROM youtube_uploads WHERE status = 'queued'"))!.h;
+  assert.ok(next > 0 && next < 25.2, String(next));
+
+  await q("DELETE FROM youtube_uploads");
+  await q("UPDATE youtube_daily_use SET uploads = 0");
+  await q(`INSERT INTO youtube_daily_use VALUES (${day}, $1, $2)`, [OTHER_WORKSPACE, APP_UPLOADS_PER_DAY]);
+  const id = await movie();
+  await post(id, ask());
+  await cron();
+  assert.match((await copy(id)).note, /in this app/);
+  assert.equal(sessions.length, 1);
+});
+
+test("YouTube's own limit waits a day, a passing fault is tried again without using the share, a refusal ends it", { skip }, async () => {
+  await connect();
+  const id = await movie();
+  await post(id, ask());
+  google.openError = { status: 503, reason: "backendError" };
+  await cron();
+  assert.equal((await copy(id)).status, "waiting");
+  assert.equal((await one<{ uploads: number }>("SELECT uploads FROM youtube_daily_use"))!.uploads, 0);
+  google.openError = { status: 403, reason: "quotaExceeded" };
+  await cron();
+  assert.match((await copy(id)).note, /tomorrow/);
+  await q("UPDATE youtube_uploads SET next_try_at = now()");
+  google.openError = { status: 400, reason: "invalidTitle" };
+  await cron();
+  assert.equal((await copy(id)).status, "failed");
+  assert.equal((await one<{ status: string }>("SELECT status FROM batches WHERE id = $1", [id]))!.status, "published", "Facebook's post is untouched");
+  assert.ok(stored(id));
+  google.openError = null;
+  assert.equal((await call("owner", "POST", `/api/batches/${id}/youtube/retry`)).body.copy.status, "queued");
+  await cron();
+  assert.equal((await copy(id)).status, "processing");
+  assert.equal((await call("owner", "POST", `/api/batches/${id}/youtube/retry`)).status, 409, "only after a failure");
+});
+
+test("a rejected video is final, and thumbnail problems are only noted", { skip }, async () => {
+  await connect();
+  const [bad, webp, unverified] = [await movie(), await movie({ thumb: "image/webp" }), await movie({ thumb: "image/png" })];
+  await post(bad, ask());
+  await cron();
+  google.state = { uploadStatus: "rejected", rejectionReason: "length" };
+  await cron();
+  const c = await copy(bad);
+  assert.equal(c.status, "refused");
+  assert.match(c.error, /15 minutes/);
+  assert.ok(!stored(bad));
+  google.state = { uploadStatus: "processed" };
+  google.thumbnailStatus = 403;
+  for (const id of [webp, unverified]) await post(id, ask());
+  await cron();
+  await cron();
+  assert.match((await copy(webp)).note, /only JPG and PNG/);
+  assert.match((await copy(unverified)).note, /phone number/);
+  assert.equal((await copy(unverified)).status, "done");
+});
+
+// ---- Keeping and deleting ----
+test("the stored video is kept 7 days at most, also while YouTube is switched off", { skip }, async () => {
+  await connect();
+  const id = await movie();
+  await post(id, ask());
+  (config.youtube as { on: boolean }).on = false;
+  await cron();
+  assert.equal(sessions.length, 0, "the switch stops sending");
+  assert.ok(stored(id));
+  await q("UPDATE youtube_uploads SET keep_until = now() - interval '1 second'");
+  await cron();
+  assert.ok(!stored(id));
+  assert.match((await copy(id)).error, /within 7 days/);
+  assert.equal((await call("owner", "POST", `/api/batches/${id}/youtube/retry`)).status, 503);
+});
+
+test("a movie without a YouTube copy is released as before", { skip }, async () => {
+  const id = await movie();
+  await post(id);
+  assert.ok(!stored(id));
+});
+
+test("stopping a copy mid-way leaves no video and frees the file", { skip }, async () => {
+  await connect();
+  const id = await movie();
+  await post(id, ask());
+  let stopped = 0;
+  google.onPart = (_s, from) => {
+    if (from === 0 && !stopped++) void call("owner", "DELETE", `/api/batches/${id}/youtube`).then((r) => (stopped = r.status));
+  };
+  const realRead = files.get(`batches/${id}/v.mp4`)!;
+  await cron();
+  await new Promise((r) => setTimeout(r, 200));
+  // Either it was stopped in time, or it had already arrived and the person is told so.
+  const c = await copy(id);
+  if (stopped === 200) {
+    assert.equal(c.status, "cancelled");
+    assert.equal(sessions[0]!.videoId, null);
+    assert.ok(!stored(id));
+  } else assert.equal(stopped, 409);
+  assert.ok(realRead);
+
+  // Before it starts.
+  const two = await movie();
+  await post(two, ask());
+  assert.equal((await call("owner", "DELETE", `/api/batches/${two}/youtube`)).body.copy.status, "cancelled");
+  assert.ok(!stored(two));
+  const n = sessions.length;
+  await cron();
+  assert.equal(sessions.length, n);
+});
+
+test("disconnecting tells Google, deletes all that was stored, stops a running upload and frees its file", { skip }, async () => {
+  await connect();
+  const [done, half] = [await movie(), await movie()];
+  await post(done, ask());
+  await cron();
+  await cron();
+  await post(half, ask());
+  let gone: Promise<unknown> | null = null;
+  google.onPart = (_s, from) => {
+    if (from === 0) gone = q("DELETE FROM youtube_channels"); // as disconnecting does, in the middle of a part
+    else throw new Error("sent after disconnecting");
+  };
+  await cron();
+  await gone;
+  google.onPart = null;
+  assert.equal(sessions[1]!.videoId, null);
+  assert.equal(await releasePostedVideos(), 0, "already freed when the round stopped");
+  assert.ok(!stored(half));
+
+  await connect();
+  const last = await movie();
+  await post(last, ask());
+  const r = await call("owner", "DELETE", `/api/pages/${PAGE}/youtube`);
+  assert.deepEqual([r.status, r.body.channel, r.body.toldGoogle], [200, null, true]);
+  assert.deepEqual(google.revoked, ["refresh-token"]);
+  for (const t of ["youtube_channels", "youtube_uploads", "youtube_connect_attempts"]) assert.deepEqual(await q(`SELECT 1 FROM ${t}`), [], t);
+  assert.ok(!stored(last), "its file goes at once");
+  assert.equal((await call("owner", "DELETE", `/api/pages/${PAGE}/youtube`)).status, 404);
+});
+
+test("access withdrawn at Google: uploads wait, reconnecting the same channel resumes them, and after a week it is all deleted", { skip }, async () => {
+  await connect();
+  await call("owner", "PUT", `/api/pages/${PAGE}/youtube`, { channelId: "UC1", visibility: "public", madeForKids: false, syntheticMedia: true, autoSync: true, agreed: true });
+  const id = await movie();
+  await post(id, ask());
+  google.lost = true;
+  await cron();
+  assert.equal((await call("owner", "GET", `/api/pages/${PAGE}/youtube`)).body.channel.needsReconnect, true);
+  assert.equal((await one<{ t: string | null }>("SELECT refresh_token_enc AS t FROM youtube_channels"))!.t, null, "the dead token isn't kept");
+  const meanwhile = await movie();
+  await post(meanwhile);
+  assert.equal(await copy(meanwhile), null, "automatic sync pauses");
+  assert.equal((await copy(id)).hold, "reconnect", "the movie says why it waits");
+  google.lost = false;
+  await connect();
+  assert.equal((await copy(id)).hold, null);
+  assert.equal((await call("owner", "GET", `/api/pages/${PAGE}/youtube`)).body.channel.autoSync, true);
+  await cron();
+  assert.equal((await copy(id)).status, "processing");
+
+  google.lost = true;
+  await q("UPDATE youtube_channels SET tried_at = now() - interval '1 day'");
+  await cron(); // the daily check notices
+  await q("UPDATE youtube_channels SET lost_at = now() - interval '8 days'");
+  await cron();
+  assert.deepEqual(await q("SELECT 1 FROM youtube_channels"), []);
+  assert.deepEqual(await q("SELECT 1 FROM youtube_uploads"), []);
+});
+
+test("channel details are refreshed daily, and deleted when they couldn't be confirmed for 29 days", { skip }, async () => {
+  await connect();
+  google.channel = { id: "UC1", title: "Renamed" };
+  await cron();
+  assert.equal((await call("owner", "GET", `/api/pages/${PAGE}/youtube`)).body.channel.title, "Twin", "not before a day has passed");
+  await q("UPDATE youtube_channels SET tried_at = now() - interval '1 day'");
+  await cron();
+  assert.equal((await call("owner", "GET", `/api/pages/${PAGE}/youtube`)).body.channel.title, "Renamed");
+  await q("UPDATE youtube_channels SET checked_at = now() - interval '30 days'");
+  await cron();
+  assert.deepEqual(await q("SELECT 1 FROM youtube_channels"), []);
+});
+
+test("a sign-in nobody confirmed is forgotten and its permission given back", { skip }, async () => {
+  await toGoogleAndBack();
+  await q("UPDATE youtube_connect_attempts SET expires_at = now() - interval '1 second'");
+  assert.equal((await call("owner", "GET", `/api/pages/${PAGE}/youtube`)).body.pending, null);
+  await cron();
+  assert.deepEqual(await q("SELECT 1 FROM youtube_connect_attempts"), []);
+  assert.deepEqual(google.revoked, ["refresh-token"]);
+});
+
+test("switched off, nothing connects or posts there, but disconnecting works", { skip }, async () => {
+  await connect();
+  (config.youtube as { on: boolean }).on = false;
+  assert.equal((await call("owner", "GET", "/api/me")).body.app.youtube, false);
+  assert.equal((await call("owner", "POST", `/api/pages/${PAGE2}/youtube/connect`, { agreed: true })).status, 503);
+  assert.equal((await call("owner", "DELETE", `/api/pages/${PAGE}/youtube`)).status, 200);
+  assert.deepEqual(google.revoked, ["refresh-token"]);
+});
+
+// ---- Who may use it ----
+test("YouTube is open only to the workspaces named, and to nobody by default", { skip }, async () => {
+  assert.deepEqual(CONFIGURED, ["aaaaaaaa-0000-4000-8000-00000000ffff"], "a mistyped id is ignored, never read as everyone");
+  const shows = async (who: string, page: string) => [(await call(who, "GET", "/api/me")).body.app.youtube, (await call(who, "GET", `/api/pages/${page}/youtube`)).body.on, (await call(who, "POST", `/api/pages/${page}/youtube/connect`, { agreed: true })).status];
+  const only = (w: string[] | "all") => Object.assign(config.youtube, { workspaces: w });
+  only([]);
+  assert.deepEqual([await shows("owner", PAGE), await shows("stranger", THEIRS)], [[false, false, 503], [false, false, 503]]);
+  only([FIRST_WORKSPACE]);
+  assert.deepEqual([await shows("owner", PAGE), await shows("stranger", THEIRS)], [[true, true, 200], [false, false, 503]]);
+  assert.equal((await call("helper", "POST", `/api/pages/${PAGE}/youtube/connect`, { agreed: true })).status, 403, "still the super admin only");
+  only("all");
+  assert.deepEqual([await shows("owner", PAGE), await shows("stranger", THEIRS)], [[true, true, 200], [true, true, 200]]);
+});
+
+test("a workspace taken off the list stops at every step, sends nothing more, and can still disconnect", { skip }, async () => {
+  const close = () => Object.assign(config.youtube, { workspaces: [OTHER_WORKSPACE] });
+  const open = () => Object.assign(config.youtube, { workspaces: [FIRST_WORKSPACE, OTHER_WORKSPACE] });
+  const { body } = await call("owner", "POST", `/api/pages/${PAGE}/youtube/connect`, { agreed: true });
+  close();
+  assert.match((await call("owner", "GET", `/api/youtube/callback?code=c&state=${new URL(body.url).searchParams.get("state")}`)).to!, /youtube=failed/);
+  assert.equal(google.exchanged.length, 0, "Google's code isn't even used");
+  open();
+  await toGoogleAndBack();
+  close();
+  assert.equal((await call("owner", "POST", `/api/pages/${PAGE}/youtube/confirm`, { channelId: "UC1" })).status, 503);
+  open();
+  await connect();
+  const [waiting, later] = [await movie(), await movie()];
+  await post(waiting, ask());
+  close();
+  assert.equal((await post(later, ask())).status, 409);
+  assert.equal((await call("owner", "PUT", `/api/pages/${PAGE}/youtube`, { channelId: "UC1", visibility: "public", madeForKids: false, syntheticMedia: true, autoSync: true, agreed: true })).status, 503);
+  await cron();
+  assert.equal(sessions.length, 0);
+  assert.equal((await copy(waiting)).hold, "off");
+  open();
+  await cron();
+  assert.equal(sessions.length, 1, "goes on once it is back on the list");
+  close();
+  assert.equal((await call("owner", "DELETE", `/api/pages/${PAGE}/youtube`)).status, 200);
+  assert.deepEqual([await q("SELECT 1 FROM youtube_channels"), google.revoked.at(-1)], [[], "refresh-token"]);
+});
+
+test("connecting needs a yes to the terms and the privacy policy, which the screen links to", { skip }, async () => {
+  for (const body of [undefined, {}, { agreed: false }]) assert.equal((await call("owner", "POST", `/api/pages/${PAGE}/youtube/connect`, body)).status, 400);
+  assert.deepEqual(await q("SELECT 1 FROM youtube_connect_attempts"), []);
+  assert.deepEqual((await call("owner", "GET", `/api/pages/${PAGE}/youtube`)).body.policies, { privacy: "https://policies.test/privacy", terms: "https://policies.test/terms" });
+});
+
+// ---- Removing one for somebody who asked by email ----
+test("the operator's removal looks first, tells Google before deleting, and touches only that channel", { skip }, async () => {
+  await connect();
+  google.channel = { id: "UC2", title: "Theirs" };
+  google.refresh = "their-token";
+  await connect("stranger", THEIRS);
+  const id = await movie();
+  await post(id, ask());
+  const left = async () => (await q<{ channel_id: string }>("SELECT channel_id FROM youtube_channels ORDER BY channel_id")).map((c) => c.channel_id);
+
+  assert.match((await removeChannel("UC-none", true)).say, /Nothing is stored/);
+  const look = await removeChannel("UC1", false);
+  assert.match(look.say, /Found Twin \(UC1\), connected to Page in .+, with 1 upload record\. Nothing was changed\./);
+  assert.ok(!look.say.includes("refresh-token"));
+
+  google.busy = true;
+  assert.match((await removeChannel("UC1", true)).say, /Google didn't confirm.*Nothing was deleted/);
+  google.busy = false;
+  const [{ refresh_token_enc: real }] = (await q("SELECT refresh_token_enc FROM youtube_channels WHERE channel_id = 'UC1'")) as [{ refresh_token_enc: string }];
+  await q("UPDATE youtube_channels SET refresh_token_enc = 'v1.unreadable' WHERE channel_id = 'UC1'");
+  assert.match((await removeChannel("UC1", true)).say, /can't read the stored permission/);
+  await q("UPDATE youtube_channels SET refresh_token_enc = $1 WHERE channel_id = 'UC1'", [real]);
+  await q("UPDATE schema_version SET version = version - 1");
+  assert.match((await removeChannel("UC1", true)).say, /Use the code that is live/);
+  await q("UPDATE schema_version SET version = version + 1");
+  assert.deepEqual([await left(), google.revoked, stored(id)], [["UC1", "UC2"], [], true], "nothing changed so far");
+
+  const done = await removeChannel("UC1", true);
+  assert.ok(done.removed && /Removed Twin/.test(done.say), done.say);
+  assert.ok(google.revoked.length && google.revoked.every((t) => t === "refresh-token"));
+  assert.deepEqual([await left(), await q("SELECT 1 FROM youtube_uploads"), stored(id)], [["UC2"], [], false]);
+  assert.match((await removeChannel("UC1", true)).say, /Nothing is stored/);
+});

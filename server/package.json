@@ -9,7 +9,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node --import tsx --test \"src/**/*.test.ts\"",
     "db:migrate": "tsx src/scripts/migrate.ts",
-    "owner:invite": "tsx src/scripts/invite-owner.ts"
+    "owner:invite": "tsx src/scripts/invite-owner.ts",
+    "youtube:remove": "tsx src/scripts/remove-youtube.ts"
   },
   "dependencies": {
     "@ai-sdk/gateway": "^4.0.177",

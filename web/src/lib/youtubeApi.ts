@@ -1,0 +1,88 @@
+import { request } from "../api";
+
+/** A Page's YouTube twin and each movie's copy there. Mirrors server/src/youtube. Super admin only. */
+export type Visibility = "private" | "unlisted" | "public";
+/** What every video on YouTube needs. The two answers are null until the person gives them; the app never assumes one. */
+export interface YouTubeChoices {
+  visibility: Visibility;
+  madeForKids: boolean | null;
+  syntheticMedia: boolean | null;
+}
+export interface Channel {
+  id: string;
+  title: string;
+  handle: string | null;
+  picture: string | null;
+}
+export interface Twin extends Channel, YouTubeChoices {
+  autoSync: boolean;
+  connectedAt: string;
+  needsReconnect: boolean;
+}
+export interface TwinState {
+  /** YouTube is switched on for this workspace. */
+  on: boolean;
+  /** This app's own privacy policy and terms; empty when not set up. */
+  policies: { privacy: string; terms: string };
+  channel: Twin | null;
+  /** Chosen at Google, waiting for the person to confirm it. */
+  pending: Channel | null;
+  /** Names of the other Pages with a channel: disconnecting this one can cut them off too. */
+  others: string[];
+}
+export interface YouTubeAsk {
+  channelId: string;
+  title: string;
+  description: string;
+  visibility: Visibility;
+  madeForKids: boolean;
+  syntheticMedia: boolean;
+}
+export interface YouTubeCopy {
+  status: "waiting" | "queued" | "uploading" | "processing" | "done" | "failed" | "refused" | "cancelled";
+  channel: string;
+  title: string;
+  visibility: Visibility;
+  publishAt: string | null;
+  progress: number | null;
+  url: string | null;
+  note: string | null;
+  error: string | null;
+  keepUntil: string;
+  /** It is on hold until the channel is connected again, or YouTube is switched back on. */
+  hold: "reconnect" | "off" | null;
+  canStop: boolean;
+}
+
+const page = (id: string, path = "") => `/api/pages/${encodeURIComponent(id)}/youtube${path}`;
+const movie = (id: string, path = "") => `/api/batches/${encodeURIComponent(id)}/youtube${path}`;
+export const youtubeApi = {
+  get: (pageId: string) => request<TwinState>("GET", page(pageId)),
+  connect: (pageId: string) => request<{ url: string }>("POST", page(pageId, "/connect"), { agreed: true }),
+  confirm: (pageId: string, channelId: string) => request<TwinState>("POST", page(pageId, "/confirm"), { channelId }),
+  dropPending: (pageId: string) => request<TwinState>("DELETE", page(pageId, "/pending")),
+  save: (pageId: string, channelId: string, s: YouTubeChoices & { autoSync: boolean; agreed?: boolean }) => request<TwinState>("PUT", page(pageId), { channelId, ...s }),
+  disconnect: (pageId: string) => request<TwinState & { toldGoogle: boolean }>("DELETE", page(pageId)),
+  copy: (batchId: string) => request<{ copy: YouTubeCopy | null }>("GET", movie(batchId)),
+  retry: (batchId: string) => request<{ copy: YouTubeCopy }>("POST", movie(batchId, "/retry"), {}),
+  cancel: (batchId: string) => request<{ copy: YouTubeCopy }>("DELETE", movie(batchId)),
+};
+
+export const VISIBILITIES = [
+  { value: "private", label: "Private" },
+  { value: "unlisted", label: "Unlisted" },
+  { value: "public", label: "Public" },
+] as const satisfies readonly { value: Visibility; label: string }[];
+export const visibilityName = (v: Visibility) => VISIBILITIES.find((x) => x.value === v)!.label;
+export const channelUrl = (c: Channel) => `https://www.youtube.com/channel/${encodeURIComponent(c.id)}`;
+
+export const TITLE_MAX = 100;
+export const DESCRIPTION_MAX_BYTES = 5000;
+export const bytesOf = (s: string) => new TextEncoder().encode(s).length;
+/** A movie's title and caption as YouTube takes them: a suggestion the person sees and can change before posting. */
+export function forYouTube(title: string, text: string) {
+  const plain = (s: string) => s.replace(/[<>]/g, "").trim();
+  let description = plain(text);
+  if (bytesOf(description) > DESCRIPTION_MAX_BYTES) description = new TextDecoder().decode(new TextEncoder().encode(description).subarray(0, DESCRIPTION_MAX_BYTES)).replace(/\uFFFD+$/, "");
+  return { title: [...plain(title)].slice(0, TITLE_MAX).join("").trim(), description };
+}

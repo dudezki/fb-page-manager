@@ -48,6 +48,11 @@ const rowState = (active: boolean) => (active ? "bg-raised text-fg" : "text-fg-2
     </p>
   </header>
 
+  <!-- Google sent the person back, but the sign-in there no longer counts (server/src/routes/youtube.ts). -->
+  <p v-if="route.query.youtube && !pageId" role="alert" class="notice notice-warn mb-6">
+    {{ route.query.youtube === "expired" ? "Connecting YouTube took too long or was started somewhere else." : "YouTube couldn't be connected." }} Open the Page and connect it again.
+  </p>
+
   <div class="gap-10 md:grid md:grid-cols-[220px_minmax(0,1fr)]">
     <nav class="mb-8 space-y-5 md:mb-0" :class="{ 'max-md:hidden': onPhones }" aria-label="Settings">
       <div>

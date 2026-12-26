@@ -33,6 +33,12 @@ Object.assign(process.env, {
   R2_ACCESS_KEY_ID: "k",
   R2_SECRET_ACCESS_KEY: "s",
   R2_BUCKET: "b",
+  GOOGLE_CLIENT_ID: "g",
+  GOOGLE_CLIENT_SECRET: "g",
+  YOUTUBE_SYNC: "on",
+  YOUTUBE_WORKSPACES: "all",
+  PRIVACY_URL: "https://policies.test/privacy",
+  TERMS_URL: "https://policies.test/terms",
 });
 delete process.env.GMAIL_USER;
 
@@ -48,6 +54,7 @@ const idsOf = (letter: "a" | "b") => {
     page: letter === "a" ? "7100000001" : "7200000001",
     batch: `movie-${letter.repeat(8)}`,
     loose: `loose-${letter.repeat(8)}`,
+    channel: id(90),
     owner: id(1),
     helper: id(2),
     character: id(3),
@@ -120,6 +127,15 @@ const cases = (): Record<string, Case> => ({
   "PUT /api/pages/:id/settings": id("page", () => ({ settings: pageSettings, rules: [] })),
   "GET /api/pages/:id/ai-gateway-key": id("page"),
   "PUT /api/pages/:id/ai-gateway-key": id("page", () => ({ key: null })),
+  "GET /api/pages/:id/youtube": id("page"),
+  "POST /api/pages/:id/youtube/connect": id("page", () => ({ agreed: true })),
+  "POST /api/pages/:id/youtube/confirm": id("page", () => ({ channelId: "UC-none" }), [409]),
+  "DELETE /api/pages/:id/youtube/pending": id("page"),
+  "PUT /api/pages/:id/youtube": id("page", (x) => ({ channelId: `UC-${x.letter}`, visibility: "private", madeForKids: false, syntheticMedia: false, autoSync: false }), [409]),
+  "DELETE /api/pages/:id/youtube": id("page"),
+  "GET /api/batches/:id/youtube": id("batch"),
+  "POST /api/batches/:id/youtube/retry": id("batch", undefined, [409]),
+  "DELETE /api/batches/:id/youtube": id("batch", undefined, [409]),
   "POST /api/pages/:id/instruction-draft": id("page", () => ({ settings: pageSettings, rules: [], withoutInsights: true })),
   "POST /api/ai/polish": { about: "id", url: () => "", body: (x) => ({ kind: "rules", text: "be kind", pageId: x.page }) },
   "GET /api/pages/:id/dashboard": id("page"),
@@ -339,6 +355,9 @@ const cases = (): Record<string, Case> => ({
 const WITHOUT_SESSION = [
   "GET /api/cron/sync",
   "GET /api/cron/automation",
+  "GET /api/cron/youtube",
+  // Checks the session itself: youtube/youtube.test.ts.
+  "GET /api/youtube/callback",
   "POST /api/auth/login",
   "POST /api/auth/logout",
   "POST /api/auth/forgot",
@@ -401,11 +420,13 @@ async function fill(x: Ids) {
   if (x === A) for (const p of ["gateway", "anthropic", "ollama"]) await q("INSERT INTO workspace_ai_keys (workspace_id, provider, key_enc, last4) VALUES ($1, $2, $3, 'aaaa')", [x.workspace, p, encryptSecret(`token-of-a-${p}-workspace`)]);
   if (x === A) await q("UPDATE pages SET ai_gateway_key_enc = $2 WHERE id = $1", [x.page, encryptSecret("token-of-a-gateway")]);
   await q("INSERT INTO user_pages (user_id, page_id) VALUES ($1, $2)", [x.helper, x.page]);
+  await q("INSERT INTO youtube_channels (id, workspace_id, page_id, channel_id, title, refresh_token_enc) VALUES ($1, $2, $3, $4, $5, $6)", [x.channel, x.workspace, x.page, `UC-${x.letter}`, `Channel ${s}`, encryptSecret(`token-of-${x.letter}-youtube`)]);
   await q("INSERT INTO settings (workspace_id, key, value) VALUES ($1, 'app', $2)", [x.workspace, JSON.stringify({ timezone: x === A ? "Asia/Manila" : "Europe/Paris", systemInstruction: `Instruction ${s} for every caption`, aiBudgetUsd: 9000 })]);
   await q("INSERT INTO settings (workspace_id, key, value) VALUES ($1, 'image_models', $2)", [x.workspace, JSON.stringify({ models: [{ id: "own-model", gateway: "openai/gpt-image-2", label: `Label ${s}`, api: "images" }], defaultId: "own-model" })]);
   await q("INSERT INTO batches (id, title, description, caption, page_id, uploaded_by, workspace_id, video_path, thumb_path) VALUES ($1, $2, 'd', $2, $3, $4, $5, $6, $6), ($7, $2, 'd', '', NULL, $4, $5, NULL, NULL)", [
     x.batch, `Movie ${s}`, x.page, x.owner, x.workspace, `uploads/${x.batch}/a.mp4`, x.loose,
   ]);
+  await q("INSERT INTO youtube_uploads (workspace_id, channel_ref, batch_id, title, description, visibility, made_for_kids, synthetic_media, keep_until) VALUES ($1, $2, $3, $4, $4, 'private', false, false, now() + interval '7 days')", [x.workspace, x.channel, x.batch, `Copy ${s}`]);
   await q("INSERT INTO posts (id, page_id, format, title, caption, published_at, views, synced_at) SELECT $1 || n, $2, 'reel', $3, $3, now() - n * interval '1 day', 10 * n, now() FROM generate_series(1, 12) n", [`${x.page}_`, x.page, `Post ${s}`]);
   await q("INSERT INTO characters (id, page_id, name, look) VALUES ($1, $2, $3, $3)", [x.character, x.page, `Character ${s}`]);
   await q("INSERT INTO ai_images (id, page_id, character_id, purpose, image, prompt, model, rating) VALUES ($1, $2, $3, 'character', $4, $5, $5, 5), ($6, $2, NULL, 'reference', $4, $5, NULL, NULL)", [x.image, x.page, x.character, png, `Image ${s}`, x.clothes]);

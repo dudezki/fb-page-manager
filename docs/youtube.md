@@ -1,0 +1,61 @@
+# YouTube twin
+
+A Page can be connected to one existing YouTube channel. New videos posted to the Page from Uploads can then go there too: one way, from Page Manager to YouTube. It is off until the server is set up and switched on, and then open only to the workspaces named.
+
+## Setting it up
+1. In a Google Cloud project, enable **YouTube Data API v3** and make an OAuth **web** client with the redirect address `<APP_URL>/api/youtube/callback`.
+2. Under Data Access, declare the two scopes the app asks for: `youtube.upload` (send a video and its thumbnail) and `youtube.readonly` (find the channel, check processing). It never asks for `youtube` or `youtube.force-ssl`, which can also delete videos. A scope that isn't declared brings up Google's "unverified app" warning.
+3. Set these, then redeploy. While one is missing, YouTube stays closed.
+   - `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`
+   - `PRIVACY_URL`, `TERMS_URL`: this app's own pages, as https addresses. People agree to them when connecting.
+   - `YOUTUBE_WORKSPACES`: ids of the workspaces that may use it, separated by commas, or `all`. Empty means none. Signed in to a workspace, its id is `user.workspaceId` at `/api/me`.
+   - `YOUTUBE_SYNC=on`
+
+`CRON_SECRET` must be set: sending happens in `/api/cron/youtube` every 5 minutes (`vercel.json`; needs the Vercel Pro plan).
+
+Until Google verifies the app, people see a warning first, and at most 100 can connect in the project's whole life. In *Testing*, only listed test users can connect and each connection ends after 7 days. *In production* has neither limit, so there `YOUTUBE_WORKSPACES` keeps a test small. A Google project of its own is safest: a withdrawn permission, the daily uploads and the 100 people count for the whole project, other apps included.
+
+Before anyone connects, the app's own terms must say people agree to the YouTube Terms of Service, and its privacy policy must name YouTube API Services and link the Google Privacy Policy.
+
+To stop one workspace, take it off `YOUTUBE_WORKSPACES`; to stop everything, set `YOUTUBE_SYNC=off`. Then redeploy. Nothing more is sent; disconnecting still works, and stored videos are still deleted on time.
+
+## Connecting
+Settings › a Page › YouTube, super admin only. The text above **Connect YouTube** says what is read and links the terms and privacy policies agreed to; the server doesn't start without that yes. The sign-in at Google can be used once, within 10 minutes, by the person who started it (`state` and PKCE). Both permissions must be given. The channel found is shown by name, and is linked only after **Connect channel**. A channel can be linked to one Page, and a Page to one channel. The app can't create a channel: Google has no API for it.
+
+## What is sent
+- **Every upload has its own yes**, in the dialog before posting: channel, title, description, visibility and both answers, on a button that names YouTube. A scheduled post is confirmed when it is scheduled. A request without those details, such as from a tab opened before an update, posts to Facebook only, and so do posts confirmed through AI apps.
+- **Per video:** "Also post to YouTube" on the movie's page, with its own title, description and visibility. It starts off and private, and both questions (made for kids, realistic AI content) must be answered. After Facebook refuses a post, trying again keeps the last yes or no to YouTube.
+- **Automatic sync** only switches "Also post to YouTube" on beforehand for each new movie. It is off until turned on in a dialog that names the channel and the settings, and can be switched off per video. While it is on, who turned it on, when and with which settings is stored; changing the settings asks again.
+- YouTube starts only after Facebook has accepted the video, and nothing on YouTube changes the Facebook post. A scheduled public video goes up private with the same publish time. Changing or cancelling the Facebook post later doesn't change YouTube.
+- A cut-off upload goes on from the last byte YouTube has. If the very end isn't confirmed, the app stops and asks the person to look in YouTube Studio, so a video never goes up twice by itself.
+- Google allows 100 uploads a day for the whole app, counted from midnight Pacific time; a workspace may use 10 (`server/src/youtube/quota.ts`). The rest wait for the next day.
+
+## What is stored, and for how long
+| | Kept |
+|---|---|
+| The stored video | Until YouTube is done with it, at most 7 days after posting |
+| Google's token (encrypted), the channel's name, handle and picture, settings, upload records | Until disconnected |
+| A sign-in nobody confirmed | 10 minutes |
+
+**Disconnect** withdraws the permission at Google and deletes everything above at once; videos stay on YouTube. When Google refuses the token (removed in the Google Account, or expired), the token goes at once, uploads wait, and the rest is deleted after 7 days unless the channel is connected again. Channel details are refreshed daily and deleted if they can't be confirmed for 29 days. Removing a Page's Facebook token doesn't disconnect its channel.
+
+Google withdraws an account's permission as a whole, so disconnecting one of several channels under the same Google account can also cut off the others. The question before disconnecting names the other connected Pages, and the next round checks them, so one that was cut off soon shows **Reconnect**.
+
+## When someone asks by email
+A super admin can always press **Disconnect**; ask them to first, it is quickest. When they can't, the operator removes the channel from a terminal. The app has no page, address or role for this, so it needs the live database's address and its `TOKEN_ENCRYPTION_KEY`, from a checkout of the code that is live.
+
+1. **Check who is asking.** The request must come from the address of a super admin of that workspace, or the person must show the channel is theirs (for example with a word you choose, put in the channel's description). Ask for the channel's id: YouTube › Settings › Advanced settings.
+2. **Look:** `npm run youtube:remove -w server -- <channel id>`. It names the channel, Page and workspace and changes nothing. Stop if they aren't the ones asked about.
+3. **Remove:** the same with `--confirm`. It withdraws the permission at Google first; if that fails, or the key can't read the stored permission, it stops and deletes nothing. Then it deletes the channel, its settings and its upload records, and the stored videos only YouTube still needed.
+4. **Run step 2 again.** It must say "Nothing is stored for this channel."
+5. **Copies outside the app:** the database provider's history and any backups made meanwhile still hold the rows. Delete those backups, or note when they run out.
+6. **Answer the person:** what was deleted, that videos on YouTube stay until they delete them there, and that other Pages under the same Google account may need **Reconnect**.
+
+Never delete the rows by hand: the permission at Google would stay, with nothing left to withdraw it.
+
+If Google doesn't confirm, try step 3 later, or ask the person to remove the access in their Google Account and run it again: an access already removed counts as withdrawn. If the key can't read the stored permission, use the key it was stored with; without that key there is no way to do this yet, so don't promise a date.
+
+## Limits
+- Tested against a stand-in Google only (`server/src/youtube/youtube.test.ts`), never the real one.
+- Older videos, statistics, and changing or deleting videos on YouTube aren't included.
+- Thumbnails: JPG or PNG up to 2 MB, and the channel's phone number must be verified. Videos over 15 minutes need that too.
