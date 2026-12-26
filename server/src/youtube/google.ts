@@ -229,6 +229,64 @@ export async function setThumbnail(access: string, id: string, image: Blob) {
   await json(await send(`${UPLOAD}/thumbnails/set?videoId=${encodeURIComponent(id)}&uploadType=media`, { method: "POST", headers: { ...bearer(access), "content-type": image.type }, body: image }));
 }
 
+// ---- Changing and deleting a video (youtube.force-ssl) ---------------------------------------
+
+type FullSnippet = { channelId?: string; title?: string; description?: string; categoryId?: string; tags?: string[]; defaultLanguage?: string; defaultAudioLanguage?: string };
+type FullStatus = { privacyStatus?: string; publishAt?: string; embeddable?: boolean; license?: string; publicStatsViewable?: boolean; selfDeclaredMadeForKids?: boolean; containsSyntheticMedia?: boolean };
+/** A video as YouTube holds it, with everything a change has to send back. Null when YouTube has no such video. */
+export interface HeldVideo {
+  channelId: string | null;
+  title: string;
+  description: string;
+  visibility: "private" | "unlisted" | "public";
+  /** Private until this time, then public. */
+  publishAt: string | null;
+  snippet: FullSnippet;
+  status: FullStatus;
+}
+export async function heldVideo(access: string, id: string): Promise<HeldVideo | null> {
+  const p = new URLSearchParams({ part: "snippet,status", id });
+  const v = (await json<{ items?: { snippet?: FullSnippet; status?: FullStatus & { uploadStatus?: string } }[] }>(await send(`${API}/videos?${p}`, { headers: bearer(access) }))).items?.[0];
+  if (!v?.snippet || v.status?.uploadStatus === "deleted") return null;
+  const privacy = v.status?.privacyStatus;
+  return {
+    channelId: v.snippet.channelId ?? null,
+    title: v.snippet.title ?? "",
+    description: v.snippet.description ?? "",
+    visibility: privacy === "public" || privacy === "unlisted" ? privacy : "private",
+    publishAt: v.status?.publishAt ?? null,
+    snippet: v.snippet,
+    status: v.status ?? {},
+  };
+}
+export interface VideoChange {
+  title: string;
+  description: string;
+  visibility: "private" | "unlisted" | "public";
+}
+/**
+ * Changes a video's title, description and who can see it. YouTube replaces the whole of each part it is sent and
+ * forgets what is left out, so everything else it holds (category, tags, languages, the answers about children and
+ * altered content, embedding, licence) goes back as it was read. A time to go public only stays while the video stays
+ * private: any other choice takes effect now.
+ */
+export async function changeVideo(access: string, id: string, held: HeldVideo, to: VideoChange): Promise<void> {
+  const { categoryId, tags, defaultLanguage, defaultAudioLanguage } = held.snippet;
+  if (!categoryId) throw new GoogleError(502, "noCategory", "YouTube didn't say which category the video has.");
+  const { embeddable, license, publicStatsViewable, selfDeclaredMadeForKids, containsSyntheticMedia } = held.status;
+  const body = {
+    id,
+    snippet: { title: to.title, description: to.description, categoryId, tags, defaultLanguage, defaultAudioLanguage },
+    status: { privacyStatus: to.visibility, publishAt: to.visibility === "private" ? (held.status.publishAt ?? undefined) : undefined, embeddable, license, publicStatsViewable, selfDeclaredMadeForKids, containsSyntheticMedia },
+  };
+  await json(await send(`${API}/videos?part=snippet,status`, { method: "PUT", headers: { ...bearer(access), "content-type": "application/json" }, body: JSON.stringify(body) }));
+}
+/** Removes a video from YouTube for good. */
+export async function deleteVideo(access: string, id: string): Promise<void> {
+  const res = await send(`${API}/videos?id=${encodeURIComponent(id)}`, { method: "DELETE", headers: bearer(access) });
+  if (!res.ok) throw await problem(res);
+}
+
 // ---- Reading the channel's own videos (youtube.readonly) --------------------------------------
 
 export interface ChannelTotals {

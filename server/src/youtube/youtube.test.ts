@@ -62,7 +62,9 @@ let google: {
   /** The part arrives, but its answer is lost. */
   loseAnswer: boolean;
   /** What is on the channel, newest first, and what a read answers instead. */
-  library: { id: string; title?: string; privacy?: string; publishAt?: string; upload?: string; views?: string; likes?: string; comments?: string; duration?: string; size?: [number, number]; description?: string; embeddable?: boolean; owner?: string }[]; readError: { status: number; reason: string } | null; reads: string[];
+  library: { id: string; title?: string; privacy?: string; publishAt?: string; upload?: string; views?: string; likes?: string; comments?: string; duration?: string; size?: [number, number]; description?: string; embeddable?: boolean; owner?: string; tags?: string[]; kids?: boolean }[]; readError: { status: number; reason: string } | null; reads: string[];
+  /** Changes and deletions YouTube was asked for, and what it answers instead of doing them. */
+  changes: { id: string; snippet: Record<string, unknown>; status: Record<string, unknown> }[]; deleted: string[]; changeError: { status: number; reason: string } | null;
   openError: { status: number; reason: string } | null; state: { uploadStatus: string; failureReason?: string; rejectionReason?: string };
 };
 let facebook: { fail: boolean; posts: string[]; onFinish: (() => void) | null; /** The file Facebook gives for a published video; null for none. */ file: Buffer | null; owner: string; reads: number };
@@ -154,6 +156,32 @@ async function standIn(input: unknown, init?: RequestInit): Promise<Response> {
     const from = Number((url.searchParams.get("pageToken") ?? "p0").slice(1));
     const size = Number(url.searchParams.get("maxResults"));
     return Response.json({ items: google.library.slice(from, from + size).map((v) => ({ contentDetails: { videoId: v.id } })), ...(from + size < google.library.length ? { nextPageToken: `p${from + size}` } : {}) });
+  }
+  if (url.pathname === "/youtube/v3/videos" && method === "DELETE") {
+    if (google.changeError) return no(google.changeError.status, google.changeError.reason);
+    google.deleted.push(url.searchParams.get("id")!);
+    google.library = google.library.filter((v) => v.id !== url.searchParams.get("id"));
+    return new Response(null, { status: 204 });
+  }
+  if (url.pathname === "/youtube/v3/videos" && method === "PUT") {
+    assert.equal(url.searchParams.get("part"), "snippet,status");
+    if (google.changeError) return no(google.changeError.status, google.changeError.reason);
+    const body = JSON.parse(String(init!.body));
+    google.changes.push(body);
+    const v = google.library.find((x) => x.id === body.id)!;
+    Object.assign(v, { title: body.snippet.title, description: body.snippet.description, privacy: body.status.privacyStatus, publishAt: body.status.publishAt });
+    return Response.json(body);
+  }
+  if (url.pathname === "/youtube/v3/videos" && url.searchParams.get("part") === "snippet,status") {
+    const v = google.library.find((x) => x.id === url.searchParams.get("id"));
+    return Response.json({
+      items: v
+        ? [{
+            snippet: { channelId: v.owner ?? "UC1", title: v.title ?? "A video", description: v.description ?? "", categoryId: "10", publishedAt: "2026-12-20T10:00:00Z", defaultAudioLanguage: "tl", ...(v.tags ? { tags: v.tags } : {}) },
+            status: { uploadStatus: v.upload ?? "processed", privacyStatus: v.privacy ?? "public", ...(v.publishAt ? { publishAt: v.publishAt } : {}), embeddable: v.embeddable !== false, license: "youtube", publicStatsViewable: true, madeForKids: !!v.kids, selfDeclaredMadeForKids: !!v.kids, containsSyntheticMedia: true },
+          }]
+        : [],
+    });
   }
   if (url.pathname === "/youtube/v3/videos" && url.searchParams.get("part") === "snippet") {
     const v = google.library.find((x) => x.id === url.searchParams.get("id"));
@@ -253,7 +281,7 @@ before(async () => {
 beforeEach(async () => {
   files = new Map();
   sessions = [];
-  google = { scope: SCOPES, busy: false, refresh: "refresh-token", channel: { id: "UC1", title: "Twin" }, lost: false, dead: [], owners: {}, revoked: [], exchanged: [], thumbnails: [], thumbnailStatus: 200, onPart: null, loseAnswer: false, library: [], readError: null, reads: [], openError: null, state: { uploadStatus: "processed" } };
+  google = { scope: SCOPES, busy: false, refresh: "refresh-token", channel: { id: "UC1", title: "Twin" }, lost: false, dead: [], owners: {}, revoked: [], exchanged: [], thumbnails: [], thumbnailStatus: 200, onPart: null, loseAnswer: false, library: [], readError: null, reads: [], changes: [], deleted: [], changeError: null, openError: null, state: { uploadStatus: "processed" } };
   facebook = { fail: false, posts: [], onFinish: null, file: Buffer.alloc(PART * 2 + 77, 3), owner: PAGE, reads: 0 };
   Object.assign(config.youtube, { on: true, workspaces: [FIRST_WORKSPACE, OTHER_WORKSPACE], fullAccess: false });
   if (TEST_DB) for (const t of ["youtube_channels", "youtube_connect_attempts", "youtube_daily_use", "youtube_files", "batches", "login_attempts"]) await q(`DELETE FROM ${t}`);
@@ -1503,4 +1531,75 @@ test("tags go up with the video, posted now or later", { skip }, async () => {
   await post(await movie(), ask());
   await cron();
   assert.ok(!("tags" in sessions.at(-1)!.meta.snippet), "a request without tags sends none");
+});
+
+test("a channel video is changed or deleted on YouTube only, by a channel that gave the wider access", { skip }, async () => {
+  const MANAGE = "https://www.googleapis.com/auth/youtube.force-ssl";
+  await connect();
+  const later = new Date(Date.now() + 86_400_000).toISOString();
+  google.library = [
+    { id: "mine-1234", title: "Huwag Bumitaw #shorts", description: "A song at night.", tags: ["opm", "ballad"], kids: false },
+    { id: "timed-1234", title: "Out tomorrow", privacy: "private", publishAt: later },
+    { id: "theirs-123", owner: "UC-else" },
+  ];
+  const at = (video: string, page = PAGE) => `/api/pages/${page}/youtube/videos/${video}`;
+  const to = { title: "Huwag Bumitaw", description: "A song at night.\n#opm", visibility: "unlisted" };
+  const change = (who = "owner", video = "mine-1234", body: object = to, page = PAGE) => call(who, "PUT", at(video, page), body);
+  const remove = (who = "owner", video = "mine-1234", page = PAGE) => call(who, "DELETE", at(video, page));
+
+  // Connected for uploading only: everything can be read, nothing changed.
+  const read = await call("owner", "GET", at("mine-1234"));
+  assert.deepEqual(read.body, { title: "Huwag Bumitaw #shorts", description: "A song at night.", visibility: "public", publishAt: null, canChange: false });
+  assert.match((await change()).body.error, /Reconnect to change or delete/);
+  assert.equal((await remove()).status, 409);
+  assert.deepEqual([google.changes, google.deleted], [[], []]);
+
+  // The channel gives the wider access.
+  Object.assign(config.youtube, { fullAccess: true });
+  google.scope = `${SCOPES} ${MANAGE}`;
+  await connect();
+  assert.equal((await call("owner", "GET", at("mine-1234"))).body.canChange, true);
+
+  for (const who of ["helper", "stranger"]) for (const ask of [() => call(who, "GET", at("mine-1234")), () => change(who), () => remove(who)]) assert.ok([403, 404].includes((await ask()).status), who);
+  assert.equal((await change("owner", "theirs-123")).status, 404, "a video on another channel");
+  assert.equal((await remove("owner", "theirs-123")).status, 404);
+  assert.equal((await remove("owner", "gone-12345")).status, 404, "a video YouTube doesn't have");
+  assert.equal((await change("owner", "x")).status, 400);
+  assert.equal((await change("owner", "mine-1234", to, PAGE2)).status, 409, "a Page with no channel");
+  assert.equal((await change("owner", "mine-1234", { ...to, title: " " })).status, 400);
+  assert.equal((await change("owner", "mine-1234", { ...to, title: "a<b" })).status, 400);
+  assert.equal((await change("owner", "mine-1234", { ...to, madeForKids: true })).status, 400, "nothing else can be changed from here");
+  assert.deepEqual([google.changes, google.deleted], [[], []]);
+
+  // A change sends back everything YouTube held, so nothing is lost.
+  const changed = await change();
+  assert.equal(changed.status, 200, changed.text);
+  assert.deepEqual(changed.body, { ...to, publishAt: null, canChange: true });
+  assert.deepEqual(google.changes[0], {
+    id: "mine-1234",
+    snippet: { title: to.title, description: to.description, categoryId: "10", tags: ["opm", "ballad"], defaultAudioLanguage: "tl" },
+    status: { privacyStatus: "unlisted", embeddable: true, license: "youtube", publicStatsViewable: true, selfDeclaredMadeForKids: false, containsSyntheticMedia: true },
+  });
+  // A time to go public stays only while the video stays private.
+  assert.equal((await change("owner", "timed-1234", { title: "Out tomorrow", description: "", visibility: "private" })).body.publishAt, later);
+  assert.equal(google.changes[1]!.status.publishAt, later);
+  assert.equal((await change("owner", "timed-1234", { title: "Out now", description: "", visibility: "public" })).body.publishAt, null);
+  assert.equal("publishAt" in google.changes[2]!.status, false);
+
+  for (const [error, why] of [[{ status: 403, reason: "forbidden" }, /didn't allow/], [{ status: 403, reason: "quotaExceeded" }, /daily limit/], [{ status: 400, reason: "invalidTitle" }, /didn't accept/], [{ status: 403, reason: "insufficientPermissions" }, /Reconnect/]] as const) {
+    google.changeError = error;
+    assert.match((await change()).body.error, why);
+  }
+  assert.match((await remove()).body.error, /Reconnect/);
+  google.changeError = null;
+
+  // Deleting takes the video off YouTube and what was noted about its copy here; the movie stays.
+  const movie = (await call("owner", "POST", "/api/batches", { title: "Huwag Bumitaw", format: "reel", pageId: PAGE, youtubeId: "mine-1234", durationSec: 52, width: 1080, height: 1920 })).body.id;
+  assert.equal((await remove()).status, 200);
+  assert.deepEqual(google.deleted, ["mine-1234"]);
+  assert.equal((await q("SELECT 1 FROM youtube_uploads WHERE youtube_id = 'mine-1234'")).length, 0);
+  assert.equal((await call("owner", "GET", `/api/batches/${movie}`)).status, 200, "the movie stays");
+  assert.equal((await remove()).status, 404, "already gone");
+  google.lost = true;
+  assert.match((await remove("owner", "timed-1234")).body.error, /disconnected/);
 });

@@ -139,6 +139,15 @@ export interface ChannelVideo {
   /** The same video on this Page, when it went to YouTube from here. */
   facebook: { videoId: string | null; batchId: string | null } | null;
 }
+export interface ChannelVideoDetails {
+  title: string;
+  description: string;
+  visibility: Visibility;
+  /** Private until this time, then public. */
+  publishAt: string | null;
+  /** The channel gave the access that changing and deleting need. */
+  canChange: boolean;
+}
 export interface ChannelSummary {
   id: string;
   title: string;
@@ -171,6 +180,11 @@ export const youtubeApi = {
   /** By Facebook's video id. */
   /** Every video on the Page's channel, a page at a time. */
   videos: (pageId: string, cursor?: string) => request<ChannelVideos>("GET", page(pageId, `/videos${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`)),
+  /** One video's words and setting as YouTube holds them now, and whether this channel may change them. */
+  video: (pageId: string, videoId: string) => request<ChannelVideoDetails>("GET", page(pageId, `/videos/${encodeURIComponent(videoId)}`)),
+  changeVideo: (pageId: string, videoId: string, to: Pick<ChannelVideoDetails, "title" | "description" | "visibility">) => request<ChannelVideoDetails>("PUT", page(pageId, `/videos/${encodeURIComponent(videoId)}`), to),
+  /** For good, on YouTube only. */
+  deleteVideo: (pageId: string, videoId: string) => request<{ ok: true }>("DELETE", page(pageId, `/videos/${encodeURIComponent(videoId)}`)),
   /** A new thumbnail for any video on the Page's channel, posted from here or not. */
   videoThumbnail: (pageId: string, videoId: string, jpeg: string) => request<{ ok: true }>("POST", page(pageId, `/videos/${encodeURIComponent(videoId)}/thumbnail`), { jpeg }),
   /** AI artwork for a video on the channel: its own drafts, and those made for the same video on Facebook. */
