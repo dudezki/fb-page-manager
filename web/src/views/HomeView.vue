@@ -7,12 +7,14 @@ import PostList from "../components/PostList.vue";
 import AiStatus from "../components/AiStatus.vue";
 import ContributorsBand from "../components/ContributorsBand.vue";
 import HomeTabs from "../components/home/HomeTabs.vue";
+import EarningsPane from "../components/home/EarningsPane.vue";
 import PageDataPane from "../components/home/PageDataPane.vue";
+import FacebookIcon from "../components/FacebookIcon.vue";
 import { useAiJob } from "../composables/useAiJob";
 import HomeSkeleton from "../components/skeletons/HomeSkeleton.vue";
 import StrategyBones from "../components/skeletons/StrategyBones.vue";
 import { useSkeleton } from "../composables/useSkeleton";
-import { ago, duration, num, pct, when } from "../format";
+import { ago, money, num, pct, shortDay } from "../format";
 import AiKeyNotice from "../components/AiKeyNotice.vue";
 import { useAiReady } from "../lib/aiReady";
 import { useAppStore } from "../stores/app";
@@ -22,10 +24,12 @@ import NoPage from "../components/NoPage.vue";
 const store = useAppStore();
 const route = useRoute();
 /**
- * Home's tabs. Content plan and Audience are the super admin's and have their own addresses (/plan and /audience);
- * everyone else, and phones, see the Overview alone.
+ * Home's tabs. Earnings, Content plan and Audience are the super admin's and have their own addresses (/earnings,
+ * /plan and /audience); everyone else sees the Overview alone. Phones reach Earnings from its figure in the band.
  */
-const tab = computed(() => (!store.isOwner ? "overview" : route.name === "page-data" ? "plan" : route.name === "audience" ? "audience" : "overview"));
+const tab = computed(() =>
+  !store.isOwner ? "overview" : route.name === "earnings" ? "earnings" : route.name === "page-data" ? "plan" : route.name === "audience" ? "audience" : "overview",
+);
 /** The counts beside the tabs, known once the Content plan or Audience tab has loaded for this Page. */
 const tabCounts = ref<{ ideas: number; audience: number } | null>(null);
 watch(
@@ -63,18 +67,64 @@ async function load() {
 watch(() => store.selectedPage?.id, load, { immediate: true });
 watch(() => store.selectedPage?.lastSyncedAt, load);
 
-async function sync() {
-  if (!data.value) return;
+/**
+ * One press syncs the Page part by part (Figma 94 B), so the line under the name can say which part is running and a
+ * part that fails is tried again alone. Sync only reads from Facebook.
+ */
+type SyncPart = "page" | "earnings";
+const SYNCING: Record<SyncPart, string> = { page: "Syncing Page posts and numbers…", earnings: "Syncing Facebook earnings…" };
+const syncStep = ref<{ part: SyncPart; n: number; of: number } | null>(null);
+/** The earnings part of the last press failed while the rest was kept. */
+const earningsFailed = ref(false);
+watch(
+  () => store.selectedPage?.id,
+  () => (earningsFailed.value = false),
+);
+
+async function sync(only?: SyncPart) {
+  if (!data.value || syncBusy.value) return;
+  const id = data.value.page.id;
+  const parts: SyncPart[] = only ? [only] : ["page", "earnings"];
   syncBusy.value = true;
+  earningsFailed.value = false;
+  error.value = null;
+  let failed: string | null = null;
   try {
-    await api.sync(data.value.page.id);
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
+    for (const [i, part] of parts.entries()) {
+      syncStep.value = { part, n: i + 1, of: parts.length };
+      try {
+        const done = await api.sync(id, part);
+        if (part === "earnings" && done.problems.length) earningsFailed.value = true;
+      } catch (e) {
+        if (part === "earnings") earningsFailed.value = true;
+        else {
+          // Without the Page itself there is nothing to read earnings with.
+          failed = e instanceof Error ? e.message : String(e);
+          break;
+        }
+      }
+    }
   } finally {
+    syncStep.value = null;
     syncBusy.value = false;
     await Promise.all([load(), store.refresh()]);
+    if (failed) error.value = failed;
   }
 }
+
+/** What the last sync read and when, for the card behind the line. Only worth a card once there is more than one part. */
+const syncParts = computed(() => {
+  const d = data.value;
+  if (!d?.earnings?.syncedAt || !d.page.lastSyncedAt) return [];
+  const e = d.earnings;
+  const earned = e.state === "denied" ? "Earnings, not shared" : e.through ? `Earnings, to ${shortDay(e.through)}` : "Earnings";
+  return [
+    { label: "Page posts and numbers", at: d.page.lastSyncedAt },
+    { label: earned, at: e.syncedAt! },
+  ];
+});
+/** Something about the last sync needs a look: the line turns amber and says what, with the one thing to do. */
+const syncTrouble = computed(() => (earningsFailed.value ? "failed" : data.value?.earnings?.state === "denied" ? "denied" : null));
 
 // AI at work: the activity line under the heading, in the order the request does the work.
 const strategyJob = reactive(useAiJob());
@@ -99,20 +149,22 @@ const minPosts = computed(() => store.me?.app.minPostsForStrategy ?? 10);
 const enoughHistory = computed(() => (data.value?.postsWithInsights ?? 0) >= minPosts.value);
 const missingThumbs = computed(() => store.newBatches.filter((b) => !b.thumbPath).length);
 
+/** The Facebook band (Figma 94 A): the figure leads, what it counts sits below with its change. The band's heading says "Last 28 days" once. */
 const stats = computed(() => {
   const d = data.value;
   if (!d) return [];
-  return [
-    {
-      label: "Followers",
-      value: d.followers?.value ?? null,
-      change: null,
-      note: d.followers ? `${num(d.followers.newFollows.value)} new in 28 days` : "Not available",
-    },
-    { label: "Reach, 28 days", value: d.reach.value, change: d.reach.change, note: "Unique accounts" },
-    { label: "Views, 28 days", value: d.views.value, change: d.views.change, note: "All content views" },
-    { label: "Engagements, 28 days", value: d.engagements.value, change: d.engagements.change, note: `${d.postsLast28} posts published` },
+  const change = (c: number | null) => ({ change: pct(c) ?? "", up: (c ?? 0) >= 0 });
+  const gained = d.followers?.newFollows.value;
+  const out: { label: string; value: string; change: string; up: boolean; link?: boolean }[] = [
+    { label: "Followers", value: num(d.followers?.value ?? null), change: gained ? `+${num(gained)}` : "", up: true },
+    { label: "Reach", value: num(d.reach.value), ...change(d.reach.change) },
+    { label: "Views", value: num(d.views.value), ...change(d.views.change) },
+    { label: "Engagements", value: num(d.engagements.value), ...change(d.engagements.change) },
   ];
+  // Only where there is an amount: a Page outside Content Monetization keeps its four figures.
+  const e = d.earnings;
+  if (e && e.value !== null) out.push({ label: "Estimated earnings", value: money(e.value, e.currency), ...change(e.change), link: true });
+  return out;
 });
 
 const bars = computed(() => {
@@ -138,14 +190,47 @@ const confidenceLabel = { high: "High confidence", medium: "Medium confidence", 
       <header class="mb-6 flex items-end gap-3 max-md:mb-4 max-md:items-center">
         <div class="min-w-0 flex-1">
           <h1 class="text-page font-semibold text-balance">{{ data.page.name }}</h1>
-          <p class="mt-1 text-small text-fg-3">
-            <template v-if="syncBusy">Syncing with Facebook…</template>
-            <template v-else-if="data.page.lastSyncedAt || data.postCount">Synced {{ ago(data.page.lastSyncedAt) }} · {{ data.postCount }} posts in the last 90 days</template>
+          <!-- One line for the sync: the part it is on, or when it last ran and anything that needs a look. -->
+          <div class="group/sync relative mt-1 flex min-h-[18px] flex-wrap items-center gap-x-1.5 text-small text-fg-3" aria-live="polite">
+            <template v-if="syncBusy">
+              <Icon name="refresh" :size="14" class="animate-spin text-accent" />
+              <span class="text-fg-2">{{ syncStep ? SYNCING[syncStep.part] : "Syncing…" }}</span>
+              <span v-if="syncStep && syncStep.of > 1" class="tnum text-cap">{{ syncStep.n }} of {{ syncStep.of }}</span>
+            </template>
+            <template v-else-if="data.page.lastSyncedAt || data.postCount">
+              <Icon v-if="syncTrouble" name="alert" :size="14" class="text-warn" />
+              <span
+                :tabindex="syncParts.length ? 0 : undefined"
+                :aria-describedby="syncParts.length ? 'sync-parts' : undefined"
+                class="rounded-sm outline-offset-2"
+                :class="{ 'text-warn': syncTrouble }"
+              >
+                Synced {{ ago(data.page.lastSyncedAt) }}<template v-if="syncTrouble === 'failed'"> · Earnings couldn’t be read</template
+                ><template v-else-if="syncTrouble === 'denied'"> · Earnings need access</template>
+              </span>
+              <button v-if="syncTrouble === 'failed'" type="button" class="font-medium text-accent hover:underline max-md:min-h-[44px]" @click="sync('earnings')">Try again</button>
+              <RouterLink v-else-if="syncTrouble === 'denied'" :to="`/settings/pages/${data.page.id}`" class="font-medium text-accent hover:underline max-md:inline-flex max-md:min-h-[44px] max-md:items-center"
+                >Reconnect</RouterLink
+              >
+              <!-- Each part and when it was last read, on hover or focus. Below the line: the header is at the top of the page. -->
+              <div
+                v-if="syncParts.length"
+                id="sync-parts"
+                role="tooltip"
+                class="invisible absolute top-full left-0 z-30 mt-2 w-[min(400px,calc(100vw-2rem))] rounded-lg border border-line-strong bg-raised px-4 py-1.5 opacity-0 shadow-[0_12px_32px_rgb(0_0_0/0.45)] transition-opacity duration-150 group-focus-within/sync:visible group-focus-within/sync:opacity-100 group-hover/sync:visible group-hover/sync:opacity-100"
+              >
+                <p v-for="part in syncParts" :key="part.label" class="flex items-center gap-2.5 py-2 text-small text-fg">
+                  <span class="flex w-[18px] justify-center"><FacebookIcon /></span>
+                  <span class="min-w-0 flex-1 truncate">{{ part.label }}</span>
+                  <span class="tnum text-cap text-fg-3">{{ ago(part.at) }}</span>
+                </p>
+              </div>
+            </template>
             <template v-else>Not synced yet</template>
-          </p>
+          </div>
         </div>
-        <button v-if="store.isOwner && data.page.connected" class="btn btn-secondary max-md:w-11 max-md:px-0" :disabled="syncBusy" @click="sync">
-          <Icon name="refresh" :size="18" :class="{ 'animate-spin': syncBusy }" /> <span class="max-md:sr-only">Sync now</span>
+        <button v-if="store.isOwner && data.page.connected" class="btn btn-secondary max-md:w-11 max-md:px-0" :disabled="syncBusy" @click="sync()">
+          <Icon name="refresh" :size="18" :class="{ 'animate-spin': syncBusy }" /> <span class="max-md:sr-only">{{ syncBusy ? "Syncing…" : "Sync now" }}</span>
         </button>
       </header>
 
@@ -175,22 +260,36 @@ const confidenceLabel = { high: "High confidence", medium: "Medium confidence", 
 
         <!-- Never synced: one empty state in place of a page of dashes. -->
         <EmptyState v-if="!data.page.lastSyncedAt && !data.postCount" graphic="numbers" title="No numbers yet" text="Followers, reach and views appear after the first sync.">
-          <button v-if="store.isOwner && data.page.connected" type="button" class="btn btn-secondary max-md:h-11" :disabled="syncBusy" @click="sync">{{ syncBusy ? "Syncing…" : "Sync now" }}</button>
+          <button v-if="store.isOwner && data.page.connected" type="button" class="btn btn-secondary max-md:h-11" :disabled="syncBusy" @click="sync()">{{ syncBusy ? "Syncing…" : "Sync now" }}</button>
         </EmptyState>
 
         <template v-else>
         <!-- Stat band -->
-        <section
-          aria-label="Page stats"
-          class="panel mb-6 grid grid-cols-2 divide-line lg:grid-cols-4 lg:divide-x max-lg:gap-y-4 max-md:mb-3 max-md:gap-y-0 max-md:py-1"
-        >
-          <div v-for="s in stats" :key="s.label" class="px-5 py-4 max-md:px-4 max-md:py-3">
-            <p class="text-small text-fg-2">{{ s.label }}</p>
-            <p class="tnum mt-1 flex items-baseline gap-2 text-stat font-semibold">
-              {{ num(s.value) }}
-              <span v-if="pct(s.change)" class="text-small font-medium" :class="(s.change ?? 0) >= 0 ? 'text-ok' : 'text-bad'">{{ pct(s.change) }}</span>
-            </p>
-            <p class="mt-0.5 text-cap text-fg-3">{{ s.note }}</p>
+        <section aria-labelledby="fb-band-h" class="panel mb-6 overflow-hidden max-md:mb-3">
+          <div class="flex items-center gap-2 border-b border-line px-5 py-2.5 max-md:px-4">
+            <FacebookIcon />
+            <h2 id="fb-band-h" class="flex-1 text-small font-medium">Facebook</h2>
+            <span class="text-cap text-fg-3">Last 28 days</span>
+          </div>
+          <!-- The lines between figures are the grid's gaps, so they hold in every arrangement. Five in a row need a wide screen; below that the earnings take a row of their own. -->
+          <div class="grid grid-cols-2 gap-px bg-line" :class="stats.length > 4 ? 'lg:grid-cols-4 xl:grid-cols-5' : 'lg:grid-cols-4'">
+            <component
+              :is="s.link ? RouterLink : 'div'"
+              v-for="s in stats"
+              :key="s.label"
+              v-bind="s.link ? { to: { name: 'earnings' } } : {}"
+              class="flex min-w-0 items-center gap-3 bg-surface px-5 py-4 max-md:px-4 max-md:py-3"
+              :class="s.link ? 'hover:bg-raised max-lg:col-span-2 lg:max-xl:col-span-4' : ''"
+            >
+              <div class="min-w-0 flex-1">
+                <p class="tnum truncate text-stat font-semibold">{{ s.value }}</p>
+                <p class="mt-1 flex items-baseline justify-between gap-2 text-cap text-fg-3">
+                  <span class="truncate">{{ s.label }}</span>
+                  <span v-if="s.change" class="tnum font-medium" :class="s.up ? 'text-ok' : 'text-bad'">{{ s.change }}</span>
+                </p>
+              </div>
+              <Icon v-if="s.link" name="chevron-right" class="shrink-0 text-fg-3 xl:hidden" />
+            </component>
           </div>
         </section>
 
@@ -315,8 +414,9 @@ const confidenceLabel = { high: "High confidence", medium: "Medium confidence", 
       </template>
     </div>
 
+    <EarningsPane v-if="tab === 'earnings'" :ideas="tabCounts?.ideas" :audience="tabCounts?.audience" :synced-at="data?.earnings?.syncedAt" />
     <!-- Content plan and Audience share one pane, so moving between them loads nothing again. -->
-    <PageDataPane v-if="tab !== 'overview'" :tab="tab" @counts="tabCounts = $event" />
+    <PageDataPane v-else-if="tab !== 'overview'" :tab="tab" @counts="tabCounts = $event" />
   </template>
 
   <p v-else-if="error" role="alert" class="notice notice-bad">{{ error }}</p>

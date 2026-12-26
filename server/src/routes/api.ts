@@ -14,6 +14,7 @@ import { MAX_INSTRUCTION_CHARS, MAX_RULE_CHARS, MAX_RULES, polishText } from "..
 import { AiError, ollamaInfo } from "../ai/providers.js";
 import { BudgetError, rateCaption, textModelRatings, textModelTimes, timeUntimed } from "../spend/spend.js";
 import { contributorStats } from "../analytics/contributors.js";
+import { earnings, earningsFigure, pagesWithEarnings, PERIODS } from "../facebook/earnings.js";
 import { dashboard, MIN_POSTS_FOR_STRATEGY, suggestSlots } from "../analytics/stats.js";
 import { generateStrategy, getStrategy, NotEnoughHistory } from "../analytics/strategy.js";
 import {
@@ -386,7 +387,9 @@ export async function apiRoutes(app: FastifyInstance) {
       const pages = await withAi((await listPages()).filter((p) => canUsePage(user, p.id)));
       // The channel is the super admin's, like everything else about YouTube.
       const channels = user.role === "owner" ? await channelsByPage() : new Map();
-      return pages.map((p) => ({ ...p, youtube: channels.get(p.id) ?? null }));
+      // Whether a Page earns is the super admin's too. It only sizes Home's placeholder; the amount comes with the dashboard.
+      const earning = user.role === "owner" ? await pagesWithEarnings(pages.map((p) => p.id)) : new Set<string>();
+      return pages.map((p) => ({ ...p, youtube: channels.get(p.id) ?? null, earns: earning.has(p.id) }));
     }),
   );
 
@@ -416,9 +419,11 @@ export async function apiRoutes(app: FastifyInstance) {
     route(async (req) => {
       requireOwner(req);
       const p = parse(IdParam, req.params);
+      // No body syncs everything, as the app always did. Home asks part by part, so its line can say which one is running.
+      const body = parse(z.object({ part: z.enum(["page", "earnings"]).optional() }).strict(), req.body ?? {});
       if (!(await getPage(p.id))) throw new HttpError(404, "Page not found.");
       try {
-        return await syncPage(p.id);
+        return await syncPage(p.id, body.part);
       } catch (e) {
         throw new HttpError(502, e instanceof Error ? e.message : String(e));
       }
@@ -550,7 +555,22 @@ export async function apiRoutes(app: FastifyInstance) {
       if (!page) throw new HttpError(404, "Page not found.");
       // Per-person figures compare people by name, so only the super admin gets them. They cover every Page of the workspace.
       const contributors = user.role === "owner" ? await contributorStats() : undefined;
-      return { page, ...(await dashboard(p.id, await timezoneFor(p.id))), strategy: await getStrategy(p.id), contributors };
+      // Money is the super admin's alone (DEPLOY.md): a contributor's Home is sent no earnings at all.
+      const earned = user.role === "owner" ? await earningsFigure(p.id) : undefined;
+      return { page, ...(await dashboard(p.id, await timezoneFor(p.id))), strategy: await getStrategy(p.id), contributors, earnings: earned };
+    }),
+  );
+
+  // Home's Earnings tab (Figma 94): the amount, its days, and what Facebook says it came from. Super admin only.
+  app.get(
+    "/api/pages/:id/earnings",
+    route(async (req) => {
+      requireOwner(req);
+      const p = parse(IdParam, req.params);
+      // Not a strict schema: Vercel adds its own keys to the query in production.
+      const days = PERIODS.find((d) => String(d) === String((req.query as { days?: unknown } | undefined)?.days)) ?? 28;
+      if (!(await getPage(p.id))) throw new HttpError(404, "Page not found.");
+      return earnings(p.id, days);
     }),
   );
 

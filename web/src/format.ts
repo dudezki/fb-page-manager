@@ -9,6 +9,18 @@ export const tokenCount = (n: number) => compact.format(n);
 /** US dollars to the cent; a real but tiny amount reads "<$0.01" instead of "$0.00". */
 export const usd = (n: number) => (n > 0 && n < 0.005 ? "<$0.01" : `$${n.toFixed(2)}`);
 
+/** An amount in the currency the platform reported it in; US dollars when it named none. Small real amounts keep their cents. */
+export function money(n: number, currency?: string | null) {
+  try {
+    return new Intl.NumberFormat(undefined, { style: "currency", currency: currency || "USD", currencyDisplay: "narrowSymbol" }).format(n);
+  } catch {
+    return usd(n);
+  }
+}
+
+/** A day from the server ("2026-12-24") as "Dec 24", read as that calendar day whatever the time zone. */
+export const shortDay = (ymd: string) => new Date(`${ymd}T12:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+
 export const pct = (x: number | null | undefined) => (x === null || x === undefined ? null : `${x >= 0 ? "+" : "−"}${Math.abs(x * 100).toFixed(0)}%`);
 
 export function duration(sec: number | null) {

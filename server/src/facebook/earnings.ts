@@ -1,0 +1,302 @@
+import { one, q } from "../db.js";
+import { GraphError, graphGet } from "./graph.js";
+
+/**
+ * What a Page earned from Facebook's Content Monetization (Figma 94). Facebook's figure is an estimate that it keeps
+ * correcting for some days, so every sync reads the whole window again and overwrites what was stored.
+ *
+ * Meta announced the metric with Graph API v23 (May 2025) and documents little of its answer, and nothing here could
+ * be tried against a real Page before it shipped. So amounts are read tolerantly (`readAmount`), a refusal is told
+ * apart from "not monetized" by Facebook's own words, and the first sync of each Page logs the shape of several
+ * variants (`earnings_probe`, no amounts) so the split by type and each post's own amount can follow from fact.
+ */
+export const EARNINGS_METRIC = "content_monetization_earnings";
+export type EarningsState = "ok" | "none" | "denied";
+
+const DAYS = 90;
+const DAY = 86_400_000;
+const ymd = (d: Date) => d.toISOString().slice(0, 10);
+
+/** Keys under which Facebook may name what an amount came from, when it splits one day into several. */
+const SOURCE_KEYS = ["earning_source", "content_type", "monetization_tool"];
+const MICRO_KEYS = ["microAmount", "micro_amount", "amount_micros", "microamount"];
+const PLAIN_KEYS = ["amount", "value", "total"];
+const CURRENCY_KEYS = ["currency", "currency_code"];
+
+export interface Amount {
+  amount: number;
+  currency: string | null;
+}
+
+/**
+ * One amount out of Facebook's answer: a bare number, or an object holding the number and its currency. Millionths
+ * ("micro" in the key or the unit) become whole units. Null for anything that holds no number.
+ */
+export function readAmount(value: unknown, unit?: string | null): Amount | null {
+  const micro = /micro/i.test(unit ?? "");
+  if (typeof value === "number") return Number.isFinite(value) ? { amount: micro ? value / 1e6 : value, currency: null } : null;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const o = value as Record<string, unknown>;
+  const currencyKey = CURRENCY_KEYS.find((k) => typeof o[k] === "string" && /^[A-Za-z]{3}$/.test(o[k] as string));
+  const currency = currencyKey ? (o[currencyKey] as string).toUpperCase() : null;
+  const num = (k: string) => (typeof o[k] === "number" ? (o[k] as number) : typeof o[k] === "string" && o[k] !== "" && Number.isFinite(Number(o[k])) ? Number(o[k]) : null);
+  for (const k of MICRO_KEYS) {
+    const n = num(k);
+    if (n !== null) return { amount: n / 1e6, currency };
+  }
+  for (const k of PLAIN_KEYS) {
+    const n = num(k);
+    if (n !== null) return { amount: micro || /micro/i.test(String(o.unit ?? "")) ? n / 1e6 : n, currency };
+  }
+  return null;
+}
+
+interface Series {
+  name?: string;
+  unit?: string;
+  values?: ({ value?: unknown; end_time?: string; unit?: string; currency?: string } & Record<string, unknown>)[];
+}
+
+export interface EarningRow extends Amount {
+  day: string;
+  /** `total`, or Facebook's own name for a part of the day's amount. */
+  source: string;
+}
+
+/**
+ * The days in one answer. A day Facebook splits (several values with the same end time, each naming its source) is
+ * stored part by part plus their sum as `total`. Facebook stamps a day with the midnight that ends it.
+ */
+export function readSeries(data: Series[]): EarningRow[] {
+  const rows: EarningRow[] = [];
+  for (const s of data) {
+    for (const v of s.values ?? []) {
+      if (!v.end_time || Number.isNaN(Date.parse(v.end_time))) continue;
+      const a = readAmount(v.value, v.unit ?? s.unit);
+      if (!a) continue;
+      const day = ymd(new Date(Date.parse(v.end_time) - DAY));
+      const key = SOURCE_KEYS.find((k) => typeof v[k] === "string" && v[k]);
+      const currency = a.currency ?? (typeof v.currency === "string" && /^[A-Za-z]{3}$/.test(v.currency) ? v.currency.toUpperCase() : null);
+      rows.push({ day, source: key ? String(v[key]).toLowerCase().slice(0, 60) : "total", amount: a.amount, currency });
+    }
+  }
+  const totalDays = new Set(rows.filter((r) => r.source === "total").map((r) => r.day));
+  const sums = new Map<string, EarningRow>();
+  for (const r of rows) {
+    if (r.source === "total" || totalDays.has(r.day)) continue;
+    const t = sums.get(r.day) ?? { day: r.day, source: "total", amount: 0, currency: r.currency };
+    t.amount += r.amount;
+    sums.set(r.day, t);
+  }
+  return [...rows, ...sums.values()];
+}
+
+/** A refusal for want of access to the Page's monetization insights, as opposed to a Page that earns nothing. */
+export const isDenied = (e: GraphError) => e.isPermission || /monetization insights|page admins|not authorized|permission/i.test(e.message);
+
+/** The structure of an answer with every figure and free text taken out, short enough for one log line. */
+export function shapeOf(v: unknown, depth = 0): unknown {
+  if (v === null) return null;
+  if (typeof v === "number") return "number";
+  if (typeof v === "boolean") return "boolean";
+  if (typeof v === "string") return /^[A-Za-z_]{1,40}$/.test(v) ? v : "string";
+  if (depth > 5) return "…";
+  if (Array.isArray(v)) return v.length ? [shapeOf(v[0], depth + 1), `×${v.length}`] : [];
+  return Object.fromEntries(
+    Object.entries(v as Record<string, unknown>)
+      .slice(0, 12)
+      .map(([k, x]) => [k, k === "paging" ? "…" : shapeOf(x, depth + 1)]),
+  );
+}
+
+type Problem = (line: string) => void;
+const fatal = (e: unknown) => e instanceof GraphError && (e.isTokenProblem || e.isRateLimit);
+
+/**
+ * Once per Page: asks for the variants nobody could try before release and logs what came back, without amounts.
+ * Read-only, and nothing it finds is stored. Remove once the split by type and the per-post amounts are built.
+ */
+async function probe(pageId: string, token: string) {
+  const until = ymd(new Date());
+  const since = ymd(new Date(Date.now() - 28 * DAY));
+  const post = await one<{ id: string }>("SELECT id FROM posts WHERE page_id = $1 AND views IS NOT NULL ORDER BY views DESC LIMIT 1", [pageId]);
+  const range = { metric: EARNINGS_METRIC, period: "total_over_range", since, until };
+  const tries: [string, string, Record<string, string>][] = [
+    ["day", `${pageId}/insights`, { metric: EARNINGS_METRIC, period: "day", since, until }],
+    ["range", `${pageId}/insights`, range],
+    ["by earning_source", `${pageId}/insights`, { ...range, breakdown: "earning_source" }],
+    ["by content_type", `${pageId}/insights`, { ...range, breakdown: "content_type" }],
+    ["approximate", `${pageId}/insights`, { metric: "monetization_approximate_earnings", period: "day", since, until }],
+  ];
+  if (post) {
+    tries.push(["post", `${pageId}_${post.id}/insights`, { metric: EARNINGS_METRIC }], ["video", `${post.id}/video_insights`, { metric: EARNINGS_METRIC }]);
+  }
+  for (const [variant, path, params] of tries) {
+    try {
+      const res = await graphGet<{ data?: unknown[] }>(path, token, params);
+      console.info(JSON.stringify({ event: "earnings_probe", page: pageId, variant, ok: true, shape: shapeOf(res) }));
+    } catch (e) {
+      if (fatal(e)) throw e;
+      const g = e instanceof GraphError ? e : null;
+      console.info(JSON.stringify({ event: "earnings_probe", page: pageId, variant, ok: false, code: g?.code ?? null, subcode: g?.subcode ?? null, httpStatus: g?.httpStatus ?? null, message: (g?.message ?? String(e)).slice(0, 300) }));
+    }
+  }
+  await q("UPDATE pages SET earnings_probed_at = now() WHERE id = $1", [pageId]);
+}
+
+/**
+ * Reads the last 90 days of the Page's estimated earnings and stores them. Never throws for want of earnings: a Page
+ * outside Content Monetization ends as `none`, a refusal as `denied`. A token or rate problem is the caller's to handle.
+ */
+export async function syncEarnings(pageId: string, token: string, problem: Problem): Promise<EarningsState | null> {
+  const until = Date.now();
+  const rows: EarningRow[] = [];
+  let state: EarningsState | null = null;
+  let answered = false;
+  try {
+    for (let from = until - DAYS * DAY; from < until; from += 30 * DAY) {
+      const to = Math.min(from + 30 * DAY, until);
+      const res = await graphGet<{ data?: Series[] }>(`${pageId}/insights`, token, { metric: EARNINGS_METRIC, period: "day", since: ymd(new Date(from)), until: ymd(new Date(to)) });
+      if (res.data?.length) answered = true;
+      rows.push(...readSeries(res.data ?? []));
+    }
+    // Facebook answers a Page that isn't in the programme with an empty list, not an error.
+    state = answered ? "ok" : "none";
+  } catch (e) {
+    if (fatal(e)) throw e;
+    if (!(e instanceof GraphError)) throw e;
+    if (isDenied(e)) state = "denied";
+    else if (e.code === 100) state = "none";
+    else problem(`${EARNINGS_METRIC}: ${e.message}`);
+    console.info(JSON.stringify({ event: "earnings_refused", page: pageId, code: e.code, subcode: e.subcode, httpStatus: e.httpStatus, state }));
+  }
+  if (rows.length) {
+    await q(
+      `INSERT INTO page_earnings (page_id, day, source, amount, currency)
+       SELECT $1, d::date, s, a, c FROM unnest($2::text[], $3::text[], $4::float8[], $5::text[]) AS t(d, s, a, c)
+       ON CONFLICT (page_id, day, source) DO UPDATE SET amount = excluded.amount, currency = COALESCE(excluded.currency, page_earnings.currency)`,
+      [pageId, rows.map((r) => r.day), rows.map((r) => r.source), rows.map((r) => r.amount), rows.map((r) => r.currency)],
+    );
+  }
+  if (state) await q("UPDATE pages SET earnings_state = $2, earnings_synced_at = now() WHERE id = $1", [pageId, state]);
+  const probed = await one<{ at: Date | null }>("SELECT earnings_probed_at AS at FROM pages WHERE id = $1", [pageId]);
+  if (!probed?.at) {
+    try {
+      await probe(pageId, token);
+    } catch (e) {
+      if (fatal(e)) throw e;
+    }
+  }
+  return state;
+}
+
+/** Of these Pages, the ones with an amount stored: Home's band has a fifth figure for them. */
+export async function pagesWithEarnings(pageIds: string[]): Promise<Set<string>> {
+  if (!pageIds.length) return new Set();
+  const rows = await q<{ id: string }>("SELECT DISTINCT page_id AS id FROM page_earnings WHERE page_id = ANY($1) AND source = 'total'", [pageIds]);
+  return new Set(rows.map((r) => r.id));
+}
+
+export const PERIODS = [7, 28, 90] as const;
+export type Period = (typeof PERIODS)[number];
+
+export interface EarningsPost {
+  id: string;
+  title: string | null;
+  format: "reel" | "video";
+  views: number | null;
+  earnings: number;
+  /** The amount for each 1,000 views; null without views. */
+  perThousand: number | null;
+  permalink: string | null;
+  /** The movie in this app, when the post went out from here. */
+  batchId: string | null;
+}
+
+export interface Earnings {
+  /** How the last try ended; null before the first one. */
+  state: EarningsState | null;
+  syncedAt: string | null;
+  /** The last day Facebook has counted. Every figure here covers the `days` that end on it. */
+  through: string | null;
+  currency: string | null;
+  days: Period;
+  total: { value: number | null; previous: number | null; change: number | null };
+  /** The amount for each 1,000 views of the Page in the same days; null without either. */
+  perThousand: number | null;
+  series: { day: string; value: number }[];
+  /** Facebook's own split of the amount, largest first. Empty when it gave none. */
+  sources: { source: string; amount: number }[];
+  /** Posts with an amount of their own, largest first. Empty when Facebook gave none. */
+  posts: EarningsPost[];
+}
+
+/** The figure for Home's band: the 28 days Facebook last counted against the 28 before. Null wherever there is nothing to show. */
+export async function earningsFigure(pageId: string) {
+  const e = await earnings(pageId, 28, true);
+  return { state: e.state, syncedAt: e.syncedAt, through: e.through, currency: e.currency, value: e.total.value, change: e.total.change };
+}
+
+export async function earnings(pageId: string, days: Period, figureOnly = false): Promise<Earnings> {
+  const page = await one<{ state: EarningsState | null; at: Date | null }>("SELECT earnings_state AS state, earnings_synced_at AS at FROM pages WHERE id = $1", [pageId]);
+  // Facebook counts a day's earnings some days late. Every window ends at the last day it has counted, not today, so
+  // a period is never short of its newest days and compares like with like.
+  const span = await one<{ last: string | null; first: string | null; currency: string | null }>(
+    `SELECT to_char(max(day), 'YYYY-MM-DD') AS last, to_char(min(day), 'YYYY-MM-DD') AS first,
+            (SELECT currency FROM page_earnings WHERE page_id = $1 AND currency IS NOT NULL ORDER BY day DESC LIMIT 1) AS currency
+     FROM page_earnings WHERE page_id = $1 AND source = 'total'`,
+    [pageId],
+  );
+  const through = span?.last ?? null;
+  const sum = async (fromDaysBefore: number, toDaysBefore: number) =>
+    through
+      ? ((
+          await one<{ total: number | null }>(
+            `SELECT sum(amount)::float8 AS total FROM page_earnings
+             WHERE page_id = $1 AND source = 'total' AND day > $2::date - $3::int AND day <= $2::date - $4::int`,
+            [pageId, through, fromDaysBefore, toDaysBefore],
+          )
+        )?.total ?? null)
+      : null;
+  const [value, previous] = await Promise.all([sum(days, 0), sum(days * 2, days)]);
+  // A change only against a whole earlier period: with less stored than that, the comparison would flatter.
+  const wholeBefore = !!through && !!span?.first && Date.parse(span.first) <= Date.parse(through) - (days * 2 - 1) * DAY;
+  const out: Earnings = {
+    state: page?.state ?? null,
+    syncedAt: page?.at ? page.at.toISOString() : null,
+    through,
+    currency: span?.currency ?? null,
+    days,
+    total: { value, previous, change: value !== null && previous && wholeBefore ? (value - previous) / previous : null },
+    perThousand: null,
+    series: [],
+    sources: [],
+    posts: [],
+  };
+  if (figureOnly) return out;
+  const [series, sources, views, posts] = await Promise.all([
+    q<{ day: string; value: number }>(
+      `SELECT to_char(day, 'YYYY-MM-DD') AS day, amount::float8 AS value FROM page_earnings
+       WHERE page_id = $1 AND source = 'total' AND day > $3::date - $2::int ORDER BY day`,
+      [pageId, days, through],
+    ),
+    q<{ source: string; amount: number }>(
+      `SELECT source, sum(amount)::float8 AS amount FROM page_earnings
+       WHERE page_id = $1 AND source <> 'total' AND day > $3::date - $2::int GROUP BY source HAVING sum(amount) > 0 ORDER BY 2 DESC LIMIT 8`,
+      [pageId, days, through],
+    ),
+    one<{ total: number | null }>("SELECT sum(value)::float8 AS total FROM page_daily WHERE page_id = $1 AND metric = 'views' AND day > $3::date - $2::int AND day <= $3::date", [pageId, days, through]),
+    q<{ id: string; title: string | null; format: "reel" | "video"; views: number | null; earnings: number; permalink: string | null; batch_id: string | null }>(
+      `SELECT p.id, p.title, p.format, p.views::float8 AS views, p.earnings::float8 AS earnings, p.permalink,
+              (SELECT b.id FROM batches b WHERE b.fb_video_id = p.id AND b.page_id = p.page_id LIMIT 1) AS batch_id
+       FROM posts p WHERE p.page_id = $1 AND p.earnings > 0 AND p.published_at >= now() - make_interval(days => $2)
+       ORDER BY p.earnings DESC LIMIT 10`,
+      [pageId, days],
+    ),
+  ]);
+  out.series = series;
+  out.sources = sources;
+  out.perThousand = value !== null && views?.total ? (value / views.total) * 1000 : null;
+  out.posts = posts.map((p) => ({ id: p.id, title: p.title, format: p.format, views: p.views, earnings: p.earnings, perThousand: p.views ? (p.earnings / p.views) * 1000 : null, permalink: p.permalink, batchId: p.batch_id }));
+  return out;
+}
