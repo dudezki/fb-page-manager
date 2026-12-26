@@ -47,6 +47,11 @@ const moreFailed = ref(false);
 const skeleton = useSkeleton(fresh);
 /** Counts up when the Page changes, so a late answer for the previous one is dropped. */
 let run = 0;
+/**
+ * When the list was last read. A thumbnail's address stays the same when its picture changes, and both YouTube's
+ * servers and the browser keep the old picture under it for up to two hours; an address with this added is read anew.
+ */
+let readAt = Date.now();
 
 async function load(more = false) {
   const id = page.value?.id;
@@ -54,6 +59,7 @@ async function load(more = false) {
   const mine = more ? run : ++run;
   if (!more) {
     fresh.value = true;
+    readAt = Date.now();
     videos.value = [];
     next.value = null;
     playingId.value = null;
@@ -233,7 +239,11 @@ let imageFor: ChannelVideo | null = null;
 const sent = ref<Record<string, string>>({});
 const done = ref<string | null>(null);
 let doneTimer: number | undefined;
-const thumb = (v: ChannelVideo, large = false) => sent.value[v.id] ?? (large ? (v.thumbnailLarge ?? v.thumbnail) : v.thumbnail);
+function thumb(v: ChannelVideo, large = false) {
+  if (sent.value[v.id]) return sent.value[v.id]!;
+  const src = large ? (v.thumbnailLarge ?? v.thumbnail) : v.thumbnail;
+  return src?.startsWith("https://i.ytimg.com/") ? `${src}${src.includes("?") ? "&" : "?"}t=${readAt}` : src;
+}
 async function make(v: ChannelVideo, image?: File) {
   if (making.value?.id !== v.id) {
     making.value = v;
