@@ -68,6 +68,32 @@ export async function copiesOn(pageId: string): Promise<Record<string, { status:
   );
 }
 
+/** What goes to YouTube right now in this workspace, and what ended in the last minutes. Leaves out what waits for the person or for tomorrow. */
+export async function uploadsNow() {
+  if (!youtubeOpen()) return [];
+  const rows = await q<{ id: string; title: string; status: YouTubeStatus; total: string | null; sent: string; youtube_id: string | null; error: string | null; page_id: string | null; video_id: string | null; batch_id: string | null }>(
+    `SELECT u.id, u.title, u.status, u.bytes_total AS total, u.bytes_sent AS sent, u.youtube_id, u.error, u.batch_id, COALESCE(u.page_id, b.page_id) AS page_id, COALESCE(u.fb_video_id, b.fb_video_id) AS video_id
+     FROM youtube_uploads u JOIN youtube_channels c ON c.id = u.channel_ref LEFT JOIN batches b ON b.id = u.batch_id
+     WHERE u.workspace_id = $1 AND (
+       (u.status IN ('waiting','queued','uploading','processing') AND u.note IS NULL AND u.keep_until > now() AND c.refresh_token_enc IS NOT NULL AND (u.batch_id IS NULL OR b.status IN ('published','scheduled')))
+       OR (u.status IN ('done','failed','refused') AND u.updated_at > now() - interval '15 minutes'))
+     ORDER BY u.keep_until DESC, u.id LIMIT 50`, // set once, when it was approved: the newest first
+    [currentWorkspace()],
+  );
+  return rows.map((r) => ({
+    id: r.id,
+    title: r.title,
+    status: r.status,
+    progress: r.status === "uploading" && Number(r.total) > 0 ? Math.min(1, Number(r.sent) / Number(r.total)) : null,
+    url: r.youtube_id ? `https://www.youtube.com/watch?v=${encodeURIComponent(r.youtube_id)}` : null,
+    error: r.error,
+    bytes: Number(r.total ?? 0),
+    pageId: r.page_id,
+    videoId: r.video_id,
+    batchId: r.batch_id,
+  }));
+}
+
 /** Where the bytes come from, checked before the person's yes is written down. */
 async function fileFor(v: Posted, movie: Batch | null, source: Source, path: string | undefined): Promise<{ bytes: number; path: string | null; fingerprint: string | null }> {
   if (source === "facebook") {

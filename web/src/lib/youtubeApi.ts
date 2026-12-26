@@ -68,6 +68,16 @@ export interface LaterState {
   original: { bytes: number; until: string } | null;
   canSend: boolean;
 }
+/** One on its way to YouTube, or just ended, on any Page. */
+export interface YouTubeUpload extends CopyMark {
+  id: string;
+  title: string;
+  error: string | null;
+  bytes: number;
+  pageId: string | null;
+  videoId: string | null;
+  batchId: string | null;
+}
 export type CopyMark = Pick<YouTubeCopy, "status" | "progress" | "url">;
 
 const page = (id: string, path = "") => `/api/pages/${encodeURIComponent(id)}/youtube${path}`;
@@ -83,6 +93,7 @@ export const youtubeApi = {
   copy: (batchId: string) => request<{ copy: YouTubeCopy | null }>("GET", movie(batchId)),
   retry: (batchId: string) => request<{ copy: YouTubeCopy }>("POST", movie(batchId, "/retry"), {}),
   cancel: (batchId: string) => request<{ copy: YouTubeCopy }>("DELETE", movie(batchId)),
+  uploads: () => request<{ uploads: YouTubeUpload[] }>("GET", "/api/youtube/uploads"),
   /** By Facebook's video id. */
   copies: (pageId: string) => request<{ canSend: boolean; copies: Record<string, CopyMark> }>("GET", page(pageId, "/copies")),
   later: (v: Posted) => request<LaterState>("GET", video(v)),

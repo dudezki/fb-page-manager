@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref, useId, watch } from "vue";
 import { bytes } from "../format";
 import { askProblem, forYouTube, TITLE_MAX, youtubeApi, type LaterState, type Posted, type Twin, type YouTubeChoices } from "../lib/youtubeApi";
+import { useYouTubeStore } from "../stores/youtube";
 import { putFile } from "../upload";
 import Drawer from "./Drawer.vue";
 import Icon from "./Icon.vue";
@@ -136,6 +137,7 @@ async function send() {
       madeForKids: madeForKids!, syntheticMedia: syntheticMedia!, source: source.value, ...(source.value === "upload" && { file: key! }),
     });
     if (source.value === "upload") key = null; // it belongs to the upload now
+    void useYouTubeStore().check();
     emit("changed");
     emit("close");
   } catch (e) {

@@ -12,11 +12,13 @@ import NewPostMenu from "./components/NewPostMenu.vue";
 import InboxCounts from "./components/InboxCounts.vue";
 import SkeletonRegion from "./components/SkeletonRegion.vue";
 import UploadRing from "./components/UploadRing.vue";
+import YouTubeRing from "./components/YouTubeRing.vue";
 import FloatingPlayer from "./components/FloatingPlayer.vue";
 import { useSkeleton } from "./composables/useSkeleton";
 import { useAppStore } from "./stores/app";
 import { useLiveStore } from "./stores/live";
 import { useUploadsStore } from "./stores/uploads";
+import { useYouTubeStore } from "./stores/youtube";
 import { usePlayerStore } from "./stores/player";
 import { num } from "./format";
 import type { Page } from "./api";
@@ -24,6 +26,7 @@ import { isAway, onBack } from "./lib/attention";
 
 const store = useAppStore();
 const uploads = useUploadsStore();
+const youtube = useYouTubeStore();
 const live = useLiveStore();
 const player = usePlayerStore();
 const route = useRoute();
@@ -37,6 +40,9 @@ const bootSkeleton = useSkeleton(booting);
 const bootMeta = router.resolve(window.location.pathname).meta;
 const bootsIntoApp = store.wasSignedIn() && !bootMeta.public && !bootMeta.bare;
 
+/** Keeps headers clear of the rings at the top right. */
+const ringRoom = computed(() => ["", "md:!pr-20", "md:!pr-36"][(uploads.jobs.length ? 1 : 0) + (youtube.uploads.length ? 1 : 0)]);
+watch(() => store.isOwner, (yes) => (yes ? void youtube.check() : youtube.reset()), { immediate: true });
 /** The app around the screen; not there on the sign-in screens, nor while saying yes to an AI app. */
 const signedIn = computed(() => !route.meta.public && !route.meta.bare && !!store.me);
 const nav = computed(() => {
@@ -158,6 +164,7 @@ watch([() => route.fullPath, signedIn], () => (lostPage.value = null));
 async function signOut() {
   await api.logout().catch(() => {});
   uploads.reset();
+  youtube.reset();
   player.reset();
   live.stop();
   store.reset();
@@ -392,6 +399,7 @@ function choose(id: string) {
             <Icon name="chevrons-up-down" class="text-fg-3" />
           </button>
           <span class="flex-1" />
+          <YouTubeRing bar />
           <InboxCounts v-if="store.selectedPage?.connected" :page-id="store.selectedPage.id" compact />
           <button
             type="button"
@@ -494,11 +502,11 @@ function choose(id: string) {
         {{ store.loadError }}
       </div>
       <div v-if="lostPage" role="status" class="notice notice-warn mx-4 mt-4 md:mx-6">You no longer have access to {{ lostPage }}.</div>
-      <BudgetBanner v-if="store.isOwner && store.aiBudget && (store.aiBudget.level === 'warn' || store.aiBudget.level === 'over') && route.name !== 'ai-spend'" :budget="store.aiBudget" :class="{ 'md:!pr-20': uploads.jobs.length }" />
-      <!-- While the upload ring shows, keep the banner and page headers clear of it. -->
+      <BudgetBanner v-if="store.isOwner && store.aiBudget && (store.aiBudget.level === 'warn' || store.aiBudget.level === 'over') && route.name !== 'ai-spend'" :budget="store.aiBudget" :class="ringRoom" />
+      <!-- While an upload ring shows, keep the banner and page headers clear of it. -->
       <main
         class="mx-auto w-full max-w-[1240px] min-w-0 px-4 pt-4 md:px-6 md:py-6 lg:px-8"
-        :class="[showTabs ? 'max-md:pb-[calc(84px+env(safe-area-inset-bottom))]' : 'max-md:pb-6', { 'md:!pr-20': uploads.jobs.length, '!max-w-none': edgeToEdge }]"
+        :class="[showTabs ? 'max-md:pb-[calc(84px+env(safe-area-inset-bottom))]' : 'max-md:pb-6', ringRoom, { '!max-w-none': edgeToEdge }]"
       >
         <section v-if="desktopOnly" class="panel mx-auto max-w-[420px] p-6 text-center md:hidden">
           <span class="mx-auto grid size-12 place-items-center rounded-xl bg-raised text-fg-2"><Icon name="settings" :size="22" /></span>
@@ -509,6 +517,7 @@ function choose(id: string) {
         <div :class="{ 'max-md:hidden': desktopOnly }"><RouterView /></div>
       </main>
       <UploadRing />
+      <YouTubeRing class="max-md:hidden" :class="uploads.jobs.length ? 'right-[4.75rem]' : 'right-4'" />
       <FloatingPlayer :above-tabs="showTabs" />
     </div>
   </div>
