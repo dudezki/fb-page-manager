@@ -1,9 +1,9 @@
 import type { Batch } from "../batches/repository.js";
-import { config } from "../config.js";
 import { one, q } from "../db.js";
 import { currentUserId } from "../spend/context.js";
 import { decryptSecret } from "../security.js";
 import { currentWorkspace } from "../workspace.js";
+import { mustBeOpen, youtubeOpen } from "./access.js";
 import { getTwin, type Visibility } from "./channels.js";
 import { dropUpload, YouTubeError } from "./google.js";
 
@@ -25,7 +25,6 @@ export interface YouTubeCopy {
   title: string;
   visibility: Visibility;
   publishAt: string | null;
-  automatic: boolean;
   /** 0 to 1 while it is being sent. */
   progress: number | null;
   /** Its page on YouTube, once the file has arrived. */
@@ -51,33 +50,15 @@ export const DESCRIPTION_MAX_BYTES = 5000;
 export const NEEDS_FILE = `EXISTS (SELECT 1 FROM youtube_uploads y WHERE y.batch_id = b.id AND y.status NOT IN ('done','refused','cancelled') AND (y.keep_until > now() OR y.lease_until > now()))`;
 export const youtubeNeedsFile = async (batchId: string) => !!(await one(`SELECT 1 FROM batches b WHERE b.id = $1 AND ${NEEDS_FILE}`, [batchId]));
 
-/** The movie's own title and caption, cut to what YouTube takes. For automatic sync, which says so when it is turned on. */
-export function automaticText(b: Pick<Batch, "title" | "caption" | "hashtags">) {
-  const plain = (s: string) => s.replace(/[<>]/g, "").trim();
-  const title = [...plain(b.title)].slice(0, TITLE_MAX).join("").trim();
-  let description = plain([b.caption.trim(), b.hashtags.join(" ")].filter(Boolean).join("\n\n"));
-  if (Buffer.byteLength(description) > DESCRIPTION_MAX_BYTES) {
-    description = Buffer.from(description).subarray(0, DESCRIPTION_MAX_BYTES).toString("utf8").replace(/\uFFFD+$/, "");
-  }
-  return { title, description };
-}
-
-export type Planned = YouTubeAsk & { ref: string; automatic: boolean };
-/**
- * Checked before anything goes to Facebook. `ask`: the details approved with this post, null for "not this one", or
- * "automatic" when the screen didn't say, which is what automatic sync is for.
- */
-export async function planFor(b: Batch, ask: YouTubeAsk | null | "automatic"): Promise<Planned | null> {
+export type Planned = YouTubeAsk & { ref: string };
+/** Checked before anything goes to Facebook. `ask`: the details the person approved with this very post, or null for none. */
+export async function planFor(b: Batch, ask: YouTubeAsk | null): Promise<Planned | null> {
   if (ask === null || !b.pageId) return null;
+  mustBeOpen(409, " Turn off “Also post to YouTube” to post to Facebook only.");
   const twin = await getTwin(b.pageId);
-  if (ask === "automatic") {
-    if (!config.youtube.on || !twin?.autoSync || twin.needsReconnect || twin.madeForKids === null || twin.syntheticMedia === null) return null;
-    return { ...automaticText(b), ref: twin.ref, channelId: twin.id, visibility: twin.visibility, madeForKids: twin.madeForKids, syntheticMedia: twin.syntheticMedia, automatic: true };
-  }
-  if (!config.youtube.on) throw new YouTubeError("YouTube is switched off in this app. Turn off “Also post to YouTube” to post to Facebook only.", 409);
   if (!twin || twin.id !== ask.channelId) throw new YouTubeError("This Page's YouTube channel changed. Reload the page and check it.", 409);
   if (twin.needsReconnect) throw new YouTubeError("YouTube needs to be connected again in Settings, or turn off “Also post to YouTube”.", 409);
-  return { ...ask, ref: twin.ref, automatic: false };
+  return { ...ask, ref: twin.ref };
 }
 
 /** Writes the plan down as the Facebook post starts. It replaces the plan of an earlier try that Facebook refused. */
@@ -85,10 +66,10 @@ export async function savePlan(b: Batch, plan: Planned | null, scheduledFor: str
   await q("DELETE FROM youtube_uploads WHERE batch_id = $1 AND workspace_id = $2 AND youtube_id IS NULL AND NOT last_part_sent", [b.id, currentWorkspace()]);
   if (!plan) return;
   await q(
-    `INSERT INTO youtube_uploads (workspace_id, channel_ref, batch_id, title, description, visibility, made_for_kids, synthetic_media, publish_at, automatic, approved_by, bytes_total, keep_until)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, now() + ${KEEP_DAYS} * interval '1 day') ON CONFLICT (batch_id) DO NOTHING`,
+    `INSERT INTO youtube_uploads (workspace_id, channel_ref, batch_id, title, description, visibility, made_for_kids, synthetic_media, publish_at, approved_by, bytes_total, keep_until)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, now() + ${KEEP_DAYS} * interval '1 day') ON CONFLICT (batch_id) DO NOTHING`,
     // Only a public video can have a time: YouTube turns a scheduled one public by itself.
-    [currentWorkspace(), plan.ref, b.id, plan.title, plan.description, plan.visibility, plan.madeForKids, plan.syntheticMedia, plan.visibility === "public" ? scheduledFor : null, plan.automatic, currentUserId(), b.videoBytes],
+    [currentWorkspace(), plan.ref, b.id, plan.title, plan.description, plan.visibility, plan.madeForKids, plan.syntheticMedia, plan.visibility === "public" ? scheduledFor : null, currentUserId(), b.videoBytes],
   );
 }
 
@@ -106,20 +87,19 @@ export async function getCopy(batchId: string): Promise<YouTubeCopy | null> {
     title: r.title as string,
     visibility: r.visibility as Visibility,
     publishAt: (r.publish_at as Date | null)?.toISOString() ?? null,
-    automatic: r.automatic as boolean,
     progress: r.status === "uploading" && Number(r.bytes_total) > 0 ? Math.min(1, Number(r.bytes_sent) / Number(r.bytes_total)) : null,
     url: r.youtube_id ? `https://www.youtube.com/watch?v=${encodeURIComponent(r.youtube_id as string)}` : null,
     note: (r.note as string) ?? null,
     error: (r.error as string) ?? null,
     keepUntil: (r.keep_until as Date).toISOString(),
-    hold: !moving ? null : !config.youtube.on ? "off" : r.lost ? "reconnect" : null,
+    hold: !moving ? null : !youtubeOpen() ? "off" : r.lost ? "reconnect" : null,
     canStop: ["waiting", "queued", "uploading"].includes(r.status as string) && !r.last_part_sent,
   };
 }
 
 /** Sends it again from the start. Only after a failure, and only while the file is still stored. */
 export async function retryCopy(batchId: string) {
-  if (!config.youtube.on) throw new YouTubeError("YouTube is switched off in this app.", 503);
+  mustBeOpen();
   const again = await q(
     `UPDATE youtube_uploads SET status = 'queued', upload_url_enc = NULL, bytes_sent = 0, last_part_sent = false, youtube_id = NULL, attempts = 0, next_try_at = now(), error = NULL, note = NULL, updated_at = now()
      WHERE batch_id = $1 AND workspace_id = $2 AND status = 'failed' AND keep_until > now() AND (lease_until IS NULL OR lease_until < now()) RETURNING id`,

@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS youtube_channels (
   made_for_kids     boolean, -- NULL until the person answers; never assumed
   synthetic_media   boolean,
   auto_sync         boolean NOT NULL DEFAULT false,
-  auto_consent      jsonb, -- who agreed to automatic sync, when, and to exactly what
+  auto_consent      jsonb, -- who switched automatic sync on, when, and with which settings
   connected_by      uuid REFERENCES users(id) ON DELETE SET NULL,
   connected_at      timestamptz NOT NULL DEFAULT now(),
   checked_at        timestamptz NOT NULL DEFAULT now(),
@@ -52,7 +52,6 @@ CREATE TABLE IF NOT EXISTS youtube_uploads (
   made_for_kids   boolean NOT NULL,
   synthetic_media boolean NOT NULL,
   publish_at      timestamptz,
-  automatic       boolean NOT NULL DEFAULT false,
   approved_by     uuid REFERENCES users(id) ON DELETE SET NULL,
   approved_at     timestamptz NOT NULL DEFAULT now(),
   status          text NOT NULL DEFAULT 'waiting' CHECK (status IN ('waiting','queued','uploading','processing','done','failed','refused','cancelled')),

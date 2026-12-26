@@ -3,7 +3,7 @@ import { bytesOf, DESCRIPTION_MAX_BYTES, forYouTube, TITLE_MAX, youtubeApi, type
 
 /**
  * "Also post to YouTube" for the movie being prepared. The title and description follow the movie's own until the
- * person changes them. Starts switched on only with automatic sync, which they agreed to in Settings. What the person
+ * person changes them. Starts switched on only with automatic sync, which they turned on in Settings; nothing goes up until they confirm the post. What the person
  * chose belongs to that movie alone: it never carries over to the next one, and comes back when Facebook refuses the post.
  */
 export function useYouTubeCopy(pageId: () => string | null, movie: () => { id: string; failed: boolean; title: string; text: string }) {

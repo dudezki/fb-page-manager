@@ -5,6 +5,7 @@ import { getBatch } from "../batches/repository.js";
 import { config } from "../config.js";
 import { getPage } from "../facebook/pages.js";
 import { inWorkspace } from "../workspace.js";
+import { youtubeOpen } from "../youtube/access.js";
 import { confirmChannel, disconnectChannel, dropAttempts, finishConnect, getTwin, otherConnectedPages, pendingChannel, saveTwinSettings, startConnect, type ConnectOutcome } from "../youtube/channels.js";
 import { cancelCopy, getCopy, retryCopy } from "../youtube/plan.js";
 import { releaseCopy } from "../youtube/upload.js";
@@ -40,7 +41,7 @@ export async function youtubeRoutes(app: FastifyInstance) {
   const state = async (userId: string, pageId: string) => {
     const [twin, pending, others] = await Promise.all([getTwin(pageId), pendingChannel(userId, pageId), otherConnectedPages(pageId)]);
     const { ref: _, ...channel } = twin ?? { ref: null };
-    return { on: config.youtube.on, channel: twin ? channel : null, pending, others };
+    return { on: youtubeOpen(), policies: config.youtube.policies, channel: twin ? channel : null, pending, others };
   };
 
   app.get(
@@ -54,6 +55,8 @@ export async function youtubeRoutes(app: FastifyInstance) {
     "/api/pages/:id/youtube/connect",
     route(async (req) => {
       const { user, pageId } = await pageOf(req);
+      // The screen sends this only from the button under the words and links that say what is agreed to.
+      if (!parse(z.object({ agreed: z.boolean().optional() }).strict(), req.body ?? {}).agreed) throw new HttpError(400, "Agree to the terms and the privacy policy first.");
       await throttle(`youtube-connect:${user.id}`, 20, 60);
       return { url: await startConnect(user, pageId) };
     }),

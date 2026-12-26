@@ -36,6 +36,9 @@ Object.assign(process.env, {
   GOOGLE_CLIENT_ID: "g",
   GOOGLE_CLIENT_SECRET: "g",
   YOUTUBE_SYNC: "on",
+  YOUTUBE_WORKSPACES: "all",
+  PRIVACY_URL: "https://policies.test/privacy",
+  TERMS_URL: "https://policies.test/terms",
 });
 delete process.env.GMAIL_USER;
 
@@ -125,7 +128,7 @@ const cases = (): Record<string, Case> => ({
   "GET /api/pages/:id/ai-gateway-key": id("page"),
   "PUT /api/pages/:id/ai-gateway-key": id("page", () => ({ key: null })),
   "GET /api/pages/:id/youtube": id("page"),
-  "POST /api/pages/:id/youtube/connect": id("page"),
+  "POST /api/pages/:id/youtube/connect": id("page", () => ({ agreed: true })),
   "POST /api/pages/:id/youtube/confirm": id("page", () => ({ channelId: "UC-none" }), [409]),
   "DELETE /api/pages/:id/youtube/pending": id("page"),
   "PUT /api/pages/:id/youtube": id("page", (x) => ({ channelId: `UC-${x.letter}`, visibility: "private", madeForKids: false, syntheticMedia: false, autoSync: false }), [409]),

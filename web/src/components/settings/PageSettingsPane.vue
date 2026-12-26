@@ -82,7 +82,7 @@ const pageSections = [
   { title: "Saved replies", note: 1, body: 28.5 },
   { title: "AI Gateway key", note: 0, body: 84.75 },
   { title: "Inbox webhook", note: 2, body: 277.75 },
-  ...(store.me?.app.youtube ? [{ title: "YouTube", note: 1, body: 84 }] : []),
+  ...(store.me?.app.youtube ? [{ title: "YouTube", note: 1, body: 117 }] : []),
 ];
 const rulesText = ref("");
 const workspace = ref<Settings | null>(null);

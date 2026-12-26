@@ -20,7 +20,10 @@ export interface Twin extends Channel, YouTubeChoices {
   needsReconnect: boolean;
 }
 export interface TwinState {
+  /** YouTube is switched on for this workspace. */
   on: boolean;
+  /** This app's own privacy policy and terms; empty when not set up. */
+  policies: { privacy: string; terms: string };
   channel: Twin | null;
   /** Chosen at Google, waiting for the person to confirm it. */
   pending: Channel | null;
@@ -41,7 +44,6 @@ export interface YouTubeCopy {
   title: string;
   visibility: Visibility;
   publishAt: string | null;
-  automatic: boolean;
   progress: number | null;
   url: string | null;
   note: string | null;
@@ -56,7 +58,7 @@ const page = (id: string, path = "") => `/api/pages/${encodeURIComponent(id)}/yo
 const movie = (id: string, path = "") => `/api/batches/${encodeURIComponent(id)}/youtube${path}`;
 export const youtubeApi = {
   get: (pageId: string) => request<TwinState>("GET", page(pageId)),
-  connect: (pageId: string) => request<{ url: string }>("POST", page(pageId, "/connect"), {}),
+  connect: (pageId: string) => request<{ url: string }>("POST", page(pageId, "/connect"), { agreed: true }),
   confirm: (pageId: string, channelId: string) => request<TwinState>("POST", page(pageId, "/confirm"), { channelId }),
   dropPending: (pageId: string) => request<TwinState>("DELETE", page(pageId, "/pending")),
   save: (pageId: string, channelId: string, s: YouTubeChoices & { autoSync: boolean; agreed?: boolean }) => request<TwinState>("PUT", page(pageId), { channelId, ...s }),
@@ -77,7 +79,7 @@ export const channelUrl = (c: Channel) => `https://www.youtube.com/channel/${enc
 export const TITLE_MAX = 100;
 export const DESCRIPTION_MAX_BYTES = 5000;
 export const bytesOf = (s: string) => new TextEncoder().encode(s).length;
-/** A movie's title and caption as YouTube takes them. The same cuts as automaticText on the server. */
+/** A movie's title and caption as YouTube takes them: a suggestion the person sees and can change before posting. */
 export function forYouTube(title: string, text: string) {
   const plain = (s: string) => s.replace(/[<>]/g, "").trim();
   let description = plain(text);

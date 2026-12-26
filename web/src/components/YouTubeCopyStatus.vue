@@ -83,7 +83,7 @@ const retry = () => {
     <h2 id="pm-yt" class="text-body font-semibold">YouTube <span class="ml-1 text-cap font-normal text-fg-3">{{ copy.channel }}</span></h2>
     <div aria-live="polite" class="max-w-[75ch] space-y-1 text-small">
       <p v-if="copy.error" class="text-bad">{{ copy.error }}</p>
-      <p v-else-if="copy.hold === 'off'" class="text-warn">On hold: YouTube is switched off in this app.</p>
+      <p v-else-if="copy.hold === 'off'" class="text-warn">On hold: YouTube is switched off for this workspace.</p>
       <p v-else-if="copy.hold" class="text-warn">
         On hold: YouTube needs to be connected again before {{ when(copy.keepUntil) }}.
         <RouterLink v-if="pageId" :to="{ name: 'settings-page', params: { pageId }, hash: '#youtube' }" class="font-medium underline">Open settings</RouterLink>

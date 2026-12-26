@@ -110,7 +110,7 @@ export interface Me {
     aiReady: AiProviderId[];
     timezone: string;
     minPostsForStrategy: number;
-    /** YouTube channels can be connected (GOOGLE_CLIENT_ID and YOUTUBE_SYNC on the server). */
+    /** YouTube is set up on the server and switched on for this workspace. */
     youtube: boolean;
     mailConfigured: boolean;
     storageConfigured: boolean;

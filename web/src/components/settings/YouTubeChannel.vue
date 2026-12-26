@@ -7,11 +7,10 @@ import Icon from "../Icon.vue";
 import Modal from "../Modal.vue";
 import Switch from "../Switch.vue";
 import YouTubeChoicesFields from "../YouTubeChoicesFields.vue";
-import YouTubeNotice from "../YouTubeNotice.vue";
 
 /**
  * Settings → a Page → YouTube: the channel its new videos can also go to. A channel is linked only after the person
- * confirms it here, and automatic sync starts only from the dialog that says what it does; changing what it uses asks again.
+ * confirms it here. Automatic sync only switches YouTube on beforehand for each new video; every upload has its own yes.
  */
 const props = defineProps<{ pageId: string; pageName: string }>();
 const store = useAppStore();
@@ -68,7 +67,7 @@ async function run(kind: NonNullable<typeof busy.value>, work: () => Promise<Twi
   msg.value = null;
   try {
     const r = await work();
-    if (r) state.value = { on: r.on, channel: r.channel, pending: r.pending, others: r.others };
+    if (r) state.value = { on: r.on, policies: r.policies, channel: r.channel, pending: r.pending, others: r.others };
     if (done) msg.value = { ok: true, text: done };
   } catch (e) {
     msg.value = { ok: false, text: e instanceof Error ? e.message : String(e) };
@@ -96,7 +95,7 @@ function change(choices: YouTubeChoices) {
 const pick = ({ visibility, madeForKids, syntheticMedia }: YouTubeChoices) => ({ visibility, madeForKids, syntheticMedia });
 function setAuto(on: boolean) {
   if (on) proposal.value = pick(twin.value!);
-  else void run("save", () => youtubeApi.save(props.pageId, twin.value!.id, { ...pick(twin.value!), autoSync: false }), "Automatic sync is off. Movies already waiting still go to YouTube; stop one on its own page.");
+  else void run("save", () => youtubeApi.save(props.pageId, twin.value!.id, { ...pick(twin.value!), autoSync: false }), "Automatic sync is off. Videos you already confirmed still go to YouTube; stop one on its own page.");
 }
 async function agree() {
   await run("save", () => youtubeApi.save(props.pageId, twin.value!.id, { ...proposal.value!, autoSync: true, agreed: true }), "Automatic sync is on for new videos.");
@@ -122,7 +121,7 @@ async function disconnect() {
     <p class="mt-1 max-w-[68ch] text-small text-fg-3">{{ twin ? "New videos can use these settings. You can change them for each video before posting." : "Connect the channel you already have to also post this Page's new videos there." }}</p>
 
     <p v-if="error" role="alert" class="mt-4 text-small text-bad">{{ error }} <button type="button" class="ml-1 font-medium text-accent hover:underline max-md:min-h-11" @click="load(pageId)">Try again</button></p>
-    <span v-else-if="!state" class="bone mt-4 block h-[62px] max-w-[640px] rounded-md" aria-hidden="true" />
+    <span v-else-if="!state" class="bone mt-4 block h-[117px] max-w-[640px] rounded-md" aria-hidden="true" />
 
     <div v-else class="mt-4 grid max-w-[640px] gap-4">
       <template v-if="twin">
@@ -135,7 +134,7 @@ async function disconnect() {
           </div>
           <button type="button" class="btn btn-ghost text-bad" :disabled="!!busy" @click="disconnect">{{ busy === "disconnect" ? "Disconnecting…" : "Disconnect" }}</button>
         </div>
-        <div v-if="!state.on" class="notice notice-warn">YouTube is switched off in this app, so nothing is sent there.</div>
+        <div v-if="!state.on" class="notice notice-warn">YouTube is switched off for this workspace, so nothing is sent there.</div>
         <div v-else-if="twin.needsReconnect" class="notice notice-warn">
           YouTube no longer accepts the connection, so nothing is sent. Its stored data is deleted after 7 days.
           <button type="button" class="font-medium underline max-md:min-h-11" :disabled="!!busy" @click="connect">Reconnect</button>
@@ -144,10 +143,10 @@ async function disconnect() {
           <YouTubeChoicesFields :choices="twin" :disabled="!!busy" @change="change" />
           <div class="flex items-center gap-4 border-t border-line pt-4">
             <div class="min-w-0 flex-1">
-              <p class="text-small font-medium">Post new videos to YouTube automatically</p>
-              <p class="text-cap text-fg-3">{{ answered || twin.autoSync ? "Only videos you post from Uploads after turning this on." : "Answer both questions above first." }}</p>
+              <p class="text-small font-medium">Automatic sync</p>
+              <p class="text-cap text-fg-3">{{ answered || twin.autoSync ? "“Also post to YouTube” starts on for each new video in Uploads. You still confirm every post." : "Answer both questions above first." }}</p>
             </div>
-            <Switch :on="twin.autoSync" label="Post new videos to YouTube automatically" :disabled="!!busy || (!twin.autoSync && (!answered || twin.needsReconnect))" @change="setAuto" />
+            <Switch :on="twin.autoSync" label="Automatic sync" :disabled="!!busy || (!twin.autoSync && (!answered || twin.needsReconnect))" @change="setAuto" />
           </div>
         </template>
       </template>
@@ -159,16 +158,20 @@ async function disconnect() {
           <a href="https://support.google.com/youtube/answer/1646861" target="_blank" rel="noopener noreferrer" class="text-accent hover:underline">YouTube's steps to create a channel</a>, then connect again.
         </p>
       </div>
+      <p v-if="state.on || twin" class="max-w-[68ch] text-small text-fg-2">
+        Page Manager uses YouTube API Services to read the channel's name, handle and picture and to upload the videos you confirm. By connecting, you agree to Page Manager's
+        <template v-if="state.policies.terms && state.policies.privacy"
+          ><a :href="state.policies.terms" target="_blank" rel="noopener noreferrer" class="text-accent hover:underline">Terms of Service</a> and
+          <a :href="state.policies.privacy" target="_blank" rel="noopener noreferrer" class="text-accent hover:underline">Privacy Policy</a></template
+        ><template v-else>terms and privacy policy</template>, and to the <a href="https://www.youtube.com/t/terms" target="_blank" rel="noopener noreferrer" class="text-accent hover:underline">YouTube Terms of Service</a>. The
+        <a href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer" class="text-accent hover:underline">Google Privacy Policy</a> applies too. You can disconnect here, or remove access in your
+        <a href="https://security.google.com/settings/security/permissions" target="_blank" rel="noopener noreferrer" class="text-accent hover:underline">Google Account</a>.
+      </p>
       <div v-if="!twin">
         <button type="button" class="btn btn-secondary" :disabled="!!busy" @click="connect"><Icon name="link" /> {{ busy === "connect" ? "Opening Google…" : "Connect YouTube" }}</button>
       </div>
 
       <p v-if="msg" role="status" class="text-small" :class="msg.ok ? 'result-ok' : 'result-bad'">{{ msg.text }}</p>
-      <p class="text-cap text-fg-3">
-        Uses YouTube API Services under the <a href="https://www.youtube.com/t/terms" target="_blank" rel="noopener noreferrer" class="text-accent hover:underline">YouTube Terms of Service</a> and
-        <a href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer" class="text-accent hover:underline">Google Privacy Policy</a>. You can also remove access in your
-        <a href="https://security.google.com/settings/security/permissions" target="_blank" rel="noopener noreferrer" class="text-accent hover:underline">Google Account</a>.
-      </p>
     </div>
 
     <Modal :open="!!pending" title="Connect channel" width="440px" locked @close="refuse">
@@ -181,7 +184,7 @@ async function disconnect() {
               ><span class="block truncate text-body font-medium">{{ pending.title }}</span><span v-if="pending.handle" class="block truncate text-cap text-fg-3">{{ pending.handle }}</span></span
             >
           </div>
-          <p class="mt-4 text-small text-fg-2">Page Manager will be able to upload videos to this channel. Nothing is sent until you choose a video or turn on automatic sync.</p>
+          <p class="mt-4 text-small text-fg-2">Page Manager will be able to upload videos to this channel. Nothing is sent until you confirm a video.</p>
           <p v-if="msg && !msg.ok" role="alert" class="mt-3 text-small text-bad">{{ msg.text }}</p>
           <div class="mt-5 flex justify-end gap-2 max-md:flex-col-reverse">
             <button type="button" class="btn btn-ghost" :disabled="!!busy" @click="refuse">Cancel</button>
@@ -195,18 +198,17 @@ async function disconnect() {
     <Modal :open="!!proposal && !!twin" title="Automatic sync" width="500px" :locked="!!busy" @close="proposal = null">
       <template #default="{ titleId }">
         <div v-if="proposal && twin" class="overflow-y-auto p-5">
-          <h2 :id="titleId" class="text-section font-semibold break-words">Post new videos to {{ twin.title }} automatically?</h2>
+          <h2 :id="titleId" class="text-section font-semibold break-words">Include {{ twin.title }} with every new video?</h2>
           <ul class="mt-4 list-disc space-y-1.5 pl-5 text-small text-fg-2">
-            <li>Every video you post or schedule to {{ pageName }} from Uploads also goes to this channel. Older videos don't.</li>
-            <li>Its title and caption become the YouTube title and description, without &lt; and &gt;, cut to 100 characters and 5,000 bytes.</li>
+            <li>“Also post to YouTube” starts switched on for every new video you post to {{ pageName }} from Uploads. You see the channel and details and confirm each video, and can switch it off there.</li>
+            <li>The YouTube title and description start as the video's own title and caption, shortened to fit. You can change them.</li>
             <li>
-              Each one is uploaded as <strong class="font-medium text-fg">{{ visibilityName(proposal.visibility) }}</strong
+              Each one starts as <strong class="font-medium text-fg">{{ visibilityName(proposal.visibility) }}</strong
               >, <strong class="font-medium text-fg">{{ proposal.madeForKids ? "made for kids" : "not made for kids" }}</strong
-              >, <strong class="font-medium text-fg">{{ proposal.syntheticMedia ? "with" : "without" }} realistic AI content</strong>. Change this for a video before you post it.
+              >, <strong class="font-medium text-fg">{{ proposal.syntheticMedia ? "with" : "without" }} realistic AI content</strong>. You can change this too.
             </li>
             <li v-if="proposal.visibility === 'public'">Public videos notify your subscribers. Scheduled ones go public at the same time as on Facebook.</li>
           </ul>
-          <YouTubeNotice class="mt-4" />
           <div class="mt-5 flex justify-end gap-2 max-md:flex-col-reverse">
             <button type="button" class="btn btn-ghost" :disabled="!!busy" @click="proposal = null">Cancel</button>
             <button type="button" class="btn btn-primary" :disabled="!!busy" @click="agree">{{ busy ? "Saving…" : twin.autoSync ? "Agree to the change" : "Turn on automatic sync" }}</button>

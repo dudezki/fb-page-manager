@@ -769,7 +769,7 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
         @keydown.esc="confirmOpen = false"
       >
         <span class="mx-auto mb-3 block h-[5px] w-9 rounded-full bg-line-strong md:hidden" aria-hidden="true" />
-        <h2 id="confirm-h" class="text-section font-semibold">Post to {{ pageName }}?</h2>
+        <h2 id="confirm-h" class="text-section font-semibold">Post to {{ pageName }}{{ youtubeAsk ? " and YouTube" : "" }}?</h2>
         <dl class="mt-4 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-small">
           <dt class="text-fg-3">Movie</dt>
           <dd>{{ form.title }}</dd>
@@ -789,9 +789,9 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
             <dt class="text-fg-3">YouTube</dt>
             <dd class="min-w-0 break-words">
               {{ youtubeTwin.title }} ·
-              {{ mode === "schedule" && youtubeAsk.visibility === "public" ? "private until the same time, then public" : visibilityName(youtubeAsk.visibility) }}
+              {{ mode === "now" ? visibilityName(youtubeAsk.visibility) : youtubeAsk.visibility === "public" ? "private until the same time, then public" : `${visibilityName(youtubeAsk.visibility)}, uploaded right after you schedule` }}
               <span class="block text-fg-2">{{ youtubeAsk.title }}</span>
-              <span v-if="youtubeAsk.description" class="line-clamp-2 text-fg-3">{{ youtubeAsk.description }}</span>
+              <span v-if="youtubeAsk.description" class="block max-h-32 overflow-y-auto whitespace-pre-line text-fg-3">{{ youtubeAsk.description }}</span>
               <span class="block text-cap text-fg-3">{{ youtubeAsk.madeForKids ? "Made for kids" : "Not made for kids" }} · {{ youtubeAsk.syntheticMedia ? "Realistic AI content" : "No realistic AI content" }}</span>
               <span v-if="mode === 'schedule' && youtubeAsk.visibility === 'public'" class="block text-cap text-fg-3">To change or cancel it later, use YouTube Studio as well.</span>
             </dd>
@@ -805,7 +805,7 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
         </ul>
         <p v-if="youtubeProblem" role="alert" class="notice notice-warn mt-3">{{ youtubeProblem }}</p>
         <p class="mt-4 text-cap text-fg-3">
-          Posts are public. The server sends the video and thumbnail to Facebook; keep this tab open until it finishes (up to a few minutes).
+          {{ youtubeAsk ? "Facebook posts" : "Posts" }} are public. The server sends the video and thumbnail to Facebook; keep this tab open until it finishes (up to a few minutes).{{ youtubeAsk ? " YouTube gets the same video and thumbnail afterwards, by itself." : "" }}
         </p>
         <YouTubeNotice v-if="youtubeAsk" class="mt-3" />
         <div class="mt-5 flex justify-end gap-2 max-md:flex-col-reverse">
@@ -818,7 +818,7 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
             "
             @click="publish"
           >
-            {{ publishing ? "Uploading to Facebook…" : mode === "now" ? "Publish now" : "Schedule post" }}
+            {{ publishing ? "Uploading to Facebook…" : youtubeAsk ? (mode === "now" ? "Upload to Facebook and YouTube" : "Schedule and upload to YouTube") : mode === "now" ? "Publish now" : "Schedule post" }}
           </button>
         </div>
       </div>

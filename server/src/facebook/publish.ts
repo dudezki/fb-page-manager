@@ -276,9 +276,9 @@ export async function continueUpload(batchId: string): Promise<Batch> {
  * session and send the first round; the browser calls continueUpload() for the rest.
  * A conditional status update guarantees only one upload per batch at a time.
  * With `approved`, it posts only if the movie is still exactly what a person said yes to.
- * `youtube` is its copy for the Page's channel (youtube/plan.ts); without it nothing goes there, automatic sync included.
+ * `youtube` is its copy for the Page's channel, as the person approved it (youtube/plan.ts); without it nothing goes there.
  */
-export async function publish(batchId: string, scheduledFor: string | null, approved?: ApprovedMovie, youtube: YouTubeAsk | null | "automatic" = null): Promise<Batch> {
+export async function publish(batchId: string, scheduledFor: string | null, approved?: ApprovedMovie, youtube: YouTubeAsk | null = null): Promise<Batch> {
   const startedAt = Date.now();
   const b = await getBatch(batchId);
   if (!b) throw new PublishError("Batch not found.", 404);

@@ -4,6 +4,7 @@ import { one, q, tx } from "../db.js";
 import { getPage } from "../facebook/pages.js";
 import { decryptSecret, encryptSecret, randomToken, sha256 } from "../security.js";
 import { currentWorkspace, inWorkspace } from "../workspace.js";
+import { mustBeOpen, youtubeOpen } from "./access.js";
 import { consentUrl, exchangeCode, freshAccess, giveBack, GoogleError, ownChannel, YOUTUBE_SCOPES, YouTubeError, type Channel } from "./google.js";
 
 /**
@@ -81,16 +82,13 @@ function readToken(enc: string): string | null {
   }
 }
 
-export const mustBeOn = () => {
-  if (!config.youtube.on) throw new YouTubeError("YouTube is switched off in this app.", 503);
-};
 const CHANNEL_TAKEN = "This channel is already connected to another Page. Disconnect it there first.";
 
 // ---- Connecting ------------------------------------------------------------------------------
 
 /** Google's address to send the person to. What comes back is only accepted from the same person, once, within 10 minutes. */
 export async function startConnect(user: User, pageId: string): Promise<string> {
-  mustBeOn();
+  mustBeOpen();
   await dropAttempts(user.id, pageId);
   const [state, verifier] = [randomToken(), randomToken(48)];
   await q(
@@ -113,7 +111,7 @@ export async function finishConnect(user: User, back: { state?: string; code?: s
     if (token) await letGo(token, channelId);
     return { pageId: a.page_id, outcome };
   };
-  if (!config.youtube.on || !(await getPage(a.page_id))) return end("failed");
+  if (!youtubeOpen() || !(await getPage(a.page_id))) return end("failed");
   if (back.error || !back.code) return end(back.error === "access_denied" ? "denied" : "failed");
   let held: string | null = null;
   try {
@@ -148,7 +146,7 @@ export async function pendingChannel(userId: string, pageId: string): Promise<Ch
 
 /** The person says yes to this very channel. Connecting the same one again gives it a new permission and keeps its settings. */
 export async function confirmChannel(user: User, pageId: string, channelId: string): Promise<void> {
-  mustBeOn();
+  mustBeOpen();
   try {
     await tx(async (c) => {
       const a = (
@@ -194,10 +192,10 @@ async function letGo(token: string | null, channelId?: string) {
 /** `channelId` is the channel the person was looking at, so a yes never counts for another one. */
 export async function saveTwinSettings(user: User, pageId: string, channelId: string, s: TwinSettings) {
   if (s.autoSync) {
-    mustBeOn();
+    mustBeOpen();
     if (s.madeForKids === null || s.syntheticMedia === null) throw new YouTubeError("Answer both questions before turning on automatic sync.");
   }
-  // What they agreed to, kept word for word with who and when: Google asks for express consent before automatic uploads.
+  // What they agreed to, with who and when. It only fills in the next movies; each upload still needs its own yes.
   const consent = s.autoSync ? { by: user.id, at: new Date().toISOString(), channelId, visibility: s.visibility, madeForKids: s.madeForKids, syntheticMedia: s.syntheticMedia } : null;
   const saved = await q(
     `UPDATE youtube_channels SET visibility = $4, made_for_kids = $5, synthetic_media = $6, auto_sync = $7, auto_consent = $8

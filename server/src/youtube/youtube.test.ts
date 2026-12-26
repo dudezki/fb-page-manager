@@ -27,6 +27,9 @@ Object.assign(process.env, {
   GOOGLE_CLIENT_ID: "client-id",
   GOOGLE_CLIENT_SECRET: "client-secret",
   YOUTUBE_SYNC: "on",
+  YOUTUBE_WORKSPACES: "aaaa-mistyped, AAAAAAAA-0000-4000-8000-00000000FFFF",
+  PRIVACY_URL: "https://policies.test/privacy",
+  TERMS_URL: "https://policies.test/terms",
   YOUTUBE_PART_BYTES: String(PART),
 });
 const skip = !TEST_DB && "needs TEST_DATABASE_URL";
@@ -36,7 +39,8 @@ const { config } = await import("../config.js");
 const { FIRST_WORKSPACE } = await import("../migrations/workspaces.js");
 const { inWorkspace } = await import("../workspace.js");
 const { publish, releasePostedVideos } = await import("../facebook/publish.js");
-const { automaticText } = await import("./plan.js");
+const { removeChannel } = await import("./remove.js");
+const CONFIGURED = config.youtube.workspaces;
 const { APP_UPLOADS_PER_DAY, WORKSPACE_UPLOADS_PER_DAY } = await import("./quota.js");
 
 const OTHER_WORKSPACE = "bbbbbbbb-0000-4000-8000-000000000001";
@@ -50,7 +54,7 @@ interface Session { meta: { snippet: { title: string; description: string }; sta
 let files: Map<string, { bytes: Buffer; type: string }>;
 let sessions: Session[];
 let google: {
-  scope: string; refresh: string | null; channel: { id: string; title: string } | null; lost: boolean; /** Tokens Google no longer takes. */ dead: string[]; /** Whose channel a token is for, when there are several. */ owners: Record<string, { id: string; title: string }>; revoked: string[]; exchanged: URLSearchParams[]; thumbnails: string[]; thumbnailStatus: number;
+  scope: string; /** Google can't take a withdrawal just now. */ busy: boolean; refresh: string | null; channel: { id: string; title: string } | null; lost: boolean; /** Tokens Google no longer takes. */ dead: string[]; /** Whose channel a token is for, when there are several. */ owners: Record<string, { id: string; title: string }>; revoked: string[]; exchanged: URLSearchParams[]; thumbnails: string[]; thumbnailStatus: number;
   /** Called for each part before it is taken: throw, or answer something else. */
   onPart: ((s: Session, from: number) => Response | void) | null;
   /** The part arrives, but its answer is lost. */
@@ -91,6 +95,7 @@ async function standIn(input: unknown, init?: RequestInit): Promise<Response> {
     google.exchanged.push(f);
     return Response.json({ access_token: `access ${google.refresh ?? "only"}`, refresh_token: google.refresh ?? undefined, scope: google.scope });
   }
+  if (url.href === "https://oauth2.googleapis.com/revoke" && google.busy) return new Response("{}", { status: 503 });
   if (url.href === "https://oauth2.googleapis.com/revoke") return google.revoked.push(new URLSearchParams(String(init!.body)).get("token")!), new Response("{}");
   if (url.hostname !== "www.googleapis.com") throw new Error(`The app called ${url.href}`);
   if (url.pathname === "/session") {
@@ -134,7 +139,7 @@ async function call(who: string | null, method: string, url: string, body?: obje
 }
 /** Signs in at Google and comes back. Returns where the browser lands. */
 async function toGoogleAndBack(who = "owner", page = PAGE, answer: Record<string, string> = { code: "the-code" }) {
-  const { body } = await call(who, "POST", `/api/pages/${page}/youtube/connect`);
+  const { body } = await call(who, "POST", `/api/pages/${page}/youtube/connect`, { agreed: true });
   const state = new URL(body.url).searchParams.get("state")!;
   return { url: new URL(body.url), state, landed: (await call(who, "GET", `/api/youtube/callback?${new URLSearchParams({ state, ...answer })}`)).to };
 }
@@ -191,9 +196,9 @@ before(async () => {
 beforeEach(async () => {
   files = new Map();
   sessions = [];
-  google = { scope: SCOPES, refresh: "refresh-token", channel: { id: "UC1", title: "Twin" }, lost: false, dead: [], owners: {}, revoked: [], exchanged: [], thumbnails: [], thumbnailStatus: 200, onPart: null, loseAnswer: false, openError: null, state: { uploadStatus: "processed" } };
+  google = { scope: SCOPES, busy: false, refresh: "refresh-token", channel: { id: "UC1", title: "Twin" }, lost: false, dead: [], owners: {}, revoked: [], exchanged: [], thumbnails: [], thumbnailStatus: 200, onPart: null, loseAnswer: false, openError: null, state: { uploadStatus: "processed" } };
   facebook = { fail: false, posts: [], onFinish: null };
-  (config.youtube as { on: boolean }).on = true;
+  Object.assign(config.youtube, { on: true, workspaces: [FIRST_WORKSPACE, OTHER_WORKSPACE] });
   if (TEST_DB) for (const t of ["youtube_channels", "youtube_connect_attempts", "youtube_daily_use", "batches", "login_attempts"]) await q(`DELETE FROM ${t}`);
 });
 after(async () => {
@@ -233,7 +238,7 @@ test("connecting asks Google for two permissions only, and links nothing until t
 });
 
 test("Google's answer counts once, in time, and only for the person who started", { skip }, async () => {
-  const start = async () => new URL((await call("owner", "POST", `/api/pages/${PAGE}/youtube/connect`)).body.url).searchParams.get("state")!;
+  const start = async () => new URL((await call("owner", "POST", `/api/pages/${PAGE}/youtube/connect`, { agreed: true })).body.url).searchParams.get("state")!;
   const back = async (who: string | null, state: string) => (await call(who, "GET", `/api/youtube/callback?code=c&state=${state}`)).to;
   const state = await start();
   for (const who of [null, "helper", "stranger"]) assert.equal(await back(who, state), "/settings?youtube=expired", String(who));
@@ -300,7 +305,7 @@ test("two Pages keep their own channel, settings and uploads, and disconnecting 
   const see = async (page: string) => (await call("owner", "GET", at(page))).body;
   google.owners = { "token-1": { id: "UC1", title: "One" }, "token-2": { id: "UC2", title: "Two" } };
   // Both sign-ins at once, in two tabs, coming back in the other order.
-  const start = async (page: string) => new URL((await call("owner", "POST", `${at(page)}/connect`)).body.url).searchParams.get("state")!;
+  const start = async (page: string) => new URL((await call("owner", "POST", `${at(page)}/connect`, { agreed: true })).body.url).searchParams.get("state")!;
   const [first, second] = [await start(PAGE), await start(PAGE2)];
   for (const [state, token, page] of [[second, "token-2", PAGE2], [first, "token-1", PAGE]] as const) {
     google.refresh = token;
@@ -367,29 +372,26 @@ test("automatic sync needs both answers and an express yes, and what was agreed 
   assert.equal((await one<{ auto_consent: unknown }>("SELECT auto_consent FROM youtube_channels"))!.auto_consent, null);
 });
 
-test("automatic sync sends new posts from Page Manager, never one switched off, and never an AI app's", { skip }, async () => {
+test("a video goes to YouTube only with the details confirmed for that very post, automatic sync or not", { skip }, async () => {
   await connect();
-  const before = await movie();
-  await post(before);
-  assert.equal(await copy(before), null, "off until turned on");
-  await call("owner", "PUT", `/api/pages/${PAGE}/youtube`, { channelId: "UC1", visibility: "unlisted", madeForKids: false, syntheticMedia: true, autoSync: true, agreed: true });
-  const [followed, declined, byAi] = [await movie(), await movie(), await movie()];
-  await post(followed);
-  await post(declined, null);
+  await call("owner", "PUT", `/api/pages/${PAGE}/youtube`, { channelId: "UC1", visibility: "public", madeForKids: false, syntheticMedia: true, autoSync: true, agreed: true });
+  const [confirmed, scheduled, declined, unsaid, byAi] = [await movie(), await movie(), await movie(), await movie(), await movie()];
+  assert.equal((await post(confirmed, ask({ title: "Seen", description: "Read", visibility: "unlisted" }))).status, 200);
+  assert.equal((await post(scheduled, ask({ title: "Later" }), inHours(5))).status, 200);
+  assert.equal((await post(declined, null)).status, 200);
+  assert.equal((await post(unsaid)).status, 200, "a tab from before this version doesn't mention YouTube");
   await inWorkspace(FIRST_WORKSPACE, () => publish(byAi, null)); // as aiApps/perform.ts calls it
-  assert.equal((await copy(followed)).automatic, true);
-  assert.equal(await copy(declined), null);
-  assert.equal(await copy(byAi), null);
+  assert.equal(facebook.posts.length, 5, "Facebook gets them all");
+  // The yes was given at scheduling time: later changes in Settings don't touch it, and nothing is asked or added later.
+  await call("owner", "PUT", `/api/pages/${PAGE}/youtube`, { channelId: "UC1", visibility: "private", madeForKids: true, syntheticMedia: false, autoSync: false });
+  for (const id of [declined, unsaid, byAi]) assert.equal(await copy(id), null);
+  const kept = await q("SELECT batch_id, approved_by FROM youtube_uploads ORDER BY title");
+  assert.deepEqual(kept, [{ batch_id: scheduled, approved_by: OWNER }, { batch_id: confirmed, approved_by: OWNER }]);
   await cron();
-  assert.deepEqual(sessions.map((s) => s.meta), [{ snippet: { title: "A title", description: "A caption\n\n#tag" }, status: { privacyStatus: "unlisted", selfDeclaredMadeForKids: false, containsSyntheticMedia: true } }]);
-});
-
-test("automatic text is cut to what YouTube takes, in whole letters", () => {
-  const t = automaticText({ title: `<b>${"é".repeat(120)}`, caption: "😀".repeat(2000), hashtags: ["#a"] });
-  assert.equal([...t.title].length, 100);
-  assert.ok(!/[<>]/.test(t.title));
-  assert.equal(Buffer.byteLength(t.description), 5000);
-  assert.ok(!t.description.includes("\uFFFD"));
+  assert.deepEqual(sessions.map((x) => x.meta.snippet).sort((x, y) => x.title.localeCompare(y.title)), [{ title: "Later", description: "Hello" }, { title: "Seen", description: "Read" }]);
+  const later = sessions.find((x) => x.meta.snippet.title === "Later")!.meta.status;
+  assert.deepEqual([later.privacyStatus, typeof later.publishAt, later.selfDeclaredMadeForKids, later.containsSyntheticMedia], ["private", "string", false, true]);
+  assert.equal(sessions.find((x) => x.meta.snippet.title === "Seen")!.meta.status.privacyStatus, "unlisted", "as confirmed, not as in Settings");
 });
 
 test("a copy needs every answer and text YouTube accepts, before anything goes to Facebook", { skip }, async () => {
@@ -769,7 +771,90 @@ test("switched off, nothing connects or posts there, but disconnecting works", {
   await connect();
   (config.youtube as { on: boolean }).on = false;
   assert.equal((await call("owner", "GET", "/api/me")).body.app.youtube, false);
-  assert.equal((await call("owner", "POST", `/api/pages/${PAGE2}/youtube/connect`)).status, 503);
+  assert.equal((await call("owner", "POST", `/api/pages/${PAGE2}/youtube/connect`, { agreed: true })).status, 503);
   assert.equal((await call("owner", "DELETE", `/api/pages/${PAGE}/youtube`)).status, 200);
   assert.deepEqual(google.revoked, ["refresh-token"]);
+});
+
+// ---- Who may use it ----
+test("YouTube is open only to the workspaces named, and to nobody by default", { skip }, async () => {
+  assert.deepEqual(CONFIGURED, ["aaaaaaaa-0000-4000-8000-00000000ffff"], "a mistyped id is ignored, never read as everyone");
+  const shows = async (who: string, page: string) => [(await call(who, "GET", "/api/me")).body.app.youtube, (await call(who, "GET", `/api/pages/${page}/youtube`)).body.on, (await call(who, "POST", `/api/pages/${page}/youtube/connect`, { agreed: true })).status];
+  const only = (w: string[] | "all") => Object.assign(config.youtube, { workspaces: w });
+  only([]);
+  assert.deepEqual([await shows("owner", PAGE), await shows("stranger", THEIRS)], [[false, false, 503], [false, false, 503]]);
+  only([FIRST_WORKSPACE]);
+  assert.deepEqual([await shows("owner", PAGE), await shows("stranger", THEIRS)], [[true, true, 200], [false, false, 503]]);
+  assert.equal((await call("helper", "POST", `/api/pages/${PAGE}/youtube/connect`, { agreed: true })).status, 403, "still the super admin only");
+  only("all");
+  assert.deepEqual([await shows("owner", PAGE), await shows("stranger", THEIRS)], [[true, true, 200], [true, true, 200]]);
+});
+
+test("a workspace taken off the list stops at every step, sends nothing more, and can still disconnect", { skip }, async () => {
+  const close = () => Object.assign(config.youtube, { workspaces: [OTHER_WORKSPACE] });
+  const open = () => Object.assign(config.youtube, { workspaces: [FIRST_WORKSPACE, OTHER_WORKSPACE] });
+  const { body } = await call("owner", "POST", `/api/pages/${PAGE}/youtube/connect`, { agreed: true });
+  close();
+  assert.match((await call("owner", "GET", `/api/youtube/callback?code=c&state=${new URL(body.url).searchParams.get("state")}`)).to!, /youtube=failed/);
+  assert.equal(google.exchanged.length, 0, "Google's code isn't even used");
+  open();
+  await toGoogleAndBack();
+  close();
+  assert.equal((await call("owner", "POST", `/api/pages/${PAGE}/youtube/confirm`, { channelId: "UC1" })).status, 503);
+  open();
+  await connect();
+  const [waiting, later] = [await movie(), await movie()];
+  await post(waiting, ask());
+  close();
+  assert.equal((await post(later, ask())).status, 409);
+  assert.equal((await call("owner", "PUT", `/api/pages/${PAGE}/youtube`, { channelId: "UC1", visibility: "public", madeForKids: false, syntheticMedia: true, autoSync: true, agreed: true })).status, 503);
+  await cron();
+  assert.equal(sessions.length, 0);
+  assert.equal((await copy(waiting)).hold, "off");
+  open();
+  await cron();
+  assert.equal(sessions.length, 1, "goes on once it is back on the list");
+  close();
+  assert.equal((await call("owner", "DELETE", `/api/pages/${PAGE}/youtube`)).status, 200);
+  assert.deepEqual([await q("SELECT 1 FROM youtube_channels"), google.revoked.at(-1)], [[], "refresh-token"]);
+});
+
+test("connecting needs a yes to the terms and the privacy policy, which the screen links to", { skip }, async () => {
+  for (const body of [undefined, {}, { agreed: false }]) assert.equal((await call("owner", "POST", `/api/pages/${PAGE}/youtube/connect`, body)).status, 400);
+  assert.deepEqual(await q("SELECT 1 FROM youtube_connect_attempts"), []);
+  assert.deepEqual((await call("owner", "GET", `/api/pages/${PAGE}/youtube`)).body.policies, { privacy: "https://policies.test/privacy", terms: "https://policies.test/terms" });
+});
+
+// ---- Removing one for somebody who asked by email ----
+test("the operator's removal looks first, tells Google before deleting, and touches only that channel", { skip }, async () => {
+  await connect();
+  google.channel = { id: "UC2", title: "Theirs" };
+  google.refresh = "their-token";
+  await connect("stranger", THEIRS);
+  const id = await movie();
+  await post(id, ask());
+  const left = async () => (await q<{ channel_id: string }>("SELECT channel_id FROM youtube_channels ORDER BY channel_id")).map((c) => c.channel_id);
+
+  assert.match((await removeChannel("UC-none", true)).say, /Nothing is stored/);
+  const look = await removeChannel("UC1", false);
+  assert.match(look.say, /Found Twin \(UC1\), connected to Page in .+, with 1 upload record\. Nothing was changed\./);
+  assert.ok(!look.say.includes("refresh-token"));
+
+  google.busy = true;
+  assert.match((await removeChannel("UC1", true)).say, /Google didn't confirm.*Nothing was deleted/);
+  google.busy = false;
+  const [{ refresh_token_enc: real }] = (await q("SELECT refresh_token_enc FROM youtube_channels WHERE channel_id = 'UC1'")) as [{ refresh_token_enc: string }];
+  await q("UPDATE youtube_channels SET refresh_token_enc = 'v1.unreadable' WHERE channel_id = 'UC1'");
+  assert.match((await removeChannel("UC1", true)).say, /can't read the stored permission/);
+  await q("UPDATE youtube_channels SET refresh_token_enc = $1 WHERE channel_id = 'UC1'", [real]);
+  await q("UPDATE schema_version SET version = version - 1");
+  assert.match((await removeChannel("UC1", true)).say, /Use the code that is live/);
+  await q("UPDATE schema_version SET version = version + 1");
+  assert.deepEqual([await left(), google.revoked, stored(id)], [["UC1", "UC2"], [], true], "nothing changed so far");
+
+  const done = await removeChannel("UC1", true);
+  assert.ok(done.removed && /Removed Twin/.test(done.say), done.say);
+  assert.ok(google.revoked.length && google.revoked.every((t) => t === "refresh-token"));
+  assert.deepEqual([await left(), await q("SELECT 1 FROM youtube_uploads"), stored(id)], [["UC2"], [], false]);
+  assert.match((await removeChannel("UC1", true)).say, /Nothing is stored/);
 });

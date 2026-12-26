@@ -50,6 +50,11 @@ const Env = z.object({
   GOOGLE_CLIENT_SECRET: z.string().default(""),
   // Whether channels can be connected and videos sent to YouTube. "off" stops both at once; disconnecting always works.
   YOUTUBE_SYNC: z.enum(["on", "off"]).default("off"),
+  // The workspaces that may use YouTube: ids separated by commas, or "all". Empty means none.
+  YOUTUBE_WORKSPACES: z.string().default(""),
+  // This app's own privacy policy and terms (https), shown where a channel is connected. Without both, YouTube stays hidden.
+  PRIVACY_URL: z.string().default(""),
+  TERMS_URL: z.string().default(""),
   AI_PROVIDER: z.enum(["anthropic", "ollama", "gateway"]).default("anthropic"),
   // Vercel AI Gateway model for text, as "creator/model". On Vercel the Gateway signs in by itself;
   // elsewhere it needs AI_GATEWAY_API_KEY.
@@ -67,6 +72,17 @@ if (!parsed.success) {
   throw new Error(`Invalid configuration:\n${msg}`);
 }
 const env = parsed.data;
+
+/** A mistyped setting closes YouTube instead of stopping the whole app, and says so in the log. */
+function youtubeWorkspaces(list: string): "all" | string[] {
+  const names = list.split(",").map((w) => w.trim().toLowerCase()).filter(Boolean);
+  if (names.length === 1 && names[0] === "all") return "all";
+  const ids = names.filter((w) => z.guid().safeParse(w).success);
+  if (ids.length < names.length) console.warn("YOUTUBE_WORKSPACES: ignored what isn't a workspace id.");
+  return ids;
+}
+const httpsAddress = (s: string) => (URL.parse(s.trim())?.protocol === "https:" ? s.trim() : "");
+const policies = { privacy: httpsAddress(env.PRIVACY_URL), terms: httpsAddress(env.TERMS_URL) };
 
 const key = Buffer.from(env.TOKEN_ENCRYPTION_KEY, "base64");
 if (key.length !== 32) throw new Error("TOKEN_ENCRYPTION_KEY must decode to exactly 32 bytes.");
@@ -87,7 +103,10 @@ export const config = {
   youtube: {
     clientId: env.GOOGLE_CLIENT_ID.trim(),
     clientSecret: env.GOOGLE_CLIENT_SECRET.trim(),
-    on: env.YOUTUBE_SYNC === "on" && !!env.GOOGLE_CLIENT_ID.trim() && !!env.GOOGLE_CLIENT_SECRET.trim(),
+    /** Everything is set up. Whether a workspace may use it is for youtube/access.ts to say. */
+    on: env.YOUTUBE_SYNC === "on" && !!env.GOOGLE_CLIENT_ID.trim() && !!env.GOOGLE_CLIENT_SECRET.trim() && !!policies.privacy && !!policies.terms,
+    workspaces: youtubeWorkspaces(env.YOUTUBE_WORKSPACES),
+    policies,
   },
   facebook: { graphVersion: env.FB_GRAPH_VERSION },
   ai: {

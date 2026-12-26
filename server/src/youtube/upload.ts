@@ -69,8 +69,9 @@ const claim = () =>
        SELECT u.id FROM youtube_uploads u JOIN batches b ON b.id = u.batch_id JOIN youtube_channels c ON c.id = u.channel_ref JOIN workspaces w ON w.id = u.workspace_id
        WHERE u.status IN ('waiting','queued','uploading','processing') AND b.status IN ('published','scheduled','removed') AND u.next_try_at <= now() AND u.keep_until > now()
          AND (u.lease_until IS NULL OR u.lease_until < now()) AND c.refresh_token_enc IS NOT NULL AND w.suspended_at IS NULL
+         AND ($2::uuid[] IS NULL OR u.workspace_id = ANY($2)) -- the ones YouTube is switched on for
        ORDER BY u.next_try_at, u.updated_at LIMIT 1 FOR UPDATE OF u SKIP LOCKED) RETURNING *`,
-    [randomUUID()],
+    [randomUUID(), config.youtube.workspaces === "all" ? null : config.youtube.workspaces],
   );
 
 const FAILURES: Record<string, string> = {
