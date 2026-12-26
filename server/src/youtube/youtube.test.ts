@@ -1578,7 +1578,7 @@ test("a channel video is changed or deleted on YouTube only, by a channel that g
 
   // Connected for uploading only: everything can be read, nothing changed.
   const read = await call("owner", "GET", at("mine-1234"));
-  assert.deepEqual(read.body, { title: "Huwag Bumitaw #shorts", description: "A song at night.", visibility: "public", publishAt: null, canChange: false, canReconnect: false }, "wider access is off: reconnecting wouldn't help, so it isn't offered");
+  assert.deepEqual(read.body, { title: "Huwag Bumitaw #shorts", description: "A song at night.", tags: ["opm", "ballad"], visibility: "public", publishAt: null, canChange: false, canReconnect: false }, "wider access is off: reconnecting wouldn't help, so it isn't offered");
   assert.match((await change()).body.error, /Reconnect to change or delete/);
   assert.equal((await remove()).status, 409);
   assert.deepEqual([google.changes, google.deleted], [[], []]);
@@ -1604,12 +1604,34 @@ test("a channel video is changed or deleted on YouTube only, by a channel that g
   // A change sends back everything YouTube held, so nothing is lost.
   const changed = await change();
   assert.equal(changed.status, 200, changed.text);
-  assert.deepEqual(changed.body, { ...to, publishAt: null, canChange: true, canReconnect: false });
+  assert.deepEqual(changed.body, { ...to, tags: ["opm", "ballad"], publishAt: null, canChange: true, canReconnect: false }, "tags left out are kept");
   assert.deepEqual(google.changes[0], {
     id: "mine-1234",
     snippet: { title: to.title, description: to.description, categoryId: "10", tags: ["opm", "ballad"], defaultAudioLanguage: "tl" },
     status: { privacyStatus: "unlisted", embeddable: true, license: "youtube", publicStatsViewable: true, selfDeclaredMadeForKids: false, containsSyntheticMedia: true },
   });
+  // New tags replace the old ones; too many characters together are refused before YouTube is asked.
+  assert.deepEqual((await change("owner", "mine-1234", { ...to, tags: ["huwag bumitaw", "opm ballad"] })).body.tags, ["huwag bumitaw", "opm ballad"]);
+  assert.deepEqual(google.changes.pop()!.snippet.tags, ["huwag bumitaw", "opm ballad"]);
+  assert.equal((await change("owner", "mine-1234", { ...to, tags: Array.from({ length: 12 }, (_, i) => `${i} ${"y".repeat(60)}`) })).status, 400);
+
+  // AI rewrites the words for search: a draft, from the words and what the person tells it. Nothing changes on YouTube.
+  const rewrite = (who = "owner", video = "mine-1234", body: object = { title: "Huwag Bumitaw #shorts", description: "A song at night.", hashtags: ["#fyp"], tags: ["opm"], tell: "A Tagalog ballad sung on a rooftop" }) => call(who, "POST", `${at(video)}/words`, body);
+  ai.words = { titles: ["Huwag Bumitaw: a Tagalog rooftop ballad", "x"], description: "A Tagalog ballad sung on a rooftop at night.", hashtags: ["#opm", "#ballad", "#huwagbumitaw"], tags: ["huwag bumitaw", "tagalog ballad"] };
+  ai.asked = [];
+  const before = google.changes.length;
+  const rewritten = await rewrite();
+  assert.equal(rewritten.status, 200, rewritten.text);
+  assert.deepEqual([rewritten.body.words.title, rewritten.body.words.hashtags, rewritten.body.words.tags, rewritten.body.words.costUsd], ["Huwag Bumitaw: a Tagalog rooftop ballad", ["#opm", "#ballad", "#huwagbumitaw"], ["huwag bumitaw", "tagalog ballad"], 0.004]);
+  const sent = JSON.parse(ai.asked[0]!);
+  assert.deepEqual([sent.told, sent.current.hashtags, sent.current.tags, typeof sent.change], ["A Tagalog ballad sung on a rooftop", ["#fyp"], ["opm"], "string"]);
+  assert.match(rewritten.body.words.prompt, /"told" is what that person says the video shows/);
+  assert.equal(google.changes.length, before, "a draft changes nothing on YouTube");
+  assert.equal((await rewrite("helper")).status, 403);
+  assert.equal((await rewrite("owner", "theirs-123")).status, 404);
+  assert.equal((await rewrite("owner", "mine-1234", { title: "", description: "", hashtags: [], tags: [] })).status, 400);
+  ai.words = null;
+
   // A time to go public stays only while the video stays private.
   assert.equal((await change("owner", "timed-1234", { title: "Out tomorrow", description: "", visibility: "private" })).body.publishAt, later);
   assert.equal(google.changes[1]!.status.publishAt, later);

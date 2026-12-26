@@ -45,18 +45,9 @@ export async function savedWords(f: WordsFor): Promise<SavedWords | null> {
   return r?.words ?? null;
 }
 
-export async function writeWords(f: WordsFor, ask: WordsRequest, stop?: AbortSignal): Promise<SavedWords> {
-  mustBeOpen(409);
-  if (!(await getTwin(f.pageId))) throw new YouTubeError("This Page has no YouTube channel.", 409);
-  const s = await subject(f);
-  const about = s.movie?.description.trim() ?? "";
-  if (!ask.text.trim() && !about && !ask.change) throw new YouTubeError("Write a caption or description first.", 400);
-  const [page, settings] = await Promise.all([getPage(f.pageId), getPageSettings(f.pageId)]);
-  const { system, prompt } = wordsPrompt(
-    { title: ask.title, description: about, caption: ask.text, short: s.movie ? s.movie.format === "reel" : null, seconds: s.movie?.durationSec ?? null, change: ask.change, current: ask.current },
-    { name: page?.name ?? "", rules: page?.captionRules ?? [], settings },
-  );
-  const provider = await getProvider("YouTube text", settings, f.pageId);
+/** One answer from the Page's text model, inside YouTube's limits. Says so when the person stopped it. */
+async function ask_(pageId: string, settings: Awaited<ReturnType<typeof getPageSettings>>, system: string, prompt: string, stop?: AbortSignal) {
+  const provider = await getProvider("YouTube text", settings, pageId);
   let costUsd: number | null = null;
   let model = "";
   let words: Words | null;
@@ -83,7 +74,22 @@ export async function writeWords(f: WordsFor, ask: WordsRequest, stop?: AbortSig
   }
   if (stop?.aborted) throw new YouTubeError("Stopped · nothing changed", 499);
   if (!words) throw new AiError("The AI's answer had no title or description. Try again.");
-  const saved: SavedWords = { ...words, from: { title: ask.title, text: ask.text }, model: model || provider.label, costUsd, prompt: `${system}\n\n${prompt}` };
+  return { words, model: model || provider.label, costUsd: costUsd as number | null };
+}
+
+export async function writeWords(f: WordsFor, ask: WordsRequest, stop?: AbortSignal): Promise<SavedWords> {
+  mustBeOpen(409);
+  if (!(await getTwin(f.pageId))) throw new YouTubeError("This Page has no YouTube channel.", 409);
+  const s = await subject(f);
+  const about = s.movie?.description.trim() ?? "";
+  if (!ask.text.trim() && !about && !ask.change) throw new YouTubeError("Write a caption or description first.", 400);
+  const [page, settings] = await Promise.all([getPage(f.pageId), getPageSettings(f.pageId)]);
+  const { system, prompt } = wordsPrompt(
+    { title: ask.title, description: about, caption: ask.text, short: s.movie ? s.movie.format === "reel" : null, seconds: s.movie?.durationSec ?? null, change: ask.change, current: ask.current },
+    { name: page?.name ?? "", rules: page?.captionRules ?? [], settings },
+  );
+  const { words, model, costUsd } = await ask_(f.pageId, settings, system, prompt, stop);
+  const saved: SavedWords = { ...words, from: { title: ask.title, text: ask.text }, model, costUsd, prompt: `${system}\n\n${prompt}` };
   // With text of the person's own on the screen (`current`), it only replaces that after they keep it.
   const into = ask.current ? "next" : "words";
   await q(
@@ -99,4 +105,35 @@ export async function keepWords(f: WordsFor): Promise<void> {
   const s = await subject(f);
   const r = await q(`UPDATE youtube_words SET words = next, next = NULL, updated_at = now() WHERE page_id = $1 AND ${s.column} = $2 AND workspace_id = $3 AND next IS NOT NULL RETURNING id`, [f.pageId, s.id, currentWorkspace()]);
   if (!r.length) throw new YouTubeError("There is no new version to keep.", 409);
+}
+
+/** What a video on the channel says now, and what its owner adds about it. */
+export interface RewriteAsk {
+  title: string;
+  /** Without its hashtags. */
+  description: string;
+  hashtags: string[];
+  tags: string[];
+  tell?: string;
+}
+export interface Rewritten extends Words {
+  model: string;
+  costUsd: number | null;
+  prompt: string;
+}
+const REWRITE = "Rewrite the title, description, hashtags and tags so the right people find this video in search. Rewrite all four; keep every fact that is in them and add none.";
+
+/**
+ * AI's rewrite of a channel video's words for search (Figma 96). A draft for the edit drawer: nothing is kept here and
+ * nothing changes on YouTube. The model reads the words, never the video, so what the person tells it counts as fact.
+ */
+export async function rewriteWords(pageId: string, movie: { description: string; short: boolean; seconds: number | null } | null, ask: RewriteAsk, stop?: AbortSignal): Promise<Rewritten> {
+  mustBeOpen(409);
+  const [page, settings] = await Promise.all([getPage(pageId), getPageSettings(pageId)]);
+  const { system, prompt } = wordsPrompt(
+    { title: ask.title, description: movie?.description.trim() ?? "", caption: "", short: movie ? movie.short : null, seconds: movie?.seconds ?? null, change: REWRITE, told: ask.tell, current: { title: ask.title, description: ask.description, hashtags: ask.hashtags, tags: ask.tags } },
+    { name: page?.name ?? "", rules: page?.captionRules ?? [], settings },
+  );
+  const { words, model, costUsd } = await ask_(pageId, settings, system, prompt, stop);
+  return { ...words, model, costUsd, prompt: `${system}\n\n${prompt}` };
 }

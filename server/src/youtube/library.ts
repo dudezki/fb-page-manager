@@ -1,3 +1,4 @@
+import { getBatch } from "../batches/repository.js";
 import { q } from "../db.js";
 import { currentWorkspace } from "../workspace.js";
 import { youtubeOpen } from "./access.js";
@@ -7,6 +8,7 @@ import { artworkImage, generateChannelArtwork, getArtwork, isJpeg, listChannelAr
 import type { ArtworkRefs } from "../studio/artworkReference.js";
 import { changeVideo, channelWithTotals, deleteVideo, GoogleError, heldVideo, setThumbnail, uploadsPage, videoWords, videosById, YouTubeError, type ListedVideo, type VideoChange } from "./google.js";
 import { thumbnailRefusal } from "./later.js";
+import { rewriteWords, type RewriteAsk, type Rewritten } from "./words.js";
 
 /**
  * What is on a Page's channel: every video it holds, posted from here or not, with YouTube's own numbers. Read from
@@ -115,6 +117,7 @@ async function putThumbnail(pageId: string, videoId: string, image: Buffer, mime
 export interface ChannelVideoDetails {
   title: string;
   description: string;
+  tags: string[];
   visibility: "private" | "unlisted" | "public";
   /** Private until this time, then public. */
   publishAt: string | null;
@@ -153,7 +156,7 @@ function changeRefusal(e: unknown, doing: "change" | "delete"): never {
 /** What the edit drawer shows: the words and setting as YouTube holds them now, never a copy kept here. */
 export async function channelVideoDetails(pageId: string, videoId: string): Promise<ChannelVideoDetails> {
   const { twin, held } = await heldOwn(pageId, videoId);
-  return { title: held.title, description: held.description, visibility: held.visibility, publishAt: held.publishAt, canChange: twin.access.manage, canReconnect: !twin.access.manage && twin.canGiveMore };
+  return { title: held.title, description: held.description, tags: held.snippet.tags ?? [], visibility: held.visibility, publishAt: held.publishAt, canChange: twin.access.manage, canReconnect: !twin.access.manage && twin.canGiveMore };
 }
 
 /** Changes a video on the Page's own channel. Its Facebook post, where it has one, is never touched. */
@@ -165,7 +168,17 @@ export async function changeChannelVideo(pageId: string, videoId: string, to: Vi
   } catch (e) {
     return changeRefusal(e, "change");
   }
-  return { title: to.title, description: to.description, visibility: to.visibility, publishAt: to.visibility === "private" ? held.publishAt : null, canChange: true, canReconnect: false };
+  return { title: to.title, description: to.description, tags: to.tags ?? held.snippet.tags ?? [], visibility: to.visibility, publishAt: to.visibility === "private" ? held.publishAt : null, canChange: true, canReconnect: false };
+}
+
+/** AI's rewrite of a channel video's words, for the drawer to show against the old ones. Changes nothing on YouTube. */
+export async function rewriteChannelVideoWords(pageId: string, videoId: string, ask: RewriteAsk, stop?: AbortSignal): Promise<Rewritten> {
+  const { twin } = await heldOwn(pageId, videoId);
+  if (!twin.access.manage) throw new YouTubeError(NO_ACCESS, 409);
+  // Posted from here: what its uploader wrote about the movie is the best the model can know of it.
+  const batchId = (await facebookTwins(twin.ref, [videoId])).get(videoId)?.batchId;
+  const movie = batchId ? await getBatch(batchId).catch(() => null) : null;
+  return rewriteWords(pageId, movie ? { description: movie.description, short: movie.format === "reel", seconds: movie.durationSec ?? null } : null, ask, stop);
 }
 
 /**
