@@ -19,15 +19,26 @@ export interface Twin extends Channel, YouTubeChoices {
   autoSync: boolean;
   connectedAt: string;
   needsReconnect: boolean;
+  access: ChannelAccess;
+  /** Connecting again would ask Google for something this channel hasn't given. */
+  canGiveMore: boolean;
+}
+/** What a channel allowed beyond uploading and reading. */
+export interface ChannelAccess {
+  /** Change and delete videos; read and answer comments. */
+  manage: boolean;
+  analytics: boolean;
 }
 export interface TwinState {
   /** YouTube is switched on for this workspace. */
   on: boolean;
+  /** Connecting asks Google for the wider access too: changing and deleting videos, comments, analytics. */
+  asksMore: boolean;
   /** This app's own privacy policy and terms; empty when not set up. */
   policies: { privacy: string; terms: string };
   channel: Twin | null;
   /** Chosen at Google, waiting for the person to confirm it. */
-  pending: Channel | null;
+  pending: (Channel & { access: ChannelAccess }) | null;
   /** Names of the other Pages with a channel: disconnecting this one can cut them off too. */
   others: string[];
 }

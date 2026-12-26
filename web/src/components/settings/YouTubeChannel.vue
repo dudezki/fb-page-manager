@@ -28,11 +28,25 @@ const twin = computed(() => state.value?.channel ?? null);
 const pending = computed(() => state.value?.pending ?? null);
 /** Nothing to show when the app has no YouTube and this Page never had it. */
 const shown = computed(() => (state.value ? state.value.on || !!twin.value : !!store.me?.app.youtube));
+/** What connecting again would add, in the person's words. */
+const more = computed(() => {
+  const t = twin.value;
+  if (!t || !t.canGiveMore || t.needsReconnect || !state.value?.on) return null;
+  const parts = [...(t.access.manage ? [] : ["edit and delete videos", "answer comments"]), ...(t.access.analytics ? [] : ["see the channel's numbers"])];
+  return new Intl.ListFormat("en", { type: "conjunction" }).format(parts);
+});
+/** What the channel waiting to be confirmed would let the app do, beyond uploading. */
+const pendingExtras = computed(() => {
+  const a = pending.value?.access;
+  if (!a) return "";
+  const parts = [...(a.manage ? ["change or delete its videos", "read and answer its comments"] : []), ...(a.analytics ? ["read its analytics"] : [])];
+  return parts.length ? `, and to ${new Intl.ListFormat("en", { type: "conjunction" }).format(parts)} when you ask` : "";
+});
 const answered = computed(() => !!twin.value && twin.value.madeForKids !== null && twin.value.syntheticMedia !== null);
 
 const CAME_BACK: Record<string, string> = {
   denied: "YouTube wasn't connected: access was declined at Google.",
-  permissions: "YouTube wasn't connected: both permissions are needed. Tick both boxes at Google.",
+  permissions: "YouTube wasn't connected: uploading videos and viewing the channel are both needed. Tick those boxes at Google.",
   expired: "Connecting took too long. Try again.",
   failed: "Google couldn't finish connecting. Try again.",
 };
@@ -67,7 +81,7 @@ async function run(kind: NonNullable<typeof busy.value>, work: () => Promise<Twi
   msg.value = null;
   try {
     const r = await work();
-    if (r) state.value = { on: r.on, policies: r.policies, channel: r.channel, pending: r.pending, others: r.others };
+    if (r) state.value = { on: r.on, asksMore: r.asksMore, policies: r.policies, channel: r.channel, pending: r.pending, others: r.others };
     if (done) msg.value = { ok: true, text: done };
   } catch (e) {
     msg.value = { ok: false, text: e instanceof Error ? e.message : String(e) };
@@ -139,6 +153,12 @@ async function disconnect() {
           YouTube no longer accepts the connection, so nothing is sent. Its stored data is deleted after 7 days.
           <button type="button" class="font-medium underline max-md:min-h-11" :disabled="!!busy" @click="connect">Reconnect</button>
         </div>
+        <!-- Access not given yet (Figma 89 F): one line and one action, not a warning. -->
+        <p v-else-if="more" class="flex flex-wrap items-center gap-x-3 gap-y-1 text-small text-fg-2">
+          <Icon name="link" class="shrink-0 text-fg-3" />
+          <span class="min-w-0 flex-1">Reconnect to {{ more }} here.</span>
+          <button type="button" class="font-medium text-accent hover:underline max-md:min-h-11" :disabled="!!busy" @click="connect">{{ busy === "connect" ? "Opening Google…" : "Reconnect" }}</button>
+        </p>
         <template v-if="state.on">
           <YouTubeChoicesFields :choices="twin" :disabled="!!busy" @change="change" />
           <div class="flex items-center gap-4 border-t border-line pt-4">
@@ -159,7 +179,7 @@ async function disconnect() {
         </p>
       </div>
       <p v-if="state.on || twin" class="max-w-[68ch] text-small text-fg-2">
-        Page Manager uses YouTube API Services to read the channel's name, handle and picture and to upload the videos you confirm. By connecting, you agree to Page Manager's
+        Page Manager uses YouTube API Services to read the channel's name, handle, picture, videos and their numbers, and to upload the videos you confirm<template v-if="more || twin?.access.manage || twin?.access.analytics || (!twin && state.asksMore)">. Where you allow it at Google, it can also change or delete videos and read and answer comments when you ask, and read the channel's analytics</template>. By connecting, you agree to Page Manager's
         <template v-if="state.policies.terms && state.policies.privacy"
           ><a :href="state.policies.terms" target="_blank" rel="noopener noreferrer" class="text-accent hover:underline">Terms of Service</a> and
           <a :href="state.policies.privacy" target="_blank" rel="noopener noreferrer" class="text-accent hover:underline">Privacy Policy</a></template
@@ -184,7 +204,7 @@ async function disconnect() {
               ><span class="block truncate text-body font-medium">{{ pending.title }}</span><span v-if="pending.handle" class="block truncate text-cap text-fg-3">{{ pending.handle }}</span></span
             >
           </div>
-          <p class="mt-4 text-small text-fg-2">Page Manager will be able to upload videos to this channel. Nothing is sent until you confirm a video.</p>
+          <p class="mt-4 text-small text-fg-2">Page Manager will be able to upload videos to this channel{{ pendingExtras }}. Nothing is sent or changed until you confirm it.</p>
           <p v-if="msg && !msg.ok" role="alert" class="mt-3 text-small text-bad">{{ msg.text }}</p>
           <div class="mt-5 flex justify-end gap-2 max-md:flex-col-reverse">
             <button type="button" class="btn btn-ghost" :disabled="!!busy" @click="refuse">Cancel</button>

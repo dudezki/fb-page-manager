@@ -237,7 +237,7 @@ beforeEach(async () => {
   sessions = [];
   google = { scope: SCOPES, busy: false, refresh: "refresh-token", channel: { id: "UC1", title: "Twin" }, lost: false, dead: [], owners: {}, revoked: [], exchanged: [], thumbnails: [], thumbnailStatus: 200, onPart: null, loseAnswer: false, library: [], readError: null, reads: [], openError: null, state: { uploadStatus: "processed" } };
   facebook = { fail: false, posts: [], onFinish: null, file: Buffer.alloc(PART * 2 + 77, 3), owner: PAGE, reads: 0 };
-  Object.assign(config.youtube, { on: true, workspaces: [FIRST_WORKSPACE, OTHER_WORKSPACE] });
+  Object.assign(config.youtube, { on: true, workspaces: [FIRST_WORKSPACE, OTHER_WORKSPACE], fullAccess: false });
   if (TEST_DB) for (const t of ["youtube_channels", "youtube_connect_attempts", "youtube_daily_use", "youtube_files", "batches", "login_attempts"]) await q(`DELETE FROM ${t}`);
 });
 after(async () => {
@@ -252,6 +252,39 @@ after(async () => {
 });
 
 // ---- Connecting ----
+test("with the wider access switched on, a channel gives what it chooses and the app keeps Google's own list", { skip }, async () => {
+  const [MANAGE, NUMBERS] = ["https://www.googleapis.com/auth/youtube.force-ssl", "https://www.googleapis.com/auth/yt-analytics.readonly"];
+  const at = `/api/pages/${PAGE}/youtube`;
+  const channel = async () => (await call("owner", "GET", at)).body.channel;
+  const scopes = async () => (await one<{ scopes: string[] }>("SELECT scopes FROM youtube_channels"))!.scopes;
+
+  // Connected before: only the two it had to give. Nothing more is offered while the wider access is off.
+  await connect();
+  assert.deepEqual([(await channel()).access, (await channel()).canGiveMore], [{ manage: false, analytics: false }, false]);
+  await q("UPDATE youtube_channels SET scopes = '{}', visibility = 'unlisted'");
+  Object.assign(config.youtube, { fullAccess: true });
+  assert.equal((await channel()).canGiveMore, true, "an earlier connection can now give more");
+
+  // Reconnecting asks for all four. They tick everything; something this app never asked for isn't kept.
+  google.scope = `${SCOPES} ${MANAGE} ${NUMBERS} https://www.googleapis.com/auth/userinfo.email`;
+  const { url } = await toGoogleAndBack();
+  assert.equal(url.searchParams.get("scope"), `${SCOPES} ${MANAGE} ${NUMBERS}`);
+  const waiting = (await call("owner", "GET", at)).body;
+  assert.deepEqual([waiting.pending.access, waiting.channel.access], [{ manage: true, analytics: true }, { manage: false, analytics: false }], "nothing changes until they confirm");
+  assert.equal((await call("owner", "POST", `${at}/confirm`, { channelId: "UC1" })).status, 200);
+  const c = await channel();
+  assert.deepEqual([c.access, c.canGiveMore, c.visibility], [{ manage: true, analytics: true }, false, "unlisted"], "its settings are kept");
+  assert.deepEqual(await scopes(), [...SCOPES.split(" "), MANAGE, NUMBERS]);
+
+  // Unticking the extras still connects; unticking one of the first two doesn't.
+  google.scope = `${SCOPES} ${NUMBERS}`;
+  await connect();
+  assert.deepEqual([(await channel()).access, (await channel()).canGiveMore], [{ manage: false, analytics: true }, true]);
+  google.scope = `${SCOPES.split(" ")[1]} ${MANAGE} ${NUMBERS}`;
+  assert.equal((await toGoogleAndBack()).landed, `/settings/pages/${PAGE}?youtube=permissions`);
+  assert.deepEqual((await channel()).access, { manage: false, analytics: true }, "a refused attempt leaves the connection as it was");
+});
+
 test("connecting asks Google for two permissions only, and links nothing until the channel is confirmed", { skip }, async () => {
   const { url, landed } = await toGoogleAndBack();
   assert.equal(url.origin + url.pathname, "https://accounts.google.com/o/oauth2/v2/auth");

@@ -50,6 +50,10 @@ const Env = z.object({
   GOOGLE_CLIENT_SECRET: z.string().default(""),
   // Whether channels can be connected and videos sent to YouTube. "off" stops both at once; disconnecting always works.
   YOUTUBE_SYNC: z.enum(["on", "off"]).default("off"),
+  // What a channel is asked to allow at Google. "basic": upload and read. "full" also asks to change and delete videos,
+  // read and answer comments, and read analytics; switch to it only once Google's Data Access list and the privacy
+  // page say so (docs/youtube.md). Channels connected before keep what they gave until they are reconnected.
+  YOUTUBE_ACCESS: z.enum(["basic", "full"]).default("basic"),
   // The workspaces that may use YouTube: ids separated by commas, or "all". Empty means none.
   YOUTUBE_WORKSPACES: z.string().default(""),
   // This app's own privacy policy and terms (https), shown where a channel is connected. Without both, YouTube stays hidden.
@@ -106,6 +110,8 @@ export const config = {
     /** Everything is set up. Whether a workspace may use it is for youtube/access.ts to say. */
     on: env.YOUTUBE_SYNC === "on" && !!env.GOOGLE_CLIENT_ID.trim() && !!env.GOOGLE_CLIENT_SECRET.trim() && !!policies.privacy && !!policies.terms,
     workspaces: youtubeWorkspaces(env.YOUTUBE_WORKSPACES),
+    /** Connecting also asks for the wider access. */
+    fullAccess: env.YOUTUBE_ACCESS === "full",
     policies,
   },
   facebook: { graphVersion: env.FB_GRAPH_VERSION },
