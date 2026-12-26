@@ -120,6 +120,8 @@ export interface ChannelVideoDetails {
   publishAt: string | null;
   /** The channel gave the access that changing and deleting need. Without it the video can only be read. */
   canChange: boolean;
+  /** Reconnecting would give that access: connecting asks Google for it, and this channel hasn't given it. False while the wider access is switched off. */
+  canReconnect: boolean;
 }
 const NO_ACCESS = "This channel was connected for uploading only. Reconnect to change or delete videos from here.";
 
@@ -151,7 +153,7 @@ function changeRefusal(e: unknown, doing: "change" | "delete"): never {
 /** What the edit drawer shows: the words and setting as YouTube holds them now, never a copy kept here. */
 export async function channelVideoDetails(pageId: string, videoId: string): Promise<ChannelVideoDetails> {
   const { twin, held } = await heldOwn(pageId, videoId);
-  return { title: held.title, description: held.description, visibility: held.visibility, publishAt: held.publishAt, canChange: twin.access.manage };
+  return { title: held.title, description: held.description, visibility: held.visibility, publishAt: held.publishAt, canChange: twin.access.manage, canReconnect: !twin.access.manage && twin.canGiveMore };
 }
 
 /** Changes a video on the Page's own channel. Its Facebook post, where it has one, is never touched. */
@@ -163,7 +165,7 @@ export async function changeChannelVideo(pageId: string, videoId: string, to: Vi
   } catch (e) {
     return changeRefusal(e, "change");
   }
-  return { title: to.title, description: to.description, visibility: to.visibility, publishAt: to.visibility === "private" ? held.publishAt : null, canChange: true };
+  return { title: to.title, description: to.description, visibility: to.visibility, publishAt: to.visibility === "private" ? held.publishAt : null, canChange: true, canReconnect: false };
 }
 
 /**

@@ -35,7 +35,8 @@ export interface YouTubeInbox {
 export async function youtubeInbox(pageId: string): Promise<YouTubeInbox | null> {
   if (!youtubeOpen()) return null;
   const twin = await getTwin(pageId);
-  if (!twin) return null;
+  // Comments aren't on offer while the wider access is switched off: the Inbox then looks as it did, with no prompt to reconnect for nothing.
+  if (!twin || (!twin.access.manage && !twin.canGiveMore && !twin.needsReconnect)) return null;
   const s = await one<{ comments_synced_at: Date | null; comments_error: string | null }>("SELECT comments_synced_at, comments_error FROM youtube_channels WHERE id = $1", [twin.ref]);
   return { channel: twin.title, reconnect: twin.needsReconnect, canRead: twin.access.manage, syncedAt: s?.comments_synced_at?.toISOString() ?? null, error: twin.access.manage ? (s?.comments_error ?? null) : null };
 }

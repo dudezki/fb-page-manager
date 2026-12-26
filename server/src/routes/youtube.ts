@@ -8,6 +8,7 @@ import { inWorkspace } from "../workspace.js";
 import { youtubeOpen } from "../youtube/access.js";
 import { confirmChannel, disconnectChannel, dropAttempts, finishConnect, getTwin, otherConnectedPages, pendingChannel, saveTwinSettings, startConnect, type ConnectOutcome } from "../youtube/channels.js";
 import { copiesOn, dropFile, facebookCopy, finishFile, laterState, sendLater, startFile, thumbnailOnYouTube, uploadsNow } from "../youtube/later.js";
+import { channelNumbers } from "../youtube/analytics.js";
 import { changeChannelVideo, channelVideoDetails, channelVideos, deleteChannelVideo, setChannelThumbnail } from "../youtube/library.js";
 import { cancelCopy, getCopy, retryCopy } from "../youtube/plan.js";
 import { releaseCopy, sweepFiles } from "../youtube/upload.js";
@@ -128,6 +129,16 @@ export async function youtubeRoutes(app: FastifyInstance) {
       for (const m of movies) await releaseCopy(m).catch((e: unknown) => req.log.warn(e));
       await sweepFiles().catch((e: unknown) => req.log.warn(e));
       return { ...(await state(user.id, pageId)), toldGoogle };
+    }),
+  );
+
+  /** The channel's numbers for Home's YouTube band: totals, and the last 28 days where the channel gave the analytics permission. */
+  app.get(
+    "/api/pages/:id/youtube/numbers",
+    route(async (req) => {
+      const { user, pageId } = await pageOf(req);
+      await throttle(`youtube-numbers:${user.id}`, 120, 60);
+      return channelNumbers(pageId);
     }),
   );
 

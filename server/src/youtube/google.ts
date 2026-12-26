@@ -57,6 +57,7 @@ export const accessOf = (scopes: string[]): ChannelAccess => ({ manage: scopes.i
 const KNOWN_SCOPES: string[] = [...YOUTUBE_SCOPES, MANAGE_SCOPE, ANALYTICS_SCOPE];
 const API = "https://www.googleapis.com/youtube/v3";
 const UPLOAD = "https://www.googleapis.com/upload/youtube/v3";
+const ANALYTICS = "https://youtubeanalytics.googleapis.com/v2";
 const TOKEN = "https://oauth2.googleapis.com/token";
 
 async function send(url: string, init: RequestInit, timeoutMs = 30_000): Promise<Response> {
@@ -353,6 +354,34 @@ export interface ChannelTotals {
   uploads: string | null;
 }
 const count = (n: unknown): number | null => (typeof n === "string" && /^\d+$/.test(n) ? Number(n) : null);
+// ---- Analytics -------------------------------------------------------------------------------
+
+/** One day of a channel, as YouTube Analytics counts it. */
+export interface ChannelDay {
+  /** YYYY-MM-DD, in YouTube's own day. */
+  day: string;
+  views: number;
+  minutesWatched: number;
+  gained: number;
+  lost: number;
+}
+/**
+ * The channel's days between two dates, oldest first (YouTube Analytics `reports.query`, one request of that API's
+ * own quota). Needs the analytics permission. YouTube leaves out the newest two or three days, which it hasn't
+ * counted yet, and may leave out days with nothing; columns are read by name, as the answer orders them itself.
+ */
+export async function channelDays(access: string, channelId: string, startDate: string, endDate: string): Promise<ChannelDay[]> {
+  const p = new URLSearchParams({ ids: `channel==${channelId}`, startDate, endDate, metrics: "views,estimatedMinutesWatched,subscribersGained,subscribersLost", dimensions: "day", sort: "day" });
+  const t = await json<{ columnHeaders?: { name?: string }[]; rows?: unknown[][] }>(await send(`${ANALYTICS}/reports?${p}`, { headers: bearer(access) }));
+  const col = (name: string) => (t.columnHeaders ?? []).findIndex((h) => h.name === name);
+  const [d, v, m, g, l] = ["day", "views", "estimatedMinutesWatched", "subscribersGained", "subscribersLost"].map(col);
+  const n = (row: unknown[], i: number | undefined) => (i !== undefined && i >= 0 && Number.isFinite(Number(row[i])) ? Math.max(0, Number(row[i])) : 0);
+  return (t.rows ?? []).flatMap((r) => {
+    const day = d !== undefined && d >= 0 ? String(r[d]) : "";
+    return /^\d{4}-\d{2}-\d{2}$/.test(day) ? [{ day, views: n(r, v), minutesWatched: n(r, m), gained: n(r, g), lost: n(r, l) }] : [];
+  });
+}
+
 const httpsOnly = (u: string | undefined) => (u?.startsWith("https://") ? u : null);
 
 /** The channel this permission is for, with its totals. Null when the Google account has none. */

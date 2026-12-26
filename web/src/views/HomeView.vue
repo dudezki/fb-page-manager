@@ -7,6 +7,7 @@ import PostList from "../components/PostList.vue";
 import AiStatus from "../components/AiStatus.vue";
 import ContributorsBand from "../components/ContributorsBand.vue";
 import HomeTabs from "../components/home/HomeTabs.vue";
+import YouTubeBand from "../components/home/YouTubeBand.vue";
 import EarningsPane from "../components/home/EarningsPane.vue";
 import PageDataPane from "../components/home/PageDataPane.vue";
 import FacebookIcon from "../components/FacebookIcon.vue";
@@ -292,6 +293,9 @@ const confidenceLabel = { high: "High confidence", medium: "Medium confidence", 
             </component>
           </div>
         </section>
+
+        <!-- The channel's numbers under the Page's: super admin only, and only on a Page with a channel. -->
+        <YouTubeBand v-if="store.isOwner && store.selectedPage?.youtube" :page-id="store.selectedPage.id" :channel="store.selectedPage.youtube" class="mb-6 max-md:mb-3" />
 
         <ContributorsBand v-if="store.isOwner && data.contributors?.length" :people="data.contributors" class="mb-6 max-md:mb-3" />
 
