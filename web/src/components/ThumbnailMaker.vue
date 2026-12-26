@@ -62,6 +62,10 @@ const props = defineProps<{
   other?: string;
   /** The checkbox for the video's YouTube copy. */
   also?: Also;
+  /** Ready-made pictures to choose from where there is no video to read: a small copy to show, and how to get the full one. */
+  picks?: { preview: string; load: () => Promise<HTMLCanvasElement> }[];
+  /** What those pictures are, for the line under the preview: "YouTube's still". */
+  picksName?: string;
 }>();
 const open = defineModel<boolean>("open", { required: true });
 const emit = defineEmits<{ use: [jpeg: Blob, source: "frame" | "upload", worded: boolean]; other: [] }>();
@@ -93,6 +97,30 @@ const samplePic = computed(() => {
 });
 
 const pictureError = ref<string | null>(null);
+/** Which of the ready-made pictures is in use; null for the person's own image or a frame. */
+const picked = ref<number | null>(null);
+const picking = ref(false);
+let pickVisit = 0;
+async function usePick(i: number) {
+  const p = props.picks?.[i];
+  if (!p) return false;
+  const mine = ++pickVisit;
+  picked.value = i;
+  picking.value = true;
+  pictureError.value = null;
+  try {
+    const c = await p.load();
+    if (mine !== pickVisit) return false;
+    imagePic.value = asPicture(c);
+    source.value = "upload";
+    return true;
+  } catch (e) {
+    if (mine === pickVisit) pictureError.value = e instanceof Error ? e.message : String(e);
+    return false;
+  } finally {
+    if (mine === pickVisit) picking.value = false;
+  }
+}
 const fileInput = ref<HTMLInputElement | null>(null);
 /** Takes an image. False when it can't be used; the reason shows in the drawer. */
 async function setImage(file: File | undefined) {
@@ -101,6 +129,8 @@ async function setImage(file: File | undefined) {
   pictureError.value = null;
   try {
     imagePic.value = asPicture(await fileToCanvas(file, 2560));
+    pickVisit++;
+    picked.value = null;
     source.value = "upload";
     return true;
   } catch (e) {
@@ -326,6 +356,10 @@ const panel = computed(() => ({
   timeLabel: frameClock(time.value),
   measuring: measuring.value,
   other: props.other,
+  picks: props.picks?.map((p) => p.preview) ?? [],
+  pick: picked.value,
+  picking: picking.value,
+  picksName: props.picksName,
   disabled: props.saving,
 }));
 const chooseImage = () => fileInput.value?.click();
@@ -343,6 +377,12 @@ defineExpose({
     if (!(await setImage(file)) && !picture.value) source.value = props.videoSrc ? "frame" : "upload";
     open.value = true;
   },
+  /** Opens on the ready-made pictures, the middle one first. */
+  openPicks() {
+    source.value = "upload";
+    open.value = true;
+    if (picked.value === null || !imagePic.value) void usePick(Math.floor((props.picks?.length ?? 1) / 2));
+  },
   /** Remembers an image for later editing, without opening. */
   setImage,
   /** Forgets the image. */
@@ -359,7 +399,7 @@ defineExpose({
   <Drawer :open="open" wide title="Thumbnail" :subtitle="subtitle" :locked="saving || also?.sending" @close="open = false">
     <input ref="fileInput" type="file" accept="image/jpeg,image/png,image/webp" class="hidden" @change="setImage(($event.target as HTMLInputElement).files?.[0])" />
 
-    <PicturePanel v-if="!wide" v-bind="panel" v-model:design="design" v-model:time="time" @small="small = $event" @image="chooseImage" @frame="useFrame" @retry="startVideo" @other="emit('other')" />
+    <PicturePanel v-if="!wide" v-bind="panel" v-model:design="design" v-model:time="time" @small="small = $event" @image="chooseImage" @frame="useFrame" @retry="startVideo" @other="emit('other')" @pick="usePick" />
     <p v-if="tip" class="mb-4 text-small text-fg-2">{{ tip }}</p>
     <p v-if="note" class="mb-4 text-small text-fg-2">{{ note }}</p>
     <p v-if="shownError" role="alert" class="notice notice-bad mb-4">{{ shownError }}</p>
@@ -507,7 +547,7 @@ defineExpose({
 
     <template v-if="wide" #side>
       <div class="px-5 py-4">
-        <PicturePanel v-bind="panel" v-model:design="design" v-model:time="time" @small="small = $event" @image="chooseImage" @frame="useFrame" @retry="startVideo" @other="emit('other')" />
+        <PicturePanel v-bind="panel" v-model:design="design" v-model:time="time" @small="small = $event" @image="chooseImage" @frame="useFrame" @retry="startVideo" @other="emit('other')" @pick="usePick" />
       </div>
     </template>
 
