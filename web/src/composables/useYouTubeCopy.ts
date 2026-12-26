@@ -1,5 +1,5 @@
 import { computed, ref, watch } from "vue";
-import { bytesOf, DESCRIPTION_MAX_BYTES, forYouTube, TITLE_MAX, youtubeApi, type Twin, type YouTubeAsk, type YouTubeChoices } from "../lib/youtubeApi";
+import { askProblem, forYouTube, youtubeApi, type Twin, type YouTubeAsk, type YouTubeChoices } from "../lib/youtubeApi";
 
 /**
  * "Also post to YouTube" for the movie being prepared. The title and description follow the movie's own until the
@@ -57,16 +57,10 @@ export function useYouTubeCopy(pageId: () => string | null, movie: () => { id: s
   const own = computed(() => forYouTube(movie().title, movie().text));
   const title = computed({ get: () => edited.value.title ?? own.value.title, set: (v) => (edited.value.title = v) });
   const description = computed({ get: () => edited.value.description ?? own.value.description, set: (v) => (edited.value.description = v) });
-  /** What is still missing. The server checks the same. */
   const problem = computed(() => {
     if (loading.value) return "Checking this Page's YouTube channel…";
     if (!on.value) return null;
-    if (!title.value.trim()) return "Give the YouTube video a title.";
-    if ([...title.value.trim()].length > TITLE_MAX) return `The YouTube title is over ${TITLE_MAX} characters.`;
-    if (bytesOf(description.value.trim()) > DESCRIPTION_MAX_BYTES) return "The YouTube description is too long.";
-    if (/[<>]/.test(title.value + description.value)) return "YouTube doesn't take < or > in the title or description.";
-    if (choices.value.madeForKids === null || choices.value.syntheticMedia === null) return "Answer both YouTube questions.";
-    return null;
+    return askProblem(title.value, description.value, choices.value);
   });
   /** What to send with the post: never undefined, so what the screen shows is what happens. */
   const ask = computed<YouTubeAsk | null>(() =>

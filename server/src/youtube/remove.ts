@@ -3,7 +3,7 @@ import { decryptSecret } from "../security.js";
 import { inWorkspace } from "../workspace.js";
 import { disconnectChannel } from "./channels.js";
 import { giveBack } from "./google.js";
-import { releaseCopy } from "./upload.js";
+import { releaseCopy, sweepFiles } from "./upload.js";
 
 /**
  * Removes one channel for somebody who asked by email and can't press Disconnect (docs/youtube.md). For the operator,
@@ -37,6 +37,7 @@ export async function removeChannel(channelId: string, confirmed: boolean): Prom
     const { movies } = await disconnectChannel(c.page_id);
     let left = 0;
     for (const m of movies) await releaseCopy(m).catch(() => left++);
+    await sweepFiles();
     return left;
   });
   return { removed: true, say: `Removed ${what}. Google withdrew the permission. Videos on YouTube stay there.${files ? ` ${files} stored video${files === 1 ? "" : "s"} couldn't be deleted now; the daily clean-up does it.` : ""}` };

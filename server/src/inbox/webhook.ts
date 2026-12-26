@@ -1,4 +1,4 @@
-import { attachmentText, fromWebhookMessage, type Attachment } from "./attachments.js";
+import { attachmentText, fromWebhookComment, fromWebhookMessage, type Attachment } from "./attachments.js";
 import { createHmac, timingSafeEqual } from "node:crypto";
 
 /**
@@ -63,6 +63,7 @@ export interface CommentEvent {
   fromId: string;
   fromName: string;
   text: string;
+  attachments: Attachment[];
   at: Date;
 }
 
@@ -133,6 +134,7 @@ export function parseWebhook(body: unknown): InboxEvent[] {
         fromId: str(from?.id),
         fromName: str(from?.name),
         text: str(v.message),
+        attachments: fromWebhookComment(v),
         at: Number.isFinite(ts) && ts > 0 ? new Date(ts * 1000) : new Date(),
       });
     }

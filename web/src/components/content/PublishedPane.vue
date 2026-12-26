@@ -14,9 +14,11 @@ import Icon, { type IconName } from "../Icon.vue";
 import SkeletonRegion from "../SkeletonRegion.vue";
 import ThumbnailMaker from "../ThumbnailMaker.vue";
 import Modal from "../Modal.vue";
+import PostToYouTubeDrawer from "../PostToYouTubeDrawer.vue";
 import VideoDialog from "../VideoDialog.vue";
 import VideoPlayer from "../VideoPlayer.vue";
 import ThumbnailMark from "./ThumbnailMark.vue";
+import YouTubeMark from "./YouTubeMark.vue";
 import ThumbnailResultDrawer from "./ThumbnailResultDrawer.vue";
 import { bestKind, hasMark } from "../../lib/thumbnailResults";
 import VideosSkeleton from "../skeletons/VideosSkeleton.vue";
@@ -29,6 +31,8 @@ import NoPage from "../NoPage.vue";
 import StatusBar from "../StatusBar.vue";
 import MatchLine from "./MatchLine.vue";
 import { useOlderVideos } from "../../composables/useOlderVideos";
+import { isAway } from "../../lib/attention";
+import { youtubeApi, type CopyMark } from "../../lib/youtubeApi";
 import { usePlayerStore } from "../../stores/player";
 import { matches, postText, wordsOf } from "../../lib/search";
 
@@ -113,7 +117,9 @@ async function togglePin(v: PageVideo) {
 /** Keeps the keyboard, and the view, on a card that moved. An old one may have left the list: then the first card. */
 async function followCard(id: string) {
   await nextTick();
-  (document.querySelector<HTMLElement>(`[data-video-focus="${CSS.escape(id)}"]`) ?? document.querySelector<HTMLElement>("[data-video-focus]"))?.focus();
+  // A list row holds two: its first button, and on phones the options button in its place. Only one is shown.
+  const shown = (sel: string) => [...document.querySelectorAll<HTMLElement>(sel)].find((el) => el.offsetParent !== null);
+  (shown(`[data-video-focus="${CSS.escape(id)}"]`) ?? shown("[data-video-focus]"))?.focus();
 }
 
 // ---- Search (Figma 79): what is loaded, then older videos from Facebook. Its watchers are at the end, after the list ------------------------------------------
@@ -419,6 +425,48 @@ function putBack(videoId: string, thumbnail: string | null) {
   const v = [...pool.value, ...pinnedVideos.value].find((x) => x.id === videoId);
   if (v) updated(v, thumbnail);
 }
+// ---- YouTube (Figma 86): which videos are there or on their way, and sending one -----------------------------
+const copies = ref<Record<string, CopyMark>>({});
+const canSendToYouTube = ref(false);
+let copiesTimer: ReturnType<typeof setTimeout> | undefined;
+async function loadCopies() {
+  clearTimeout(copiesTimer);
+  const id = page.value?.id;
+  if (!id || !store.isOwner) return;
+  try {
+    const r = await youtubeApi.copies(id);
+    if (page.value?.id !== id) return;
+    copies.value = r.copies;
+    canSendToYouTube.value = r.canSend;
+  } catch {
+    // The list does its job without them.
+  }
+  clearTimeout(copiesTimer);
+  if (Object.values(copies.value).some((c) => MOVING.has(c.status))) copiesTimer = setTimeout(() => (isAway() ? (copiesTimer = setTimeout(loadCopies, 30_000)) : void loadCopies()), 30_000);
+}
+const MOVING = new Set(["waiting", "queued", "uploading", "processing"]);
+watch(() => page.value?.id, () => ((copies.value = {}), (canSendToYouTube.value = false), void loadCopies()), { immediate: true });
+onBeforeUnmount(() => clearTimeout(copiesTimer));
+const failedCopy = (v: PageVideo) => ["failed", "refused"].includes(copies.value[v.id]?.status ?? "");
+/** There and watchable: YouTube gives a link while it is still processing, which is too early. */
+const onYouTube = (v: PageVideo) => copies.value[v.id]?.status === "done" && !!copies.value[v.id]!.url;
+const copyText = (v: PageVideo) => {
+  const c = copies.value[v.id]!;
+  return c.status === "uploading" ? `YouTube ${Math.floor((c.progress ?? 0) * 100)}%` : c.status === "processing" ? "YouTube processing" : "YouTube waiting";
+};
+const offersYouTube = (v: PageVideo) => canSendToYouTube.value && !planned(v) && !copies.value[v.id];
+const youtubeFor = ref<PageVideo | null>(null);
+const youtubeOpen = ref(false);
+async function toYouTube(v: PageVideo) {
+  youtubeFor.value = v;
+  await nextTick(); // the drawer has to be there, closed, to slide in and load
+  youtubeOpen.value = true;
+}
+const youtubeInfo = computed(() => {
+  const v = youtubeFor.value!;
+  return { title: label(v), text: v.description ?? "", about: [about(v), day(v.createdAt)].filter(Boolean).join(" · "), thumbnail: v.thumbnail };
+});
+
 const compactFmt = new Intl.NumberFormat(undefined, {
   notation: "compact",
   maximumFractionDigits: 1,
@@ -794,7 +842,21 @@ function closeMenu(refocus = false) {
   menuFor.value = null;
   if (refocus) menuTrigger?.focus();
 }
+/** On phones the options are a sheet at the bottom of the screen, for the list's rows and the cards alike. */
+const sheetFor = ref<PageVideo | null>(null);
+const sheetOpen = ref(false);
+async function openSheet(v: PageVideo) {
+  sheetFor.value = v;
+  await nextTick(); // the sheet has to be there, closed, to slide in
+  sheetOpen.value = true;
+}
+async function pickFromSheet(action: Action | "pin" | "youtube") {
+  sheetOpen.value = false;
+  await nextTick(); // focus is back on the options button, where the next drawer returns it
+  pick(sheetFor.value!, action);
+}
 async function toggleMenu(v: PageVideo, e: MouseEvent) {
+  if (window.matchMedia("(width < 48rem)").matches) return openSheet(v);
   if (menuFor.value === v.id) return closeMenu();
   menuTrigger = e.currentTarget as HTMLElement;
   menuFor.value = v.id;
@@ -818,8 +880,9 @@ function onMenuKey(e: KeyboardEvent) {
     closeMenu(true);
   } else if (e.key === "Tab") closeMenu();
 }
-function pick(v: PageVideo, action: Action | "pin") {
+function pick(v: PageVideo, action: Action | "pin" | "youtube") {
   closeMenu();
+  if (action === "youtube") return toYouTube(v);
   if (action === "pin") return void togglePin(v);
   act(v, action);
 }
@@ -936,8 +999,8 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
     <ul v-else-if="items.length && layout === 'list'" class="fade-in divide-y divide-line border-y border-line">
       <li v-for="v in items" :key="v.id">
         <!-- A posted photo: its picture, its first line and where it is. No player, counts or thumbnail tools. -->
-        <div v-if="v.kind === 'photo'" class="flex items-center gap-4 px-4 py-3 transition-colors hoverable:focus-within:bg-raised hoverable:hover:bg-raised">
-          <RouterLink :to="{ name: 'post', params: { id: v.post.id } }" tabindex="-1" aria-hidden="true" class="grid h-[81px] w-36 shrink-0 place-items-center overflow-hidden rounded-md bg-black">
+        <div v-if="v.kind === 'photo'" class="flex items-center gap-4 px-4 py-3 transition-colors max-md:items-start max-md:gap-3 max-md:px-0 hoverable:focus-within:bg-raised hoverable:hover:bg-raised">
+          <RouterLink :to="{ name: 'post', params: { id: v.post.id } }" tabindex="-1" aria-hidden="true" class="grid h-[81px] w-36 shrink-0 max-md:h-[72px] max-md:w-32 place-items-center overflow-hidden rounded-md bg-black">
             <span v-if="v.post.kind === 'text'" class="grid size-full place-items-center bg-raised text-fg-3"><Icon name="edit" :size="20" /></span>
             <img v-else-if="v.post.imageId" :src="aiImageUrl(v.post.imageId)" alt="" class="size-full object-contain" loading="lazy" />
             <span v-else class="flex flex-col items-center gap-1 text-cap text-fg-3"><Icon name="image" /> No picture</span>
@@ -955,11 +1018,11 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
         </div>
         <div
           v-else
-          class="group relative flex items-center gap-4 px-4 py-3 transition-colors max-sm:flex-wrap hoverable:focus-within:bg-raised hoverable:hover:bg-raised"
-          :class="open?.id === v.id && 'hoverable:bg-raised'"
+          class="group relative flex items-center gap-4 px-4 py-3 transition-colors max-md:items-start max-md:gap-3 max-md:px-0 hoverable:focus-within:bg-raised hoverable:hover:bg-raised"
+          :class="[open?.id === v.id && 'hoverable:bg-raised', planned(v) && 'max-sm:flex-wrap']"
         >
           <!-- Thumbnail -->
-          <div class="relative grid h-[81px] w-36 shrink-0 place-items-center overflow-hidden rounded-md bg-black">
+          <div class="relative grid h-[81px] w-36 shrink-0 max-md:h-[72px] max-md:w-32 place-items-center overflow-hidden rounded-md bg-black">
             <img v-if="v.thumbnail" :src="v.thumbnail" alt="" class="size-full" :class="v.kind === 'reel' ? 'object-contain' : 'object-cover'" loading="lazy" />
             <span v-else class="flex flex-col items-center gap-1 text-cap text-fg-3"><Icon name="image" /> No thumbnail</span>
             <VideoPlayer v-if="page && v.playable !== false" compact :page-id="page.id" :video-id="v.id" :label="label(v)" :length-sec="v.lengthSec" :current="false" @start="openDialog(v)" />
@@ -975,10 +1038,13 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
               <template v-if="pinnedIds.has(v.id)"><Icon name="pin" :size="14" class="mr-1 inline-block align-[-2px] text-fg" /><span class="text-fg">Pinned</span> · </template
               >{{ v.kind === "reel" ? "Reel" : "Video" }}<template v-if="v.createdAt"> · {{ day(v.createdAt) }}</template
               ><template v-if="v.lengthSec"> · {{ duration(v.lengthSec) }}</template>
-              <a v-if="v.permalink" :href="v.permalink" target="_blank" rel="noopener noreferrer" class="ml-1 inline-flex items-center gap-0.5 hover:text-fg">
-                · Facebook <Icon name="arrow-up-right" :size="12" />
+              <br class="md:hidden" />
+              <a v-if="v.permalink" :href="v.permalink" target="_blank" rel="noopener noreferrer" class="ml-1 inline-flex items-center gap-0.5 hover:text-fg max-md:ml-0">
+                <span class="max-md:hidden">·</span> Facebook <Icon name="arrow-up-right" :size="12" />
               </a>
+              <span v-if="copies[v.id] && !failedCopy(v)" class="whitespace-nowrap"> · <YouTubeMark v-if="onYouTube(v)" :url="copies[v.id]!.url!" :label="label(v)" /><template v-else>{{ copyText(v) }}</template></span>
             </p>
+            <p v-if="failedCopy(v) && !planned(v)" class="mt-0.5 text-cap text-bad">YouTube upload failed. <button type="button" class="relative font-medium underline max-md:after:absolute max-md:after:-inset-x-2 max-md:after:-inset-y-3.5 max-md:after:content-['']" aria-haspopup="dialog" @click="toYouTube(v)">See why</button></p>
             <p v-if="refused[v.id] || pinFailed[v.id]" role="alert" class="mt-1 text-cap text-bad">{{ refused[v.id] || pinFailed[v.id] }}</p>
             <p v-if="(counts(v) || marks.has(v.id)) && !planned(v)" class="tnum mt-1.5 flex items-center gap-3 text-cap text-fg-2">
               <template v-for="c in counts(v) ?? []" :key="c.unit">
@@ -1000,16 +1066,17 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
             </button>
           </div>
           <!-- With a mouse the actions lie over the row's right edge and wait for hover or keyboard focus, so titles get the full width.
-               Touch screens and narrow windows can't rely on hover, so there they stay in the row, always visible.
+               Touch screens can't rely on hover, so there they stay in the row, always visible; phones get one options button.
                A scheduled movie has Post now there instead; its thumbnail is changed from its card. -->
           <div
             v-else
-            class="flex shrink-0 flex-wrap justify-end gap-1.5 transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100 max-sm:w-full max-sm:shrink max-sm:justify-start hoverable:absolute hoverable:inset-y-0 hoverable:right-0 hoverable:flex-nowrap hoverable:items-center hoverable:bg-[linear-gradient(to_right,transparent,var(--color-raised)_2.5rem)] hoverable:pr-4 hoverable:pl-14 hoverable:opacity-0"
+            class="flex shrink-0 flex-wrap justify-end gap-1.5 transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100 max-md:hidden hoverable:absolute hoverable:inset-y-0 hoverable:right-0 hoverable:flex-nowrap hoverable:items-center hoverable:bg-[linear-gradient(to_right,transparent,var(--color-raised)_2.5rem)] hoverable:pr-4 hoverable:pl-14 hoverable:opacity-0"
             :class="open?.id === v.id && 'opacity-100!'"
           >
             <button type="button" class="btn btn-secondary h-8 text-small" :data-video-focus="v.id" :aria-label="`${pinnedIds.has(v.id) ? 'Unpin' : 'Pin to top:'} ${label(v)}`" @click="togglePin(v)">
               <Icon :name="pinnedIds.has(v.id) ? 'unpin' : 'pin'" /> {{ pinnedIds.has(v.id) ? "Unpin" : "Pin" }}
             </button>
+            <button v-if="offersYouTube(v)" type="button" class="btn btn-secondary h-8 text-small" aria-haspopup="dialog" :aria-label="`Post to YouTube: ${label(v)}`" @click="toYouTube(v)"><Icon name="send" /> YouTube</button>
             <button
               v-for="a in ACTIONS"
               :key="a.mode"
@@ -1021,6 +1088,17 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
               <Icon :name="a.icon" /> {{ a.short }}
             </button>
           </div>
+          <button
+            v-if="!planned(v)"
+            type="button"
+            class="-mr-3 grid size-[44px] shrink-0 place-items-center self-start rounded-md text-fg-2 transition-colors hover:bg-hover md:hidden"
+            aria-haspopup="dialog"
+            :data-video-focus="v.id"
+            :aria-label="`Options for ${label(v)}`"
+            @click="openSheet(v)"
+          >
+            <Icon name="menu" />
+          </button>
         </div>
       </li>
     </ul>
@@ -1082,11 +1160,13 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
                   <p v-else-if="v.createdAt || v.permalink || pinnedIds.has(v.id)" class="tnum mt-0.5 text-cap text-fg-2">
                     <template v-if="pinnedIds.has(v.id)"><Icon name="pin" :size="14" class="mr-1 inline-block align-[-2px] text-fg" /><span class="text-fg max-md:sr-only">Pinned</span><span class="max-md:hidden"> · </span></template>
                     <span class="max-md:hidden">{{ day(v.createdAt) }}</span><span class="md:hidden">{{ day(v.createdAt, false) }}</span>
-                    {{ " " }}<a v-if="v.permalink" :href="v.permalink" target="_blank" rel="noopener noreferrer" class="pointer-events-auto mr-1.5 inline-flex items-center gap-0.5 hover:text-fg">
+                    {{ " " }}<a v-if="v.permalink" :href="v.permalink" target="_blank" rel="noopener noreferrer" class="pointer-events-auto mr-1 inline-flex items-center gap-0.5 hover:text-fg">
                       <template v-if="v.createdAt">· </template>Facebook <Icon name="arrow-up-right" :size="12" />
                     </a>
+                    <span v-if="copies[v.id] && !onYouTube(v) && !failedCopy(v)" class="mr-1.5 whitespace-nowrap">· {{ copyText(v) }}</span>
                     <ThumbnailMark v-if="marks.has(v.id)" :class="quietId !== v.id && 'pointer-events-auto'" :change="marks.get(v.id)!" @open="resultFor = marks.get(v.id)!" />
                   </p>
+                  <p v-if="failedCopy(v) && !planned(v)" class="mt-0.5 text-cap text-bad">YouTube upload failed. <button type="button" class="pointer-events-auto relative font-medium underline max-md:after:absolute max-md:after:-inset-x-2 max-md:after:-inset-y-3.5 max-md:after:content-['']" aria-haspopup="dialog" @click="toYouTube(v)">See why</button></p>
                   <!-- Beside the play button there is no room for it on phones once Post now is there. -->
                   <p v-if="v.playable === false" class="tnum mt-0.5 text-cap text-fg-2">{{ about(v) }}</p>
                   <p v-else-if="hasAction(v)" class="tnum mt-0.5 text-cap text-fg-2 md:hidden">{{ about(v) }}</p>
@@ -1103,13 +1183,14 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
                 </button>
               </template>
             </VideoPlayer>
-            <div class="pointer-events-none absolute top-2 left-2 max-w-[calc(100%-3.5rem)] transition-opacity duration-200 motion-reduce:transition-none max-md:max-w-[calc(100%-4rem)]" :class="quietId === v.id && 'opacity-0'">
+            <div class="pointer-events-none absolute top-2 left-2 flex max-w-[calc(100%-3.5rem)] flex-wrap gap-1.5 transition-opacity duration-200 motion-reduce:transition-none max-md:max-w-[calc(100%-4rem)]" :class="quietId === v.id && 'opacity-0'">
               <span v-if="planned(v)" class="scheduled-tag"><Icon name="clock" :size="14" /> Scheduled</span>
               <p v-else-if="counts(v)" class="tnum flex h-8 items-center gap-2.5 rounded-md border border-line-strong bg-app/85 px-2 text-cap text-fg max-md:h-7 max-md:gap-2 max-md:px-1.5">
                 <span v-for="c in counts(v)" :key="c.unit" class="pointer-events-auto inline-flex items-center gap-1" :title="`${c.value.toLocaleString()} ${c.unit}`">
                   <Icon :name="c.icon" :size="14" /> {{ compact(c.value) }}<span class="sr-only"> {{ c.unit }}</span>
                 </span>
               </p>
+              <YouTubeMark v-if="onYouTube(v)" chip :class="quietId !== v.id && 'pointer-events-auto'" :url="copies[v.id]!.url!" :label="label(v)" />
             </div>
           </div>
 
@@ -1153,6 +1234,16 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
                     @click="pick(v, 'pin')"
                   >
                     <Icon :name="pinnedIds.has(v.id) ? 'unpin' : 'pin'" class="text-fg-2" /> {{ pinnedIds.has(v.id) ? "Unpin" : "Pin to top" }}
+                  </button>
+                  <button
+                    v-if="offersYouTube(v)"
+                    type="button"
+                    role="menuitem"
+                    aria-haspopup="dialog"
+                    class="flex h-8 w-full items-center gap-2 rounded-sm px-2.5 text-left text-small text-fg hover:bg-hover focus-visible:bg-hover focus-visible:outline-none max-md:h-[44px] max-md:text-body"
+                    @click="pick(v, 'youtube')"
+                  >
+                    <Icon name="send" class="text-fg-2" /> Post to YouTube
                   </button>
                 </div>
                 <button
@@ -1424,6 +1515,29 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
     </template>
   </Drawer>
 
+  <Drawer v-if="sheetFor" :open="sheetOpen" :title="label(sheetFor)" :subtitle="about(sheetFor)" @close="sheetOpen = false">
+    <ul class="-mx-5 -my-2">
+      <template v-if="!planned(sheetFor)">
+        <li>
+          <button type="button" class="flex h-[52px] w-full items-center gap-3 px-5 text-left text-body text-fg active:bg-hover" @click="pickFromSheet('pin')">
+            <Icon :name="pinnedIds.has(sheetFor.id) ? 'unpin' : 'pin'" :size="20" class="text-fg-2" /> {{ pinnedIds.has(sheetFor.id) ? "Unpin" : "Pin to top" }}
+          </button>
+        </li>
+        <li v-if="offersYouTube(sheetFor)">
+          <button type="button" class="flex h-[52px] w-full items-center gap-3 px-5 text-left text-body text-fg active:bg-hover" aria-haspopup="dialog" @click="pickFromSheet('youtube')">
+            <Icon name="send" :size="20" class="text-fg-2" /> Post to YouTube
+          </button>
+        </li>
+        <li role="separator" class="my-2 border-t border-line" />
+      </template>
+      <li v-for="a in ACTIONS" :key="a.mode">
+        <button type="button" class="flex h-[52px] w-full items-center gap-3 px-5 text-left text-body text-fg active:bg-hover" @click="pickFromSheet(a.mode)">
+          <Icon :name="a.icon" :size="20" class="text-fg-2" /> {{ a.label }}
+        </button>
+      </li>
+    </ul>
+  </Drawer>
+  <PostToYouTubeDrawer v-if="youtubeFor && page" :open="youtubeOpen" :video="{ pageId: page.id, videoId: youtubeFor.id }" :info="youtubeInfo" @close="youtubeOpen = false" @changed="loadCopies" />
   <ThumbnailResultDrawer :change="resultFor" @close="resultFor = null" @put-back="putBack" />
 
   <p class="sr-only" role="status">{{ announce }}</p>

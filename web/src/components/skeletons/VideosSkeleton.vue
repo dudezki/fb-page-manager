@@ -20,23 +20,21 @@ onBeforeUnmount(() => ro?.disconnect());
 
 // Videos are mostly 16:9 with the odd tall one; Reels are all tall.
 const shapes = (c: number) => (props.reels ? ["aspect-[9/16]", "aspect-[9/16]"] : [["aspect-video", "aspect-[4/5]", "aspect-video"], ["aspect-[4/5]", "aspect-video", "aspect-video"], ["aspect-video", "aspect-video", "aspect-[4/5]"]][c % 3]!);
-// The row's three actions. On phones they wrap under the row, so their words size the placeholders.
-const actions = ["Upload", "Take a frame", "Generate artwork"];
 </script>
 
 <template>
   <SkeletonRegion :label="reels ? 'Loading Reels from Facebook…' : 'Loading videos from Facebook…'">
     <div v-if="layout === 'list'" class="divide-y divide-line border-y border-line">
-      <div v-for="i in 6" :key="i" class="flex items-center gap-4 px-4 py-3 max-sm:flex-wrap">
-        <span class="bone h-[81px] w-36 shrink-0 rounded-md" />
+      <div v-for="i in 6" :key="i" class="flex items-center gap-4 px-4 py-3 max-md:items-start max-md:gap-3 max-md:px-0">
+        <span class="bone h-[81px] w-36 shrink-0 max-md:h-[72px] max-md:w-32 rounded-md" />
         <div class="min-w-0 flex-1">
           <BoneLine :line="20" :class="['w-[70%]', 'w-[52%]', 'w-[64%]'][i % 3]" />
           <BoneLine :line="16" class="mt-0.5 w-48 max-w-full" />
+          <BoneLine :line="16" class="w-20 md:hidden" />
           <BoneLine :line="16" class="mt-1.5 w-24" />
         </div>
-        <div class="flex w-full flex-wrap gap-1.5 sm:hidden">
-          <span v-for="a in actions" :key="a" class="btn h-8 bg-raised text-small text-transparent"><span class="size-4 shrink-0" />{{ a }}</span>
-        </div>
+        <!-- The options button's room. -->
+        <span class="-mr-3 size-[44px] shrink-0 md:hidden" />
       </div>
     </div>
     <div v-else ref="el" class="flex items-start gap-4 max-md:gap-2.5">

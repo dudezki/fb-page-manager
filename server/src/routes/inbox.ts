@@ -7,6 +7,7 @@ import { inPageWorkspace } from "../workspace.js";
 import { config } from "../config.js";
 import { graphPost } from "../facebook/graph.js";
 import { getPage, getPageToken } from "../facebook/pages.js";
+import { chatComments } from "../inbox/commentChat.js";
 import { draftPromptPreview, draftReply } from "../inbox/draft.js";
 import { insightInput, readInsight } from "../inbox/insight.js";
 import { listSavedReplies, SAVED_LIMITS, saveSavedReplies } from "../inbox/savedReplies.js";
@@ -113,7 +114,7 @@ export async function inboxRoutes(app: FastifyInstance) {
       getPage(thread.pageId),
     ]);
     const savedReplies = replies.map((r) => ({ id: r.id, name: r.name, text: fillReply(r.text, { person: thread.personName, page: page?.name ?? "" }) }));
-    return { thread, items, draft, notes, person, insight, chatStyle, savedReplies, replyWindowMs: thread.kind === "message" ? windowLeftMs(thread.lastFanAt) : null,
+    return { thread, items, comments: await chatComments(thread, items), draft, notes, person, insight, chatStyle, savedReplies, replyWindowMs: thread.kind === "message" ? windowLeftMs(thread.lastFanAt) : null,
       agentWindowMs: thread.kind === "message" ? agentWindowLeftMs(thread.lastFanAt) : null };
   };
 

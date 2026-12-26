@@ -23,6 +23,7 @@ import { workspaceIsolationMigration } from "./migrations/workspaceIsolation.js"
 import { textPostsMigration } from "./migrations/textPosts.js";
 import { workspacesMigration } from "./migrations/workspaces.js";
 import { youtubeMigration } from "./migrations/youtube.js";
+import { youtubeLaterMigration } from "./migrations/youtubeLater.js";
 
 export const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 5, idleTimeoutMillis: 10_000, connectionTimeoutMillis: 10_000 });
 if (config.isVercel) attachDatabasePool(pool);
@@ -464,6 +465,7 @@ export const migrations: string[] = [
   // New posts start without #AIGenerated. See migrations/aiLabelOff.ts.
   aiLabelOffMigration,
   youtubeMigration,
+  youtubeLaterMigration,
 ];
 
 let readyPromise: Promise<void> | null = null;

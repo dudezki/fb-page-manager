@@ -1,0 +1,146 @@
+import { abortMultipart, blobInfo, completeMultipart, MAX_VIDEO_BYTES, newKey, signedPut, SINGLE_PUT_MAX, startMultipart, storageReady, storedFileProblem, VIDEO_TYPES } from "../batches/media.js";
+import { getBatch, type Batch } from "../batches/repository.js";
+import { one, q, tx } from "../db.js";
+import { ThumbError } from "../facebook/thumbnails.js";
+import { currentUserId } from "../spend/context.js";
+import { currentWorkspace } from "../workspace.js";
+import { mustBeOpen, youtubeOpen } from "./access.js";
+import { getTwin } from "./channels.js";
+import { facebookFile } from "./facebookFile.js";
+import { YouTubeError } from "./google.js";
+import { channelFor, getCopy, KEEP_DAYS, MAY_SEND_AFRESH, waitingOriginal, type YouTubeAsk, type YouTubeCopy, type YouTubeStatus } from "./plan.js";
+
+/**
+ * "Post to YouTube" for a video that is already on Facebook, posted here or not. One video at a time, each with its own
+ * yes. upload.ts sends it like any other. Its file: the original while it is kept, Facebook's copy, or the original
+ * uploaded again for this alone.
+ */
+export interface Posted {
+  pageId: string;
+  videoId: string;
+}
+export type Source = "stored" | "facebook" | "upload";
+
+async function movieOf({ pageId, videoId }: Posted): Promise<Batch | null> {
+  const b = await one<{ id: string }>("SELECT id FROM batches WHERE page_id = $1 AND fb_video_id = $2 AND workspace_id = $3 LIMIT 1", [pageId, videoId, currentWorkspace()]);
+  return b ? getBatch(b.id) : null;
+}
+const NOT_POSTED: Partial<Record<Batch["status"], string>> = {
+  removed: "Facebook no longer has this video.",
+  scheduled: "This video isn't live on Facebook yet.",
+};
+
+/** What the video's page shows. Asks nothing of Facebook, so it can be read each time. */
+export async function laterState(v: Posted) {
+  const [copy, movie, twin] = await Promise.all([getCopy(v), movieOf(v), getTwin(v.pageId)]);
+  const original = movie ? await waitingOriginal(movie.id) : null;
+  return {
+    copy,
+    channel: twin && youtubeOpen() ? { title: twin.title, needsReconnect: twin.needsReconnect } : null,
+    original: original ? { bytes: Number(original.bytes), until: original.until.toISOString() } : null,
+    canSend: (!copy || copy.canSend) && (!movie || movie.status === "published"),
+  };
+}
+
+/** How big Facebook's copy is, or null when Facebook gives no file for this video. */
+export async function facebookCopy(v: Posted): Promise<{ bytes: number } | null> {
+  try {
+    return { bytes: (await facebookFile(v.pageId, v.videoId)).bytes };
+  } catch (e) {
+    if (e instanceof ThumbError && e.status === 404) return null;
+    throw e;
+  }
+}
+
+/** Which of a Page's videos are on YouTube, or on their way. */
+export async function copiesOn(pageId: string): Promise<Record<string, { status: YouTubeStatus; progress: number | null; url: string | null }>> {
+  const rows = await q<{ video: string; status: YouTubeStatus; total: string | null; sent: string; youtube_id: string | null }>(
+    `SELECT COALESCE(u.fb_video_id, b.fb_video_id) AS video, u.status, u.bytes_total AS total, u.bytes_sent AS sent, u.youtube_id
+     FROM youtube_uploads u LEFT JOIN batches b ON b.id = u.batch_id
+     WHERE u.workspace_id = $1 AND COALESCE(u.page_id, b.page_id) = $2 AND COALESCE(u.fb_video_id, b.fb_video_id) IS NOT NULL AND u.status <> 'cancelled'`,
+    [currentWorkspace(), pageId],
+  );
+  return Object.fromEntries(
+    rows.map((r) => [
+      r.video,
+      { status: r.status, progress: r.status === "uploading" && Number(r.total) > 0 ? Math.min(1, Number(r.sent) / Number(r.total)) : null, url: r.youtube_id ? `https://www.youtube.com/watch?v=${encodeURIComponent(r.youtube_id)}` : null },
+    ]),
+  );
+}
+
+/** Where the bytes come from, checked before the person's yes is written down. */
+async function fileFor(v: Posted, movie: Batch | null, source: Source, path: string | undefined): Promise<{ bytes: number; path: string | null; fingerprint: string | null }> {
+  if (source === "facebook") {
+    try {
+      const f = await facebookFile(v.pageId, v.videoId);
+      return { ...f, path: null };
+    } catch (e) {
+      if (e instanceof ThumbError && e.status === 404) throw new YouTubeError("Facebook doesn't offer this video's file. Choose the original instead.", 409);
+      throw e;
+    }
+  }
+  if (source === "stored") {
+    if (!movie?.videoPath || !(await waitingOriginal(movie.id))) throw new YouTubeError("The original was already deleted here. Send Facebook's copy, or choose the original again.", 409);
+    const problem = storedFileProblem("video", await blobInfo(movie.videoPath), movie.videoBytes);
+    if (problem) throw new YouTubeError(problem, 409);
+    return { bytes: movie.videoBytes!, path: null, fingerprint: null };
+  }
+  if (!path || !(await ownFile(v, path))) throw new YouTubeError("Choose the original video first.", 400);
+  const info = await blobInfo(path);
+  const problem = storedFileProblem("video", info);
+  if (problem) throw new YouTubeError(problem, 400);
+  return { bytes: info!.size, path, fingerprint: null };
+}
+
+export async function sendLater(v: Posted, ask: YouTubeAsk, source: Source, path?: string): Promise<YouTubeCopy> {
+  mustBeOpen(409);
+  const [ref, movie] = [await channelFor(v.pageId, ask), await movieOf(v)];
+  if (movie && movie.status !== "published") throw new YouTubeError(NOT_POSTED[movie.status] ?? "This video isn't on Facebook yet.", 409);
+  const file = await fileFor(v, movie, source, path);
+  await tx(async (c) => {
+    // One that ended without a video on YouTube makes room for this one; any other stays.
+    await c.query(`DELETE FROM youtube_uploads u WHERE u.workspace_id = $1 AND ((u.page_id = $2 AND u.fb_video_id = $3) OR u.batch_id = $4) AND ${MAY_SEND_AFRESH}`, [currentWorkspace(), v.pageId, v.videoId, movie?.id ?? null]);
+    const { rowCount } = await c.query(
+      `INSERT INTO youtube_uploads (workspace_id, channel_ref, batch_id, page_id, fb_video_id, source, file_path, fingerprint, notify, title, description, visibility, made_for_kids, synthetic_media, approved_by, status, bytes_total, keep_until)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, false, $9, $10, $11, $12, $13, $14, 'queued', $15, now() + ${KEEP_DAYS} * interval '1 day') ON CONFLICT DO NOTHING`,
+      [currentWorkspace(), ref, movie?.id ?? null, v.pageId, v.videoId, source, file.path, file.fingerprint, ask.title, ask.description, ask.visibility, ask.madeForKids, ask.syntheticMedia, currentUserId(), file.bytes],
+    );
+    if (!rowCount) throw new YouTubeError("This video is already on YouTube, or on its way. Reload the page.", 409);
+    if (file.path) {
+      const used = await c.query("UPDATE youtube_files SET used_at = now(), multipart_id = NULL WHERE path = $1 AND used_at IS NULL", [file.path]);
+      if (!used.rowCount) throw new YouTubeError("Choose the original video again.", 409);
+    }
+  });
+  return (await getCopy(v))!;
+}
+
+// ---- The original, uploaded again -----------------------------------------------------------------
+
+const ownFile = (v: Posted, path: string) =>
+  one<{ multipart_id: string | null }>("SELECT multipart_id FROM youtube_files WHERE path = $1 AND workspace_id = $2 AND page_id = $3 AND fb_video_id = $4 AND used_at IS NULL", [path, currentWorkspace(), v.pageId, v.videoId]);
+
+/** Links for the browser to send the file straight to private storage. Unused after a day, it is deleted. */
+export async function startFile(v: Posted, f: { name: string; size: number; contentType: string }) {
+  mustBeOpen(409);
+  if (!(await getTwin(v.pageId))) throw new YouTubeError("This Page has no YouTube channel.", 409);
+  if (!storageReady()) throw new YouTubeError("File storage is not set up yet.", 503);
+  if (!VIDEO_TYPES.includes(f.contentType)) throw new YouTubeError("Upload an MP4 video.", 400);
+  if (f.size > MAX_VIDEO_BYTES) throw new YouTubeError("That file is too large (limit 10 GB).", 413);
+  const key = newKey("", f.name, `youtube/${v.pageId}/`);
+  const parts = f.size > SINGLE_PUT_MAX ? await startMultipart(key, f.contentType, f.size) : null;
+  await q("INSERT INTO youtube_files (path, workspace_id, page_id, fb_video_id, multipart_id) VALUES ($1, $2, $3, $4, $5)", [key, currentWorkspace(), v.pageId, v.videoId, parts?.uploadId ?? null]);
+  return parts ? { mode: "multipart" as const, key, ...parts } : { mode: "single" as const, key, url: await signedPut(key) };
+}
+export async function finishFile(v: Posted, key: string, parts: { partNumber: number; etag: string }[]) {
+  const f = await ownFile(v, key);
+  if (!f?.multipart_id) throw new YouTubeError("That upload is no longer open. Choose the file again.", 409);
+  await completeMultipart(key, f.multipart_id, parts);
+  await q("UPDATE youtube_files SET multipart_id = NULL WHERE path = $1", [key]);
+}
+/** The person stopped it, or chose another file: the next clean-up deletes what arrived. */
+export async function dropFile(v: Posted, key: string) {
+  const f = await ownFile(v, key);
+  if (!f) return;
+  if (f.multipart_id) await abortMultipart(key, f.multipart_id);
+  await q("UPDATE youtube_files SET used_at = now(), multipart_id = NULL WHERE path = $1 AND used_at IS NULL", [key]);
+}

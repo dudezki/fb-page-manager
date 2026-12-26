@@ -50,7 +50,7 @@ const VIDEO = Buffer.alloc(PART * 2 + 1000, 7);
 const SCOPES = "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly";
 
 // ---- The stand-ins ----
-interface Session { meta: { snippet: { title: string; description: string }; status: Record<string, unknown> }; received: number; total: number; videoId: string | null; gone: boolean; by: string }
+interface Session { notify: string | null; meta: { snippet: { title: string; description: string }; status: Record<string, unknown> }; received: number; total: number; videoId: string | null; gone: boolean; by: string }
 let files: Map<string, { bytes: Buffer; type: string }>;
 let sessions: Session[];
 let google: {
@@ -60,7 +60,7 @@ let google: {
   /** The part arrives, but its answer is lost. */
   loseAnswer: boolean; openError: { status: number; reason: string } | null; state: { uploadStatus: string; failureReason?: string; rejectionReason?: string };
 };
-let facebook: { fail: boolean; posts: string[]; onFinish: (() => void) | null };
+let facebook: { fail: boolean; posts: string[]; onFinish: (() => void) | null; /** The file Facebook gives for a published video; null for none. */ file: Buffer | null; owner: string; reads: number };
 const realFetch = globalThis.fetch;
 const no = (status: number, reason: string) => Response.json({ error: { code: status, message: `stand-in: ${reason}`, errors: [{ reason }] } }, { status });
 
@@ -72,12 +72,22 @@ async function standIn(input: unknown, init?: RequestInit): Promise<Response> {
   if (url.hostname === "storage.test") {
     const key = decodeURIComponent(url.pathname.slice(3));
     const f = files.get(key);
+    if (method === "POST" && url.searchParams.has("uploads")) return new Response("<UploadId>up-1</UploadId>");
+    if (method === "POST") return files.set(key, { bytes: VIDEO, type: "video/mp4" }), new Response("<ok/>");
     if (method === "DELETE") return files.delete(key), new Response(null, { status: 204 });
     if (!f) return new Response(null, { status: 404 });
     if (method === "HEAD") return new Response(null, { headers: { "content-length": String(f.bytes.length), "content-type": f.type } });
     const m = /bytes=(\d+)-(\d+)/.exec(headers.get("range") ?? "");
     return new Response(new Uint8Array(m ? f.bytes.subarray(Number(m[1]), Number(m[2]) + 1) : f.bytes), { status: m ? 206 : 200, headers: { "content-type": f.type } });
   }
+  if (url.hostname === "video.fbcdn.net") {
+    facebook.reads++;
+    if (!facebook.file) return new Response(null, { status: 404 });
+    const [, from, to] = /^bytes=(\d+)-(\d+)$/.exec(headers.get("range")!)!.map(Number) as [number, number, number];
+    const part = facebook.file!.subarray(from, to + 1);
+    return new Response(new Uint8Array(part), { status: 206, headers: { "content-type": "video/mp4", "content-range": `bytes ${from}-${from + part.length - 1}/${facebook.file!.length}` } });
+  }
+  if (url.hostname === "graph.facebook.com" && url.searchParams.get("fields") === "source,from") return Response.json({ from: { id: facebook.owner }, ...(facebook.file ? { source: "https://video.fbcdn.net/v.mp4" } : {}) });
   if (url.hostname === "graph.facebook.com" || url.hostname === "rupload.test") {
     if (method === "GET") return Response.json({ permalink_url: "/reel/1" });
     const body = init?.body instanceof URLSearchParams ? init.body : new URLSearchParams();
@@ -122,7 +132,7 @@ async function standIn(input: unknown, init?: RequestInit): Promise<Response> {
   if (url.pathname.endsWith("/channels")) return channel ? Response.json({ items: [{ id: channel.id, snippet: { title: channel.title, customUrl: "@twin", thumbnails: { default: { url: "https://yt3.test/p.jpg" } } } }] }) : no(401, "youtubeSignupRequired");
   if (url.pathname === "/upload/youtube/v3/videos") {
     if (google.openError) return no(google.openError.status, google.openError.reason);
-    sessions.push({ meta: JSON.parse(String(init!.body)), received: 0, total: Number(headers.get("x-upload-content-length")), videoId: null, gone: false, by });
+    sessions.push({ notify: url.searchParams.get("notifySubscribers"), meta: JSON.parse(String(init!.body)), received: 0, total: Number(headers.get("x-upload-content-length")), videoId: null, gone: false, by });
     return new Response(null, { headers: { location: `https://www.googleapis.com/session?n=${sessions.length - 1}` } });
   }
   if (url.pathname.endsWith("/thumbnails/set")) return google.thumbnails.push(url.searchParams.get("videoId")!), google.thumbnailStatus === 200 ? Response.json({}) : no(google.thumbnailStatus, "forbidden");
@@ -197,9 +207,9 @@ beforeEach(async () => {
   files = new Map();
   sessions = [];
   google = { scope: SCOPES, busy: false, refresh: "refresh-token", channel: { id: "UC1", title: "Twin" }, lost: false, dead: [], owners: {}, revoked: [], exchanged: [], thumbnails: [], thumbnailStatus: 200, onPart: null, loseAnswer: false, openError: null, state: { uploadStatus: "processed" } };
-  facebook = { fail: false, posts: [], onFinish: null };
+  facebook = { fail: false, posts: [], onFinish: null, file: Buffer.alloc(PART * 2 + 77, 3), owner: PAGE, reads: 0 };
   Object.assign(config.youtube, { on: true, workspaces: [FIRST_WORKSPACE, OTHER_WORKSPACE] });
-  if (TEST_DB) for (const t of ["youtube_channels", "youtube_connect_attempts", "youtube_daily_use", "batches", "login_attempts"]) await q(`DELETE FROM ${t}`);
+  if (TEST_DB) for (const t of ["youtube_channels", "youtube_connect_attempts", "youtube_daily_use", "youtube_files", "batches", "login_attempts"]) await q(`DELETE FROM ${t}`);
 });
 after(async () => {
   globalThis.fetch = realFetch;
@@ -857,4 +867,188 @@ test("the operator's removal looks first, tells Google before deleting, and touc
   assert.ok(google.revoked.length && google.revoked.every((t) => t === "refresh-token"));
   assert.deepEqual([await left(), await q("SELECT 1 FROM youtube_uploads"), stored(id)], [["UC2"], [], false]);
   assert.match((await removeChannel("UC1", true)).say, /Nothing is stored/);
+});
+
+// ---- Later, for a video already on Facebook ----
+const later = (video: string, path = "", page = PAGE) => `/api/pages/${page}/videos/${video}/youtube${path}`;
+let numbers = 5000;
+/** A movie posted to Facebook only; the stand-in Facebook gives every one the same id, so each gets its own. */
+async function posted() {
+  const id = await movie();
+  assert.equal((await post(id, null)).body.batch.status, "published");
+  const video = String(++numbers);
+  await q("UPDATE batches SET fb_video_id = $2 WHERE id = $1", [id, video]);
+  return { id, video };
+}
+const send = (video: string, o: object = {}, who = "owner") => call(who, "POST", later(video), { ...ask(o), source: "facebook", ...o });
+const state = async (video: string) => (await call("owner", "GET", later(video))).body;
+
+test("a movie posted to Facebook only keeps its original 7 days, where a channel is connected, and can go to YouTube in that time", { skip }, async () => {
+  await connect();
+  const { id, video } = await posted();
+  assert.ok(stored(id));
+  assert.equal(await releasePostedVideos(), 0);
+  const s = await state(video);
+  assert.deepEqual([s.copy, s.canSend, s.original.bytes, s.channel], [null, true, VIDEO.length, { title: "Twin", needsReconnect: false }]);
+  assert.ok(Math.abs(Date.parse(s.original.until) - Date.now() - 7 * 86400_000) < 60_000);
+  await cron();
+  assert.equal(sessions.length, 0, "nothing goes by itself");
+
+  const r = await send(video, { source: "stored" });
+  assert.deepEqual([r.status, r.body.copy.status, r.body.canSend], [200, "queued", false], r.text);
+  assert.equal((await send(video, { source: "stored" })).status, 409, "once only");
+  await cron();
+  await cron();
+  assert.deepEqual([sessions.length, sessions[0]!.received, sessions[0]!.notify], [1, VIDEO.length, "false"], "the original, without telling subscribers");
+  assert.equal(facebook.reads, 0);
+  assert.equal((await copy(id)).status, "done", "the movie's page shows the same copy");
+  assert.ok(!stored(id));
+  assert.equal((await send(video)).status, 409);
+  const list = (await call("owner", "GET", `/api/pages/${PAGE}/youtube/copies`)).body;
+  assert.deepEqual([list.canSend, list.copies[video].status, list.copies[video].url], [true, "done", "https://www.youtube.com/watch?v=vid0"]);
+});
+
+test("an original nobody sent goes after 7 days, and at once when the channel is disconnected or YouTube is closed", { skip }, async () => {
+  await connect();
+  const [old, closed, cut] = [await posted(), await posted(), await posted()];
+  await q("UPDATE batches SET submitted_at = now() - interval '7 days 1 minute' WHERE id = $1", [old.id]);
+  assert.equal(await releasePostedVideos(), 1);
+  assert.ok(!stored(old.id) && stored(closed.id));
+  assert.equal((await send(old.video, { source: "stored" })).status, 409);
+  await call("owner", "DELETE", `/api/pages/${PAGE}/youtube`);
+  assert.ok(!stored(closed.id) && !stored(cut.id));
+  await connect();
+  const last = await posted();
+  Object.assign(config.youtube, { workspaces: [OTHER_WORKSPACE] });
+  assert.equal(await releasePostedVideos(), 1);
+  assert.ok(!stored(last.id));
+});
+
+test("an older video goes up from Facebook's copy, in rounds, whether or not it was posted here", { skip }, async () => {
+  await connect();
+  assert.equal((await call("owner", "GET", later("4001", "/facebook-file"))).body.file.bytes, facebook.file!.length);
+  assert.equal((await send("4001")).status, 200);
+  let cut = 0;
+  google.onPart = (_s, from) => {
+    if (from > 0 && !cut++) throw new Error("connection lost");
+  };
+  await cron();
+  assert.equal((await state("4001")).copy.status, "uploading");
+  await cron();
+  await cron();
+  assert.deepEqual([sessions.length, sessions[0]!.received, (await state("4001")).copy.status], [1, facebook.file!.length, "done"]);
+
+  const { id, video } = await posted();
+  await q("UPDATE batches SET submitted_at = now() - interval '30 days' WHERE id = $1", [id]);
+  await releasePostedVideos();
+  assert.equal((await send(video)).status, 200);
+  await cron();
+  await cron();
+  assert.equal((await copy(id)).status, "done");
+});
+
+test("an upload never goes on with a different file from Facebook", { skip }, async () => {
+  await connect();
+  await send("4002");
+  google.onPart = (_s, from) => {
+    if (from > 0) throw new Error("connection lost");
+  };
+  await cron();
+  google.onPart = null;
+  facebook.file = Buffer.alloc(PART * 2 + 77, 4); // same size, other content
+  await cron();
+  assert.equal(sessions[0]!.videoId, null);
+  await cron();
+  assert.deepEqual([sessions.length, sessions[1]!.received], [2, facebook.file.length]);
+});
+
+test("without a file from Facebook nothing is written down, and another Page's video is refused", { skip }, async () => {
+  await connect();
+  facebook.file = null;
+  assert.equal((await call("owner", "GET", later("4003", "/facebook-file"))).body.file, null);
+  assert.equal((await send("4003")).status, 409);
+  facebook.file = VIDEO;
+  facebook.owner = "999";
+  assert.equal((await send("4004")).status, 409);
+  assert.deepEqual(await q("SELECT 1 FROM youtube_uploads"), []);
+  // Gone between the yes and its turn: it ends, and the person may choose again.
+  facebook.owner = PAGE;
+  await send("4005");
+  facebook.file = null;
+  await cron();
+  const s = await state("4005");
+  assert.deepEqual([s.copy.status, s.canSend, sessions.length], ["refused", true, 0]);
+  assert.match(s.copy.error, /Send the original/);
+  facebook.file = VIDEO;
+  assert.equal((await send("4005", { title: "Again" })).body.copy.title, "Again");
+});
+
+test("the original can be uploaded again for YouTube alone, and is deleted once it isn't needed", { skip }, async () => {
+  await connect();
+  const file = { name: "My film.mp4", size: VIDEO.length, contentType: "video/mp4" };
+  assert.equal((await call("owner", "POST", later("4006", "/file"), { ...file, contentType: "text/html" })).status, 400);
+  const { key, mode } = (await call("owner", "POST", later("4006", "/file"), file)).body;
+  assert.equal(mode, "single");
+  assert.equal((await send("4006", { source: "upload", file: key })).status, 400, "not there yet");
+  files.set(key, { bytes: VIDEO, type: "video/mp4" });
+  assert.equal((await send("4007", { source: "upload", file: key })).status, 400, "it is for another video");
+  assert.equal((await send("4006", { source: "upload", file: "batches/x/v.mp4" })).status, 400);
+  assert.equal((await send("4006", { source: "upload", file: key })).status, 200);
+  await cron();
+  assert.ok(files.has(key));
+  await cron();
+  assert.deepEqual([(await state("4006")).copy.status, sessions[0]!.received, files.has(key)], ["done", VIDEO.length, false]);
+  assert.deepEqual(await q("SELECT 1 FROM youtube_files"), []);
+
+  // A big one goes in parts; one that was never used goes after a day; a dropped one at the next pass.
+  const big = (await call("owner", "POST", later("4008", "/file"), { ...file, size: 70 * 1024 ** 2 })).body;
+  assert.deepEqual([big.mode, big.urls.length], ["multipart", 2]);
+  assert.equal((await call("owner", "POST", later("4008", "/file/complete"), { key: big.key, parts: [{ partNumber: 1, etag: "a" }, { partNumber: 2, etag: "b" }] })).status, 200);
+  await cron();
+  assert.ok(files.has(big.key));
+  await q("UPDATE youtube_files SET created_at = now() - interval '25 hours'");
+  await cron();
+  assert.ok(!files.has(big.key));
+  const dropped = (await call("owner", "POST", later("4008", "/file"), file)).body.key;
+  files.set(dropped, { bytes: VIDEO, type: "video/mp4" });
+  await call("owner", "POST", later("4008", "/file/drop"), { key: dropped });
+  await cron();
+  assert.ok(!files.has(dropped));
+});
+
+test("a later copy can be stopped, tried again and disconnected like any other", { skip }, async () => {
+  await connect();
+  const { key } = (await call("owner", "POST", later("4009", "/file"), { name: "a.mp4", size: 5, contentType: "video/mp4" })).body;
+  files.set(key, { bytes: VIDEO, type: "video/mp4" });
+  await send("4009", { source: "upload", file: key });
+  const stopped = await call("owner", "DELETE", later("4009"));
+  assert.deepEqual([stopped.body.copy.status, stopped.body.canSend, files.has(key)], ["cancelled", true, false]);
+
+  await send("4009");
+  await q("UPDATE youtube_uploads SET status = 'failed'");
+  assert.equal((await call("owner", "POST", later("4009", "/retry"))).body.copy.status, "queued");
+  // One that may be on YouTube already is never sent afresh from here.
+  await q("UPDATE youtube_uploads SET status = 'failed', last_part_sent = true");
+  assert.equal((await send("4009")).status, 409);
+
+  const other = (await call("owner", "POST", later("4010", "/file"), { name: "a.mp4", size: 5, contentType: "video/mp4" })).body.key;
+  files.set(other, { bytes: VIDEO, type: "video/mp4" });
+  await send("4010", { source: "upload", file: other });
+  await call("owner", "DELETE", `/api/pages/${PAGE}/youtube`);
+  assert.ok(!files.has(other));
+  assert.deepEqual(await q("SELECT 1 FROM youtube_uploads"), []);
+});
+
+test("sending later is for the super admin of the Page's workspace, with every answer, to the channel they saw", { skip }, async () => {
+  await connect();
+  assert.equal((await send("4011", {}, "helper")).status, 403);
+  assert.equal((await send("4011", {}, "stranger")).status, 404);
+  assert.equal((await send("4011", { madeForKids: null })).status, 400);
+  assert.equal((await send("4011", { channelId: "UC9" })).status, 409);
+  const { id, video } = await posted();
+  await q("UPDATE batches SET status = 'scheduled', scheduled_for = now() + interval '1 day' WHERE id = $1", [id]);
+  assert.deepEqual([(await state(video)).canSend, (await send(video)).status], [false, 409], "not live yet");
+  Object.assign(config.youtube, { workspaces: [] });
+  assert.equal((await send("4011")).status, 409);
+  assert.deepEqual([(await state("4011")).channel, await q("SELECT 1 FROM youtube_uploads")], [null, []]);
 });

@@ -653,7 +653,7 @@ async function applyComment(ev: CommentEvent) {
     threadId = found.id;
   }
   const fresh = await upsertItems(threadId, [
-    { fbId: ev.commentId, fromPage, senderId: ev.fromId, senderName: ev.fromName, text: ev.text, createdAt: ev.at },
+    { fbId: ev.commentId, fromPage, senderId: ev.fromId, senderName: ev.fromName, text: ev.text, createdAt: ev.at, attachments: ev.attachments },
   ]);
   await refreshThread(threadId, { created, initialUnread: !fromPage, newFanItems: fresh });
 }
