@@ -101,13 +101,16 @@ const fatal = (e: unknown) => e instanceof GraphError && (e.isTokenProblem || e.
 
 /**
  * What the parts must be multiplied by to be in the totals' unit: 1 when they already add up to them, a millionth
- * when they are in millionths. Null when they are neither (or there is nothing to compare), and then nothing is kept.
+ * when they are in millionths, 100 when they are in hundreds (what Facebook sent on 2026-12-26: the split summed to
+ * exactly 0.01 of totals the owner had checked against Facebook's own figure). Null when they are none of these (or
+ * there is nothing to compare), and then nothing is kept.
  */
 export function partsScale(parts: number, total: number): number | null {
   if (!(parts > 0) || !(total > 0)) return null;
   const near = (r: number) => r > 0.9 && r < 1.1;
   if (near(parts / total)) return 1;
   if (near(parts / 1e6 / total)) return 1e-6;
+  if (near((parts * 100) / total)) return 100;
   return null;
 }
 

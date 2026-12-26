@@ -189,6 +189,8 @@ test("an answer nobody can read keeps the last state and is reported", { skip },
 test("parts are scaled by what the same days' totals say, or left out", () => {
   assert.equal(partsScale(101.2, 100), 1);
   assert.equal(partsScale(99_400_000, 100), 1e-6);
+  assert.equal(partsScale(1.004, 100), 100);
+  assert.equal(partsScale(1.3, 100), null);
   assert.equal(partsScale(10_000, 100), null); // cents, or something else: not guessed at
   assert.equal(partsScale(0, 100), null);
   assert.equal(partsScale(5, 0), null);
