@@ -85,17 +85,19 @@ export interface PageChannel {
   title: string;
   handle: string | null;
   needsReconnect: boolean;
+  /** The channel gave the analytics permission, so Home shows its last 28 days. */
+  analytics: boolean;
   /** As of the last daily check. Null when the channel hides its count, or it hasn't been checked yet. */
   subscribers: number | null;
 }
 /** Each Page's channel in this workspace, for the Page switcher: its name, handle, subscribers and whether it must be reconnected. */
 export async function channelsByPage(): Promise<Map<string, PageChannel>> {
   if (!youtubeOpen()) return new Map();
-  const rows = await q<{ page_id: string; channel_id: string; title: string; handle: string | null; lost: boolean; subscribers: number | null }>(
-    "SELECT page_id, channel_id, title, handle, refresh_token_enc IS NULL AS lost, subscribers FROM youtube_channels WHERE workspace_id = $1",
+  const rows = await q<{ page_id: string; channel_id: string; title: string; handle: string | null; lost: boolean; subscribers: number | null; scopes: string[] }>(
+    "SELECT page_id, channel_id, title, handle, refresh_token_enc IS NULL AS lost, subscribers, scopes FROM youtube_channels WHERE workspace_id = $1",
     [currentWorkspace()],
   );
-  return new Map(rows.map((r) => [r.page_id, { id: r.channel_id, title: r.title, handle: r.handle, needsReconnect: r.lost, subscribers: r.subscribers }]));
+  return new Map(rows.map((r) => [r.page_id, { id: r.channel_id, title: r.title, handle: r.handle, needsReconnect: r.lost, subscribers: r.subscribers, analytics: accessOf(r.scopes).analytics }]));
 }
 
 /** Null when the token was stored under an earlier TOKEN_ENCRYPTION_KEY: as good as lost. */

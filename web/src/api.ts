@@ -73,6 +73,8 @@ export interface ListedPage extends Page {
     needsReconnect: boolean;
     /** As of the server's daily check. Null when the channel hides its count, or it hasn't been checked yet. */
     subscribers: number | null;
+    /** The channel gave the analytics permission: Home shows its last 28 days. */
+    analytics: boolean;
   } | null;
 }
 

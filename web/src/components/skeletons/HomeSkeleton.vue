@@ -3,6 +3,7 @@ import { computed } from "vue";
 import { useAppStore } from "../../stores/app";
 import FacebookIcon from "../FacebookIcon.vue";
 import HomeTabs from "../home/HomeTabs.vue";
+import YouTubeBand from "../home/YouTubeBand.vue";
 import SkeletonRegion from "../SkeletonRegion.vue";
 import BoneLine from "./BoneLine.vue";
 import StrategyBones from "./StrategyBones.vue";
@@ -65,6 +66,9 @@ const lists = [
           </div>
         </div>
       </section>
+
+      <!-- The channel's band holds its room too; it asks YouTube only once the page is there. -->
+      <YouTubeBand v-if="store.isOwner && store.selectedPage?.youtube" still :page-id="store.selectedPage.id" :channel="store.selectedPage.youtube" class="mb-6 max-md:mb-3" />
 
       <!-- Contributors (super admin): heading, then tiles on desktop or rows and a button on phones. -->
       <section v-if="store.isOwner" class="panel mb-6 overflow-hidden max-md:mb-3">

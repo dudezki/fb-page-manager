@@ -63,6 +63,8 @@ let google: {
   loseAnswer: boolean;
   /** What is on the channel, newest first, and what a read answers instead. */
   library: { id: string; title?: string; privacy?: string; publishAt?: string; upload?: string; views?: string; likes?: string; comments?: string; duration?: string; size?: [number, number]; description?: string; embeddable?: boolean; owner?: string; tags?: string[]; kids?: boolean }[]; readError: { status: number; reason: string } | null; reads: string[];
+  /** The channel's days as YouTube Analytics reports them: [day, views, minutes watched, gained, lost]. `dayAsks` counts the requests. */
+  days: [string, number, number, number, number][]; dayAsks: URLSearchParams[]; dayError: { status: number; reason: string } | null;
   /** Comment threads on the channel, newest first (the first comment is the top one), every reply under a comment, and replies sent. */
   threads: { video: string; total?: number; comments: { id: string; by: string; name?: string; text: string; at: string }[] }[]; replies: Record<string, { id: string; by: string; text: string; at: string }[]>; sent: { parentId: string; text: string }[]; commentError: { status: number; reason: string } | null;
   /** Changes and deletions YouTube was asked for, and what it answers instead of doing them. */
@@ -124,6 +126,13 @@ async function standIn(input: unknown, init?: RequestInit): Promise<Response> {
     // The writer, then the painter. Both are paid for, so both are counted.
     if (url.pathname.endsWith("/chat/completions")) return ai.asked.push(JSON.parse(String(init!.body)).messages.at(-1).content), Response.json({ id: "gen-1", usage: { prompt_tokens: 900, completion_tokens: 200, cost: 0.004 }, choices: [{ message: { content: JSON.stringify(ai.words ?? { prompt: "A singer under a street lamp.", title: "Night Song" }) } }] });
     return ai.painted++, Response.json({ data: [{ b64_json: PAINTED.toString("base64") }] });
+  }
+  if (url.hostname === "youtubeanalytics.googleapis.com") {
+    assert.equal(url.pathname, "/v2/reports");
+    google.dayAsks.push(url.searchParams);
+    if (google.dayError) return Response.json({ error: { errors: [{ reason: google.dayError.reason }] } }, { status: google.dayError.status });
+    // Dimensions first, then metrics in an order of YouTube's choosing; a day with nothing is left out.
+    return Response.json({ kind: "youtubeAnalytics#resultTable", columnHeaders: ["day", "subscribersLost", "views", "estimatedMinutesWatched", "subscribersGained"].map((name) => ({ name })), ...(google.days.length ? { rows: google.days.map(([d, v, m, g, l]) => [d, l, v, m, g]) } : {}) });
   }
   if (url.hostname !== "www.googleapis.com") throw new Error(`The app called ${url.href}`);
   if (url.pathname === "/session") {
@@ -301,7 +310,7 @@ before(async () => {
 beforeEach(async () => {
   files = new Map();
   sessions = [];
-  google = { scope: SCOPES, busy: false, refresh: "refresh-token", channel: { id: "UC1", title: "Twin" }, lost: false, dead: [], owners: {}, revoked: [], exchanged: [], thumbnails: [], thumbnailStatus: 200, onPart: null, loseAnswer: false, library: [], readError: null, reads: [], changes: [], deleted: [], changeError: null, threads: [], replies: {}, sent: [], commentError: null, openError: null, state: { uploadStatus: "processed" } };
+  google = { scope: SCOPES, busy: false, refresh: "refresh-token", channel: { id: "UC1", title: "Twin" }, lost: false, dead: [], owners: {}, revoked: [], exchanged: [], thumbnails: [], thumbnailStatus: 200, onPart: null, loseAnswer: false, library: [], readError: null, reads: [], changes: [], deleted: [], changeError: null, threads: [], replies: {}, sent: [], commentError: null, days: [], dayAsks: [], dayError: null, openError: null, state: { uploadStatus: "processed" } };
   facebook = { fail: false, posts: [], onFinish: null, file: Buffer.alloc(PART * 2 + 77, 3), owner: PAGE, reads: 0 };
   Object.assign(config.youtube, { on: true, workspaces: [FIRST_WORKSPACE, OTHER_WORKSPACE], fullAccess: false });
   if (TEST_DB) for (const t of ["youtube_channels", "youtube_connect_attempts", "youtube_daily_use", "youtube_files", "batches", "login_attempts"]) await q(`DELETE FROM ${t}`);
@@ -1299,7 +1308,7 @@ test("the list is for the super admin of the Page's workspace, and says what is 
 
   // The Pages list names the channel, with its subscribers as of connecting, for the super admin only.
   const pages = (await call("owner", "GET", "/api/pages")).body;
-  assert.deepEqual(pages.find((p: { id: string }) => p.id === PAGE).youtube, { id: "UC1", title: "Twin", handle: "@twin", needsReconnect: false, subscribers: 12400 });
+  assert.deepEqual(pages.find((p: { id: string }) => p.id === PAGE).youtube, { id: "UC1", title: "Twin", handle: "@twin", needsReconnect: false, subscribers: 12400, analytics: false });
   assert.equal(pages.find((p: { id: string }) => p.id === PAGE2).youtube, null);
   assert.equal((await call("helper", "GET", "/api/pages")).body.find((p: { id: string }) => p.id === PAGE).youtube, null);
 
@@ -1569,16 +1578,17 @@ test("a channel video is changed or deleted on YouTube only, by a channel that g
 
   // Connected for uploading only: everything can be read, nothing changed.
   const read = await call("owner", "GET", at("mine-1234"));
-  assert.deepEqual(read.body, { title: "Huwag Bumitaw #shorts", description: "A song at night.", visibility: "public", publishAt: null, canChange: false });
+  assert.deepEqual(read.body, { title: "Huwag Bumitaw #shorts", description: "A song at night.", visibility: "public", publishAt: null, canChange: false, canReconnect: false }, "wider access is off: reconnecting wouldn't help, so it isn't offered");
   assert.match((await change()).body.error, /Reconnect to change or delete/);
   assert.equal((await remove()).status, 409);
   assert.deepEqual([google.changes, google.deleted], [[], []]);
 
   // The channel gives the wider access.
   Object.assign(config.youtube, { fullAccess: true });
+  assert.equal((await call("owner", "GET", at("mine-1234"))).body.canReconnect, true, "switched on: now a reconnect gives it");
   google.scope = `${SCOPES} ${MANAGE}`;
   await connect();
-  assert.equal((await call("owner", "GET", at("mine-1234"))).body.canChange, true);
+  assert.deepEqual([(await call("owner", "GET", at("mine-1234"))).body.canChange, (await call("owner", "GET", at("mine-1234"))).body.canReconnect], [true, false]);
 
   for (const who of ["helper", "stranger"]) for (const ask of [() => call(who, "GET", at("mine-1234")), () => change(who), () => remove(who)]) assert.ok([403, 404].includes((await ask()).status), who);
   assert.equal((await change("owner", "theirs-123")).status, 404, "a video on another channel");
@@ -1594,7 +1604,7 @@ test("a channel video is changed or deleted on YouTube only, by a channel that g
   // A change sends back everything YouTube held, so nothing is lost.
   const changed = await change();
   assert.equal(changed.status, 200, changed.text);
-  assert.deepEqual(changed.body, { ...to, publishAt: null, canChange: true });
+  assert.deepEqual(changed.body, { ...to, publishAt: null, canChange: true, canReconnect: false });
   assert.deepEqual(google.changes[0], {
     id: "mine-1234",
     snippet: { title: to.title, description: to.description, categoryId: "10", tags: ["opm", "ballad"], defaultAudioLanguage: "tl" },
@@ -1641,7 +1651,12 @@ test("YouTube comments come into the Page's Inbox for the super admin, and a per
   const stored = async () => (await q<{ fb_id: string }>("SELECT fb_id FROM inbox_threads WHERE source = 'youtube' ORDER BY fb_id")).map((r) => r.fb_id);
   const due = () => q("UPDATE youtube_channels SET comments_started_at = 'epoch'");
 
-  // Connected for uploading only: the list says so, and nothing is read.
+  // The wider access is switched off: reconnecting couldn't give it, so the Inbox doesn't mention YouTube.
+  const off = await list();
+  assert.equal(off.status, 200, off.text);
+  assert.equal(off.body.youtube, null);
+  // Switched on, and this channel connected for uploading only: the list says so, and nothing is read.
+  Object.assign(config.youtube, { fullAccess: true });
   const before = await list();
   assert.equal(before.status, 200, before.text);
   assert.deepEqual(before.body.youtube, { channel: "Twin", reconnect: false, canRead: false, syncedAt: null, error: null });
@@ -1728,4 +1743,66 @@ test("YouTube comments come into the Page's Inbox for the super admin, and a per
   assert.equal((await call("owner", "DELETE", `/api/pages/${PAGE}/youtube`)).status, 200);
   assert.deepEqual(await stored(), []);
   assert.equal((await list()).body.youtube, null);
+});
+
+test("Home's YouTube band: totals for every channel, the last 28 days for one that gave the analytics permission", { skip }, async () => {
+  const { last28 } = await import("./analytics.js");
+  const [MANAGE, NUMBERS] = ["https://www.googleapis.com/auth/youtube.force-ssl", "https://www.googleapis.com/auth/yt-analytics.readonly"];
+  const numbers = (who = "owner", page = PAGE) => call(who, "GET", `/api/pages/${page}/youtube/numbers`);
+  const stale = () => q("UPDATE youtube_channels SET numbers_at = now() - interval '2 hours'");
+
+  // No channel: nothing to show. Not the super admin: no answer.
+  assert.deepEqual((await numbers()).body, { channel: null, reconnect: false, subscribers: null, totalViews: 0, last28: null, canReconnect: false, asOf: null });
+  await connect();
+  assert.equal((await numbers("helper")).status, 403);
+  assert.ok([403, 404].includes((await numbers("stranger")).status));
+
+  // Wider access off: totals only, no reconnect offered, and Analytics is never asked.
+  const basic = await numbers();
+  assert.equal(basic.status, 200, basic.text);
+  assert.deepEqual([basic.body.channel, basic.body.last28, basic.body.canReconnect, typeof basic.body.totalViews], [{ title: "Twin" }, null, false, "number"]);
+  assert.equal(google.dayAsks.length, 0);
+  // Switched on, not yet given: a reconnect would help.
+  Object.assign(config.youtube, { fullAccess: true });
+  assert.equal((await numbers()).body.canReconnect, true);
+
+  // Given. YouTube has counted up to three days ago, and left one day out.
+  google.scope = `${SCOPES} ${MANAGE} ${NUMBERS}`;
+  await connect();
+  const day = (ago: number) => new Date(Date.now() - ago * 86_400_000).toISOString().slice(0, 10);
+  google.days = [];
+  for (let ago = 58; ago >= 3; ago--) if (ago !== 10) google.days.push([day(ago), ago <= 30 ? 200 : 100, ago <= 30 ? 600 : 400, 5, 1]);
+  const full = await numbers();
+  assert.equal(full.status, 200, full.text);
+  const ask = google.dayAsks.at(-1)!;
+  assert.deepEqual([ask.get("ids"), ask.get("dimensions"), ask.get("metrics"), ask.get("endDate")], ["channel==UC1", "day", "views,estimatedMinutesWatched,subscribersGained,subscribersLost", day(0)]);
+  const n = full.body.last28;
+  assert.equal(n.series.length, 28);
+  assert.deepEqual([n.series[0].day, n.series.at(-1).day], [day(30), day(3)]);
+  assert.equal(n.series.find((s: { day: string }) => s.day === day(10)).value, 0, "a day YouTube left out counts as none");
+  assert.deepEqual([n.views, n.watchMinutes, n.subscribers, n.averageViewSec], [{ value: 27 * 200, change: 92.9 }, { value: 27 * 600, change: 44.6 }, 27 * 4, 180]);
+  assert.equal(full.body.canReconnect, false);
+
+  // Kept for an hour: Home opened again asks nobody. Then asked again; when YouTube refuses, the last numbers stay.
+  const asks = google.dayAsks.length;
+  assert.deepEqual((await numbers()).body.last28, n);
+  assert.equal(google.dayAsks.length, asks);
+  await stale();
+  google.dayError = { status: 403, reason: "quotaExceeded" };
+  const old = await numbers();
+  assert.equal(old.status, 200);
+  assert.deepEqual(old.body.last28, n);
+  assert.equal(google.dayAsks.length, asks + 1);
+  // Nothing kept and YouTube refuses: said in words.
+  await q("UPDATE youtube_channels SET numbers = NULL, numbers_at = NULL");
+  const refused = await numbers();
+  assert.equal(refused.status, 503);
+  assert.match(refused.body.error, /daily limit/);
+  google.dayError = null;
+
+  // A channel YouTube has counted nothing for yet: totals, and no 28 days.
+  google.days = [];
+  assert.equal((await numbers()).body.last28, null);
+  assert.equal(last28([]), null);
+  assert.deepEqual(last28([{ day: "2026-12-20", views: 0, minutesWatched: 0, gained: 0, lost: 2 }])!.views, { value: 0, change: null });
 });

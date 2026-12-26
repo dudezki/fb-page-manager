@@ -30,6 +30,7 @@ import { youtubeArtworkMigration } from "./migrations/youtubeArtwork.js";
 import { youtubeScopesMigration } from "./migrations/youtubeScopes.js";
 import { youtubeWordsMigration } from "./migrations/youtubeWords.js";
 import { youtubeCommentsMigration } from "./migrations/youtubeComments.js";
+import { youtubeNumbersMigration } from "./migrations/youtubeNumbers.js";
 import { youtubeSubscribersMigration } from "./migrations/youtubeSubscribers.js";
 import { earningsMigration } from "./migrations/earnings.js";
 
@@ -490,6 +491,8 @@ export const migrations: string[] = [
   earningsMigration,
   // Where an Inbox thread came from, and when each channel's comments were last read. See migrations/youtubeComments.ts.
   youtubeCommentsMigration,
+  // What YouTube last said about a channel's numbers, kept for an hour. See migrations/youtubeNumbers.ts.
+  youtubeNumbersMigration,
 ];
 
 let readyPromise: Promise<void> | null = null;

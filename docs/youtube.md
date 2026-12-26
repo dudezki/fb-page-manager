@@ -40,8 +40,9 @@ Settings › a Page › YouTube, super admin only. The text above **Connect YouT
 
 - A channel must give uploading and reading to be connected. The two extras are optional: Google lets people untick them, and the app stores Google's own list of what was given (`youtube_channels.scopes`) and offers only what it covers.
 - Channels connected earlier keep working as they were. Settings › a Page › YouTube shows one line, "Reconnect to edit and delete videos, answer comments and see the channel's numbers here", until the channel gives them. Reconnecting keeps the channel's settings.
+- While it is `basic`, a reconnect can't give the extras, so the app doesn't ask for one: the edit drawer says videos can't be changed from here yet and links to YouTube Studio, and the Inbox doesn't mention YouTube. "Reconnect YouTube" appears there only once `full` is on and the channel hasn't given them.
 - Switching back to `basic` asks for less from then on; it takes nothing away from channels that already gave more. To take it away, disconnect the channel or remove the access in the Google Account.
-- Editing and deleting videos and comments in the Inbox use it (below). Analytics comes in a later change.
+- Editing and deleting videos, comments in the Inbox and the 28 days on Home use it (below).
 
 ## The channel's videos
 
@@ -70,6 +71,15 @@ Comments on the channel's videos sit in the Page's Inbox › Comments beside Fac
 - **Access.** Needs `youtube.force-ssl`. Without it the YouTube filter shows one line and "Reconnect YouTube", and nothing is asked of Google. A refusal from YouTube (the daily limit, lost access) is kept in words and shown in the status bar; the stored comments stay.
 - A new comment appears within about five minutes, not at once.
 
+## The channel's numbers on Home
+Home's Overview has a second band under the Page's, for the super admin on a Page with a channel (`server/src/youtube/analytics.ts`, `GET /api/pages/:id/youtube/numbers`, `web/src/components/home/YouTubeBand.vue`).
+
+- **Every channel:** subscribers and all-time views (`channels.list`, 1 quota unit). The band says "All time".
+- **With the analytics permission** (`yt-analytics.readonly`): the last 28 days. Subscribers gained less lost, views and watch time with their change against the 28 days before, the average view (seconds watched per view) and views by day. One request to the YouTube Analytics API (`reports.query` with `dimensions=day`), which has a quota of its own.
+- **Which 28 days.** YouTube counts a day two or three days late, so the 28 days end at the newest day it has counted, and the heading says through when ("Last 28 days · to Dec 23"). A day YouTube leaves out counts as none. Days are YouTube's own days; its documents don't say which time zone.
+- **Kept for an hour** with the channel, so opening Home doesn't ask Google each time. When YouTube refuses, the last numbers stay on screen however old; with none kept, the band says why in one line with "Try again".
+- Without the permission the band shows the two totals and, only when a reconnect would give it, one line with "Reconnect YouTube".
+
 ## What is stored, and for how long
 | | Kept |
 |---|---|
@@ -78,6 +88,7 @@ Comments on the channel's videos sit in the Page's Inbox › Comments beside Fac
 | An original uploaded again for YouTube | Until YouTube is done with it or it is stopped, at most 7 days; a day when it was never sent |
 | Google's token (encrypted), the channel's name, handle, picture and subscriber count, settings, upload records | Until disconnected |
 | Comments on the channel's videos and their replies: the text, the writer's channel name, id and picture link, the video's title and picture link (`inbox_threads` and `inbox_items` with `source = 'youtube'`) | Refreshed at every read. A thread YouTube no longer lists among the newest 50 is deleted 30 days after its last activity. All of them go when the channel is disconnected or removed |
+| What YouTube last said about the channel's numbers: subscribers, all-time views and the last 56 days' totals by day (`youtube_channels.numbers`) | Replaced when asked again, at most hourly while Home is open. Goes with the channel |
 | A sign-in nobody confirmed | 10 minutes |
 | The AI's title, description, hashtags and tags for a video (`youtube_words`; nothing from Google) | With the Page, also after disconnecting |
 
@@ -103,6 +114,7 @@ If Google doesn't confirm, try step 3 later, or ask the person to remove the acc
 - Tested against a stand-in Google only (`server/src/youtube/youtube.test.ts`), never the real one.
 - Facebook's copy of a real video was never sent yet: whether Facebook gives a usable file for older videos is unproven.
 - Changing and deleting videos and reading and answering comments were never run against the real YouTube: they wait for `YOUTUBE_ACCESS=full` and a reconnect.
+- The 28-day numbers were never read from the real YouTube Analytics API; Google's documents disagree on whether it also wants `youtube.readonly`, which every channel here gives anyway.
 - Only the channel's 50 newest comment threads are read each time. On a channel that gets more than 50 new threads in five minutes, some never arrive.
 - A comment deleted or edited on YouTube stays as it was here until its thread is read again; a thread deleted on YouTube stays up to 30 days.
 - The channel's list can't tell a Short from a video (YouTube's API has no field for it), so it has no Shorts filter.

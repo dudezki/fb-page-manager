@@ -158,7 +158,9 @@ const figures = computed(() => [
 
       <!-- Connected for uploading only: everything can be read -->
       <div v-else-if="!held.canChange" class="space-y-4 px-5 py-5">
-        <div class="notice notice-warn">
+        <!-- Reconnect is offered only when it would help; otherwise one quiet line, and YouTube Studio below. -->
+        <p v-if="!held.canReconnect" class="text-small text-fg-3">Videos can’t be changed or deleted from here yet. Use YouTube Studio.</p>
+        <div v-else class="notice notice-warn">
           <p>This channel was connected for uploading only. Reconnect to change or delete videos from here.</p>
           <RouterLink :to="settingsTo" class="btn btn-secondary mt-3 max-md:h-[44px]">Reconnect YouTube</RouterLink>
         </div>
