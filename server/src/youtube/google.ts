@@ -130,12 +130,19 @@ export interface Channel {
   handle: string | null;
   picture: string | null;
 }
-/** The channel this permission is for, or null when the Google account has none. */
-export async function ownChannel(access: string): Promise<Channel | null> {
-  type Reply = { items?: { id: string; snippet?: { title?: string; customUrl?: string; thumbnails?: Record<string, { url?: string }> } }[] };
+/** A channel as it is first seen and at each daily check. */
+export interface ChannelNow extends Channel {
+  /** Null when the channel hides its count. */
+  subscribers: number | null;
+}
+/** The channel this permission is for, or null when the Google account has none. One quota unit, whatever the parts. */
+export async function ownChannel(access: string): Promise<ChannelNow | null> {
+  type Reply = {
+    items?: { id: string; snippet?: { title?: string; customUrl?: string; thumbnails?: Record<string, { url?: string }> }; statistics?: { subscriberCount?: string; hiddenSubscriberCount?: boolean } }[];
+  };
   let r: Reply;
   try {
-    r = await json<Reply>(await send(`${API}/channels?part=snippet&mine=true`, { headers: bearer(access) }));
+    r = await json<Reply>(await send(`${API}/channels?part=snippet,statistics&mine=true`, { headers: bearer(access) }));
   } catch (e) {
     if (e instanceof GoogleError && e.reason === "youtubeSignupRequired") return null;
     throw e;
@@ -143,7 +150,13 @@ export async function ownChannel(access: string): Promise<Channel | null> {
   const c = r.items?.[0];
   if (!c) return null;
   const picture = c.snippet?.thumbnails?.medium?.url ?? c.snippet?.thumbnails?.default?.url ?? null;
-  return { id: c.id, title: c.snippet?.title || "Untitled channel", handle: c.snippet?.customUrl ?? null, picture: picture?.startsWith("https://") ? picture : null };
+  return {
+    id: c.id,
+    title: c.snippet?.title || "Untitled channel",
+    handle: c.snippet?.customUrl ?? null,
+    picture: picture?.startsWith("https://") ? picture : null,
+    subscribers: c.statistics?.hiddenSubscriberCount ? null : count(c.statistics?.subscriberCount),
+  };
 }
 
 export interface NewVideo {

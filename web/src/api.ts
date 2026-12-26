@@ -64,7 +64,14 @@ export interface Page {
 export interface ListedPage extends Page {
   ai: { text: boolean; pictures: boolean };
   /** The Page's YouTube channel. Null without one, where YouTube is off, and for contributors. */
-  youtube: { id: string; title: string; handle: string | null; needsReconnect: boolean } | null;
+  youtube: {
+    id: string;
+    title: string;
+    handle: string | null;
+    needsReconnect: boolean;
+    /** As of the server's daily check. Null when the channel hides its count, or it hasn't been checked yet. */
+    subscribers: number | null;
+  } | null;
 }
 
 export type Role = "owner" | "contributor";

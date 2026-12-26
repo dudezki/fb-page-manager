@@ -5,7 +5,7 @@ import { getPage } from "../facebook/pages.js";
 import { decryptSecret, encryptSecret, randomToken, sha256 } from "../security.js";
 import { currentWorkspace, inWorkspace } from "../workspace.js";
 import { mustBeOpen, youtubeOpen } from "./access.js";
-import { accessOf, askedScopes, consentUrl, exchangeCode, freshAccess, giveBack, GoogleError, ownChannel, YOUTUBE_SCOPES, YouTubeError, type Channel, type ChannelAccess } from "./google.js";
+import { accessOf, askedScopes, consentUrl, exchangeCode, freshAccess, giveBack, GoogleError, ownChannel, YOUTUBE_SCOPES, YouTubeError, type Channel, type ChannelAccess, type ChannelNow } from "./google.js";
 
 /**
  * A Page's YouTube channel: connecting it, its defaults and automatic sync, and letting it go. Super admin only (the
@@ -80,11 +80,22 @@ export async function getTwin(pageId: string): Promise<(Twin & { ref: string }) 
 export const otherConnectedPages = async (pageId: string) =>
   (await q<{ name: string }>("SELECT p.name FROM youtube_channels c JOIN pages p ON p.id = c.page_id WHERE c.workspace_id = $1 AND c.page_id <> $2 AND c.refresh_token_enc IS NOT NULL ORDER BY p.name", [currentWorkspace(), pageId])).map((p) => p.name);
 
-/** Each Page's channel in this workspace, for the Page switcher: its name, handle and whether it must be reconnected. */
-export async function channelsByPage(): Promise<Map<string, { id: string; title: string; handle: string | null; needsReconnect: boolean }>> {
+export interface PageChannel {
+  id: string;
+  title: string;
+  handle: string | null;
+  needsReconnect: boolean;
+  /** As of the last daily check. Null when the channel hides its count, or it hasn't been checked yet. */
+  subscribers: number | null;
+}
+/** Each Page's channel in this workspace, for the Page switcher: its name, handle, subscribers and whether it must be reconnected. */
+export async function channelsByPage(): Promise<Map<string, PageChannel>> {
   if (!youtubeOpen()) return new Map();
-  const rows = await q<{ page_id: string; channel_id: string; title: string; handle: string | null; lost: boolean }>("SELECT page_id, channel_id, title, handle, refresh_token_enc IS NULL AS lost FROM youtube_channels WHERE workspace_id = $1", [currentWorkspace()]);
-  return new Map(rows.map((r) => [r.page_id, { id: r.channel_id, title: r.title, handle: r.handle, needsReconnect: r.lost }]));
+  const rows = await q<{ page_id: string; channel_id: string; title: string; handle: string | null; lost: boolean; subscribers: number | null }>(
+    "SELECT page_id, channel_id, title, handle, refresh_token_enc IS NULL AS lost, subscribers FROM youtube_channels WHERE workspace_id = $1",
+    [currentWorkspace()],
+  );
+  return new Map(rows.map((r) => [r.page_id, { id: r.channel_id, title: r.title, handle: r.handle, needsReconnect: r.lost, subscribers: r.subscribers }]));
 }
 
 /** Null when the token was stored under an earlier TOKEN_ENCRYPTION_KEY: as good as lost. */
@@ -164,19 +175,20 @@ export async function confirmChannel(user: User, pageId: string, channelId: stri
   try {
     await tx(async (c) => {
       const a = (
-        await c.query<{ channel: Channel; refresh_token_enc: string; scopes: string[] }>(
+        await c.query<{ channel: ChannelNow; refresh_token_enc: string; scopes: string[] }>(
           "DELETE FROM youtube_connect_attempts WHERE user_id = $1 AND page_id = $2 AND workspace_id = $3 AND channel->>'id' = $4 AND expires_at > now() RETURNING channel, refresh_token_enc, scopes",
           [user.id, pageId, currentWorkspace(), channelId],
         )
       ).rows[0];
       if (!a) throw new YouTubeError("This took too long. Connect YouTube again.", 409);
       const saved = await c.query<{ id: string }>(
-        `INSERT INTO youtube_channels (workspace_id, page_id, channel_id, title, handle, picture_url, refresh_token_enc, connected_by, scopes) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        `INSERT INTO youtube_channels (workspace_id, page_id, channel_id, title, handle, picture_url, refresh_token_enc, connected_by, scopes, subscribers) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
          ON CONFLICT (page_id) DO UPDATE SET title = excluded.title, handle = excluded.handle, picture_url = excluded.picture_url, refresh_token_enc = excluded.refresh_token_enc,
+           subscribers = excluded.subscribers,
            scopes = excluded.scopes,
            connected_by = excluded.connected_by, connected_at = now(), checked_at = now(), tried_at = now(), lost_at = NULL
          WHERE youtube_channels.channel_id = excluded.channel_id AND youtube_channels.workspace_id = excluded.workspace_id RETURNING id`,
-        [currentWorkspace(), pageId, a.channel.id, a.channel.title, a.channel.handle, a.channel.picture, a.refresh_token_enc, user.id, a.scopes],
+        [currentWorkspace(), pageId, a.channel.id, a.channel.title, a.channel.handle, a.channel.picture, a.refresh_token_enc, user.id, a.scopes, a.channel.subscribers ?? null],
       );
       if (!saved.rowCount) throw new YouTubeError("This Page already has another channel. Disconnect that one first.", 409);
       await c.query("UPDATE youtube_uploads SET next_try_at = now(), note = NULL WHERE channel_ref = $1 AND status IN ('queued','uploading','processing')", [saved.rows[0]!.id]);
@@ -269,7 +281,7 @@ export async function channelUpkeep(limit = 20) {
     await q("UPDATE youtube_channels SET tried_at = now() WHERE id = $1", [c.id]);
     try {
       const now = await ownChannel(await accessFor(c.id));
-      if (now?.id === c.channel_id) await q("UPDATE youtube_channels SET title = $2, handle = $3, picture_url = $4, checked_at = now() WHERE id = $1", [c.id, now.title, now.handle, now.picture]);
+      if (now?.id === c.channel_id) await q("UPDATE youtube_channels SET title = $2, handle = $3, picture_url = $4, subscribers = $5, checked_at = now() WHERE id = $1", [c.id, now.title, now.handle, now.picture, now.subscribers]);
       else await q("UPDATE youtube_channels SET refresh_token_enc = NULL, lost_at = now() WHERE id = $1", [c.id]); // the channel is gone, or the permission is for another
     } catch (e) {
       if (!(e instanceof GoogleError)) throw e;

@@ -54,8 +54,9 @@ const SCOPES = "https://www.googleapis.com/auth/youtube.upload https://www.googl
 interface Session { notify: string | null; meta: { snippet: { title: string; description: string }; status: Record<string, unknown> }; received: number; total: number; videoId: string | null; gone: boolean; by: string }
 let files: Map<string, { bytes: Buffer; type: string }>;
 let sessions: Session[];
+type FakeChannel = { id: string; title: string; subscribers?: string; hidesCount?: boolean };
 let google: {
-  scope: string; /** Google can't take a withdrawal just now. */ busy: boolean; refresh: string | null; channel: { id: string; title: string } | null; lost: boolean; /** Tokens Google no longer takes. */ dead: string[]; /** Whose channel a token is for, when there are several. */ owners: Record<string, { id: string; title: string }>; revoked: string[]; exchanged: URLSearchParams[]; thumbnails: string[]; thumbnailStatus: number;
+  scope: string; /** Google can't take a withdrawal just now. */ busy: boolean; refresh: string | null; channel: FakeChannel | null; lost: boolean; /** Tokens Google no longer takes. */ dead: string[]; /** Whose channel a token is for, when there are several. */ owners: Record<string, FakeChannel>; revoked: string[]; exchanged: URLSearchParams[]; thumbnails: string[]; thumbnailStatus: number;
   /** Called for each part before it is taken: throw, or answer something else. */
   onPart: ((s: Session, from: number) => Response | void) | null;
   /** The part arrives, but its answer is lost. */
@@ -140,7 +141,7 @@ async function standIn(input: unknown, init?: RequestInit): Promise<Response> {
   const channel = google.owners[by] ?? google.channel;
   if (url.pathname.endsWith("/channels"))
     return channel
-      ? Response.json({ items: [{ id: channel.id, snippet: { title: channel.title, customUrl: "@twin", thumbnails: { default: { url: "https://yt3.test/p.jpg" } } }, statistics: { subscriberCount: "12400", viewCount: "1200000", videoCount: String(google.library.length) }, contentDetails: { relatedPlaylists: { uploads: `UU-${channel.id}` } } }] })
+      ? Response.json({ items: [{ id: channel.id, snippet: { title: channel.title, customUrl: "@twin", thumbnails: { default: { url: "https://yt3.test/p.jpg" } } }, statistics: { ...(channel.hidesCount ? { hiddenSubscriberCount: true, subscriberCount: "0" } : { subscriberCount: channel.subscribers ?? "12400" }), viewCount: "1200000", videoCount: String(google.library.length) }, contentDetails: { relatedPlaylists: { uploads: `UU-${channel.id}` } } }] })
       : no(401, "youtubeSignupRequired");
   if (url.pathname.endsWith("/playlistItems")) {
     google.reads.push(url.search);
@@ -838,6 +839,17 @@ test("channel details are refreshed daily, and deleted when they couldn't be con
   await q("UPDATE youtube_channels SET tried_at = now() - interval '1 day'");
   await cron();
   assert.equal((await call("owner", "GET", `/api/pages/${PAGE}/youtube`)).body.channel.title, "Renamed");
+  // The subscriber count in the Pages list is the daily check's; a channel that hides it gives none.
+  const subscribers = async () => (await call("owner", "GET", "/api/pages")).body.find((p: { id: string }) => p.id === PAGE).youtube.subscribers;
+  google.channel = { id: "UC1", title: "Renamed", subscribers: "13000" };
+  assert.equal(await subscribers(), 12400, "opening the list asks Google nothing");
+  await q("UPDATE youtube_channels SET tried_at = now() - interval '1 day'");
+  await cron();
+  assert.equal(await subscribers(), 13000);
+  google.channel = { id: "UC1", title: "Renamed", hidesCount: true };
+  await q("UPDATE youtube_channels SET tried_at = now() - interval '1 day'");
+  await cron();
+  assert.equal(await subscribers(), null);
   await q("UPDATE youtube_channels SET checked_at = now() - interval '30 days'");
   await cron();
   assert.deepEqual(await q("SELECT 1 FROM youtube_channels"), []);
@@ -1233,9 +1245,9 @@ test("the list is for the super admin of the Page's workspace, and says what is 
   for (const bad of ["a b", "x".repeat(201), "p0&playlistId=PL-other"]) assert.equal((await call("owner", "GET", `${at}?cursor=${encodeURIComponent(bad)}`)).status, 400, bad);
   assert.equal((await call("owner", "GET", `${at}?path=added-by-the-host`)).status, 200);
 
-  // The Pages list names the channel for the super admin only.
+  // The Pages list names the channel, with its subscribers as of connecting, for the super admin only.
   const pages = (await call("owner", "GET", "/api/pages")).body;
-  assert.deepEqual(pages.find((p: { id: string }) => p.id === PAGE).youtube, { id: "UC1", title: "Twin", handle: "@twin", needsReconnect: false });
+  assert.deepEqual(pages.find((p: { id: string }) => p.id === PAGE).youtube, { id: "UC1", title: "Twin", handle: "@twin", needsReconnect: false, subscribers: 12400 });
   assert.equal(pages.find((p: { id: string }) => p.id === PAGE2).youtube, null);
   assert.equal((await call("helper", "GET", "/api/pages")).body.find((p: { id: string }) => p.id === PAGE).youtube, null);
 
