@@ -6,6 +6,11 @@ const SAME_HAIR = ", hair and build.";
 const NEW_HAIR = (colour: boolean) => `${colour ? "" : ", hair colour"} and build. Do not copy the hairstyle${colour ? " or hair colour" : ""} in the reference photos: the hair comes from the description above.`;
 const span = (from: number, to: number) => (from === to ? `Image ${from} shows` : `Images ${from}–${to} show`);
 
+/** For one frame of the film itself, to be repainted as its poster: the scene stays, the look changes. */
+export const FRAME_NOTE =
+  "The reference image is a frame from this film. Repaint that scene as the film's poster. Keep the same people (face and features, skin tone, hair and build), the clothes they wear and the place they are in. " +
+  "Make the light, colour, camera angle and framing cinematic instead of copying the frame as it is. Leave out any subtitles, captions, logos or watermarks in it.";
+
 /**
  * Empty when no images go with the prompt. They are numbered, in the order sent, only when a clothes or background
  * photo is among them. `character`: how many show the character. `hair`: a hairstyle was picked, and whether it

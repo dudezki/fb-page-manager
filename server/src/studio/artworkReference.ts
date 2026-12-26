@@ -3,23 +3,31 @@ import { CHARACTER_REFERENCES, type ReferenceImage } from "../facebook/imageMode
 import { getCharacter, getImage, isJpeg, loadRefs, StudioError, UPLOAD_MAX_BYTES } from "./studio.js";
 
 /**
- * Who to show on a thumbnail (Figma 87): one uploaded photo, one image from Assets, or a character. An uploaded photo
- * goes to the image model with this one request and is never stored.
+ * What a thumbnail is made from: who to show (Figma 87: one uploaded photo, one image from Assets, or a character), or
+ * a frame of the video to repaint (Figma 90, with its moment in seconds). A photo or frame sent along goes to the image
+ * model with this one request and is never stored.
  */
+const Jpeg = z.string().min(100).max(4_000_000).regex(/^[A-Za-z0-9+/=]+$/);
 export const ArtworkReference = z.union([
-  z.object({ jpeg: z.string().min(100).max(4_000_000).regex(/^[A-Za-z0-9+/=]+$/) }).strict(),
+  z.object({ jpeg: Jpeg }).strict(),
+  z.object({ jpeg: Jpeg, frameAt: z.number().min(0).max(86_400) }).strict(),
   z.object({ assetId: z.uuid() }).strict(),
   z.object({ characterId: z.uuid() }).strict(),
 ]);
 export type ArtworkReference = z.infer<typeof ArtworkReference>;
+export interface ArtworkRefs {
+  images: ReferenceImage[];
+  /** Set when the one image is a video frame: the whole scene is kept, not only the person. */
+  frameAt: number | null;
+}
 
 /** The images to send. Assets and characters are the super admin's, and must belong to the Page the artwork is for. */
-export async function artworkReferences(ref: ArtworkReference | undefined, pageId: string, isOwner: boolean): Promise<ReferenceImage[]> {
-  if (!ref) return [];
+export async function artworkReferences(ref: ArtworkReference | undefined, pageId: string, isOwner: boolean): Promise<ArtworkRefs> {
+  if (!ref) return { images: [], frameAt: null };
   if ("jpeg" in ref) {
     const bytes = Buffer.from(ref.jpeg, "base64");
-    if (!isJpeg(bytes) || bytes.length > UPLOAD_MAX_BYTES) throw new StudioError("The reference photo is not a valid JPEG under 3 MB.");
-    return [{ bytes, mime: "image/jpeg" }];
+    if (!isJpeg(bytes) || bytes.length > UPLOAD_MAX_BYTES) throw new StudioError(`The ${"frameAt" in ref ? "video frame" : "reference photo"} is not a valid JPEG under 3 MB.`);
+    return { images: [{ bytes, mime: "image/jpeg" }], frameAt: "frameAt" in ref ? ref.frameAt : null };
   }
   if (!isOwner) throw new StudioError("Only the super admin can use characters and Assets. Upload a photo instead.", 403);
   let ids: string[];
@@ -34,5 +42,5 @@ export async function artworkReferences(ref: ArtworkReference | undefined, pageI
   }
   const images = (await loadRefs(ids)).map((r) => r.ref);
   if (!images.length) throw new StudioError("This character has no pictures yet. Add some in Assets, or upload a photo.", 409);
-  return images;
+  return { images, frameAt: null };
 }

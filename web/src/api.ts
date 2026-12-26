@@ -449,8 +449,8 @@ export interface ArtDirection {
   /** Added to the prompt the AI writes from the movie. */
   instructions: string;
 }
-/** Who the artwork shows: an uploaded photo (never stored), one from Assets, or a character. The last two are the super admin's. */
-export type ArtworkReference = { jpeg: string } | { assetId: string } | { characterId: string };
+/** What the artwork is made from: an uploaded photo or a video frame (neither is stored), an image from Assets, or a character. The last two are the super admin's. */
+export type ArtworkReference = { jpeg: string } | { jpeg: string; frameAt: number } | { assetId: string } | { characterId: string };
 export interface ArtworkRequest extends ArtDirection {
   model: string;
   aspect: NonNullable<Artwork["aspect"]>;
@@ -471,8 +471,10 @@ export interface Artwork {
   costUsd: number | null;
   rating: number | null;
   aspect: "16:9" | "9:16" | "1:1" | "4:5" | null;
-  /** Images of a person that went with the prompt. */
+  /** Images that went with the prompt. */
   refsUsed: number;
+  /** The moment (seconds) of the video frame it was repainted from. */
+  frameAt: number | null;
   createdAt: string;
   appliedAt: string | null;
   createdByName: string | null;

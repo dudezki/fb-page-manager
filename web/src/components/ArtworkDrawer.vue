@@ -4,6 +4,7 @@ import { api, type Artwork, type ArtworkRequest } from "../api";
 import { noReference, referenceToSend } from "../lib/artworkReference";
 import { canvasJpegBase64, drawCropped, loadImage, type ArtKind, type Aspect } from "../lib/cropImage";
 import { useDraftHover } from "../lib/draftHover";
+import { duration as clock } from "../format";
 import { formatCost, modelById, useImageModelChoice } from "../lib/imageModels";
 import { bestShape } from "../lib/shapes";
 import { useStopGeneration } from "../lib/stopGeneration";
@@ -31,8 +32,8 @@ export interface ArtworkHost {
 }
 
 /**
- * AI artwork as a thumbnail (Figma 87): the reference photo and the words on the left, the result in its own shape on
- * the right. The model paints the title in; nothing is drawn on here. An uploaded photo is let go when this closes.
+ * AI artwork as a thumbnail (Figma 87, 90): the reference and the words on the left, the result in its own shape on
+ * the right. The model paints the title in; nothing is drawn on here. An uploaded photo or a frame is let go when this closes.
  */
 const props = defineProps<{
   open: boolean;
@@ -42,6 +43,8 @@ const props = defineProps<{
   host: ArtworkHost;
   /** The thumbnail in use, for the tiles' colours before there is a draft. */
   cover?: string | null;
+  /** The video to take a frame from; without one, that choice isn't offered. */
+  videoSrc?: string | null;
   useLabel: string;
   usingLabel: string;
   /** The checkbox for the video's YouTube copy. */
@@ -64,15 +67,19 @@ const reference = ref(noReference());
 const { imageModel, defaultModel, currentModel, reset: resetModel } = useImageModelChoice();
 const toSend = computed(() => referenceToSend(reference.value));
 const sending = computed(() => (currentModel.value.references ? toSend.value : null));
+const onFrame = computed(() => reference.value.source === "frame");
+const frameProblem = ref(false);
+/** Generating before the first frame is there would quietly make a picture without it. */
+const frameOpening = computed(() => onFrame.value && !reference.value.frame && !frameProblem.value);
 const warning = computed(() =>
   toSend.value && currentModel.value.id && !currentModel.value.references
-    ? `${currentModel.value.label} can't use reference photos, so your photo${toSend.value.images > 1 ? "s" : ""} won't be sent. Pick a model that can.`
+    ? `${currentModel.value.label} can't use reference photos, so your ${onFrame.value ? "frame" : toSend.value.images > 1 ? "photos" : "photo"} won't be sent. Pick a model that can.`
     : null,
 );
 const steps = computed(() => [
   "Reading the movie…",
   "Writing the art prompt…",
-  !sending.value ? `Painting with ${currentModel.value.label}…` : reference.value.source === "character" ? `Painting ${reference.value.character!.name}…` : "Painting from your photo…",
+  !sending.value ? `Painting with ${currentModel.value.label}…` : reference.value.source === "character" ? `Painting ${reference.value.character!.name}…` : onFrame.value ? "Painting from your frame…" : "Painting from your photo…",
 ]);
 
 // ---- Drafts ----
@@ -105,7 +112,7 @@ watch(
     drafts.value = [];
     title.value = notes.value = "";
     aspect.value = bestShape(props.kind);
-    revealing.value = false;
+    revealing.value = frameProblem.value = false;
     resetModel();
     void loadRatings();
     busy.value = "loading";
@@ -137,10 +144,10 @@ async function generate() {
   // On phones, "Try again" can be below the Stop button.
   if (matchMedia("(width < 48rem)").matches) void nextTick(() => top.value?.scrollIntoView({ block: "center" }));
   try {
-    const { artwork } = await props.host.generate(
-      { model: imageModel.value, aspect: aspect.value, title: title.value.trim(), instructions: notes.value.trim(), reference: sending.value?.sent },
-      gen.begin(),
-    );
+    const signal = gen.begin();
+    const sent = await sending.value?.get();
+    if (mine !== visit) return;
+    const { artwork } = await props.host.generate({ model: imageModel.value, aspect: aspect.value, title: title.value.trim(), instructions: notes.value.trim(), reference: sent }, signal);
     if (mine !== visit) return;
     if (!title.value.trim()) title.value = artwork.title ?? ""; // show the title the AI picked; still editable
     drafts.value = [artwork, ...drafts.value];
@@ -218,11 +225,12 @@ function choose(a: Artwork) {
 }
 
 const MAY_BILL = "If the model had already started painting, its provider may still bill that image.";
-const usage = (a: Artwork) => [modelById(a.model)?.label ?? a.model, a.refsUsed ? `${a.refsUsed} reference${a.refsUsed > 1 ? "s" : ""}` : "", formatCost(a.costUsd)].filter(Boolean).join(" · ");
+const from = (a: Artwork) => (a.frameAt != null ? `Frame at ${clock(a.frameAt)}` : a.refsUsed ? `${a.refsUsed} reference${a.refsUsed > 1 ? "s" : ""}` : "");
+const usage = (a: Artwork) => [modelById(a.model)?.label ?? a.model, from(a), formatCost(a.costUsd)].filter(Boolean).join(" · ");
 const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
 /** Spoken summary of a draft, matching the hover card. */
 const draftLabel = (a: Artwork) =>
-  [`${modelById(a.model)?.label ?? "Draft"} draft from ${day(a.createdAt)}`, a.refsUsed ? "made from a reference" : "", a.rating ? `rated ${a.rating} of 5` : "not rated", formatCost(a.costUsd), a.appliedAt ? "used" : ""].filter(Boolean).join(", ");
+  [`${modelById(a.model)?.label ?? "Draft"} draft from ${day(a.createdAt)}`, a.frameAt != null ? `made from the frame at ${clock(a.frameAt)}` : a.refsUsed ? "made from a reference" : "", a.rating ? `rated ${a.rating} of 5` : "not rated", formatCost(a.costUsd), a.appliedAt ? "used" : ""].filter(Boolean).join(", ");
 const draftHover = useDraftHover();
 
 const locked = computed(() => busy.value === "saving" || !!props.also?.sending);
@@ -250,7 +258,7 @@ function close() {
   <Drawer :open="open" :locked="locked" title="Generate artwork" :subtitle="subtitle" wide @close="close">
     <p v-if="error" role="alert" class="notice notice-bad mb-3">{{ error }}</p>
     <slot name="intro" />
-    <div class="studio" :class="RATIO[boxAspect] < 1 ? 'tall' : 'flat'">
+    <div class="studio" :class="[RATIO[boxAspect] < 1 ? 'tall' : 'flat', { framed: onFrame }]">
       <div ref="top" class="picker">
         <ModelPicker
           v-model="imageModel"
@@ -263,12 +271,12 @@ function close() {
           :disabled="busy === 'generating'"
           :generate-label="`${drafts.length ? 'Generate another' : 'Generate'} with ${currentModel.label}`"
           :generating="busy === 'generating'"
-          :can-generate="!busy && !!pageId && !!currentModel.id"
+          :can-generate="!busy && !!pageId && !!currentModel.id && !frameOpening"
           @generate="generate"
           @stop="gen.stop()"
         />
       </div>
-      <ReferencePhoto v-model="reference" class="reference" :page-id="pageId" :disabled="busy === 'generating'" :warning="warning" />
+      <ReferencePhoto v-model="reference" class="reference" :page-id="pageId" :disabled="busy === 'generating'" :warning="warning" :video-src="videoSrc" :tall="kind === 'reel'" @problem="frameProblem = $event" />
       <ArtDirectionFields v-model:title="title" v-model:instructions="notes" class="words" :disabled="busy === 'generating'" />
 
       <section class="result" aria-label="Result">
@@ -431,6 +439,12 @@ function close() {
     grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
     grid-template-areas: "picker picker" "head head" "photo box" "note note" "meta meta" "words words";
   }
+  .studio.flat.framed {
+    grid-template-areas: "picker" "box" "meta" "head" "strip" "photo" "note" "words";
+  }
+  .studio.tall.framed {
+    grid-template-areas: "picker picker" "head head" "strip strip" "photo box" "note note" "meta meta" "words words";
+  }
   .meta {
     margin-top: -6px;
   }
@@ -444,6 +458,7 @@ function close() {
   .tall :deep(.ref-add) {
     aspect-ratio: 4 / 5;
   }
+  .tall :deep(.ref-thumb),
   .tall :deep(.ref-img) {
     width: 100%;
   }
