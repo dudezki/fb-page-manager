@@ -1,5 +1,8 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { api } from "../../api";
+import { blobBase64 } from "../../lib/cropImage";
+import ThumbnailMaker from "../ThumbnailMaker.vue";
 import { useSkeleton } from "../../composables/useSkeleton";
 import { duration, num } from "../../format";
 import { matches, wordsOf } from "../../lib/search";
@@ -180,6 +183,66 @@ const length = (sec: number | null) => (sec === null ? "" : sec >= 3600 ? `${Mat
 const isScheduled = (v: ChannelVideo) => !!v.publishAt && Date.parse(v.publishAt) > Date.now() && v.visibility === "private";
 /** YouTube gives no number: likes hidden, comments off, or not live yet. */
 const figure = (n: number | null) => (n === null ? "–" : num(n));
+// ---- Thumbnails: an image, or a frame where the app can reach the video ----------------------------------
+// YouTube gives no file to take a frame from, so "Take a frame" is there only for a video that is also on the
+// Page: Facebook's copy is the same video.
+const frameSrc = (v: ChannelVideo) => (page.value && v.facebook?.videoId ? api.videoFile(page.value.id, v.facebook.videoId) : null);
+const SHORT_NOTE = "YouTube may keep showing a frame of its own for a Short. After using one, open the Short to check.";
+const making = ref<ChannelVideo | null>(null);
+const makerOpen = ref(false);
+const maker = ref<InstanceType<typeof ThumbnailMaker> | null>(null);
+const makerSaving = ref(false);
+const makerError = ref<string | null>(null);
+watch(makerOpen, () => (makerError.value = null));
+const imageInput = ref<HTMLInputElement | null>(null);
+let imageFor: ChannelVideo | null = null;
+/** The pictures just sent, by video: YouTube's own address keeps the old one for a while. */
+const sent = ref<Record<string, string>>({});
+const done = ref<string | null>(null);
+let doneTimer: number | undefined;
+const thumb = (v: ChannelVideo, large = false) => sent.value[v.id] ?? (large ? (v.thumbnailLarge ?? v.thumbnail) : v.thumbnail);
+async function make(v: ChannelVideo, image?: File) {
+  if (making.value?.id !== v.id) {
+    making.value = v;
+    await nextTick();
+  }
+  if (image) await maker.value?.openImage(image);
+  else maker.value?.openFrame();
+}
+function chooseImage(v: ChannelVideo) {
+  imageFor = v;
+  imageInput.value?.click();
+}
+function imageChosen(e: Event) {
+  const input = e.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = "";
+  if (file && imageFor) void make(imageFor, file);
+}
+async function saveMade(jpeg: Blob) {
+  const v = making.value;
+  if (!v || !page.value) return;
+  makerSaving.value = true;
+  makerError.value = null;
+  try {
+    await youtubeApi.videoThumbnail(page.value.id, v.id, await blobBase64(jpeg));
+    if (sent.value[v.id]) URL.revokeObjectURL(sent.value[v.id]!);
+    sent.value = { ...sent.value, [v.id]: URL.createObjectURL(jpeg) };
+    makerOpen.value = false;
+    done.value = v.id;
+    clearTimeout(doneTimer);
+    doneTimer = window.setTimeout(() => (done.value = null), 6000);
+  } catch (e) {
+    makerError.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    makerSaving.value = false;
+  }
+}
+onBeforeUnmount(() => {
+  clearTimeout(doneTimer);
+  Object.values(sent.value).forEach((u) => URL.revokeObjectURL(u));
+});
+
 const NUMBERS = [
   { key: "views", label: "Views", icon: "eye" },
   { key: "likes", label: "Likes", icon: "heart" },
@@ -268,8 +331,9 @@ const COLS = "md:grid md:grid-cols-[88px_minmax(0,1fr)_72px_72px] lg:grid-cols-[
             class="group relative border-line hover:bg-surface max-md:overflow-hidden max-md:rounded-xl max-md:border max-md:bg-surface md:border-b md:py-2.5"
             :class="COLS"
           >
-            <span class="relative block overflow-hidden bg-raised max-md:aspect-video md:h-[50px] md:w-[88px] md:rounded-md">
-              <img v-if="v.thumbnail" :src="v.thumbnail" alt="" loading="lazy" referrerpolicy="no-referrer" class="size-full object-cover" />
+            <!-- A Short stands upright: YouTube's picture of it is wide with blurred sides, so only its middle is shown. -->
+            <span class="relative block overflow-hidden bg-raised md:rounded-md" :class="v.short ? 'max-md:aspect-[4/5] md:mx-auto md:h-[80px] md:w-[45px]' : 'max-md:aspect-video md:h-[50px] md:w-[88px]'">
+              <img v-if="thumb(v)" :src="thumb(v)!" alt="" loading="lazy" referrerpolicy="no-referrer" class="size-full object-cover" />
               <span v-else class="grid size-full place-items-center text-fg-3"><Icon name="image" /></span>
               <button
                 v-if="canPlay(v)"
@@ -297,6 +361,11 @@ const COLS = "md:grid md:grid-cols-[88px_minmax(0,1fr)_72px_72px] lg:grid-cols-[
               </p>
               <p v-if="numbersLine(v)" class="tnum mt-1 text-small text-fg-3 md:hidden">{{ numbersLine(v) }}</p>
               <p v-if="mark(v)" class="mt-1 truncate text-cap max-md:text-small max-md:whitespace-normal xl:hidden" :class="mark(v)!.tone">{{ mark(v)!.text }}</p>
+              <p v-if="done === v.id" class="mt-1 text-cap text-ok" role="status">Thumbnail updated on YouTube</p>
+              <div class="relative z-10 mt-2 flex flex-wrap gap-1.5 md:hidden">
+                <button type="button" class="btn btn-secondary h-8 text-small max-md:h-[44px]" aria-haspopup="dialog" :aria-label="`Upload a thumbnail for ${v.title}`" @click="chooseImage(v)"><Icon name="upload" /> Upload</button>
+                <button v-if="frameSrc(v)" type="button" class="btn btn-secondary h-8 text-small max-md:h-[44px]" aria-haspopup="dialog" :aria-label="`Take a frame as the thumbnail for ${v.title}`" @click="make(v)"><Icon name="film" /> Take a frame</button>
+              </div>
             </div>
             <span class="truncate text-cap max-xl:hidden" :class="mark(v)?.tone">{{ mark(v)?.text }}</span>
             <span class="tnum text-small text-fg max-xl:hidden">{{ isScheduled(v) ? "–" : day(v.publishedAt) }}</span>
@@ -318,6 +387,11 @@ const COLS = "md:grid md:grid-cols-[88px_minmax(0,1fr)_72px_72px] lg:grid-cols-[
                 Facebook
               </component>
             </span>
+            <!-- With a mouse the tools lie over the row's right edge and wait for hover or keyboard focus. Touch screens of that width keep them visible. -->
+            <div class="absolute inset-y-0 right-0 z-10 flex items-center gap-1.5 bg-[linear-gradient(to_right,transparent,var(--color-surface)_2.5rem)] pr-2 pl-14 transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100 max-md:hidden hoverable:opacity-0" :class="making?.id === v.id && makerOpen && 'opacity-100!'">
+              <button type="button" class="btn btn-secondary h-8 text-small max-md:h-[44px]" aria-haspopup="dialog" :aria-label="`Upload a thumbnail for ${v.title}`" @click="chooseImage(v)"><Icon name="upload" /> Upload</button>
+                <button v-if="frameSrc(v)" type="button" class="btn btn-secondary h-8 text-small max-md:h-[44px]" aria-haspopup="dialog" :aria-label="`Take a frame as the thumbnail for ${v.title}`" @click="make(v)"><Icon name="film" /> Take a frame</button>
+            </div>
           </li>
         </ul>
       </template>
@@ -343,8 +417,12 @@ const COLS = "md:grid md:grid-cols-[88px_minmax(0,1fr)_72px_72px] lg:grid-cols-[
             </div>
             <div v-else class="relative min-h-[168px] w-full overflow-hidden rounded-[9px] bg-black" :style="{ aspectRatio: shapeOf(v) }">
               <template v-if="true">
-                <img v-if="v.thumbnail" :src="v.thumbnailLarge ?? v.thumbnail" alt="" loading="lazy" referrerpolicy="no-referrer" class="absolute inset-0 size-full object-cover" />
+                <img v-if="thumb(v, true)" :src="thumb(v, true)!" alt="" loading="lazy" referrerpolicy="no-referrer" class="absolute inset-0 size-full object-cover" />
                 <span v-else class="absolute inset-x-0 top-1/4 flex flex-col items-center gap-1 text-cap text-fg-3"><Icon name="image" /> No thumbnail</span>
+                <div class="absolute top-2 right-2 z-10 flex gap-1.5">
+                  <button type="button" class="grid size-8 place-items-center rounded-md border border-line-strong bg-app/85 text-fg hover:bg-hover max-md:size-[44px]" aria-haspopup="dialog" :aria-label="`Upload a thumbnail for ${v.title}`" title="Upload a thumbnail" @click="chooseImage(v)"><Icon name="upload" /></button>
+                  <button v-if="frameSrc(v)" type="button" class="grid size-8 place-items-center rounded-md border border-line-strong bg-app/85 text-fg hover:bg-hover max-md:hidden" aria-haspopup="dialog" :aria-label="`Take a frame as the thumbnail for ${v.title}`" title="Take a frame" @click="make(v)"><Icon name="film" /></button>
+                </div>
                 <component
                   :is="facebookTo(v)!.is"
                   v-if="facebookTo(v)"
@@ -367,6 +445,7 @@ const COLS = "md:grid md:grid-cols-[88px_minmax(0,1fr)_72px_72px] lg:grid-cols-[
                     ><template v-if="v.short && type === 'all'"><template v-if="mark(v)"> · </template>Short</template
                     ><template v-if="v.publishedAt && !isScheduled(v)"><template v-if="mark(v) || (v.short && type === 'all')"> · </template>{{ day(v.publishedAt) }}</template>
                   </p>
+                  <p v-if="done === v.id" class="mt-0.5 text-cap text-ok" role="status">Thumbnail updated on YouTube</p>
                   <div class="mt-1.5 flex items-center gap-3">
                     <button
                       v-if="canPlay(v)"
@@ -418,6 +497,25 @@ const COLS = "md:grid md:grid-cols-[88px_minmax(0,1fr)_72px_72px] lg:grid-cols-[
         <span v-else-if="videos.length && !narrowed" class="tnum ml-auto max-md:hidden">{{ next ? `Newest ${videos.length.toLocaleString()}` : `All ${videos.length.toLocaleString()}` }} shown</span>
       </StatusBar>
     </template>
+    <input ref="imageInput" type="file" accept="image/jpeg,image/png,image/webp" class="hidden" @change="imageChosen" />
+    <ThumbnailMaker
+      v-if="making && page"
+      ref="maker"
+      :key="making.id"
+      v-model:open="makerOpen"
+      :video-src="frameSrc(making)"
+      :video-size="making.short ? { width: 720, height: 1280 } : { width: 1280, height: 720 }"
+      :format="making.short ? 'reel' : 'video'"
+      :title="making.title.length <= 48 ? making.title : ''"
+      :page="page"
+      :subtitle="making.title"
+      :note="making.short ? SHORT_NOTE : undefined"
+      :saving="makerSaving"
+      :error="makerError"
+      use-label="Use on YouTube"
+      saving-label="Sending to YouTube…"
+      @use="saveMade"
+    />
     <YouTubeDialog v-if="dialogFor" :key="dialogFor.id" :video-id="dialogFor.id" :label="dialogFor.title" :aspect="shapeOf(dialogFor)" :url="dialogFor.url" @close="dialogFor = null" />
   </div>
 </template>

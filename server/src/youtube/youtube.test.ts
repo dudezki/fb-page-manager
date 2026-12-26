@@ -60,7 +60,7 @@ let google: {
   /** The part arrives, but its answer is lost. */
   loseAnswer: boolean;
   /** What is on the channel, newest first, and what a read answers instead. */
-  library: { id: string; title?: string; privacy?: string; publishAt?: string; upload?: string; views?: string; likes?: string; comments?: string; duration?: string; size?: [number, number]; description?: string; embeddable?: boolean }[]; readError: { status: number; reason: string } | null; reads: string[];
+  library: { id: string; title?: string; privacy?: string; publishAt?: string; upload?: string; views?: string; likes?: string; comments?: string; duration?: string; size?: [number, number]; description?: string; embeddable?: boolean; owner?: string }[]; readError: { status: number; reason: string } | null; reads: string[];
   openError: { status: number; reason: string } | null; state: { uploadStatus: string; failureReason?: string; rejectionReason?: string };
 };
 let facebook: { fail: boolean; posts: string[]; onFinish: (() => void) | null; /** The file Facebook gives for a published video; null for none. */ file: Buffer | null; owner: string; reads: number };
@@ -143,6 +143,10 @@ async function standIn(input: unknown, init?: RequestInit): Promise<Response> {
     const from = Number((url.searchParams.get("pageToken") ?? "p0").slice(1));
     const size = Number(url.searchParams.get("maxResults"));
     return Response.json({ items: google.library.slice(from, from + size).map((v) => ({ contentDetails: { videoId: v.id } })), ...(from + size < google.library.length ? { nextPageToken: `p${from + size}` } : {}) });
+  }
+  if (url.pathname === "/youtube/v3/videos" && url.searchParams.get("part") === "snippet") {
+    const v = google.library.find((x) => x.id === url.searchParams.get("id"));
+    return Response.json({ items: v ? [{ snippet: { channelId: v.owner ?? "UC1" } }] : [] });
   }
   if (url.pathname === "/youtube/v3/videos" && url.searchParams.get("part")!.includes("snippet")) {
     assert.ok(url.searchParams.get("part")!.includes("player") && url.searchParams.get("maxHeight"), "the shape is asked for");
@@ -1239,4 +1243,27 @@ test("a Short is told by YouTube's own rule: up to three minutes and square or u
   const [upright, , wide, , , , unknown] = videos;
   assert.deepEqual([upright.aspect, upright.thumbnailLarge, wide.aspect, unknown.aspect, unknown.thumbnailLarge], [0.563, "https://i.ytimg.test/upright-big.jpg", 1.778, null, null]);
   assert.deepEqual([upright.embeddable, unknown.embeddable], [true, false]);
+});
+
+test("a new thumbnail goes on any video of the Page's own channel, and on no other", { skip }, async () => {
+  await connect();
+  google.library = [{ id: "mine-1234" }, { id: "theirs-123", owner: "UC-else" }];
+  const put = (who = "owner", video = "mine-1234", jpeg = "/9j/4AAQ", page = PAGE) => call(who, "POST", `/api/pages/${page}/youtube/videos/${video}/thumbnail`, { jpeg });
+  assert.equal((await put("helper")).status, 403);
+  assert.equal((await put("stranger")).status, 404);
+  assert.equal((await put("owner", "mine-1234", "iVBORw0KGgo=")).status, 400); // a PNG
+  assert.equal((await put("owner", "x")).status, 400); // not a YouTube id
+  assert.equal((await put("owner", "theirs-123")).status, 404, "a video on another channel");
+  assert.equal((await put("owner", "gone-12345")).status, 404, "a video YouTube doesn't have");
+  assert.deepEqual(google.thumbnails, []);
+  // Posted outside this app: no row here knows it.
+  assert.equal((await put()).status, 200);
+  assert.deepEqual(google.thumbnails, ["mine-1234"]);
+  for (const [status, why] of [[403, /phone verified/], [429, /no more thumbnails/], [500, /didn't answer/]] as const) {
+    google.thumbnailStatus = status;
+    assert.match((await put()).body.error, why);
+  }
+  google.thumbnailStatus = 200;
+  google.lost = true;
+  assert.match((await put()).body.error, /is disconnected/);
 });
