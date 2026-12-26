@@ -8,7 +8,8 @@ import { GraphError, graphGet } from "./graph.js";
  * Meta announced the metric with Graph API v23 (May 2025) and documents little of its answer. The first live sync
  * (2026-12-26) showed the daily series and each post's lifetime amount as `{ currency, microAmount }`; amounts are
  * still read tolerantly (`readAmount`), and a refusal is told apart from "not monetized" by Facebook's own words.
- * The split by type is not confirmed: `probe` asks once per Page and logs the shape of the answers, no amounts.
+ * The split is Facebook's `earning_source` breakdown, whose amounts come as bare numbers in a unit it does not
+ * name: they are scaled by what the same days' totals say, and left out when the two cannot be reconciled.
  */
 export const EARNINGS_METRIC = "content_monetization_earnings";
 export type EarningsState = "ok" | "none" | "denied";
@@ -95,54 +96,55 @@ export function readSeries(data: Series[]): EarningRow[] {
 /** A refusal for want of access to the Page's monetization insights, as opposed to a Page that earns nothing. */
 export const isDenied = (e: GraphError) => e.isPermission || /monetization insights|page admins|not authorized|permission/i.test(e.message);
 
-/** The structure of an answer with every figure and free text taken out, short enough for one log line. */
-export function shapeOf(v: unknown, depth = 0): unknown {
-  if (v === null) return null;
-  if (typeof v === "number") return "number";
-  if (typeof v === "boolean") return "boolean";
-  if (typeof v === "string") return /^[A-Za-z_]{1,40}$/.test(v) ? v : "string";
-  if (depth > 5) return "…";
-  if (Array.isArray(v)) return v.length ? [shapeOf(v[0], depth + 1), `×${v.length}`] : [];
-  return Object.fromEntries(
-    Object.entries(v as Record<string, unknown>)
-      .slice(0, 12)
-      .map(([k, x]) => [k, k === "paging" ? "…" : shapeOf(x, depth + 1)]),
-  );
-}
-
 type Problem = (line: string) => void;
 const fatal = (e: unknown) => e instanceof GraphError && (e.isTokenProblem || e.isRateLimit);
 
-/** Pages probed before this (the first release, 08:52 UTC that day) are asked again: that probe asked for the split with a period Facebook rejects. */
-const PROBE_SINCE = Date.parse("2026-12-26T09:10:00Z");
+/**
+ * What the parts must be multiplied by to be in the totals' unit: 1 when they already add up to them, a millionth
+ * when they are in millionths. Null when they are neither (or there is nothing to compare), and then nothing is kept.
+ */
+export function partsScale(parts: number, total: number): number | null {
+  if (!(parts > 0) || !(total > 0)) return null;
+  const near = (r: number) => r > 0.9 && r < 1.1;
+  if (near(parts / total)) return 1;
+  if (near(parts / 1e6 / total)) return 1e-6;
+  return null;
+}
 
 /**
- * Once per Page: asks for the split by type in the ways not yet tried and logs what came back, without amounts.
- * Read-only, and nothing it finds is stored. Remove once the split by type is built or ruled out.
+ * Facebook's own split of each day's amount by source, for "Where it came from". It replaces what was stored for the
+ * window, so a source Facebook stops naming does not linger. Trouble here is logged and never the sync's: the totals
+ * are already in. Logs the sources' names and counts, no amounts.
  */
-async function probe(pageId: string, token: string) {
-  const until = ymd(new Date());
-  const since = ymd(new Date(Date.now() - 28 * DAY));
-  const post = await one<{ id: string }>("SELECT id FROM posts WHERE page_id = $1 AND views IS NOT NULL ORDER BY views DESC LIMIT 1", [pageId]);
-  const tries: [string, string, Record<string, string>][] = [];
-  for (const period of ["day", "days_28"]) {
-    for (const breakdown of ["earning_source", "content_type"]) {
-      tries.push([`${period} by ${breakdown}`, `${pageId}/insights`, { metric: EARNINGS_METRIC, period, since, until, breakdown }]);
+async function syncSources(pageId: string, token: string, totals: EarningRow[], until: number) {
+  const parts: EarningRow[] = [];
+  try {
+    for (let from = until - DAYS * DAY; from < until; from += 30 * DAY) {
+      const to = Math.min(from + 30 * DAY, until);
+      const res = await graphGet<{ data?: Series[] }>(`${pageId}/insights`, token, { metric: EARNINGS_METRIC, period: "day", breakdown: "earning_source", since: ymd(new Date(from)), until: ymd(new Date(to)) });
+      parts.push(...readSeries(res.data ?? []).filter((r) => r.source !== "total"));
     }
+  } catch (e) {
+    if (fatal(e) || !(e instanceof GraphError)) throw e;
+    console.info(JSON.stringify({ event: "earnings_sources", page: pageId, ok: false, code: e.code, message: e.message.slice(0, 200) }));
+    return;
   }
-  if (post) tries.push(["post", `${pageId}_${post.id}/insights`, { metric: EARNINGS_METRIC }]);
-  for (const [variant, path, params] of tries) {
-    try {
-      const res = await graphGet<{ data?: unknown[] }>(path, token, params);
-      // Every entry, not only the first: a post's answer holds two, and which is which is the question.
-      console.info(JSON.stringify({ event: "earnings_probe", page: pageId, variant, ok: true, entries: (res.data ?? []).slice(0, 6).map((d) => shapeOf(d)) }));
-    } catch (e) {
-      if (fatal(e)) throw e;
-      const g = e instanceof GraphError ? e : null;
-      console.info(JSON.stringify({ event: "earnings_probe", page: pageId, variant, ok: false, code: g?.code ?? null, subcode: g?.subcode ?? null, httpStatus: g?.httpStatus ?? null, message: (g?.message ?? String(e)).slice(0, 300) }));
-    }
-  }
-  await q("UPDATE pages SET earnings_probed_at = now() WHERE id = $1", [pageId]);
+  const total = new Map(totals.map((r) => [r.day, r.amount]));
+  const shared = parts.filter((r) => total.has(r.day));
+  const days = new Set(shared.map((r) => r.day));
+  const partsSum = shared.reduce((n, r) => n + r.amount, 0);
+  const totalSum = [...days].reduce((n, d) => n + total.get(d)!, 0);
+  const scale = partsScale(partsSum, totalSum);
+  const sources = [...new Set(parts.map((r) => r.source))].sort();
+  console.info(JSON.stringify({ event: "earnings_sources", page: pageId, ok: true, sources, days: days.size, ratio: totalSum > 0 ? Number((partsSum / totalSum).toPrecision(3)) : null, scale }));
+  if (scale === null) return;
+  await q("DELETE FROM page_earnings WHERE page_id = $1 AND source <> 'total' AND day >= $2::date", [pageId, ymd(new Date(until - DAYS * DAY))]);
+  await q(
+    `INSERT INTO page_earnings (page_id, day, source, amount, currency)
+     SELECT $1, d::date, s, sum(a), NULL FROM unnest($2::text[], $3::text[], $4::float8[]) AS t(d, s, a) GROUP BY 1, 2, 3
+     ON CONFLICT (page_id, day, source) DO UPDATE SET amount = excluded.amount`,
+    [pageId, shared.map((r) => r.day), shared.map((r) => r.source), shared.map((r) => r.amount * scale)],
+  );
 }
 
 /** How many of the Page's newest posts are asked for their own amount in one sync, and how many at a time. */
@@ -178,13 +180,24 @@ async function syncPostEarnings(pageId: string, token: string) {
   );
   let read = 0;
   let failed = 0;
+  let byOwnId = 0;
   let firstError: string | null = null;
   let next = 0;
   const worker = async () => {
     while (next < posts.length) {
       const id = posts[next++]!.id;
       try {
-        const res = await graphGet<{ data?: Series[] }>(`${pageId}_${id}/insights`, token, { metric: EARNINGS_METRIC });
+        let res: { data?: Series[] };
+        try {
+          res = await graphGet<{ data?: Series[] }>(`${pageId}_${id}/insights`, token, { metric: EARNINGS_METRIC });
+        } catch (e) {
+          if (fatal(e) || !(e instanceof GraphError)) throw e;
+          // Most videos are the post `{page}_{video}`; for the rest Facebook names the post itself.
+          const own = (await graphGet<{ post_id?: string }>(id, token, { fields: "post_id" })).post_id;
+          if (!own || own === `${pageId}_${id}` || !/^\d+(_\d+)?$/.test(own)) throw e;
+          res = await graphGet<{ data?: Series[] }>(`${own}/insights`, token, { metric: EARNINGS_METRIC });
+          byOwnId++;
+        }
         const a = readPostAmount(res.data ?? []);
         if (!a) continue;
         await q("UPDATE posts SET earnings = $2 WHERE id = $1 AND page_id = $3", [id, a.amount, pageId]);
@@ -197,7 +210,7 @@ async function syncPostEarnings(pageId: string, token: string) {
     }
   };
   await Promise.all(Array.from({ length: POSTS_AT_ONCE }, worker));
-  console.info(JSON.stringify({ event: "earnings_posts", page: pageId, asked: posts.length, read, failed, firstError }));
+  console.info(JSON.stringify({ event: "earnings_posts", page: pageId, asked: posts.length, read, byOwnId, failed, firstError }));
 }
 
 /**
@@ -236,17 +249,11 @@ export async function syncEarnings(pageId: string, token: string, problem: Probl
   }
   if (state) await q("UPDATE pages SET earnings_state = $2, earnings_synced_at = now() WHERE id = $1", [pageId, state]);
   if (state === "ok") {
-    const days = rows.filter((r) => r.source === "total").map((r) => r.day).sort();
+    const totals = rows.filter((r) => r.source === "total");
+    const days = totals.map((r) => r.day).sort();
     console.info(JSON.stringify({ event: "earnings_days", page: pageId, days: days.length, first: days[0] ?? null, last: days.at(-1) ?? null }));
+    await syncSources(pageId, token, totals, until);
     await syncPostEarnings(pageId, token);
-  }
-  const probed = await one<{ at: Date | null }>("SELECT earnings_probed_at AS at FROM pages WHERE id = $1", [pageId]);
-  if (state === "ok" && (!probed?.at || probed.at.getTime() < PROBE_SINCE)) {
-    try {
-      await probe(pageId, token);
-    } catch (e) {
-      if (fatal(e)) throw e;
-    }
   }
   return state;
 }
