@@ -3,7 +3,7 @@
 A Page can be connected to one existing YouTube channel. New videos posted to the Page from Uploads can then go there too: one way, from Page Manager to YouTube. It is off until the server is set up and switched on, and then open only to the workspaces named.
 
 ## Setting it up
-1. In a Google Cloud project, enable **YouTube Data API v3** and make an OAuth **web** client with the redirect address `<APP_URL>/api/youtube/callback`.
+1. In a Google Cloud project, enable **YouTube Data API v3** (and, for `YOUTUBE_ACCESS=full`, **YouTube Analytics API**: without it Home shows the channel's totals but not its last 28 days) and make an OAuth **web** client with the redirect address `<APP_URL>/api/youtube/callback`.
 2. Under Data Access, declare the scopes the app asks for. Always: `youtube.upload` (send a video and its thumbnail) and `youtube.readonly` (find the channel, list its videos, check processing). With `YOUTUBE_ACCESS=full` also: `youtube.force-ssl` (change and delete videos, read and answer comments) and `yt-analytics.readonly` (the channel's analytics). It never asks for `youtube`. A scope that isn't declared brings up Google's "unverified app" warning, and Google reviews sensitive scopes before people can grant them without it (allow up to 10 days; `youtube.force-ssl` can delete videos, so expect it to count as sensitive).
 3. Set these, then redeploy. While one is missing, YouTube stays closed.
    - `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`
@@ -87,6 +87,7 @@ Home's Overview has a second band under the Page's, for the super admin on a Pag
 - **With the analytics permission** (`yt-analytics.readonly`): the last 28 days. Subscribers gained less lost, views and watch time with their change against the 28 days before, the average view (seconds watched per view) and views by day. One request to the YouTube Analytics API (`reports.query` with `dimensions=day`), which has a quota of its own.
 - **Which 28 days.** YouTube counts a day two or three days late, so the 28 days end at the newest day it has counted, and the heading says through when ("Last 28 days · to Dec 23"). A day YouTube leaves out counts as none. Days are YouTube's own days; its documents don't say which time zone.
 - **Kept for an hour** with the channel, so opening Home doesn't ask Google each time. When YouTube refuses, the last numbers stay on screen however old; with none kept, the band says why in one line with "Try again".
+- **When only the 28 days fail** (the totals and the days come from two APIs; the YouTube Analytics API can be off for the Google project, or out of its own quota): days read earlier stay on screen. With none kept, the band shows subscribers and all-time views with one line, "Couldn’t read the last 28 days from YouTube.", and "Try again" (Figma 97). Nothing is kept from such a read, so the next look asks again. The reason is logged as `youtube_days_failed`. `accessNotConfigured` there means the YouTube Analytics API isn't enabled under APIs & Services in the Google Cloud project.
 - Without the permission the band shows the two totals and, only when a reconnect would give it, one line with "Reconnect YouTube".
 
 ## What is stored, and for how long

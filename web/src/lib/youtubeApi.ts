@@ -154,6 +154,8 @@ export interface ChannelNumbers {
   last28: { subscribers: number; views: Moved; watchMinutes: Moved; averageViewSec: number | null; series: { day: string; value: number }[] } | null;
   /** The analytics permission is missing and a reconnect would give it. */
   canReconnect: boolean;
+  /** YouTube gave the totals but refused the 28 days it was asked for. */
+  daysFailed: boolean;
   asOf: string | null;
 }
 /** AI's rewrite of a channel video's words, with what it cost. */

@@ -39,6 +39,8 @@ export interface ChannelNumbers {
   } | null;
   /** The analytics permission is missing and a reconnect would give it. */
   canReconnect: boolean;
+  /** YouTube gave the totals but refused the 28 days it was asked for, and none are kept (Figma 97). */
+  daysFailed: boolean;
   /** When YouTube was asked. */
   asOf: string | null;
 }
@@ -69,11 +71,11 @@ export function last28(days: ChannelDay[]): ChannelNumbers["last28"] {
 type Kept = Pick<ChannelNumbers, "subscribers" | "totalViews" | "last28"> & { analytics: boolean };
 
 export async function channelNumbers(pageId: string): Promise<ChannelNumbers> {
-  const none: ChannelNumbers = { channel: null, reconnect: false, subscribers: null, totalViews: 0, last28: null, canReconnect: false, asOf: null };
+  const none: ChannelNumbers = { channel: null, reconnect: false, subscribers: null, totalViews: 0, last28: null, canReconnect: false, daysFailed: false, asOf: null };
   if (!youtubeOpen()) return none;
   const twin = await getTwin(pageId);
   if (!twin) return none;
-  const base = { channel: { title: twin.title }, canReconnect: !twin.access.analytics && twin.canGiveMore && !twin.needsReconnect };
+  const base = { channel: { title: twin.title }, daysFailed: false, canReconnect: !twin.access.analytics && twin.canGiveMore && !twin.needsReconnect };
   if (twin.needsReconnect) return { ...none, ...base, reconnect: true };
 
   const kept = await one<{ numbers: Kept | null; numbers_at: Date | null; fresh: boolean }>(`SELECT numbers, numbers_at, numbers_at > now() - interval '${KEEP_MINUTES} minutes' AS fresh FROM youtube_channels WHERE id = $1`, [twin.ref]);
@@ -83,8 +85,21 @@ export async function channelNumbers(pageId: string): Promise<ChannelNumbers> {
   try {
     const access = await accessFor(twin.ref);
     const today = iso(new Date());
-    const [totals, days] = await Promise.all([channelWithTotals(access), twin.access.analytics ? channelDays(access, twin.id, back(today, DAYS * 2 + 3), today) : null]);
+    // Asked separately: the totals and the days come from two APIs, each with its own switch and quota, so one refusing must not discard the other.
+    const asked = twin.access.analytics
+      ? channelDays(access, twin.id, back(today, DAYS * 2 + 3), today).catch((e: unknown) => {
+          if (!(e instanceof GoogleError) || e.lostAccess) throw e;
+          return e;
+        })
+      : null;
+    const [totals, days] = await Promise.all([channelWithTotals(access), asked]);
     if (!totals || totals.id !== twin.id) return { ...none, ...base, reconnect: true };
+    if (days instanceof GoogleError) {
+      console.warn(JSON.stringify({ event: "youtube_days_failed", status: days.status, reason: days.reason }));
+      // Days read earlier are better than none; without them the totals show, and nothing is kept so the next look asks again.
+      if (kept?.numbers?.last28) return { ...base, reconnect: false, subscribers: totals.subscribers, totalViews: totals.views, last28: kept.numbers.last28, asOf: kept.numbers_at!.toISOString() };
+      return { ...base, reconnect: false, subscribers: totals.subscribers, totalViews: totals.views, last28: null, daysFailed: true, asOf: new Date().toISOString() };
+    }
     const now: Kept = { subscribers: totals.subscribers, totalViews: totals.views, last28: days ? last28(days) : null, analytics: twin.access.analytics };
     await q("UPDATE youtube_channels SET numbers = $2, numbers_at = now() WHERE id = $1", [twin.ref, JSON.stringify(now)]);
     return { ...base, reconnect: false, subscribers: now.subscribers, totalViews: now.totalViews, last28: now.last28, asOf: new Date().toISOString() };

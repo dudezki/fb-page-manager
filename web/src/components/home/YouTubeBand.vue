@@ -11,6 +11,7 @@ import YouTubeIcon from "../YouTubeIcon.vue";
  * Home's second band, on a Page with a channel (Figma 89 E): the channel's numbers under the Page's. The figure
  * leads; what it counts sits below with its change. Subscribers and all-time views come with every connection; the
  * last 28 days and the daily chart need the analytics permission. While loading it holds the room the numbers take.
+ * When YouTube gives the totals but not the 28 days, the totals stay and the last row says so (Figma 97).
  */
 /** `still`: the skeleton of Home, which draws the band at its size and asks nothing. */
 const props = defineProps<{ pageId: string; channel: NonNullable<ListedPage["youtube"]>; still?: boolean }>();
@@ -125,6 +126,12 @@ const wide = computed(() => (data.value ? !!days.value : props.channel.analytics
         <div class="tnum mt-2 flex h-4 justify-between text-cap text-fg-3">
           <template v-if="bars.length"><span>{{ shortDay(bars[0]!.day) }}</span><span>{{ shortDay(bars.at(-1)!.day) }}</span></template>
         </div>
+      </div>
+      <!-- The totals came, the 28 days didn't: one line and the one action, in the band's own last row. -->
+      <div v-else-if="data?.daysFailed" class="flex items-center gap-2.5 border-t border-line px-5 py-2.5 max-md:px-4">
+        <Icon name="alert" class="shrink-0 text-warn" />
+        <p role="status" class="min-w-0 flex-1 text-small text-fg-2">Couldn’t read the last 28 days from YouTube.</p>
+        <button type="button" class="btn btn-secondary shrink-0 max-md:h-[44px]" :disabled="loading" @click="load">Try again</button>
       </div>
       <p v-else-if="data && channel.analytics" class="border-t border-line px-5 py-3 text-cap text-fg-3 max-md:px-4">YouTube hasn’t counted this channel’s days yet. They appear within about three days.</p>
       <div v-else-if="data?.canReconnect" class="flex flex-wrap items-center gap-3 border-t border-line px-5 py-3 max-md:px-4">
