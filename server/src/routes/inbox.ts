@@ -34,6 +34,7 @@ import {
   type ThreadKind,
 } from "../inbox/store.js";
 import { timezoneFor } from "../pageSettings.js";
+import { replyOnYouTube, syncYouTubeComments, YOUTUBE_REPLY_MAX, youtubeInbox } from "../youtube/comments.js";
 import { friendlyError, InboxError, isPermissionError, NEEDED_PERMISSIONS, safetySync, syncInbox } from "../inbox/sync.js";
 import { checkReadable, theirWriting, translateDraft, translateMessage } from "../inbox/translate.js";
 import { agentWindowLeftMs, fillReply, LIMITS, windowLeftMs } from "../inbox/text.js";
@@ -76,7 +77,8 @@ export async function inboxRoutes(app: FastifyInstance) {
   const threadFor = async (req: FastifyRequest): Promise<{ user: User; thread: Thread }> => {
     const user = requireUser(req);
     const thread = await getThread(parse(Uuid, req.params).id);
-    if (!thread || !canUsePage(user, thread.pageId)) throw new HttpError(404, "Conversation not found.");
+    // YouTube is the super admin's (role table in DEPLOY.md): its comments look missing to everyone else.
+    if (!thread || !canUsePage(user, thread.pageId) || (thread.source === "youtube" && !sees(user))) throw new HttpError(404, "Conversation not found.");
     return { user, thread };
   };
   /** A message or comment on a Page the person may use. */
@@ -84,19 +86,28 @@ export async function inboxRoutes(app: FastifyInstance) {
     const user = requireUser(req);
     const item = await getItem(parse(Uuid, req.params).id);
     const thread = item ? await getThread(item.threadId) : null;
-    if (!item || !thread || !canUsePage(user, thread.pageId)) throw new HttpError(404, missing);
+    if (!item || !thread || !canUsePage(user, thread.pageId) || (thread.source === "youtube" && !sees(user))) throw new HttpError(404, missing);
     return { user, item, thread };
   };
   const itemFor = async (req: FastifyRequest) => {
     const { user, item, thread } = await anyItemFor(req, "Comment not found.");
     if (thread.kind !== "comment") throw new HttpError(400, "Only comments can be liked or hidden.");
+    if (thread.source === "youtube") throw new HttpError(400, "YouTube comments can't be liked or hidden from here.");
     if (item.fromPage) throw new HttpError(400, "This is the Page's own comment.");
     return { user, item, thread };
   };
 
-  const listing = async (pageId: string, connected: boolean, kind: ThreadKind) => {
-    const [threads, counts, sync] = await Promise.all([listThreads(pageId, kind), inboxCounts(pageId), syncState(pageId, kind)]);
-    return { kind, threads, counts, connected, sync: { ...sync, permissions: NEEDED_PERMISSIONS[kind] } };
+  /** YouTube's comments are shown to the super admin only. */
+  const sees = (user: User) => user.role === "owner";
+  const listing = async (user: User, pageId: string, connected: boolean, kind: ThreadKind) => {
+    const youtube = kind === "comment" && sees(user) ? await youtubeInbox(pageId) : null;
+    const [threads, counts, sync] = await Promise.all([listThreads(pageId, kind, 200, !!youtube), inboxCounts(pageId, sees(user)), syncState(pageId, kind)]);
+    return { kind, threads, counts, connected, sync: { ...sync, permissions: NEEDED_PERMISSIONS[kind] }, youtube };
+  };
+  /** The channel's comments, read again when that is due. YouTube's problems are kept in what the list says. */
+  const tryYouTube = async (req: FastifyRequest, user: User, pageId: string, kind: ThreadKind, force: boolean) => {
+    if (kind !== "comment" || !sees(user)) return;
+    await syncYouTubeComments(pageId, { minSeconds: force ? 10 : 60 }).catch((e: unknown) => req.log.error(e));
   };
 
   /** Runs a sync, logging (not failing the request) when our own side breaks; Facebook problems are in the sync state. */
@@ -131,7 +142,8 @@ export async function inboxRoutes(app: FastifyInstance) {
     route(async (req) => {
       const user = requireUser(req);
       const { page } = parse(z.object({ page: z.string().max(64).optional() }), req.query);
-      const pages = await countsByPage(user.pageIds);
+      const all = await countsByPage(user.pageIds);
+      const pages = sees(user) ? all : Object.fromEntries(Object.entries(all).map(([id, c]) => [id, { ...c, youtube: 0 }]));
       // Not awaited: the counts answer at once, and whatever the sync finds is in the next ones.
       const work = safetySync(Object.keys(pages), page && pages[page] ? [page] : []).catch((e) => req.log.error(e));
       if (config.isVercel) waitUntil(work);
@@ -143,21 +155,21 @@ export async function inboxRoutes(app: FastifyInstance) {
   app.get(
     "/api/pages/:id/inbox",
     route(async (req) => {
-      const { page } = await pageFor(req);
+      const { user, page } = await pageFor(req);
       // sync=0: what is stored, without waiting for Facebook (a live update already said something changed).
       const { kind, sync } = parse(z.object({ kind: Kind.default("message"), sync: z.enum(["0", "1"]).default("1") }), req.query);
-      if (page.connected && sync === "1") await trySync(req, page.id, kind, false); // skips itself when synced in the last minute
-      return listing(page.id, page.connected, kind);
+      if (sync === "1") await Promise.all([page.connected ? trySync(req, page.id, kind, false) : null, tryYouTube(req, user, page.id, kind, false)]); // each skips itself when synced in the last minute
+      return listing(user, page.id, page.connected, kind);
     }),
   );
 
   app.post(
     "/api/pages/:id/inbox/refresh",
     route(async (req) => {
-      const { page } = await pageFor(req);
+      const { user, page } = await pageFor(req);
       const { kind } = parse(z.object({ kind: Kind }).strict(), req.body);
-      if (page.connected) await trySync(req, page.id, kind, true);
-      return listing(page.id, page.connected, kind);
+      await Promise.all([page.connected ? trySync(req, page.id, kind, true) : null, tryYouTube(req, user, page.id, kind, true)]);
+      return listing(user, page.id, page.connected, kind);
     }),
   );
 
@@ -294,13 +306,18 @@ export async function inboxRoutes(app: FastifyInstance) {
     "/api/inbox/threads/:id/send",
     route(async (req) => {
       const { user, thread } = await threadFor(req);
-      const max = thread.kind === "message" ? LIMITS.message : LIMITS.comment;
+      const max = thread.source === "youtube" ? YOUTUBE_REPLY_MAX : thread.kind === "message" ? LIMITS.message : LIMITS.comment;
       const { text, imageId } = parse(
         z.object({ text: z.string().trim().max(max), imageId: z.uuid().optional() }).strict().refine((b) => b.text || b.imageId, "Write a reply first."),
         req.body,
       );
       // Assets belongs to the super admin (role table in DEPLOY.md), so attaching from it does too.
       if (imageId) requireOwner(req);
+      if (thread.source === "youtube") {
+        if (imageId) throw new HttpError(400, "A YouTube reply is text only.");
+        await replyOnYouTube(thread, text, user);
+        return { ...(await threadDetail((await getThread(thread.id))!)), warning: null };
+      }
       const photo = imageId ? await replyPhoto(imageId, thread.pageId) : undefined;
       let warning: string | null = null;
       if (thread.kind === "message") ({ warning } = await sendMessage(thread, text, user, photo));

@@ -18,7 +18,7 @@ const STALE_MS = 60_000;
 /** Close codes from server/src/live/socket.ts. */
 const RENEW = 4000;
 
-const NONE: PageCounts = { message: 0, comment: 0, rev: 0 };
+const NONE: PageCounts = { message: 0, comment: 0, youtube: 0, rev: 0 };
 
 /** 1, 2, 4… up to 30 seconds, spread out so many tabs don't return at the same moment. */
 export const retryDelay = (tries: number, random = Math.random()) => Math.min(30_000, 1000 * 2 ** tries) * (0.5 + random / 2);
@@ -37,7 +37,11 @@ export const useLiveStore = defineStore("live", () => {
     stale.value && lastOk.value ? new Date(lastOk.value).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }).replace(/\s?[ap]m$/i, "") : null,
   );
 
-  const of = (pageId: string | null | undefined) => (pageId && counts.value[pageId]) || NONE;
+  /** `comment` here is everything to answer: Facebook's comments and the channel's. */
+  const of = (pageId: string | null | undefined): PageCounts => {
+    const c = (pageId && counts.value[pageId]) || NONE;
+    return c.youtube ? { ...c, comment: c.comment + c.youtube } : c;
+  };
   const total = (pageId: string | null | undefined) => of(pageId).comment + of(pageId).message;
 
   let running = false;

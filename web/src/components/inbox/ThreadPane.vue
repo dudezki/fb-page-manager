@@ -7,6 +7,7 @@ import { useAiReady } from "../../lib/aiReady";
 import AiStatus from "../AiStatus.vue";
 import Avatar from "../Avatar.vue";
 import Icon from "../Icon.vue";
+import YouTubeIcon from "../YouTubeIcon.vue";
 import CommentNotice from "./CommentNotice.vue";
 import Attachments from "./Attachments.vue";
 import ReplyComposer from "./ReplyComposer.vue";
@@ -21,7 +22,8 @@ const emit = defineEmits<{ updated: [ThreadDetail]; draft: [boolean]; person: []
 
 const thread = computed(() => props.detail.thread);
 const isMessage = computed(() => thread.value.kind === "message");
-const name = computed(() => thread.value.personName || (isMessage.value ? "Messenger user" : "Facebook user"));
+const onYouTube = computed(() => thread.value.source === "youtube");
+const name = computed(() => thread.value.personName || (isMessage.value ? "Messenger user" : onYouTube.value ? "YouTube user" : "Facebook user"));
 const first = computed(() => name.value.split(/\s+/)[0]!);
 
 /** Time left to reply, counted down from the last fan message (messages only). */
@@ -39,7 +41,8 @@ const agentMs = computed(() => {
 const mode = computed<"open" | "agent" | "closed" | null>(() =>
   !isMessage.value ? null : windowMs.value ? "open" : agentMs.value ? "agent" : "closed",
 );
-const postUrl = computed(() => thread.value.post?.permalink ?? thread.value.permalink ?? null);
+/** YouTube's link opens the video at this comment. */
+const postUrl = computed(() => (thread.value.source === "youtube" ? (thread.value.permalink ?? thread.value.post?.permalink) : (thread.value.post?.permalink ?? thread.value.permalink)) ?? null);
 
 /** Messages grouped under day labels. */
 const days = computed(() => {
@@ -183,11 +186,12 @@ watch(
         <span v-if="windowMs" class="ml-auto flex shrink-0 items-center gap-1.5 text-cap text-fg-2"><Icon name="clock" :size="14" /> Reply window: {{ windowLeft(windowMs) }}</span>
       </template>
       <template v-else>
+        <YouTubeIcon v-if="onYouTube" class="shrink-0" />
         <h2 class="min-w-0 truncate text-section font-semibold">
           Comment on “{{ postTitle(thread.post?.message) }}”<template v-if="thread.post?.createdAt"> · {{ shortDate(thread.post.createdAt) }}</template>
         </h2>
         <a v-if="postUrl" :href="postUrl" target="_blank" rel="noopener" class="ml-auto flex shrink-0 items-center gap-1 text-cap text-fg-2 hover:text-fg max-md:min-h-11"
-          ><span class="max-sm:sr-only">View post on Facebook</span> <Icon name="arrow-up-right" :size="14"
+          ><span class="max-sm:sr-only">{{ onYouTube ? "View on YouTube" : "View post on Facebook" }}</span> <Icon name="arrow-up-right" :size="14"
         /></a>
       </template>
     </header>
@@ -226,7 +230,7 @@ watch(
         <div v-if="thread.post" class="mb-5 flex items-center gap-3">
           <img v-if="thread.post.picture" :src="thread.post.picture" alt="" class="size-14 shrink-0 rounded bg-raised object-cover" />
           <p class="min-w-0">
-            <span class="line-clamp-1 text-body">{{ thread.post.message || "Post without text" }}</span>
+            <span class="line-clamp-1 text-body">{{ thread.post.message || (onYouTube ? "Video" : "Post without text") }}</span>
             <span v-if="thread.post.createdAt" class="text-cap text-fg-3">Posted {{ shortDate(thread.post.createdAt) }}</span>
           </p>
         </div>
@@ -236,7 +240,7 @@ watch(
             <div class="min-w-0">
               <div class="flex items-start gap-1">
               <div class="min-w-0 rounded-lg bg-raised px-3 py-2">
-                <p class="text-small font-medium">
+                <p class="text-small font-medium [overflow-wrap:anywhere]">
                   <button v-if="personButton && n === 0 && !i.fromPage" type="button" class="hover:text-accent" @click="emit('person')">{{ i.senderName || name }}</button
                   ><template v-else>{{ i.fromPage ? pageName : i.senderName || name }}</template><span v-if="i.hidden" class="ml-2 font-normal text-fg-3">Hidden</span>
                 </p>
@@ -250,7 +254,8 @@ watch(
               <p class="mt-1 flex flex-wrap items-center gap-x-1 text-cap text-fg-3">
                 <AiStatus v-if="translating(i)" state="working" :steps="['Translating…']" :started-at="jobOf(i)!.startedAt" class="-my-1" />
                 <span v-else>{{ i.fromPage && i.sentByName ? `Sent by ${i.sentByName} · ` : "" }}{{ ago(i.createdAt) }}{{ translateNote(i) }}</span>
-                <template v-if="!i.fromPage">
+                <!-- Liking and hiding are Facebook's; a YouTube comment is answered or left. -->
+                <template v-if="!i.fromPage && !onYouTube">
                   <span aria-hidden="true">·</span>
                   <span v-if="i.liked" class="text-accent">Liked</span>
                   <button v-else type="button" class="hover:text-fg max-md:min-h-11" :disabled="busy === i.id" @click="act(i, 'like')">Like</button>
@@ -263,7 +268,7 @@ watch(
             </div>
           </li>
         </ul>
-        <p class="mt-4 text-cap text-fg-3">Hiding keeps a comment visible only to its writer and their friends, and can be undone.</p>
+        <p v-if="!onYouTube" class="mt-4 text-cap text-fg-3">Hiding keeps a comment visible only to its writer and their friends, and can be undone.</p>
         <p v-if="actionError" role="alert" class="mt-2 text-small text-bad">{{ actionError }}</p>
       </template>
     </div>

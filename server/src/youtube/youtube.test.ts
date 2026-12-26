@@ -63,6 +63,8 @@ let google: {
   loseAnswer: boolean;
   /** What is on the channel, newest first, and what a read answers instead. */
   library: { id: string; title?: string; privacy?: string; publishAt?: string; upload?: string; views?: string; likes?: string; comments?: string; duration?: string; size?: [number, number]; description?: string; embeddable?: boolean; owner?: string; tags?: string[]; kids?: boolean }[]; readError: { status: number; reason: string } | null; reads: string[];
+  /** Comment threads on the channel, newest first (the first comment is the top one), every reply under a comment, and replies sent. */
+  threads: { video: string; total?: number; comments: { id: string; by: string; name?: string; text: string; at: string }[] }[]; replies: Record<string, { id: string; by: string; text: string; at: string }[]>; sent: { parentId: string; text: string }[]; commentError: { status: number; reason: string } | null;
   /** Changes and deletions YouTube was asked for, and what it answers instead of doing them. */
   changes: { id: string; snippet: Record<string, unknown>; status: Record<string, unknown> }[]; deleted: string[]; changeError: { status: number; reason: string } | null;
   openError: { status: number; reason: string } | null; state: { uploadStatus: string; failureReason?: string; rejectionReason?: string };
@@ -156,6 +158,24 @@ async function standIn(input: unknown, init?: RequestInit): Promise<Response> {
     const from = Number((url.searchParams.get("pageToken") ?? "p0").slice(1));
     const size = Number(url.searchParams.get("maxResults"));
     return Response.json({ items: google.library.slice(from, from + size).map((v) => ({ contentDetails: { videoId: v.id } })), ...(from + size < google.library.length ? { nextPageToken: `p${from + size}` } : {}) });
+  }
+  const asComment = (c: { id: string; by: string; name?: string; text: string; at: string }) => ({ id: c.id, snippet: { authorDisplayName: c.name ?? `@${c.by}`, authorProfileImageUrl: `https://yt3.test/${c.by}.jpg`, authorChannelId: { value: c.by }, textOriginal: c.text, textDisplay: c.text, publishedAt: c.at } });
+  if (url.pathname === "/youtube/v3/commentThreads") {
+    google.reads.push(url.search);
+    if (google.commentError) return no(google.commentError.status, google.commentError.reason);
+    assert.equal(url.searchParams.get("allThreadsRelatedToChannelId"), channel!.id);
+    assert.equal(url.searchParams.get("textFormat"), "plainText");
+    return Response.json({ items: google.threads.map((t) => ({ id: t.comments[0]!.id, snippet: { videoId: t.video, totalReplyCount: t.total ?? t.comments.length - 1, topLevelComment: asComment(t.comments[0]!) }, replies: { comments: t.comments.slice(1, 6).map(asComment) } })) });
+  }
+  if (url.pathname === "/youtube/v3/comments" && method === "POST") {
+    if (google.commentError) return no(google.commentError.status, google.commentError.reason);
+    const body = JSON.parse(String(init!.body));
+    google.sent.push({ parentId: body.snippet.parentId, text: body.snippet.textOriginal });
+    return Response.json({ id: `${body.snippet.parentId}.r${google.sent.length}`, snippet: body.snippet });
+  }
+  if (url.pathname === "/youtube/v3/comments") {
+    google.reads.push(url.search);
+    return Response.json({ items: (google.replies[url.searchParams.get("parentId")!] ?? []).map(asComment) });
   }
   if (url.pathname === "/youtube/v3/videos" && method === "DELETE") {
     if (google.changeError) return no(google.changeError.status, google.changeError.reason);
@@ -281,7 +301,7 @@ before(async () => {
 beforeEach(async () => {
   files = new Map();
   sessions = [];
-  google = { scope: SCOPES, busy: false, refresh: "refresh-token", channel: { id: "UC1", title: "Twin" }, lost: false, dead: [], owners: {}, revoked: [], exchanged: [], thumbnails: [], thumbnailStatus: 200, onPart: null, loseAnswer: false, library: [], readError: null, reads: [], changes: [], deleted: [], changeError: null, openError: null, state: { uploadStatus: "processed" } };
+  google = { scope: SCOPES, busy: false, refresh: "refresh-token", channel: { id: "UC1", title: "Twin" }, lost: false, dead: [], owners: {}, revoked: [], exchanged: [], thumbnails: [], thumbnailStatus: 200, onPart: null, loseAnswer: false, library: [], readError: null, reads: [], changes: [], deleted: [], changeError: null, threads: [], replies: {}, sent: [], commentError: null, openError: null, state: { uploadStatus: "processed" } };
   facebook = { fail: false, posts: [], onFinish: null, file: Buffer.alloc(PART * 2 + 77, 3), owner: PAGE, reads: 0 };
   Object.assign(config.youtube, { on: true, workspaces: [FIRST_WORKSPACE, OTHER_WORKSPACE], fullAccess: false });
   if (TEST_DB) for (const t of ["youtube_channels", "youtube_connect_attempts", "youtube_daily_use", "youtube_files", "batches", "login_attempts"]) await q(`DELETE FROM ${t}`);
@@ -1602,4 +1622,110 @@ test("a channel video is changed or deleted on YouTube only, by a channel that g
   assert.equal((await remove()).status, 404, "already gone");
   google.lost = true;
   assert.match((await remove("owner", "timed-1234")).body.error, /disconnected/);
+});
+
+test("YouTube comments come into the Page's Inbox for the super admin, and a person answers them", { skip }, async () => {
+  const MANAGE = "https://www.googleapis.com/auth/youtube.force-ssl";
+  await connect();
+  google.library = [{ id: "vid-12345", title: "The Last Boat" }];
+  const at = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+  google.threads = [
+    { video: "vid-12345", comments: [{ id: "c-new", by: "UC-mara", name: "@mara.films", text: "This ending! Is there a part two?", at: at(2) }] },
+    { video: "vid-12345", comments: [{ id: "c-done", by: "UC-jon", text: "Where was this filmed?", at: at(90) }, { id: "c-done.1", by: "UC1", text: "In Palawan.", at: at(60) }] },
+    { video: "vid-12345", comments: [{ id: "c-own", by: "UC1", text: "Thanks for watching!", at: at(200) }] },
+    { video: "vid-12345", total: 7, comments: [{ id: "c-long", by: "UC-old", text: "The boat scene gave me chills", at: at(300) }, { id: "c-long.1", by: "UC-a", text: "Same", at: at(290) }] },
+  ];
+  google.replies = { "c-long": [{ id: "c-long.1", by: "UC-a", text: "Same", at: at(290) }, { id: "c-long.2", by: "UC-b", text: "Me too", at: at(280) }] };
+  const list = (who = "owner", page = PAGE) => call(who, "GET", `/api/pages/${page}/inbox?kind=comment`);
+  const refresh = (who = "owner") => call(who, "POST", `/api/pages/${PAGE}/inbox/refresh`, { kind: "comment" });
+  const stored = async () => (await q<{ fb_id: string }>("SELECT fb_id FROM inbox_threads WHERE source = 'youtube' ORDER BY fb_id")).map((r) => r.fb_id);
+  const due = () => q("UPDATE youtube_channels SET comments_started_at = 'epoch'");
+
+  // Connected for uploading only: the list says so, and nothing is read.
+  const before = await list();
+  assert.equal(before.status, 200, before.text);
+  assert.deepEqual(before.body.youtube, { channel: "Twin", reconnect: false, canRead: false, syncedAt: null, error: null });
+  assert.deepEqual(await stored(), []);
+  assert.equal(google.reads.filter((r) => r.includes("allThreads")).length, 0);
+
+  // The channel gives the wider access.
+  Object.assign(config.youtube, { fullAccess: true });
+  google.scope = `${SCOPES} ${MANAGE}`;
+  await connect();
+  await due();
+  const first = await list();
+  assert.equal(first.body.youtube.canRead, true);
+  assert.ok(first.body.youtube.syncedAt);
+  const yt = (b: { threads: { source: string; fbId: string }[] }) => b.threads.filter((t) => t.source === "youtube");
+  assert.deepEqual(yt(first.body).map((t) => t.fbId), ["c-new", "c-done", "c-long"], "newest first, without the channel's own comment");
+  const [fresh, done, long] = yt(first.body) as unknown as { id: string; needsReply: boolean; personName: string; personPicture: string; post: { id: string; message: string; permalink: string }; permalink: string; snippet: string }[];
+  assert.deepEqual([fresh!.needsReply, done!.needsReply], [true, false]);
+  assert.deepEqual([fresh!.personName, fresh!.personPicture, fresh!.post.message, fresh!.snippet], ["@mara.films", "https://yt3.test/UC-mara.jpg", "The Last Boat", "This ending! Is there a part two?"]);
+  assert.equal(fresh!.permalink, "https://www.youtube.com/watch?v=vid-12345&lc=c-new");
+  assert.deepEqual(first.body.counts, { message: 0, comment: 0, youtube: 2 });
+  // A thread the list cut short is read in full.
+  assert.equal((await call("owner", "GET", `/api/inbox/threads/${long!.id}`)).body.items.length, 3);
+  // Read again within a minute: nothing is asked of YouTube.
+  const asked = google.reads.length;
+  await list();
+  assert.equal(google.reads.length, asked);
+
+  // Contributors and other workspaces never see them, by list, by id or in the counts.
+  const theirs = await list("helper");
+  assert.equal(theirs.status, 200, theirs.text);
+  assert.equal(theirs.body.youtube, null);
+  assert.deepEqual(yt(theirs.body), []);
+  assert.equal(theirs.body.counts.youtube, 0);
+  assert.equal((await call("helper", "GET", `/api/inbox/threads/${fresh!.id}`)).status, 404);
+  assert.equal((await call("helper", "POST", `/api/inbox/threads/${fresh!.id}/send`, { text: "hi" })).status, 404);
+  assert.equal((await call("helper", "GET", "/api/inbox/counts")).body.pages[PAGE].youtube, 0);
+  assert.ok([403, 404].includes((await call("stranger", "GET", `/api/inbox/threads/${fresh!.id}`)).status));
+  assert.equal((await call("owner", "GET", "/api/inbox/counts")).body.pages[PAGE].youtube, 2);
+
+  // A person answers: it goes to YouTube once, as a reply to that comment, and the thread no longer waits.
+  const send = (text: string, id = fresh!.id) => call("owner", "POST", `/api/inbox/threads/${id}/send`, { text });
+  for (const [error, why] of [[{ status: 403, reason: "forbidden" }, /didn't allow/], [{ status: 403, reason: "quotaExceeded" }, /daily limit/], [{ status: 400, reason: "operationNotSupported" }, /doesn't allow replies/], [{ status: 404, reason: "parentCommentNotFound" }, /no longer on YouTube/]] as const) {
+    google.commentError = error;
+    assert.match((await send("There is.")).body.error, why);
+  }
+  google.commentError = null;
+  assert.deepEqual(google.sent, []);
+  const sent = await send(" There is. It comes out Friday. ");
+  assert.equal(sent.status, 200, sent.text);
+  assert.deepEqual(google.sent, [{ parentId: "c-new", text: "There is. It comes out Friday." }]);
+  assert.equal(sent.body.thread.needsReply, false);
+  assert.deepEqual(sent.body.items.map((i: { fromPage: boolean; text: string; sentByName: string | null }) => [i.fromPage, i.text, !!i.sentByName]), [[false, "This ending! Is there a part two?", false], [true, "There is. It comes out Friday.", true]]);
+  // YouTube then lists the reply itself: it is the same one, still marked as sent by that person.
+  google.threads[0]!.comments.push({ id: "c-new.r1", by: "UC1", text: "There is. It comes out Friday.", at: new Date().toISOString() });
+  await due();
+  assert.equal((await refresh()).body.counts.youtube, 1);
+  const again = await call("owner", "GET", `/api/inbox/threads/${fresh!.id}`);
+  assert.equal(again.body.items.length, 2);
+  assert.ok(again.body.items[1].sentByName);
+  // Liking, hiding and photos are Facebook's.
+  const item = again.body.items[0].id;
+  assert.equal((await call("owner", "POST", `/api/inbox/items/${item}/like`)).status, 400);
+  assert.equal((await call("owner", "POST", `/api/inbox/items/${item}/hide`, { hidden: true })).status, 400);
+
+  // The timed job reads channels that are due; a refusal is kept in words and the list still answers.
+  google.threads.unshift({ video: "vid-12345", comments: [{ id: "c-cron", by: "UC-x", text: "First!", at: new Date().toISOString() }] });
+  await due();
+  assert.equal((await call("cron", "GET", "/api/cron/youtube")).body.comments.read, 1);
+  assert.ok((await stored()).includes("c-cron"));
+  google.commentError = { status: 403, reason: "quotaExceeded" };
+  await due();
+  const refused = await refresh();
+  assert.match(refused.body.youtube.error, /daily limit/);
+  assert.equal(yt(refused.body).length, 4);
+  google.commentError = null;
+
+  // Old threads YouTube no longer lists are dropped after 30 days; disconnecting takes the rest.
+  await q("UPDATE inbox_threads SET last_activity_at = now() - interval '40 days' WHERE fb_id IN ('c-long', 'c-done')");
+  google.threads = google.threads.filter((t) => t.comments[0]!.id !== "c-long");
+  await due();
+  await refresh();
+  assert.deepEqual(await stored(), ["c-cron", "c-done", "c-new"]);
+  assert.equal((await call("owner", "DELETE", `/api/pages/${PAGE}/youtube`)).status, 200);
+  assert.deepEqual(await stored(), []);
+  assert.equal((await list()).body.youtube, null);
 });

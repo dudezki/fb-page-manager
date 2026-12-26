@@ -33,6 +33,7 @@ import { weekPlanRoutes } from "./routes/weekPlan.js";
 import { FIRST_WORKSPACE } from "./migrations/workspaces.js";
 import { inPageWorkspace, openContext } from "./workspace.js";
 import { youtubeRoutes } from "./routes/youtube.js";
+import { youtubeCommentsRound } from "./youtube/comments.js";
 import { channelUpkeep } from "./youtube/channels.js";
 import { runUploads } from "./youtube/upload.js";
 
@@ -151,7 +152,11 @@ export async function buildApp(onRoute?: (r: { method: string; url: string }) =>
       console.warn("YouTube channel check failed:", e instanceof Error ? e.message : e);
       return null;
     });
-    return { channels, ...(await runUploads()) };
+    const comments = await youtubeCommentsRound().catch((e: unknown) => {
+      console.warn("YouTube comments round failed:", e instanceof Error ? e.message : e);
+      return null;
+    });
+    return { channels, comments, ...(await runUploads()) };
   });
 
   await app.register(apiRoutes);

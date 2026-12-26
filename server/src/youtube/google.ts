@@ -287,6 +287,61 @@ export async function deleteVideo(access: string, id: string): Promise<void> {
   if (!res.ok) throw await problem(res);
 }
 
+// ---- Comments (youtube.force-ssl) --------------------------------------------------------------
+
+export interface YouTubeComment {
+  id: string;
+  /** The writer's channel, where YouTube gives it. */
+  authorId: string;
+  authorName: string;
+  authorPicture: string | null;
+  text: string;
+  at: string | null;
+}
+export interface YouTubeCommentThread {
+  /** The top-level comment's id: replies are sent to it. */
+  id: string;
+  videoId: string | null;
+  /** How many replies YouTube counts. `comments` may hold fewer: a list gives five at most. */
+  totalReplies: number;
+  /** The top-level comment first, then the replies YouTube sent along. */
+  comments: YouTubeComment[];
+}
+type RawComment = { id?: string; snippet?: { authorDisplayName?: string; authorProfileImageUrl?: string; authorChannelId?: { value?: string }; textOriginal?: string; textDisplay?: string; publishedAt?: string } };
+const comment = (c: RawComment): YouTubeComment | null =>
+  c.id
+    ? {
+        id: c.id,
+        authorId: c.snippet?.authorChannelId?.value ?? "",
+        authorName: c.snippet?.authorDisplayName ?? "",
+        authorPicture: httpsOnly(c.snippet?.authorProfileImageUrl),
+        text: c.snippet?.textOriginal ?? c.snippet?.textDisplay ?? "",
+        at: c.snippet?.publishedAt ?? null,
+      }
+    : null;
+/** The newest comment threads on all of a channel's videos, newest first. One page: 1 quota unit. */
+export async function commentThreads(access: string, channelId: string, max = 50): Promise<YouTubeCommentThread[]> {
+  const p = new URLSearchParams({ part: "snippet,replies", allThreadsRelatedToChannelId: channelId, maxResults: String(max), order: "time", textFormat: "plainText" });
+  type Item = { id?: string; snippet?: { videoId?: string; totalReplyCount?: number; topLevelComment?: RawComment }; replies?: { comments?: RawComment[] } };
+  const items = (await json<{ items?: Item[] }>(await send(`${API}/commentThreads?${p}`, { headers: bearer(access) }))).items ?? [];
+  return items.flatMap((t) => {
+    const top = t.snippet?.topLevelComment && comment(t.snippet.topLevelComment);
+    if (!top) return [];
+    return [{ id: top.id, videoId: t.snippet?.videoId ?? null, totalReplies: t.snippet?.totalReplyCount ?? 0, comments: [top, ...(t.replies?.comments ?? []).flatMap((c) => comment(c) ?? [])] }];
+  });
+}
+/** Every reply under one comment (up to 100), for a thread the list cut short. 1 quota unit. */
+export async function commentReplies(access: string, parentId: string): Promise<YouTubeComment[]> {
+  const p = new URLSearchParams({ part: "snippet", parentId, maxResults: "100", textFormat: "plainText" });
+  return ((await json<{ items?: RawComment[] }>(await send(`${API}/comments?${p}`, { headers: bearer(access) }))).items ?? []).flatMap((c) => comment(c) ?? []);
+}
+/** Answers a comment as the channel. 50 quota units. */
+export async function replyToComment(access: string, parentId: string, text: string): Promise<{ id: string | null }> {
+  const body = { snippet: { parentId, textOriginal: text } };
+  const r = await json<{ id?: string }>(await send(`${API}/comments?part=snippet`, { method: "POST", headers: { ...bearer(access), "content-type": "application/json" }, body: JSON.stringify(body) }));
+  return { id: r.id ?? null };
+}
+
 // ---- Reading the channel's own videos (youtube.readonly) --------------------------------------
 
 export interface ChannelTotals {
