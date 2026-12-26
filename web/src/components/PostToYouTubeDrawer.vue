@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, useId, watch } from "vue";
 import { bytes } from "../format";
-import { askProblem, forYouTube, TITLE_MAX, youtubeApi, type LaterState, type Posted, type Twin, type YouTubeChoices } from "../lib/youtubeApi";
+import { useYouTubeWords } from "../composables/useYouTubeWords";
+import { youtubeApi, type LaterState, type Posted, type Twin, type YouTubeChoices } from "../lib/youtubeApi";
 import { useYouTubeStore } from "../stores/youtube";
 import { putFile } from "../upload";
 import Drawer from "./Drawer.vue";
@@ -9,6 +10,7 @@ import Icon from "./Icon.vue";
 import YouTubeChoicesFields from "./YouTubeChoicesFields.vue";
 import YouTubeCopyStatus from "./YouTubeCopyStatus.vue";
 import YouTubeNotice from "./YouTubeNotice.vue";
+import YouTubeWords from "./YouTubeWords.vue";
 
 /**
  * A video that is already on Facebook, checked and sent to the Page's YouTube channel (Figma 86). It takes the original
@@ -23,8 +25,6 @@ const twin = ref<Twin | null>(null);
 /** Undefined while Facebook is asked. */
 const facebook = ref<{ bytes: number } | null | undefined>(undefined);
 const loadError = ref<string | null>(null);
-const title = ref("");
-const description = ref("");
 const choices = ref<YouTubeChoices>({ visibility: "private", madeForKids: null, syntheticMedia: null });
 const sending = ref(false);
 const sendError = ref<string | null>(null);
@@ -33,6 +33,11 @@ const again = ref(false);
 let run = 0;
 
 const form = computed(() => !!state.value?.canSend && !!twin.value && (!state.value.copy || state.value.copy.status === "cancelled" || again.value));
+
+const words = useYouTubeWords(
+  () => (props.open && form.value ? { pageId: props.video.pageId, video: props.video.videoId } : null),
+  () => ({ title: props.info.title, text: props.info.text, readable: !!props.info.text.trim(), settled: true }),
+);
 
 async function load() {
   const mine = ++run;
@@ -43,9 +48,7 @@ async function load() {
   again.value = !!props.afresh;
   wanted.value = "facebook";
   dropFile();
-  const own = forYouTube(props.info.title, props.info.text);
-  title.value = own.title;
-  description.value = own.description;
+  words.reset();
   try {
     const [s, y] = await Promise.all([youtubeApi.later(props.video), youtubeApi.get(props.video.pageId)]);
     if (mine !== run) return;
@@ -123,7 +126,7 @@ const problem = computed(() => {
     if (!file.value || file.value.error) return "Choose the original video.";
     if (!file.value.done) return "Wait for the original to upload.";
   }
-  return askProblem(title.value, description.value, choices.value);
+  return words.problem(choices.value);
 });
 
 async function send() {
@@ -133,7 +136,7 @@ async function send() {
   try {
     const { visibility, madeForKids, syntheticMedia } = choices.value;
     await youtubeApi.send(props.video, {
-      channelId: twin.value.id, title: title.value.trim(), description: description.value.trim(), visibility,
+      channelId: twin.value.id, title: words.title.value.trim(), description: words.fullDescription.value, tags: words.tags.value, visibility,
       madeForKids: madeForKids!, syntheticMedia: syntheticMedia!, source: source.value, ...(source.value === "upload" && { file: key! }),
     });
     if (source.value === "upload") key = null; // it belongs to the upload now
@@ -198,8 +201,7 @@ onBeforeUnmount(dropFile);
           <button v-if="!file || file.error" type="button" class="btn btn-secondary max-md:min-h-[44px]" :class="file && 'mt-2'" @click="picker?.click()"><Icon name="upload" /> Choose the original</button>
           <input ref="picker" type="file" accept="video/mp4,.mp4" class="hidden" @change="choose" />
         </div>
-        <label class="block"><span class="label">YouTube title</span><input v-model="title" class="field" autocomplete="off" :maxlength="TITLE_MAX * 2" /></label>
-        <label class="block"><span class="label">YouTube description</span><textarea v-model="description" rows="4" class="field resize-y" /></label>
+        <YouTubeWords :words="words" posted :disabled="sending" />
         <YouTubeChoicesFields :choices="choices" :disabled="sending" @change="choices = $event" />
         <p class="text-cap text-fg-3">Your subscribers aren't notified.</p>
         <YouTubeNotice />

@@ -46,9 +46,31 @@ export interface YouTubeAsk {
   channelId: string;
   title: string;
   description: string;
+  tags: string[];
   visibility: Visibility;
   madeForKids: boolean;
   syntheticMedia: boolean;
+}
+/** One video: a movie here, or any video on the Page. */
+export type WordsFor = { pageId: string; movie?: string; video?: string };
+/** What AI wrote for a video. `others` are titles to swap in; `from` is what it was written from. */
+export interface SavedWords {
+  title: string;
+  others: string[];
+  description: string;
+  hashtags: string[];
+  tags: string[];
+  from: { title: string; text: string };
+  model: string;
+  costUsd: number | null;
+  prompt: string;
+}
+export interface WordsRequest {
+  title: string;
+  text: string;
+  change?: string;
+  /** What is in the fields. The answer then waits for keepWords instead of replacing what was kept. */
+  current?: Pick<SavedWords, "title" | "description" | "hashtags" | "tags">;
 }
 export interface YouTubeCopy {
   status: "waiting" | "queued" | "uploading" | "processing" | "done" | "failed" | "refused" | "cancelled";
@@ -157,6 +179,9 @@ export const youtubeApi = {
     request<{ artwork: Artwork }>("POST", page(pageId, `/videos/${encodeURIComponent(videoId)}/artwork`), { kind, ...body }, signal),
   useVideoArtwork: (pageId: string, videoId: string, artworkId: string, titledJpeg?: string) =>
     request<{ ok: true }>("POST", page(pageId, `/videos/${encodeURIComponent(videoId)}/artwork/${encodeURIComponent(artworkId)}/use`), titledJpeg ? { titledJpeg } : {}),
+  words: ({ pageId, ...which }: WordsFor) => request<{ words: SavedWords | null }>("GET", page(pageId, `/words?${new URLSearchParams(which)}`)),
+  writeWords: ({ pageId, ...which }: WordsFor, body: WordsRequest, signal: AbortSignal) => request<{ words: SavedWords }>("POST", page(pageId, "/words"), { ...which, ...body }, signal),
+  keepWords: ({ pageId, ...which }: WordsFor) => request<{ ok: true }>("POST", page(pageId, "/words/keep"), which),
   copies: (pageId: string) => request<{ canSend: boolean; reconnect: boolean; copies: Record<string, CopyMark> }>("GET", page(pageId, "/copies")),
   later: (v: Posted) => request<LaterState>("GET", video(v)),
   facebookFile: (v: Posted) => request<{ file: { bytes: number } | null }>("GET", video(v, "/facebook-file")),
@@ -180,6 +205,21 @@ export const channelUrl = (c: Channel) => `https://www.youtube.com/channel/${enc
 
 export const TITLE_MAX = 100;
 export const DESCRIPTION_MAX_BYTES = 5000;
+export const TAGS_MAX = 500;
+const TAG_MAX = 100;
+/** With more than this, YouTube ignores them all. */
+export const HASHTAGS_MAX = 60;
+/** YouTube counts the space between tags, and two quotation marks around a tag that has a space. */
+export const tagsLength = (tags: string[]) => tags.reduce((n, t) => n + [...t].length + (t.includes(" ") ? 2 : 0), Math.max(0, tags.length - 1));
+/** YouTube drops tags of one character, and those over 100. */
+export function cleanTag(text: string): string | null {
+  const t = text.replace(/[#<>"]/g, "").replace(/\s+/g, " ").trim();
+  return t.length > 1 && [...t].length <= TAG_MAX ? t : null;
+}
+export function cleanHashtag(text: string): string | null {
+  const t = text.replace(/[^\p{L}\p{N}_]/gu, "");
+  return t ? `#${t}` : null;
+}
 export const bytesOf = (s: string) => new TextEncoder().encode(s).length;
 /** What is still missing before a video can go up. The server checks the same. */
 export function askProblem(title: string, description: string, choices: YouTubeChoices): string | null {

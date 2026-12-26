@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { reactive } from "vue";
 import type { useYouTubeCopy } from "../composables/useYouTubeCopy";
-import { TITLE_MAX } from "../lib/youtubeApi";
 import Switch from "./Switch.vue";
 import YouTubeChoicesFields from "./YouTubeChoicesFields.vue";
+import YouTubeWords from "./YouTubeWords.vue";
 
 /** On a movie's page, under "When to post": whether it also goes to the Page's YouTube channel, and as what. */
 const props = defineProps<{ copy: ReturnType<typeof useYouTubeCopy>; pageId: string }>();
@@ -27,8 +27,7 @@ const c = reactive(props.copy);
       <RouterLink :to="{ name: 'settings-page', params: { pageId }, hash: '#youtube' }" class="font-medium underline">Open settings</RouterLink>
     </p>
     <div v-else-if="c.on" class="mt-3 grid gap-3">
-      <label class="block"><span class="label">YouTube title</span><input v-model="c.title" class="field" autocomplete="off" :maxlength="TITLE_MAX * 2" /></label>
-      <label class="block"><span class="label">YouTube description</span><textarea v-model="c.description" rows="4" class="field resize-y" /></label>
+      <YouTubeWords :words="copy.words" />
       <YouTubeChoicesFields :choices="c.choices" @change="c.choose({ choices: $event })" />
     </div>
   </section>

@@ -28,6 +28,7 @@ import { youtubeMigration } from "./migrations/youtube.js";
 import { youtubeLaterMigration } from "./migrations/youtubeLater.js";
 import { youtubeArtworkMigration } from "./migrations/youtubeArtwork.js";
 import { youtubeScopesMigration } from "./migrations/youtubeScopes.js";
+import { youtubeWordsMigration } from "./migrations/youtubeWords.js";
 import { youtubeSubscribersMigration } from "./migrations/youtubeSubscribers.js";
 
 export const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 5, idleTimeoutMillis: 10_000, connectionTimeoutMillis: 10_000 });
@@ -481,6 +482,8 @@ export const migrations: string[] = [
   youtubeArtworkMigration,
   // Each channel's subscriber count, for the Page switcher. See migrations/youtubeSubscribers.ts.
   youtubeSubscribersMigration,
+  // Titles, descriptions and tags AI wrote for YouTube. See migrations/youtubeWords.ts.
+  youtubeWordsMigration,
 ];
 
 let readyPromise: Promise<void> | null = null;
