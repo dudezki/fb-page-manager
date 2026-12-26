@@ -63,6 +63,8 @@ export interface Page {
 /** A Page in the app's own list, with whether its AI has a key: for text, and for pictures and motion videos. */
 export interface ListedPage extends Page {
   ai: { text: boolean; pictures: boolean };
+  /** The Page's YouTube channel. Null without one, where YouTube is off, and for contributors. */
+  youtube: { id: string; title: string; handle: string | null; needsReconnect: boolean } | null;
 }
 
 export type Role = "owner" | "contributor";

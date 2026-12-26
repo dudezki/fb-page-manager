@@ -73,6 +73,13 @@ export async function getTwin(pageId: string): Promise<(Twin & { ref: string }) 
 export const otherConnectedPages = async (pageId: string) =>
   (await q<{ name: string }>("SELECT p.name FROM youtube_channels c JOIN pages p ON p.id = c.page_id WHERE c.workspace_id = $1 AND c.page_id <> $2 AND c.refresh_token_enc IS NOT NULL ORDER BY p.name", [currentWorkspace(), pageId])).map((p) => p.name);
 
+/** Each Page's channel in this workspace, for the Page switcher: its name, handle and whether it must be reconnected. */
+export async function channelsByPage(): Promise<Map<string, { id: string; title: string; handle: string | null; needsReconnect: boolean }>> {
+  if (!youtubeOpen()) return new Map();
+  const rows = await q<{ page_id: string; channel_id: string; title: string; handle: string | null; lost: boolean }>("SELECT page_id, channel_id, title, handle, refresh_token_enc IS NULL AS lost FROM youtube_channels WHERE workspace_id = $1", [currentWorkspace()]);
+  return new Map(rows.map((r) => [r.page_id, { id: r.channel_id, title: r.title, handle: r.handle, needsReconnect: r.lost }]));
+}
+
 /** Null when the token was stored under an earlier TOKEN_ENCRYPTION_KEY: as good as lost. */
 function readToken(enc: string): string | null {
   try {
