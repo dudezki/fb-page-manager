@@ -48,7 +48,7 @@ export async function youtubeRoutes(app: FastifyInstance) {
   const state = async (userId: string, pageId: string) => {
     const [twin, pending, others] = await Promise.all([getTwin(pageId), pendingChannel(userId, pageId), otherConnectedPages(pageId)]);
     const { ref: _, ...channel } = twin ?? { ref: null };
-    return { on: youtubeOpen(), policies: config.youtube.policies, channel: twin ? channel : null, pending, others };
+    return { on: youtubeOpen(), asksMore: config.youtube.fullAccess, policies: config.youtube.policies, channel: twin ? channel : null, pending, others };
   };
 
   app.get(

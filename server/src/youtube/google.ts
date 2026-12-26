@@ -38,8 +38,23 @@ export class GoogleError extends Error {
   }
 }
 
-/** Uploading and thumbnails; reading the channel and a video's progress. Nothing wider, so edits and deletions stay in YouTube Studio. */
+/** Uploading and thumbnails; reading the channel and its videos. A channel must give both to be connected. */
 export const YOUTUBE_SCOPES = ["https://www.googleapis.com/auth/youtube.upload", "https://www.googleapis.com/auth/youtube.readonly"] as const;
+/** Changing and deleting videos, and reading and answering comments. Asked for only with YOUTUBE_ACCESS=full; people may untick it. */
+export const MANAGE_SCOPE = "https://www.googleapis.com/auth/youtube.force-ssl";
+/** Reading the channel's analytics. Asked for and optional in the same way. */
+export const ANALYTICS_SCOPE = "https://www.googleapis.com/auth/yt-analytics.readonly";
+/** What connecting asks Google for now. */
+export const askedScopes = (): string[] => [...YOUTUBE_SCOPES, ...(config.youtube.fullAccess ? [MANAGE_SCOPE, ANALYTICS_SCOPE] : [])];
+/** What a list of Google's scopes lets the app do beyond uploading and reading. */
+export interface ChannelAccess {
+  /** Change and delete videos; read and answer comments. */
+  manage: boolean;
+  analytics: boolean;
+}
+export const accessOf = (scopes: string[]): ChannelAccess => ({ manage: scopes.includes(MANAGE_SCOPE), analytics: scopes.includes(ANALYTICS_SCOPE) });
+/** Only the scopes this app knows, so nothing else Google sends is stored. */
+const KNOWN_SCOPES: string[] = [...YOUTUBE_SCOPES, MANAGE_SCOPE, ANALYTICS_SCOPE];
 const API = "https://www.googleapis.com/youtube/v3";
 const UPLOAD = "https://www.googleapis.com/upload/youtube/v3";
 const TOKEN = "https://oauth2.googleapis.com/token";
@@ -74,7 +89,7 @@ export function consentUrl(state: string, verifier: string): string {
     client_id: config.youtube.clientId,
     redirect_uri: callbackUrl(),
     response_type: "code",
-    scope: YOUTUBE_SCOPES.join(" "),
+    scope: askedScopes().join(" "),
     access_type: "offline",
     // Google only hands out a lasting token when it asks; choosing an account keeps a wrong one from being picked silently.
     prompt: "consent select_account",
@@ -92,7 +107,7 @@ export async function exchangeCode(code: string, verifier: string) {
   const r = await json<{ access_token: string; refresh_token?: string; scope?: string }>(
     await send(TOKEN, form({ ...client(), grant_type: "authorization_code", code, code_verifier: verifier, redirect_uri: callbackUrl() })),
   );
-  return { access: r.access_token, refresh: r.refresh_token ?? null, scopes: (r.scope ?? "").split(" ") };
+  return { access: r.access_token, refresh: r.refresh_token ?? null, scopes: (r.scope ?? "").split(" ").filter((s) => KNOWN_SCOPES.includes(s)) };
 }
 export async function freshAccess(refresh: string): Promise<string> {
   return (await json<{ access_token: string }>(await send(TOKEN, form({ ...client(), grant_type: "refresh_token", refresh_token: refresh })))).access_token;

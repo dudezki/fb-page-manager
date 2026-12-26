@@ -4,7 +4,7 @@ A Page can be connected to one existing YouTube channel. New videos posted to th
 
 ## Setting it up
 1. In a Google Cloud project, enable **YouTube Data API v3** and make an OAuth **web** client with the redirect address `<APP_URL>/api/youtube/callback`.
-2. Under Data Access, declare the two scopes the app asks for: `youtube.upload` (send a video and its thumbnail) and `youtube.readonly` (find the channel, check processing). It never asks for `youtube` or `youtube.force-ssl`, which can also delete videos. A scope that isn't declared brings up Google's "unverified app" warning.
+2. Under Data Access, declare the scopes the app asks for. Always: `youtube.upload` (send a video and its thumbnail) and `youtube.readonly` (find the channel, list its videos, check processing). With `YOUTUBE_ACCESS=full` also: `youtube.force-ssl` (change and delete videos, read and answer comments) and `yt-analytics.readonly` (the channel's analytics). It never asks for `youtube`. A scope that isn't declared brings up Google's "unverified app" warning, and Google reviews sensitive scopes before people can grant them without it (allow up to 10 days; `youtube.force-ssl` can delete videos, so expect it to count as sensitive).
 3. Set these, then redeploy. While one is missing, YouTube stays closed.
    - `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`
    - `PRIVACY_URL`, `TERMS_URL`: this app's own pages, as https addresses. People agree to them when connecting.
@@ -31,6 +31,15 @@ Settings › a Page › YouTube, super admin only. The text above **Connect YouT
 - YouTube starts only after Facebook has accepted the video, and nothing on YouTube changes the Facebook post. A scheduled public video goes up private with the same publish time. Changing or cancelling the Facebook post later doesn't change YouTube.
 - A cut-off upload goes on from the last byte YouTube has. If the very end isn't confirmed, the app stops and asks the person to look in YouTube Studio, so a video never goes up twice by itself.
 - Google allows 100 uploads a day for the whole app, counted from midnight Pacific time; a workspace may use 10 (`server/src/youtube/quota.ts`). The rest wait for the next day.
+
+## Wider access
+
+`YOUTUBE_ACCESS` says what connecting asks Google for: `basic` (the default) or `full`. Switch to `full` only after the two extra scopes are declared under Data Access and the privacy policy says the app can change and delete videos, read and answer comments, and read analytics.
+
+- A channel must give uploading and reading to be connected. The two extras are optional: Google lets people untick them, and the app stores Google's own list of what was given (`youtube_channels.scopes`) and offers only what it covers.
+- Channels connected earlier keep working as they were. Settings › a Page › YouTube shows one line, "Reconnect to edit and delete videos, answer comments and see the channel's numbers here", until the channel gives them. Reconnecting keeps the channel's settings.
+- Switching back to `basic` asks for less from then on; it takes nothing away from channels that already gave more. To take it away, disconnect the channel or remove the access in the Google Account.
+- Nothing uses the wider access yet: editing, deleting, comments and analytics come in later changes.
 
 ## The channel's videos
 

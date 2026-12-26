@@ -5,7 +5,7 @@ import { getPage } from "../facebook/pages.js";
 import { decryptSecret, encryptSecret, randomToken, sha256 } from "../security.js";
 import { currentWorkspace, inWorkspace } from "../workspace.js";
 import { mustBeOpen, youtubeOpen } from "./access.js";
-import { consentUrl, exchangeCode, freshAccess, giveBack, GoogleError, ownChannel, YOUTUBE_SCOPES, YouTubeError, type Channel } from "./google.js";
+import { accessOf, askedScopes, consentUrl, exchangeCode, freshAccess, giveBack, GoogleError, ownChannel, YOUTUBE_SCOPES, YouTubeError, type Channel, type ChannelAccess } from "./google.js";
 
 /**
  * A Page's YouTube channel: connecting it, its defaults and automatic sync, and letting it go. Super admin only (the
@@ -24,6 +24,10 @@ export interface Twin extends TwinSettings, Channel {
   connectedAt: string;
   /** Google no longer accepts the permission. Uploads wait; the stored data goes after a week. */
   needsReconnect: boolean;
+  /** What the channel allowed beyond uploading and reading. */
+  access: ChannelAccess;
+  /** Connecting again would ask Google for something this channel hasn't given. */
+  canGiveMore: boolean;
 }
 
 const ATTEMPT_MINUTES = 10;
@@ -44,6 +48,7 @@ interface Row {
   synthetic_media: boolean | null;
   auto_sync: boolean;
   connected_at: Date;
+  scopes: string[];
 }
 const twinRow = (pageId: string) => one<Row>("SELECT * FROM youtube_channels WHERE page_id = $1 AND workspace_id = $2", [pageId, currentWorkspace()]);
 
@@ -62,6 +67,8 @@ export async function getTwin(pageId: string): Promise<(Twin & { ref: string }) 
       autoSync: r.auto_sync,
       connectedAt: r.connected_at.toISOString(),
       needsReconnect: !r.refresh_token_enc,
+      access: accessOf(r.scopes),
+      canGiveMore: askedScopes().some((s) => !(YOUTUBE_SCOPES as readonly string[]).includes(s) && !r.scopes.includes(s)),
     }
   );
 }
@@ -129,8 +136,8 @@ export async function finishConnect(user: User, back: { state?: string; code?: s
     const channel = await ownChannel(t.access);
     if (!channel) return end("no-channel", held);
     const kept = await q(
-      `UPDATE youtube_connect_attempts SET channel = $2, refresh_token_enc = $3, expires_at = now() + ${ATTEMPT_MINUTES} * interval '1 minute' WHERE id = $1 RETURNING id`,
-      [a.id, JSON.stringify(channel), encryptSecret(t.refresh)],
+      `UPDATE youtube_connect_attempts SET channel = $2, refresh_token_enc = $3, scopes = $4, expires_at = now() + ${ATTEMPT_MINUTES} * interval '1 minute' WHERE id = $1 RETURNING id`,
+      [a.id, JSON.stringify(channel), encryptSecret(t.refresh), t.scopes],
     );
     // They started over in another tab meanwhile, which removed this attempt.
     if (!kept.length) return end("expired", held, channel.id);
@@ -142,13 +149,13 @@ export async function finishConnect(user: User, back: { state?: string; code?: s
   }
 }
 
-/** The channel this person came back with and hasn't confirmed yet. */
-export async function pendingChannel(userId: string, pageId: string): Promise<Channel | null> {
-  const r = await one<{ channel: Channel }>(
-    "SELECT channel FROM youtube_connect_attempts WHERE user_id = $1 AND page_id = $2 AND workspace_id = $3 AND channel IS NOT NULL AND expires_at > now() ORDER BY expires_at DESC LIMIT 1",
+/** The channel this person came back with and hasn't confirmed yet, and what they allowed for it at Google. */
+export async function pendingChannel(userId: string, pageId: string): Promise<(Channel & { access: ChannelAccess }) | null> {
+  const r = await one<{ channel: Channel; scopes: string[] }>(
+    "SELECT channel, scopes FROM youtube_connect_attempts WHERE user_id = $1 AND page_id = $2 AND workspace_id = $3 AND channel IS NOT NULL AND expires_at > now() ORDER BY expires_at DESC LIMIT 1",
     [userId, pageId, currentWorkspace()],
   );
-  return r?.channel ?? null;
+  return r ? { ...r.channel, access: accessOf(r.scopes) } : null;
 }
 
 /** The person says yes to this very channel. Connecting the same one again gives it a new permission and keeps its settings. */
@@ -157,18 +164,19 @@ export async function confirmChannel(user: User, pageId: string, channelId: stri
   try {
     await tx(async (c) => {
       const a = (
-        await c.query<{ channel: Channel; refresh_token_enc: string }>(
-          "DELETE FROM youtube_connect_attempts WHERE user_id = $1 AND page_id = $2 AND workspace_id = $3 AND channel->>'id' = $4 AND expires_at > now() RETURNING channel, refresh_token_enc",
+        await c.query<{ channel: Channel; refresh_token_enc: string; scopes: string[] }>(
+          "DELETE FROM youtube_connect_attempts WHERE user_id = $1 AND page_id = $2 AND workspace_id = $3 AND channel->>'id' = $4 AND expires_at > now() RETURNING channel, refresh_token_enc, scopes",
           [user.id, pageId, currentWorkspace(), channelId],
         )
       ).rows[0];
       if (!a) throw new YouTubeError("This took too long. Connect YouTube again.", 409);
       const saved = await c.query<{ id: string }>(
-        `INSERT INTO youtube_channels (workspace_id, page_id, channel_id, title, handle, picture_url, refresh_token_enc, connected_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        `INSERT INTO youtube_channels (workspace_id, page_id, channel_id, title, handle, picture_url, refresh_token_enc, connected_by, scopes) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
          ON CONFLICT (page_id) DO UPDATE SET title = excluded.title, handle = excluded.handle, picture_url = excluded.picture_url, refresh_token_enc = excluded.refresh_token_enc,
+           scopes = excluded.scopes,
            connected_by = excluded.connected_by, connected_at = now(), checked_at = now(), tried_at = now(), lost_at = NULL
          WHERE youtube_channels.channel_id = excluded.channel_id AND youtube_channels.workspace_id = excluded.workspace_id RETURNING id`,
-        [currentWorkspace(), pageId, a.channel.id, a.channel.title, a.channel.handle, a.channel.picture, a.refresh_token_enc, user.id],
+        [currentWorkspace(), pageId, a.channel.id, a.channel.title, a.channel.handle, a.channel.picture, a.refresh_token_enc, user.id, a.scopes],
       );
       if (!saved.rowCount) throw new YouTubeError("This Page already has another channel. Disconnect that one first.", 409);
       await c.query("UPDATE youtube_uploads SET next_try_at = now(), note = NULL WHERE channel_ref = $1 AND status IN ('queued','uploading','processing')", [saved.rows[0]!.id]);

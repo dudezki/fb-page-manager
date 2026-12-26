@@ -26,6 +26,7 @@ import { textPostsMigration } from "./migrations/textPosts.js";
 import { workspacesMigration } from "./migrations/workspaces.js";
 import { youtubeMigration } from "./migrations/youtube.js";
 import { youtubeLaterMigration } from "./migrations/youtubeLater.js";
+import { youtubeScopesMigration } from "./migrations/youtubeScopes.js";
 
 export const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 5, idleTimeoutMillis: 10_000, connectionTimeoutMillis: 10_000 });
 if (config.isVercel) attachDatabasePool(pool);
@@ -472,6 +473,8 @@ export const migrations: string[] = [
   artworkReferenceMigration,
   // Thumbnail artwork repainted from a video frame. See migrations/artworkFrame.ts.
   artworkFrameMigration,
+  // What each YouTube channel allowed at Google. See migrations/youtubeScopes.ts.
+  youtubeScopesMigration,
 ];
 
 let readyPromise: Promise<void> | null = null;
