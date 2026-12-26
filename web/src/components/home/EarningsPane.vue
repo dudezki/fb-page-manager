@@ -236,7 +236,11 @@ const kind = { reel: "Reel", video: "Video" } as const;
 
       <!-- Top earners: only where Facebook gives a post its own amount. The row is the link. -->
       <section v-if="data.posts.length" class="panel mt-6 overflow-hidden max-md:mt-3" aria-labelledby="earn-top-h">
-        <h2 id="earn-top-h" class="px-5 pt-4 pb-2 text-section font-semibold max-md:px-4">Top earners</h2>
+        <!-- A post's amount is what it earned to date, not only inside the period: say so once, beside the heading. -->
+        <div class="flex items-baseline gap-3 px-5 pt-4 pb-2 max-md:flex-col max-md:gap-0.5 max-md:px-4">
+          <h2 id="earn-top-h" class="shrink-0 text-section font-semibold">Top earners</h2>
+          <span class="min-w-0 truncate text-cap text-fg-3 max-md:whitespace-normal">Posted in the last {{ data.days }} days, earned to date</span>
+        </div>
         <!-- Phones: stacked rows. -->
         <ul class="divide-y divide-line border-t border-line md:hidden">
           <li v-for="p in data.posts" :key="p.id">
