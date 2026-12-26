@@ -7,7 +7,7 @@ import ArtworkDrawer, { type ArtworkHost } from "./ArtworkDrawer.vue";
  * AI artwork as the thumbnail of a movie that isn't on Facebook yet, saved as one JPEG and sent with the post.
  * Frames, images and words are ThumbnailMaker's job.
  */
-const props = defineProps<{ batch: Batch; open: boolean }>();
+const props = defineProps<{ batch: Batch; open: boolean; videoSrc?: string | null }>();
 const emit = defineEmits<{ close: []; saved: [r: { batch: Batch; preflight: Preflight }] }>();
 
 const host = computed<ArtworkHost>(() => {
@@ -30,6 +30,7 @@ const host = computed<ArtworkHost>(() => {
     :kind="batch.format"
     :host="host"
     :cover="batch.thumbPath ? mediaUrl(batch, 'thumbnail') : null"
+    :video-src="videoSrc"
     use-label="Use as thumbnail"
     using-label="Saving…"
     @close="emit('close')"

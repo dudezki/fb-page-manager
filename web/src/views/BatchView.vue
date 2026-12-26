@@ -823,7 +823,7 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
         </div>
       </div>
     </div>
-    <MovieThumbnailDrawer :batch="batch" :open="artworkOpen" @close="artworkOpen = false" @saved="thumbSaved" />
+    <MovieThumbnailDrawer :batch="batch" :open="artworkOpen" :video-src="makerSrc" @close="artworkOpen = false" @saved="thumbSaved" />
     <ThumbnailMaker
       ref="maker"
       v-model:open="makerOpen"

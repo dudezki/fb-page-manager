@@ -26,7 +26,7 @@ import {
   type Picture,
   type StyleId,
 } from "../lib/coverText";
-import { openVideo, UnreadableVideo, type OpenVideo } from "../lib/videoFrames";
+import { frameClock, STILLS, useVideoFrames } from "../composables/useVideoFrames";
 import { useAppStore } from "../stores/app";
 import CoverSample from "./thumbnail/CoverSample.vue";
 import PicturePanel from "./thumbnail/PicturePanel.vue";
@@ -66,7 +66,7 @@ const props = defineProps<{
 const open = defineModel<boolean>("open", { required: true });
 const emit = defineEmits<{ use: [jpeg: Blob, source: "frame" | "upload", worded: boolean]; other: [] }>();
 
-const seen = shallowRef<{ width: number; height: number } | null>(null); // the opened video's own size
+const { size: seen, duration: videoLength, frame, stills, time, loading: frameLoading, slow, problem, start: startVideo } = useVideoFrames(() => props.videoSrc);
 const reel = computed(() => props.format === "reel");
 // The video's own shape. Until there is one, the shape Facebook shows for this kind of post.
 const ratio = computed(() => {
@@ -76,10 +76,10 @@ const ratio = computed(() => {
 
 // ---- Picture: a frame of the video, or an image ------------------------------------------
 const source = ref<"frame" | "upload">("frame");
-const framePic = shallowRef<Picture | null>(null);
+const asPicture = (c: HTMLCanvasElement): Picture => ({ image: c, width: c.width, height: c.height });
+const framePic = computed(() => (frame.value ? asPicture(frame.value) : null));
 const imagePic = shallowRef<Picture | null>(null);
 const picture = computed(() => (source.value === "frame" ? framePic.value : imagePic.value));
-const asPicture = (c: HTMLCanvasElement): Picture => ({ image: c, width: c.width, height: c.height });
 /** A small copy for the samples: twenty of them are redrawn on every key press. */
 const samplePic = computed(() => {
   const p = picture.value;
@@ -92,105 +92,7 @@ const samplePic = computed(() => {
   return asPicture(c);
 });
 
-const STILLS = 9;
-const video = shallowRef<OpenVideo | null>(null);
-const stills = ref<string[]>([]);
-const time = ref(0);
-const frameLoading = ref(false);
-const slow = ref(false); // only say "loading" when it takes long enough to notice
-const problem = ref<"unreadable" | "failed" | null>(null);
 const pictureError = ref<string | null>(null);
-let session = 0; // a new video makes everything still running for the old one stale
-let wanted: number | null = null;
-let slowTimer: ReturnType<typeof setTimeout> | undefined;
-
-function closeVideo() {
-  session++;
-  video.value?.close();
-  video.value = null;
-  stills.value = [];
-  framePic.value = null;
-  problem.value = null;
-  wanted = null;
-  frameLoading.value = slow.value = false;
-  clearTimeout(slowTimer);
-}
-
-let opening: string | null = null;
-let resumeAt: number | null = null; // the moment to come back to after a failed load
-async function startVideo() {
-  if (!props.videoSrc || video.value || opening === props.videoSrc) return;
-  const src = (opening = props.videoSrc);
-  const mine = ++session;
-  problem.value = null;
-  try {
-    const v = await openVideo(src);
-    if (mine !== session) return v.close();
-    video.value = v;
-    seen.value = { width: v.width, height: v.height };
-    time.value = resumeAt ?? Math.round(v.duration * 0.3 * 10) / 10; // the very start is often black
-    resumeAt = null;
-    void showFrame(time.value);
-    void loadStills(src, mine);
-  } catch (e) {
-    if (mine === session) problem.value = e instanceof UnreadableVideo ? "unreadable" : "failed";
-  } finally {
-    if (opening === src) opening = null;
-  }
-}
-
-/** Shows the frame at `sec`. While one loads, only the latest wish is kept. */
-async function showFrame(sec: number) {
-  wanted = sec;
-  const v = video.value;
-  if (!v || frameLoading.value) return;
-  const mine = session;
-  frameLoading.value = true;
-  slowTimer = setTimeout(() => (slow.value = true), 300);
-  try {
-    while (wanted !== null) {
-      const t: number = wanted;
-      wanted = null;
-      let c: HTMLCanvasElement;
-      try {
-        c = await v.frameAt(t);
-      } catch {
-        if (mine !== session) return;
-        if (wanted !== null) continue; // someone already moved on to another moment
-        // Never leave the previous frame under the new time: start over with this moment.
-        closeVideo();
-        resumeAt = t;
-        problem.value = "failed";
-        return;
-      }
-      if (mine !== session) return;
-      framePic.value = asPicture(c);
-    }
-  } finally {
-    if (mine === session) {
-      clearTimeout(slowTimer);
-      frameLoading.value = slow.value = false;
-    }
-  }
-}
-watch(time, (t) => void showFrame(t));
-
-/** The strip's stills come from a second copy of the video, so they never hold up the frame being chosen. */
-async function loadStills(src: string, mine: number) {
-  let v: OpenVideo | null = null;
-  try {
-    v = await openVideo(src);
-    for (let i = 0; i < STILLS && mine === session; i++) {
-      const c = await v.frameAt(((i + 0.5) / STILLS) * v.duration, 160);
-      if (mine === session) stills.value = [...stills.value, c.toDataURL("image/jpeg", 0.7)];
-    }
-  } catch {
-    // The strip stays plain; choosing a moment still works.
-  } finally {
-    v?.close();
-  }
-}
-
 const fileInput = ref<HTMLInputElement | null>(null);
 /** Takes an image. False when it can't be used; the reason shows in the drawer. */
 async function setImage(file: File | undefined) {
@@ -383,13 +285,9 @@ watch(
 watch(
   () => props.videoSrc,
   () => {
-    closeVideo();
-    opening = resumeAt = null;
-    seen.value = null;
     if (open.value && needsVideo()) void startVideo();
   },
 );
-onBeforeUnmount(closeVideo);
 
 const drawing = ref(false);
 watch([picture, design], () => props.also?.forget(), { deep: 1 });
@@ -422,16 +320,15 @@ const panel = computed(() => ({
   hasVideo: !!props.videoSrc && problem.value !== "unreadable",
   problem: problem.value,
   slow: slow.value,
-  duration: video.value?.duration ?? null,
+  duration: videoLength.value,
   stills: stills.value,
   stillCount: STILLS,
-  timeLabel: clock(time.value),
+  timeLabel: frameClock(time.value),
   measuring: measuring.value,
   other: props.other,
   disabled: props.saving,
 }));
 const chooseImage = () => fileInput.value?.click();
-const clock = (s: number) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, "0")}`;
 const shownError = computed(() => props.error ?? pictureError.value);
 
 defineExpose({

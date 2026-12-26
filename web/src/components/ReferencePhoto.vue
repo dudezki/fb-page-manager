@@ -1,20 +1,26 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { aiImageUrl, api, STUDIO_LIMITS, type Character } from "../api";
+import { STILLS, useVideoFrames } from "../composables/useVideoFrames";
+import { duration as clock } from "../format";
 import { noReference, referenceToSend, type ReferencePhoto } from "../lib/artworkReference";
 import { blobBase64, canvasJpeg, fileToCanvas } from "../lib/cropImage";
 import { useAppStore } from "../stores/app";
 import PhotoPicker from "./inbox/PhotoPicker.vue";
 import Icon from "./Icon.vue";
+import FrameStrip from "./thumbnail/FrameStrip.vue";
 
 /**
- * The person or character to show on the artwork (Figma 87 D). Contributors can upload; characters and Assets are the
- * super admin's. Its parts are laid out by the parent's grid on phones, where the photo sits beside the result.
+ * What the artwork is made from: a person or character to show (Figma 87 D), or a frame of the video to repaint
+ * (Figma 90). Contributors can upload or take a frame; characters and Assets are the super admin's. Its parts are laid out by the parent's grid on phones, where the photo sits beside the result.
  */
 const model = defineModel<ReferencePhoto>({ required: true });
-const props = defineProps<{ pageId: string | null; disabled?: boolean; warning?: string | null }>();
+const props = defineProps<{ pageId: string | null; disabled?: boolean; warning?: string | null; videoSrc?: string | null; tall?: boolean }>();
+const emit = defineEmits<{ problem: [value: boolean] }>();
 const store = useAppStore();
 const full = computed(() => store.isOwner && !!props.pageId);
+const SOURCES = { upload: "Upload", character: "Character", frame: "Video frame" } as const;
+const sources = computed(() => (["upload", "character", "frame"] as const).filter((s) => s === "upload" || (s === "character" ? full.value : !!props.videoSrc)));
 
 const error = ref<string | null>(null);
 const dragging = ref(false);
@@ -80,7 +86,31 @@ function show(source: ReferencePhoto["source"]) {
   error.value = null;
   model.value = { ...model.value, source };
   if (source === "character" && !characters.value) void loadCharacters();
+  if (source === "frame") void startVideo();
 }
+
+// ---- A frame of the video: opened the first time its tab is ----
+const { size: videoSize, duration, frame, stills, time, slow, problem, start: startVideo, settled } = useVideoFrames(() => props.videoSrc);
+const onFrame = computed(() => model.value.source === "frame");
+const ratio = computed(() => (videoSize.value ? videoSize.value.width / videoSize.value.height : props.tall ? 9 / 16 : 16 / 9));
+watch(
+  () => !!frame.value,
+  (shown) => (model.value = { ...model.value, frame: shown ? { take: settled } : null }),
+);
+watch(problem, (p) => emit("problem", !!p));
+const thumb = ref<HTMLCanvasElement | null>(null);
+watch(
+  [frame, thumb],
+  ([f, c]) => {
+    if (!f || !c) return;
+    const k = Math.min(1, 480 / Math.max(f.width, f.height));
+    c.width = Math.round(f.width * k);
+    c.height = Math.round(f.height * k);
+    c.getContext("2d")!.drawImage(f, 0, 0, c.width, c.height);
+  },
+  { flush: "post" },
+);
+
 const pictures = (c: Character) => c.setIds.slice(0, STUDIO_LIMITS.references);
 const picked = computed(() => characters.value?.find((c) => c.id === model.value.character?.id) ?? null);
 const pick = (c: Character) => (model.value = { ...model.value, character: model.value.character?.id === c.id ? null : { id: c.id, name: c.name, images: pictures(c).length } });
@@ -88,6 +118,10 @@ const pick = (c: Character) => (model.value = { ...model.value, character: model
 const onCharacters = computed(() => model.value.source === "character");
 const line = computed(() => {
   const r = referenceToSend(model.value);
+  if (onFrame.value) {
+    if (problem.value) return "Without a frame, the AI invents someone who fits the movie.";
+    return r ? "This frame goes with your prompt. The AI keeps its people, clothes and place, and makes the picture cinematic." : "The frame goes with your prompt once it has loaded.";
+  }
   if (onCharacters.value) {
     if (r) return `${r.images} photo${r.images === 1 ? " goes" : "s go"} with your prompt: ${model.value.character!.name}. Clothes and place follow the movie.`;
     return model.value.character ? `${model.value.character.name} has no pictures yet, so nothing is sent.` : "";
@@ -99,23 +133,23 @@ const SKIP = "Skip it and the AI invents someone who fits the movie.";
 </script>
 
 <template>
-  <div class="ref" role="group" aria-label="Reference photo">
+  <div class="ref" role="group" aria-label="Reference">
     <div class="ref-head">
       <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-        <span class="label mb-0">Reference photo <span class="ml-1 font-normal text-fg-3">Optional</span></span>
-        <div v-if="full" class="flex rounded-md bg-hover/40 p-0.5 max-md:w-full" role="radiogroup" aria-label="Where the reference comes from">
+        <span class="label mb-0">Reference <span class="ml-1 font-normal text-fg-3">Optional</span></span>
+        <div v-if="sources.length > 1" class="flex rounded-md bg-hover/40 p-0.5 max-md:w-full" role="radiogroup" aria-label="Where the reference comes from">
           <button
-            v-for="s in ['upload', 'character'] as const"
+            v-for="s in sources"
             :key="s"
             type="button"
             role="radio"
             :aria-checked="model.source === s"
-            class="h-7 rounded px-3 text-small font-medium capitalize disabled:opacity-50 max-md:h-[44px] max-md:flex-1"
+            class="h-7 rounded px-3 text-small font-medium disabled:opacity-50 max-md:h-[44px] max-md:flex-1"
             :class="model.source === s ? 'bg-hover text-fg' : 'text-fg-2 hover:text-fg'"
             :disabled="disabled"
             @click="show(s)"
           >
-            {{ s }}
+            {{ SOURCES[s] }}
           </button>
         </div>
       </div>
@@ -140,7 +174,25 @@ const SKIP = "Skip it and the AI invents someone who fits the movie.";
       </div>
     </div>
 
-    <div class="ref-photo">
+    <div v-if="onFrame && problem" role="alert" class="ref-strip rounded-md border border-line p-3">
+      <p class="text-small text-fg">{{ problem === "failed" ? "The video didn't load." : "This browser can't show this video, so there are no frames to pick. Try Chrome or Safari, or upload a photo." }}</p>
+      <div class="mt-3 flex flex-wrap gap-2">
+        <button v-if="problem === 'failed'" type="button" class="btn btn-secondary" :disabled="disabled" @click="startVideo">Try again</button>
+        <button type="button" class="btn" :class="problem === 'failed' ? 'btn-ghost' : 'btn-secondary'" :disabled="disabled" @click="show('upload')">Upload a photo</button>
+      </div>
+    </div>
+    <div v-else-if="onFrame" class="ref-frame rounded-md border border-line">
+      <div class="ref-photo ref-thumb" :style="{ '--fr': String(ratio) }">
+        <canvas v-show="frame" ref="thumb" role="img" :aria-label="`Video frame at ${clock(time)}`" class="block size-full rounded-md bg-black transition-opacity motion-reduce:transition-none" :class="{ 'opacity-60': disabled || slow }" />
+        <span v-if="!frame" class="bone block size-full rounded-md" />
+      </div>
+      <div class="ref-strip min-w-0 flex-1">
+        <FrameStrip v-if="duration" v-model="time" :duration="duration" :stills="stills" :count="STILLS" :disabled="disabled" />
+        <span v-else class="bone block h-[48px] rounded-sm" />
+        <p class="tnum mt-2 text-small text-fg-2">{{ !frame || slow ? "Loading frames…" : `Frame at ${clock(time)}` }}</p>
+      </div>
+    </div>
+    <div v-else class="ref-photo">
       <template v-if="onCharacters">
         <ul v-if="picked && pictures(picked).length" class="flex gap-2 max-md:grid max-md:grid-cols-2" :aria-label="`Pictures of ${picked.name} that go with your prompt`">
           <li v-for="p in pictures(picked)" :key="p"><img :src="aiImageUrl(p)" alt="" class="aspect-[4/5] w-20 rounded-md bg-black object-cover max-md:w-full" /></li>
@@ -228,10 +280,29 @@ const SKIP = "Skip it and the AI invents someone who fits the movie.";
   gap: 8px;
   margin-top: 12px;
 }
+.ref-frame {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 12px;
+}
+.ref-thumb {
+  flex: none;
+  width: min(196px, calc(140px * var(--fr)));
+  aspect-ratio: var(--fr);
+}
 @media (width < 48rem) {
   /* The parent's grid places the three parts (see ArtworkDrawer). */
-  .ref {
+  .ref,
+  .ref-frame {
     display: contents;
+  }
+  .ref-strip {
+    grid-area: strip;
+    min-width: 0;
+  }
+  .ref-thumb {
+    width: min(100%, calc(120px * var(--fr)));
   }
   .ref-head {
     grid-area: head;

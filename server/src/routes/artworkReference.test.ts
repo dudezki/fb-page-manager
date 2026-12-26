@@ -3,7 +3,7 @@ import { after, before, test } from "node:test";
 import type { FastifyInstance } from "fastify";
 
 /**
- * A reference photo or character on thumbnail artwork (Figma 87). Needs TEST_DATABASE_URL set to a throwaway local
+ * A reference photo, character (Figma 87) or video frame (Figma 90) on thumbnail artwork. Needs TEST_DATABASE_URL set to a throwaway local
  * Postgres; never a real one: the test writes to it. No request leaves this computer.
  */
 const TEST_DB = process.env.TEST_DATABASE_URL;
@@ -75,6 +75,8 @@ test("the photo's shape is checked: one kind at a time, no address, nothing unkn
   const ok = (v: unknown) => ArtworkReference.safeParse(v).success;
   assert.ok(ok({ jpeg }) && ok({ assetId: ASSET }) && ok({ characterId: MARA }));
   assert.ok(!ok({ jpeg, assetId: ASSET }) && !ok({}) && !ok({ url: "https://example.test/a.jpg" }) && !ok({ jpeg: `data:image/jpeg;base64,${jpeg}` }));
+  assert.ok(ok({ jpeg, frameAt: 0 }) && ok({ jpeg, frameAt: 42.3 }));
+  assert.ok(!ok({ frameAt: 3 }) && !ok({ jpeg, frameAt: -1 }) && !ok({ jpeg, frameAt: "3" }) && !ok({ assetId: ASSET, frameAt: 3 }));
 });
 
 test("a reference on a movie's artwork", { skip: !TEST_DB }, async (t) => {
@@ -93,7 +95,7 @@ test("a reference on a movie's artwork", { skip: !TEST_DB }, async (t) => {
   await t.test("without one, it works as before", async () => {
     const r = await make({});
     assert.equal(r.status, 200, JSON.stringify(r.body));
-    assert.deepEqual([files, r.body.artwork.refsUsed], [0, 0]);
+    assert.deepEqual([files, r.body.artwork.refsUsed, r.body.artwork.frameAt], [0, 0, null]);
     assert.doesNotMatch(system + prompt, /reference photo of|reference images show/);
   });
 
@@ -108,6 +110,21 @@ test("a reference on a movie's artwork", { skip: !TEST_DB }, async (t) => {
     assert.equal(await stored(), before);
     const list = await app.inject({ method: "GET", url: "/api/batches/m-artref/artwork" });
     assert.equal(list.json().artwork[0].refsUsed, 1);
+  });
+
+  await t.test("a contributor's video frame: the scene is kept, its moment is recorded, and it is not stored", async () => {
+    role = "contributor";
+    const before = await stored();
+    const r = await make({ reference: { jpeg, frameAt: 42.3 }, title: "The Last Boat", instructions: "Make it night" });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.deepEqual([files, r.body.artwork.refsUsed, r.body.artwork.frameAt], [1, 1, 42.3]);
+    assert.match(system, /the scene in the reference frame/);
+    assert.doesNotMatch(system, /the person in the reference photo/);
+    assert.match(prompt, /a frame from this film[\s\S]*the clothes they wear and the place[\s\S]*letter the film title "The Last Boat"[\s\S]*Direction from the user: Make it night$/);
+    assert.doesNotMatch(prompt, /Do not copy the reference photos' clothes/);
+    assert.equal(await stored(), before);
+    const list = await app.inject({ method: "GET", url: "/api/batches/m-artref/artwork" });
+    assert.equal(list.json().artwork[0].frameAt, 42.3);
   });
 
   await t.test("a contributor can't use characters or Assets", async () => {
@@ -133,6 +150,9 @@ test("a reference on a movie's artwork", { skip: !TEST_DB }, async (t) => {
     const r = await make({ model: "kling-4", reference: { jpeg } });
     assert.deepEqual([r.status, calls], [400, 0]);
     assert.match(r.body.error, /can't use reference photos/);
+    const f = await make({ model: "kling-4", reference: { jpeg, frameAt: 1 } });
+    assert.deepEqual([f.status, calls], [400, 0]);
+    assert.match(f.body.error, /can't use a video frame/);
   });
 
   await t.test("a photo of nearly 3 MB fits in the request", async () => {

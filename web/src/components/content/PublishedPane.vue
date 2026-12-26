@@ -1288,6 +1288,7 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
     :kind="artFor.video.kind"
     :host="artHost"
     :cover="artFor.video.thumbnail"
+    :video-src="artFor.video.playable === false ? null : api.videoFile(artFor.pageId, artFor.video.id)"
     :also="also"
     use-label="Use on Facebook"
     using-label="Sending to Facebook…"
