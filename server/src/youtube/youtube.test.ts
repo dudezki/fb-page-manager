@@ -62,7 +62,13 @@ let google: {
   /** The part arrives, but its answer is lost. */
   loseAnswer: boolean;
   /** What is on the channel, newest first, and what a read answers instead. */
-  library: { id: string; title?: string; privacy?: string; publishAt?: string; upload?: string; views?: string; likes?: string; comments?: string; duration?: string; size?: [number, number]; description?: string; embeddable?: boolean; owner?: string }[]; readError: { status: number; reason: string } | null; reads: string[];
+  library: { id: string; title?: string; privacy?: string; publishAt?: string; upload?: string; views?: string; likes?: string; comments?: string; duration?: string; size?: [number, number]; description?: string; embeddable?: boolean; owner?: string; tags?: string[]; kids?: boolean }[]; readError: { status: number; reason: string } | null; reads: string[];
+  /** The channel's days as YouTube Analytics reports them: [day, views, minutes watched, gained, lost]. `dayAsks` counts the requests. */
+  days: [string, number, number, number, number][]; dayAsks: URLSearchParams[]; dayError: { status: number; reason: string } | null;
+  /** Comment threads on the channel, newest first (the first comment is the top one), every reply under a comment, and replies sent. */
+  threads: { video: string; total?: number; comments: { id: string; by: string; name?: string; text: string; at: string }[] }[]; replies: Record<string, { id: string; by: string; text: string; at: string }[]>; sent: { parentId: string; text: string }[]; commentError: { status: number; reason: string } | null;
+  /** Changes and deletions YouTube was asked for, and what it answers instead of doing them. */
+  changes: { id: string; snippet: Record<string, unknown>; status: Record<string, unknown> }[]; deleted: string[]; changeError: { status: number; reason: string } | null;
   openError: { status: number; reason: string } | null; state: { uploadStatus: string; failureReason?: string; rejectionReason?: string };
 };
 let facebook: { fail: boolean; posts: string[]; onFinish: (() => void) | null; /** The file Facebook gives for a published video; null for none. */ file: Buffer | null; owner: string; reads: number };
@@ -121,6 +127,13 @@ async function standIn(input: unknown, init?: RequestInit): Promise<Response> {
     if (url.pathname.endsWith("/chat/completions")) return ai.asked.push(JSON.parse(String(init!.body)).messages.at(-1).content), Response.json({ id: "gen-1", usage: { prompt_tokens: 900, completion_tokens: 200, cost: 0.004 }, choices: [{ message: { content: JSON.stringify(ai.words ?? { prompt: "A singer under a street lamp.", title: "Night Song" }) } }] });
     return ai.painted++, Response.json({ data: [{ b64_json: PAINTED.toString("base64") }] });
   }
+  if (url.hostname === "youtubeanalytics.googleapis.com") {
+    assert.equal(url.pathname, "/v2/reports");
+    google.dayAsks.push(url.searchParams);
+    if (google.dayError) return Response.json({ error: { errors: [{ reason: google.dayError.reason }] } }, { status: google.dayError.status });
+    // Dimensions first, then metrics in an order of YouTube's choosing; a day with nothing is left out.
+    return Response.json({ kind: "youtubeAnalytics#resultTable", columnHeaders: ["day", "subscribersLost", "views", "estimatedMinutesWatched", "subscribersGained"].map((name) => ({ name })), ...(google.days.length ? { rows: google.days.map(([d, v, m, g, l]) => [d, l, v, m, g]) } : {}) });
+  }
   if (url.hostname !== "www.googleapis.com") throw new Error(`The app called ${url.href}`);
   if (url.pathname === "/session") {
     const s = sessions[Number(url.searchParams.get("n"))]!;
@@ -154,6 +167,50 @@ async function standIn(input: unknown, init?: RequestInit): Promise<Response> {
     const from = Number((url.searchParams.get("pageToken") ?? "p0").slice(1));
     const size = Number(url.searchParams.get("maxResults"));
     return Response.json({ items: google.library.slice(from, from + size).map((v) => ({ contentDetails: { videoId: v.id } })), ...(from + size < google.library.length ? { nextPageToken: `p${from + size}` } : {}) });
+  }
+  const asComment = (c: { id: string; by: string; name?: string; text: string; at: string }) => ({ id: c.id, snippet: { authorDisplayName: c.name ?? `@${c.by}`, authorProfileImageUrl: `https://yt3.test/${c.by}.jpg`, authorChannelId: { value: c.by }, textOriginal: c.text, textDisplay: c.text, publishedAt: c.at } });
+  if (url.pathname === "/youtube/v3/commentThreads") {
+    google.reads.push(url.search);
+    if (google.commentError) return no(google.commentError.status, google.commentError.reason);
+    assert.equal(url.searchParams.get("allThreadsRelatedToChannelId"), channel!.id);
+    assert.equal(url.searchParams.get("textFormat"), "plainText");
+    return Response.json({ items: google.threads.map((t) => ({ id: t.comments[0]!.id, snippet: { videoId: t.video, totalReplyCount: t.total ?? t.comments.length - 1, topLevelComment: asComment(t.comments[0]!) }, replies: { comments: t.comments.slice(1, 6).map(asComment) } })) });
+  }
+  if (url.pathname === "/youtube/v3/comments" && method === "POST") {
+    if (google.commentError) return no(google.commentError.status, google.commentError.reason);
+    const body = JSON.parse(String(init!.body));
+    google.sent.push({ parentId: body.snippet.parentId, text: body.snippet.textOriginal });
+    return Response.json({ id: `${body.snippet.parentId}.r${google.sent.length}`, snippet: body.snippet });
+  }
+  if (url.pathname === "/youtube/v3/comments") {
+    google.reads.push(url.search);
+    return Response.json({ items: (google.replies[url.searchParams.get("parentId")!] ?? []).map(asComment) });
+  }
+  if (url.pathname === "/youtube/v3/videos" && method === "DELETE") {
+    if (google.changeError) return no(google.changeError.status, google.changeError.reason);
+    google.deleted.push(url.searchParams.get("id")!);
+    google.library = google.library.filter((v) => v.id !== url.searchParams.get("id"));
+    return new Response(null, { status: 204 });
+  }
+  if (url.pathname === "/youtube/v3/videos" && method === "PUT") {
+    assert.equal(url.searchParams.get("part"), "snippet,status");
+    if (google.changeError) return no(google.changeError.status, google.changeError.reason);
+    const body = JSON.parse(String(init!.body));
+    google.changes.push(body);
+    const v = google.library.find((x) => x.id === body.id)!;
+    Object.assign(v, { title: body.snippet.title, description: body.snippet.description, privacy: body.status.privacyStatus, publishAt: body.status.publishAt });
+    return Response.json(body);
+  }
+  if (url.pathname === "/youtube/v3/videos" && url.searchParams.get("part") === "snippet,status") {
+    const v = google.library.find((x) => x.id === url.searchParams.get("id"));
+    return Response.json({
+      items: v
+        ? [{
+            snippet: { channelId: v.owner ?? "UC1", title: v.title ?? "A video", description: v.description ?? "", categoryId: "10", publishedAt: "2026-12-20T10:00:00Z", defaultAudioLanguage: "tl", ...(v.tags ? { tags: v.tags } : {}) },
+            status: { uploadStatus: v.upload ?? "processed", privacyStatus: v.privacy ?? "public", ...(v.publishAt ? { publishAt: v.publishAt } : {}), embeddable: v.embeddable !== false, license: "youtube", publicStatsViewable: true, madeForKids: !!v.kids, selfDeclaredMadeForKids: !!v.kids, containsSyntheticMedia: true },
+          }]
+        : [],
+    });
   }
   if (url.pathname === "/youtube/v3/videos" && url.searchParams.get("part") === "snippet") {
     const v = google.library.find((x) => x.id === url.searchParams.get("id"));
@@ -253,7 +310,7 @@ before(async () => {
 beforeEach(async () => {
   files = new Map();
   sessions = [];
-  google = { scope: SCOPES, busy: false, refresh: "refresh-token", channel: { id: "UC1", title: "Twin" }, lost: false, dead: [], owners: {}, revoked: [], exchanged: [], thumbnails: [], thumbnailStatus: 200, onPart: null, loseAnswer: false, library: [], readError: null, reads: [], openError: null, state: { uploadStatus: "processed" } };
+  google = { scope: SCOPES, busy: false, refresh: "refresh-token", channel: { id: "UC1", title: "Twin" }, lost: false, dead: [], owners: {}, revoked: [], exchanged: [], thumbnails: [], thumbnailStatus: 200, onPart: null, loseAnswer: false, library: [], readError: null, reads: [], changes: [], deleted: [], changeError: null, threads: [], replies: {}, sent: [], commentError: null, days: [], dayAsks: [], dayError: null, openError: null, state: { uploadStatus: "processed" } };
   facebook = { fail: false, posts: [], onFinish: null, file: Buffer.alloc(PART * 2 + 77, 3), owner: PAGE, reads: 0 };
   Object.assign(config.youtube, { on: true, workspaces: [FIRST_WORKSPACE, OTHER_WORKSPACE], fullAccess: false });
   if (TEST_DB) for (const t of ["youtube_channels", "youtube_connect_attempts", "youtube_daily_use", "youtube_files", "batches", "login_attempts"]) await q(`DELETE FROM ${t}`);
@@ -1251,7 +1308,7 @@ test("the list is for the super admin of the Page's workspace, and says what is 
 
   // The Pages list names the channel, with its subscribers as of connecting, for the super admin only.
   const pages = (await call("owner", "GET", "/api/pages")).body;
-  assert.deepEqual(pages.find((p: { id: string }) => p.id === PAGE).youtube, { id: "UC1", title: "Twin", handle: "@twin", needsReconnect: false, subscribers: 12400 });
+  assert.deepEqual(pages.find((p: { id: string }) => p.id === PAGE).youtube, { id: "UC1", title: "Twin", handle: "@twin", needsReconnect: false, subscribers: 12400, analytics: false });
   assert.equal(pages.find((p: { id: string }) => p.id === PAGE2).youtube, null);
   assert.equal((await call("helper", "GET", "/api/pages")).body.find((p: { id: string }) => p.id === PAGE).youtube, null);
 
@@ -1503,4 +1560,271 @@ test("tags go up with the video, posted now or later", { skip }, async () => {
   await post(await movie(), ask());
   await cron();
   assert.ok(!("tags" in sessions.at(-1)!.meta.snippet), "a request without tags sends none");
+});
+
+test("a channel video is changed or deleted on YouTube only, by a channel that gave the wider access", { skip }, async () => {
+  const MANAGE = "https://www.googleapis.com/auth/youtube.force-ssl";
+  await connect();
+  const later = new Date(Date.now() + 86_400_000).toISOString();
+  google.library = [
+    { id: "mine-1234", title: "Huwag Bumitaw #shorts", description: "A song at night.", tags: ["opm", "ballad"], kids: false },
+    { id: "timed-1234", title: "Out tomorrow", privacy: "private", publishAt: later },
+    { id: "theirs-123", owner: "UC-else" },
+  ];
+  const at = (video: string, page = PAGE) => `/api/pages/${page}/youtube/videos/${video}`;
+  const to = { title: "Huwag Bumitaw", description: "A song at night.\n#opm", visibility: "unlisted" };
+  const change = (who = "owner", video = "mine-1234", body: object = to, page = PAGE) => call(who, "PUT", at(video, page), body);
+  const remove = (who = "owner", video = "mine-1234", page = PAGE) => call(who, "DELETE", at(video, page));
+
+  // Connected for uploading only: everything can be read, nothing changed.
+  const read = await call("owner", "GET", at("mine-1234"));
+  assert.deepEqual(read.body, { title: "Huwag Bumitaw #shorts", description: "A song at night.", tags: ["opm", "ballad"], visibility: "public", publishAt: null, canChange: false, canReconnect: false }, "wider access is off: reconnecting wouldn't help, so it isn't offered");
+  assert.match((await change()).body.error, /Reconnect to change or delete/);
+  assert.equal((await remove()).status, 409);
+  assert.deepEqual([google.changes, google.deleted], [[], []]);
+
+  // The channel gives the wider access.
+  Object.assign(config.youtube, { fullAccess: true });
+  assert.equal((await call("owner", "GET", at("mine-1234"))).body.canReconnect, true, "switched on: now a reconnect gives it");
+  google.scope = `${SCOPES} ${MANAGE}`;
+  await connect();
+  assert.deepEqual([(await call("owner", "GET", at("mine-1234"))).body.canChange, (await call("owner", "GET", at("mine-1234"))).body.canReconnect], [true, false]);
+
+  for (const who of ["helper", "stranger"]) for (const ask of [() => call(who, "GET", at("mine-1234")), () => change(who), () => remove(who)]) assert.ok([403, 404].includes((await ask()).status), who);
+  assert.equal((await change("owner", "theirs-123")).status, 404, "a video on another channel");
+  assert.equal((await remove("owner", "theirs-123")).status, 404);
+  assert.equal((await remove("owner", "gone-12345")).status, 404, "a video YouTube doesn't have");
+  assert.equal((await change("owner", "x")).status, 400);
+  assert.equal((await change("owner", "mine-1234", to, PAGE2)).status, 409, "a Page with no channel");
+  assert.equal((await change("owner", "mine-1234", { ...to, title: " " })).status, 400);
+  assert.equal((await change("owner", "mine-1234", { ...to, title: "a<b" })).status, 400);
+  assert.equal((await change("owner", "mine-1234", { ...to, madeForKids: true })).status, 400, "nothing else can be changed from here");
+  assert.deepEqual([google.changes, google.deleted], [[], []]);
+
+  // A change sends back everything YouTube held, so nothing is lost.
+  const changed = await change();
+  assert.equal(changed.status, 200, changed.text);
+  assert.deepEqual(changed.body, { ...to, tags: ["opm", "ballad"], publishAt: null, canChange: true, canReconnect: false }, "tags left out are kept");
+  assert.deepEqual(google.changes[0], {
+    id: "mine-1234",
+    snippet: { title: to.title, description: to.description, categoryId: "10", tags: ["opm", "ballad"], defaultAudioLanguage: "tl" },
+    status: { privacyStatus: "unlisted", embeddable: true, license: "youtube", publicStatsViewable: true, selfDeclaredMadeForKids: false, containsSyntheticMedia: true },
+  });
+  // New tags replace the old ones; too many characters together are refused before YouTube is asked.
+  assert.deepEqual((await change("owner", "mine-1234", { ...to, tags: ["huwag bumitaw", "opm ballad"] })).body.tags, ["huwag bumitaw", "opm ballad"]);
+  assert.deepEqual(google.changes.pop()!.snippet.tags, ["huwag bumitaw", "opm ballad"]);
+  assert.equal((await change("owner", "mine-1234", { ...to, tags: Array.from({ length: 12 }, (_, i) => `${i} ${"y".repeat(60)}`) })).status, 400);
+
+  // AI rewrites the words for search: a draft, from the words and what the person tells it. Nothing changes on YouTube.
+  const rewrite = (who = "owner", video = "mine-1234", body: object = { title: "Huwag Bumitaw #shorts", description: "A song at night.", hashtags: ["#fyp"], tags: ["opm"], tell: "A Tagalog ballad sung on a rooftop" }) => call(who, "POST", `${at(video)}/words`, body);
+  ai.words = { titles: ["Huwag Bumitaw: a Tagalog rooftop ballad", "x"], description: "A Tagalog ballad sung on a rooftop at night.", hashtags: ["#opm", "#ballad", "#huwagbumitaw"], tags: ["huwag bumitaw", "tagalog ballad"] };
+  ai.asked = [];
+  const before = google.changes.length;
+  const rewritten = await rewrite();
+  assert.equal(rewritten.status, 200, rewritten.text);
+  assert.deepEqual([rewritten.body.words.title, rewritten.body.words.hashtags, rewritten.body.words.tags, rewritten.body.words.costUsd], ["Huwag Bumitaw: a Tagalog rooftop ballad", ["#opm", "#ballad", "#huwagbumitaw"], ["huwag bumitaw", "tagalog ballad"], 0.004]);
+  const sent = JSON.parse(ai.asked[0]!);
+  assert.deepEqual([sent.told, sent.current.hashtags, sent.current.tags, typeof sent.change], ["A Tagalog ballad sung on a rooftop", ["#fyp"], ["opm"], "string"]);
+  assert.match(rewritten.body.words.prompt, /"told" is what that person says the video shows/);
+  assert.equal(google.changes.length, before, "a draft changes nothing on YouTube");
+  assert.equal((await rewrite("helper")).status, 403);
+  assert.equal((await rewrite("owner", "theirs-123")).status, 404);
+  assert.equal((await rewrite("owner", "mine-1234", { title: "", description: "", hashtags: [], tags: [] })).status, 400);
+  ai.words = null;
+
+  // A time to go public stays only while the video stays private.
+  assert.equal((await change("owner", "timed-1234", { title: "Out tomorrow", description: "", visibility: "private" })).body.publishAt, later);
+  assert.equal(google.changes[1]!.status.publishAt, later);
+  assert.equal((await change("owner", "timed-1234", { title: "Out now", description: "", visibility: "public" })).body.publishAt, null);
+  assert.equal("publishAt" in google.changes[2]!.status, false);
+
+  for (const [error, why] of [[{ status: 403, reason: "forbidden" }, /didn't allow/], [{ status: 403, reason: "quotaExceeded" }, /daily limit/], [{ status: 400, reason: "invalidTitle" }, /didn't accept/], [{ status: 403, reason: "insufficientPermissions" }, /Reconnect/]] as const) {
+    google.changeError = error;
+    assert.match((await change()).body.error, why);
+  }
+  assert.match((await remove()).body.error, /Reconnect/);
+  google.changeError = null;
+
+  // Deleting takes the video off YouTube and what was noted about its copy here; the movie stays.
+  const movie = (await call("owner", "POST", "/api/batches", { title: "Huwag Bumitaw", format: "reel", pageId: PAGE, youtubeId: "mine-1234", durationSec: 52, width: 1080, height: 1920 })).body.id;
+  assert.equal((await remove()).status, 200);
+  assert.deepEqual(google.deleted, ["mine-1234"]);
+  assert.equal((await q("SELECT 1 FROM youtube_uploads WHERE youtube_id = 'mine-1234'")).length, 0);
+  assert.equal((await call("owner", "GET", `/api/batches/${movie}`)).status, 200, "the movie stays");
+  assert.equal((await remove()).status, 404, "already gone");
+  google.lost = true;
+  assert.match((await remove("owner", "timed-1234")).body.error, /disconnected/);
+});
+
+test("YouTube comments come into the Page's Inbox for the super admin, and a person answers them", { skip }, async () => {
+  const MANAGE = "https://www.googleapis.com/auth/youtube.force-ssl";
+  await connect();
+  google.library = [{ id: "vid-12345", title: "The Last Boat" }];
+  const at = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+  google.threads = [
+    { video: "vid-12345", comments: [{ id: "c-new", by: "UC-mara", name: "@mara.films", text: "This ending! Is there a part two?", at: at(2) }] },
+    { video: "vid-12345", comments: [{ id: "c-done", by: "UC-jon", text: "Where was this filmed?", at: at(90) }, { id: "c-done.1", by: "UC1", text: "In Palawan.", at: at(60) }] },
+    { video: "vid-12345", comments: [{ id: "c-own", by: "UC1", text: "Thanks for watching!", at: at(200) }] },
+    { video: "vid-12345", total: 7, comments: [{ id: "c-long", by: "UC-old", text: "The boat scene gave me chills", at: at(300) }, { id: "c-long.1", by: "UC-a", text: "Same", at: at(290) }] },
+  ];
+  google.replies = { "c-long": [{ id: "c-long.1", by: "UC-a", text: "Same", at: at(290) }, { id: "c-long.2", by: "UC-b", text: "Me too", at: at(280) }] };
+  const list = (who = "owner", page = PAGE) => call(who, "GET", `/api/pages/${page}/inbox?kind=comment`);
+  const refresh = (who = "owner") => call(who, "POST", `/api/pages/${PAGE}/inbox/refresh`, { kind: "comment" });
+  const stored = async () => (await q<{ fb_id: string }>("SELECT fb_id FROM inbox_threads WHERE source = 'youtube' ORDER BY fb_id")).map((r) => r.fb_id);
+  const due = () => q("UPDATE youtube_channels SET comments_started_at = 'epoch'");
+
+  // The wider access is switched off: reconnecting couldn't give it, so the Inbox doesn't mention YouTube.
+  const off = await list();
+  assert.equal(off.status, 200, off.text);
+  assert.equal(off.body.youtube, null);
+  // Switched on, and this channel connected for uploading only: the list says so, and nothing is read.
+  Object.assign(config.youtube, { fullAccess: true });
+  const before = await list();
+  assert.equal(before.status, 200, before.text);
+  assert.deepEqual(before.body.youtube, { channel: "Twin", reconnect: false, canRead: false, syncedAt: null, error: null });
+  assert.deepEqual(await stored(), []);
+  assert.equal(google.reads.filter((r) => r.includes("allThreads")).length, 0);
+
+  // The channel gives the wider access.
+  Object.assign(config.youtube, { fullAccess: true });
+  google.scope = `${SCOPES} ${MANAGE}`;
+  await connect();
+  await due();
+  const first = await list();
+  assert.equal(first.body.youtube.canRead, true);
+  assert.ok(first.body.youtube.syncedAt);
+  const yt = (b: { threads: { source: string; fbId: string }[] }) => b.threads.filter((t) => t.source === "youtube");
+  assert.deepEqual(yt(first.body).map((t) => t.fbId), ["c-new", "c-done", "c-long"], "newest first, without the channel's own comment");
+  const [fresh, done, long] = yt(first.body) as unknown as { id: string; needsReply: boolean; personName: string; personPicture: string; post: { id: string; message: string; permalink: string }; permalink: string; snippet: string }[];
+  assert.deepEqual([fresh!.needsReply, done!.needsReply], [true, false]);
+  assert.deepEqual([fresh!.personName, fresh!.personPicture, fresh!.post.message, fresh!.snippet], ["@mara.films", "https://yt3.test/UC-mara.jpg", "The Last Boat", "This ending! Is there a part two?"]);
+  assert.equal(fresh!.permalink, "https://www.youtube.com/watch?v=vid-12345&lc=c-new");
+  assert.deepEqual(first.body.counts, { message: 0, comment: 0, youtube: 2 });
+  // A thread the list cut short is read in full.
+  assert.equal((await call("owner", "GET", `/api/inbox/threads/${long!.id}`)).body.items.length, 3);
+  // Read again within a minute: nothing is asked of YouTube.
+  const asked = google.reads.length;
+  await list();
+  assert.equal(google.reads.length, asked);
+
+  // Contributors and other workspaces never see them, by list, by id or in the counts.
+  const theirs = await list("helper");
+  assert.equal(theirs.status, 200, theirs.text);
+  assert.equal(theirs.body.youtube, null);
+  assert.deepEqual(yt(theirs.body), []);
+  assert.equal(theirs.body.counts.youtube, 0);
+  assert.equal((await call("helper", "GET", `/api/inbox/threads/${fresh!.id}`)).status, 404);
+  assert.equal((await call("helper", "POST", `/api/inbox/threads/${fresh!.id}/send`, { text: "hi" })).status, 404);
+  assert.equal((await call("helper", "GET", "/api/inbox/counts")).body.pages[PAGE].youtube, 0);
+  assert.ok([403, 404].includes((await call("stranger", "GET", `/api/inbox/threads/${fresh!.id}`)).status));
+  assert.equal((await call("owner", "GET", "/api/inbox/counts")).body.pages[PAGE].youtube, 2);
+
+  // A person answers: it goes to YouTube once, as a reply to that comment, and the thread no longer waits.
+  const send = (text: string, id = fresh!.id) => call("owner", "POST", `/api/inbox/threads/${id}/send`, { text });
+  for (const [error, why] of [[{ status: 403, reason: "forbidden" }, /didn't allow/], [{ status: 403, reason: "quotaExceeded" }, /daily limit/], [{ status: 400, reason: "operationNotSupported" }, /doesn't allow replies/], [{ status: 404, reason: "parentCommentNotFound" }, /no longer on YouTube/]] as const) {
+    google.commentError = error;
+    assert.match((await send("There is.")).body.error, why);
+  }
+  google.commentError = null;
+  assert.deepEqual(google.sent, []);
+  const sent = await send(" There is. It comes out Friday. ");
+  assert.equal(sent.status, 200, sent.text);
+  assert.deepEqual(google.sent, [{ parentId: "c-new", text: "There is. It comes out Friday." }]);
+  assert.equal(sent.body.thread.needsReply, false);
+  assert.deepEqual(sent.body.items.map((i: { fromPage: boolean; text: string; sentByName: string | null }) => [i.fromPage, i.text, !!i.sentByName]), [[false, "This ending! Is there a part two?", false], [true, "There is. It comes out Friday.", true]]);
+  // YouTube then lists the reply itself: it is the same one, still marked as sent by that person.
+  google.threads[0]!.comments.push({ id: "c-new.r1", by: "UC1", text: "There is. It comes out Friday.", at: new Date().toISOString() });
+  await due();
+  assert.equal((await refresh()).body.counts.youtube, 1);
+  const again = await call("owner", "GET", `/api/inbox/threads/${fresh!.id}`);
+  assert.equal(again.body.items.length, 2);
+  assert.ok(again.body.items[1].sentByName);
+  // Liking, hiding and photos are Facebook's.
+  const item = again.body.items[0].id;
+  assert.equal((await call("owner", "POST", `/api/inbox/items/${item}/like`)).status, 400);
+  assert.equal((await call("owner", "POST", `/api/inbox/items/${item}/hide`, { hidden: true })).status, 400);
+
+  // The timed job reads channels that are due; a refusal is kept in words and the list still answers.
+  google.threads.unshift({ video: "vid-12345", comments: [{ id: "c-cron", by: "UC-x", text: "First!", at: new Date().toISOString() }] });
+  await due();
+  assert.equal((await call("cron", "GET", "/api/cron/youtube")).body.comments.read, 1);
+  assert.ok((await stored()).includes("c-cron"));
+  google.commentError = { status: 403, reason: "quotaExceeded" };
+  await due();
+  const refused = await refresh();
+  assert.match(refused.body.youtube.error, /daily limit/);
+  assert.equal(yt(refused.body).length, 4);
+  google.commentError = null;
+
+  // Old threads YouTube no longer lists are dropped after 30 days; disconnecting takes the rest.
+  await q("UPDATE inbox_threads SET last_activity_at = now() - interval '40 days' WHERE fb_id IN ('c-long', 'c-done')");
+  google.threads = google.threads.filter((t) => t.comments[0]!.id !== "c-long");
+  await due();
+  await refresh();
+  assert.deepEqual(await stored(), ["c-cron", "c-done", "c-new"]);
+  assert.equal((await call("owner", "DELETE", `/api/pages/${PAGE}/youtube`)).status, 200);
+  assert.deepEqual(await stored(), []);
+  assert.equal((await list()).body.youtube, null);
+});
+
+test("Home's YouTube band: totals for every channel, the last 28 days for one that gave the analytics permission", { skip }, async () => {
+  const { last28 } = await import("./analytics.js");
+  const [MANAGE, NUMBERS] = ["https://www.googleapis.com/auth/youtube.force-ssl", "https://www.googleapis.com/auth/yt-analytics.readonly"];
+  const numbers = (who = "owner", page = PAGE) => call(who, "GET", `/api/pages/${page}/youtube/numbers`);
+  const stale = () => q("UPDATE youtube_channels SET numbers_at = now() - interval '2 hours'");
+
+  // No channel: nothing to show. Not the super admin: no answer.
+  assert.deepEqual((await numbers()).body, { channel: null, reconnect: false, subscribers: null, totalViews: 0, last28: null, canReconnect: false, asOf: null });
+  await connect();
+  assert.equal((await numbers("helper")).status, 403);
+  assert.ok([403, 404].includes((await numbers("stranger")).status));
+
+  // Wider access off: totals only, no reconnect offered, and Analytics is never asked.
+  const basic = await numbers();
+  assert.equal(basic.status, 200, basic.text);
+  assert.deepEqual([basic.body.channel, basic.body.last28, basic.body.canReconnect, typeof basic.body.totalViews], [{ title: "Twin" }, null, false, "number"]);
+  assert.equal(google.dayAsks.length, 0);
+  // Switched on, not yet given: a reconnect would help.
+  Object.assign(config.youtube, { fullAccess: true });
+  assert.equal((await numbers()).body.canReconnect, true);
+
+  // Given. YouTube has counted up to three days ago, and left one day out.
+  google.scope = `${SCOPES} ${MANAGE} ${NUMBERS}`;
+  await connect();
+  const day = (ago: number) => new Date(Date.now() - ago * 86_400_000).toISOString().slice(0, 10);
+  google.days = [];
+  for (let ago = 58; ago >= 3; ago--) if (ago !== 10) google.days.push([day(ago), ago <= 30 ? 200 : 100, ago <= 30 ? 600 : 400, 5, 1]);
+  const full = await numbers();
+  assert.equal(full.status, 200, full.text);
+  const ask = google.dayAsks.at(-1)!;
+  assert.deepEqual([ask.get("ids"), ask.get("dimensions"), ask.get("metrics"), ask.get("endDate")], ["channel==UC1", "day", "views,estimatedMinutesWatched,subscribersGained,subscribersLost", day(0)]);
+  const n = full.body.last28;
+  assert.equal(n.series.length, 28);
+  assert.deepEqual([n.series[0].day, n.series.at(-1).day], [day(30), day(3)]);
+  assert.equal(n.series.find((s: { day: string }) => s.day === day(10)).value, 0, "a day YouTube left out counts as none");
+  assert.deepEqual([n.views, n.watchMinutes, n.subscribers, n.averageViewSec], [{ value: 27 * 200, change: 92.9 }, { value: 27 * 600, change: 44.6 }, 27 * 4, 180]);
+  assert.equal(full.body.canReconnect, false);
+
+  // Kept for an hour: Home opened again asks nobody. Then asked again; when YouTube refuses, the last numbers stay.
+  const asks = google.dayAsks.length;
+  assert.deepEqual((await numbers()).body.last28, n);
+  assert.equal(google.dayAsks.length, asks);
+  await stale();
+  google.dayError = { status: 403, reason: "quotaExceeded" };
+  const old = await numbers();
+  assert.equal(old.status, 200);
+  assert.deepEqual(old.body.last28, n);
+  assert.equal(google.dayAsks.length, asks + 1);
+  // Nothing kept and YouTube refuses: said in words.
+  await q("UPDATE youtube_channels SET numbers = NULL, numbers_at = NULL");
+  const refused = await numbers();
+  assert.equal(refused.status, 503);
+  assert.match(refused.body.error, /daily limit/);
+  google.dayError = null;
+
+  // A channel YouTube has counted nothing for yet: totals, and no 28 days.
+  google.days = [];
+  assert.equal((await numbers()).body.last28, null);
+  assert.equal(last28([]), null);
+  assert.deepEqual(last28([{ day: "2026-12-20", views: 0, minutesWatched: 0, gained: 0, lost: 2 }])!.views, { value: 0, change: null });
 });

@@ -57,6 +57,7 @@ export const accessOf = (scopes: string[]): ChannelAccess => ({ manage: scopes.i
 const KNOWN_SCOPES: string[] = [...YOUTUBE_SCOPES, MANAGE_SCOPE, ANALYTICS_SCOPE];
 const API = "https://www.googleapis.com/youtube/v3";
 const UPLOAD = "https://www.googleapis.com/upload/youtube/v3";
+const ANALYTICS = "https://youtubeanalytics.googleapis.com/v2";
 const TOKEN = "https://oauth2.googleapis.com/token";
 
 async function send(url: string, init: RequestInit, timeoutMs = 30_000): Promise<Response> {
@@ -229,6 +230,121 @@ export async function setThumbnail(access: string, id: string, image: Blob) {
   await json(await send(`${UPLOAD}/thumbnails/set?videoId=${encodeURIComponent(id)}&uploadType=media`, { method: "POST", headers: { ...bearer(access), "content-type": image.type }, body: image }));
 }
 
+// ---- Changing and deleting a video (youtube.force-ssl) ---------------------------------------
+
+type FullSnippet = { channelId?: string; title?: string; description?: string; categoryId?: string; tags?: string[]; defaultLanguage?: string; defaultAudioLanguage?: string };
+type FullStatus = { privacyStatus?: string; publishAt?: string; embeddable?: boolean; license?: string; publicStatsViewable?: boolean; selfDeclaredMadeForKids?: boolean; containsSyntheticMedia?: boolean };
+/** A video as YouTube holds it, with everything a change has to send back. Null when YouTube has no such video. */
+export interface HeldVideo {
+  channelId: string | null;
+  title: string;
+  description: string;
+  visibility: "private" | "unlisted" | "public";
+  /** Private until this time, then public. */
+  publishAt: string | null;
+  snippet: FullSnippet;
+  status: FullStatus;
+}
+export async function heldVideo(access: string, id: string): Promise<HeldVideo | null> {
+  const p = new URLSearchParams({ part: "snippet,status", id });
+  const v = (await json<{ items?: { snippet?: FullSnippet; status?: FullStatus & { uploadStatus?: string } }[] }>(await send(`${API}/videos?${p}`, { headers: bearer(access) }))).items?.[0];
+  if (!v?.snippet || v.status?.uploadStatus === "deleted") return null;
+  const privacy = v.status?.privacyStatus;
+  return {
+    channelId: v.snippet.channelId ?? null,
+    title: v.snippet.title ?? "",
+    description: v.snippet.description ?? "",
+    visibility: privacy === "public" || privacy === "unlisted" ? privacy : "private",
+    publishAt: v.status?.publishAt ?? null,
+    snippet: v.snippet,
+    status: v.status ?? {},
+  };
+}
+export interface VideoChange {
+  title: string;
+  description: string;
+  visibility: "private" | "unlisted" | "public";
+  /** Left out, the video keeps the tags it has. */
+  tags?: string[];
+}
+/**
+ * Changes a video's title, description, tags and who can see it. YouTube replaces the whole of each part it is sent and
+ * forgets what is left out, so everything else it holds (category, tags, languages, the answers about children and
+ * altered content, embedding, licence) goes back as it was read. A time to go public only stays while the video stays
+ * private: any other choice takes effect now.
+ */
+export async function changeVideo(access: string, id: string, held: HeldVideo, to: VideoChange): Promise<void> {
+  const { categoryId, tags, defaultLanguage, defaultAudioLanguage } = held.snippet;
+  if (!categoryId) throw new GoogleError(502, "noCategory", "YouTube didn't say which category the video has.");
+  const { embeddable, license, publicStatsViewable, selfDeclaredMadeForKids, containsSyntheticMedia } = held.status;
+  const body = {
+    id,
+    snippet: { title: to.title, description: to.description, categoryId, tags: to.tags ?? tags, defaultLanguage, defaultAudioLanguage },
+    status: { privacyStatus: to.visibility, publishAt: to.visibility === "private" ? (held.status.publishAt ?? undefined) : undefined, embeddable, license, publicStatsViewable, selfDeclaredMadeForKids, containsSyntheticMedia },
+  };
+  await json(await send(`${API}/videos?part=snippet,status`, { method: "PUT", headers: { ...bearer(access), "content-type": "application/json" }, body: JSON.stringify(body) }));
+}
+/** Removes a video from YouTube for good. */
+export async function deleteVideo(access: string, id: string): Promise<void> {
+  const res = await send(`${API}/videos?id=${encodeURIComponent(id)}`, { method: "DELETE", headers: bearer(access) });
+  if (!res.ok) throw await problem(res);
+}
+
+// ---- Comments (youtube.force-ssl) --------------------------------------------------------------
+
+export interface YouTubeComment {
+  id: string;
+  /** The writer's channel, where YouTube gives it. */
+  authorId: string;
+  authorName: string;
+  authorPicture: string | null;
+  text: string;
+  at: string | null;
+}
+export interface YouTubeCommentThread {
+  /** The top-level comment's id: replies are sent to it. */
+  id: string;
+  videoId: string | null;
+  /** How many replies YouTube counts. `comments` may hold fewer: a list gives five at most. */
+  totalReplies: number;
+  /** The top-level comment first, then the replies YouTube sent along. */
+  comments: YouTubeComment[];
+}
+type RawComment = { id?: string; snippet?: { authorDisplayName?: string; authorProfileImageUrl?: string; authorChannelId?: { value?: string }; textOriginal?: string; textDisplay?: string; publishedAt?: string } };
+const comment = (c: RawComment): YouTubeComment | null =>
+  c.id
+    ? {
+        id: c.id,
+        authorId: c.snippet?.authorChannelId?.value ?? "",
+        authorName: c.snippet?.authorDisplayName ?? "",
+        authorPicture: httpsOnly(c.snippet?.authorProfileImageUrl),
+        text: c.snippet?.textOriginal ?? c.snippet?.textDisplay ?? "",
+        at: c.snippet?.publishedAt ?? null,
+      }
+    : null;
+/** The newest comment threads on all of a channel's videos, newest first. One page: 1 quota unit. */
+export async function commentThreads(access: string, channelId: string, max = 50): Promise<YouTubeCommentThread[]> {
+  const p = new URLSearchParams({ part: "snippet,replies", allThreadsRelatedToChannelId: channelId, maxResults: String(max), order: "time", textFormat: "plainText" });
+  type Item = { id?: string; snippet?: { videoId?: string; totalReplyCount?: number; topLevelComment?: RawComment }; replies?: { comments?: RawComment[] } };
+  const items = (await json<{ items?: Item[] }>(await send(`${API}/commentThreads?${p}`, { headers: bearer(access) }))).items ?? [];
+  return items.flatMap((t) => {
+    const top = t.snippet?.topLevelComment && comment(t.snippet.topLevelComment);
+    if (!top) return [];
+    return [{ id: top.id, videoId: t.snippet?.videoId ?? null, totalReplies: t.snippet?.totalReplyCount ?? 0, comments: [top, ...(t.replies?.comments ?? []).flatMap((c) => comment(c) ?? [])] }];
+  });
+}
+/** Every reply under one comment (up to 100), for a thread the list cut short. 1 quota unit. */
+export async function commentReplies(access: string, parentId: string): Promise<YouTubeComment[]> {
+  const p = new URLSearchParams({ part: "snippet", parentId, maxResults: "100", textFormat: "plainText" });
+  return ((await json<{ items?: RawComment[] }>(await send(`${API}/comments?${p}`, { headers: bearer(access) }))).items ?? []).flatMap((c) => comment(c) ?? []);
+}
+/** Answers a comment as the channel. 50 quota units. */
+export async function replyToComment(access: string, parentId: string, text: string): Promise<{ id: string | null }> {
+  const body = { snippet: { parentId, textOriginal: text } };
+  const r = await json<{ id?: string }>(await send(`${API}/comments?part=snippet`, { method: "POST", headers: { ...bearer(access), "content-type": "application/json" }, body: JSON.stringify(body) }));
+  return { id: r.id ?? null };
+}
+
 // ---- Reading the channel's own videos (youtube.readonly) --------------------------------------
 
 export interface ChannelTotals {
@@ -240,6 +356,34 @@ export interface ChannelTotals {
   uploads: string | null;
 }
 const count = (n: unknown): number | null => (typeof n === "string" && /^\d+$/.test(n) ? Number(n) : null);
+// ---- Analytics -------------------------------------------------------------------------------
+
+/** One day of a channel, as YouTube Analytics counts it. */
+export interface ChannelDay {
+  /** YYYY-MM-DD, in YouTube's own day. */
+  day: string;
+  views: number;
+  minutesWatched: number;
+  gained: number;
+  lost: number;
+}
+/**
+ * The channel's days between two dates, oldest first (YouTube Analytics `reports.query`, one request of that API's
+ * own quota). Needs the analytics permission. YouTube leaves out the newest two or three days, which it hasn't
+ * counted yet, and may leave out days with nothing; columns are read by name, as the answer orders them itself.
+ */
+export async function channelDays(access: string, channelId: string, startDate: string, endDate: string): Promise<ChannelDay[]> {
+  const p = new URLSearchParams({ ids: `channel==${channelId}`, startDate, endDate, metrics: "views,estimatedMinutesWatched,subscribersGained,subscribersLost", dimensions: "day", sort: "day" });
+  const t = await json<{ columnHeaders?: { name?: string }[]; rows?: unknown[][] }>(await send(`${ANALYTICS}/reports?${p}`, { headers: bearer(access) }));
+  const col = (name: string) => (t.columnHeaders ?? []).findIndex((h) => h.name === name);
+  const [d, v, m, g, l] = ["day", "views", "estimatedMinutesWatched", "subscribersGained", "subscribersLost"].map(col);
+  const n = (row: unknown[], i: number | undefined) => (i !== undefined && i >= 0 && Number.isFinite(Number(row[i])) ? Math.max(0, Number(row[i])) : 0);
+  return (t.rows ?? []).flatMap((r) => {
+    const day = d !== undefined && d >= 0 ? String(r[d]) : "";
+    return /^\d{4}-\d{2}-\d{2}$/.test(day) ? [{ day, views: n(r, v), minutesWatched: n(r, m), gained: n(r, g), lost: n(r, l) }] : [];
+  });
+}
+
 const httpsOnly = (u: string | undefined) => (u?.startsWith("https://") ? u : null);
 
 /** The channel this permission is for, with its totals. Null when the Google account has none. */

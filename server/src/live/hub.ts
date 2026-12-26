@@ -23,7 +23,12 @@ export interface Client {
 
 /** Only the Pages this person may use. */
 export const visiblePages = (user: User, pages: Record<string, PageCounts>) =>
-  Object.fromEntries(Object.entries(pages).filter(([id]) => canUsePage(user, id)));
+  Object.fromEntries(
+    Object.entries(pages)
+      .filter(([id]) => canUsePage(user, id))
+      // YouTube is the super admin's (role table in DEPLOY.md): nobody else is told how many of its comments wait.
+      .map(([id, c]) => [id, user.role === "owner" ? c : { ...c, youtube: 0 }]),
+  );
 
 /** The whole picture, sent on every connect so nothing missed can stay wrong. */
 export function sendFull(c: Client, pages: Record<string, PageCounts>) {

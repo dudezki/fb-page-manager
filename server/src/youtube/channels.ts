@@ -85,17 +85,19 @@ export interface PageChannel {
   title: string;
   handle: string | null;
   needsReconnect: boolean;
+  /** The channel gave the analytics permission, so Home shows its last 28 days. */
+  analytics: boolean;
   /** As of the last daily check. Null when the channel hides its count, or it hasn't been checked yet. */
   subscribers: number | null;
 }
 /** Each Page's channel in this workspace, for the Page switcher: its name, handle, subscribers and whether it must be reconnected. */
 export async function channelsByPage(): Promise<Map<string, PageChannel>> {
   if (!youtubeOpen()) return new Map();
-  const rows = await q<{ page_id: string; channel_id: string; title: string; handle: string | null; lost: boolean; subscribers: number | null }>(
-    "SELECT page_id, channel_id, title, handle, refresh_token_enc IS NULL AS lost, subscribers FROM youtube_channels WHERE workspace_id = $1",
+  const rows = await q<{ page_id: string; channel_id: string; title: string; handle: string | null; lost: boolean; subscribers: number | null; scopes: string[] }>(
+    "SELECT page_id, channel_id, title, handle, refresh_token_enc IS NULL AS lost, subscribers, scopes FROM youtube_channels WHERE workspace_id = $1",
     [currentWorkspace()],
   );
-  return new Map(rows.map((r) => [r.page_id, { id: r.channel_id, title: r.title, handle: r.handle, needsReconnect: r.lost, subscribers: r.subscribers }]));
+  return new Map(rows.map((r) => [r.page_id, { id: r.channel_id, title: r.title, handle: r.handle, needsReconnect: r.lost, subscribers: r.subscribers, analytics: accessOf(r.scopes).analytics }]));
 }
 
 /** Null when the token was stored under an earlier TOKEN_ENCRYPTION_KEY: as good as lost. */
@@ -239,6 +241,8 @@ export async function saveTwinSettings(user: User, pageId: string, channelId: st
 export async function disconnectChannel(pageId: string): Promise<{ toldGoogle: boolean; movies: string[] }> {
   const { token, movies } = await tx(async (c) => {
     const held = await c.query<{ id: string }>("SELECT id FROM batches WHERE page_id = $1 AND workspace_id = $2 AND status IN ('published','scheduled','removed') AND video_path IS NOT NULL", [pageId, currentWorkspace()]);
+    // Its comments leave the Inbox with it: they were read with a permission that ends here.
+    await c.query("DELETE FROM inbox_threads WHERE page_id = $1 AND source = 'youtube' AND EXISTS (SELECT 1 FROM youtube_channels WHERE page_id = $1 AND workspace_id = $2)", [pageId, currentWorkspace()]);
     const r = await c.query<{ refresh_token_enc: string | null }>("DELETE FROM youtube_channels WHERE page_id = $1 AND workspace_id = $2 RETURNING refresh_token_enc", [pageId, currentWorkspace()]);
     if (!r.rowCount) throw new YouTubeError("No channel is connected.", 404);
     return { token: r.rows[0]!.refresh_token_enc, movies: held.rows.map((h) => h.id) };
@@ -288,8 +292,9 @@ export async function channelUpkeep(limit = 20) {
     }
   }
   const removed = await q(
-    `DELETE FROM youtube_channels WHERE lost_at < now() - ${KEEP_LOST_DAYS} * interval '1 day' OR checked_at < now() - ${MAX_UNCHECKED_DAYS} * interval '1 day' RETURNING id`,
+    `DELETE FROM youtube_channels WHERE lost_at < now() - ${KEEP_LOST_DAYS} * interval '1 day' OR checked_at < now() - ${MAX_UNCHECKED_DAYS} * interval '1 day' RETURNING id, page_id`,
   );
+  if (removed.length) await q("DELETE FROM inbox_threads WHERE source = 'youtube' AND page_id = ANY($1)", [removed.map((r) => (r as { page_id: string }).page_id)]);
   await q("DELETE FROM youtube_daily_use WHERE day < current_date - 7");
   return { checked: due.length, removed: removed.length };
 }

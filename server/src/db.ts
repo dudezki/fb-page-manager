@@ -29,7 +29,10 @@ import { youtubeLaterMigration } from "./migrations/youtubeLater.js";
 import { youtubeArtworkMigration } from "./migrations/youtubeArtwork.js";
 import { youtubeScopesMigration } from "./migrations/youtubeScopes.js";
 import { youtubeWordsMigration } from "./migrations/youtubeWords.js";
+import { youtubeCommentsMigration } from "./migrations/youtubeComments.js";
+import { youtubeNumbersMigration } from "./migrations/youtubeNumbers.js";
 import { youtubeSubscribersMigration } from "./migrations/youtubeSubscribers.js";
+import { earningsMigration } from "./migrations/earnings.js";
 import { instagramMigration } from "./migrations/instagram.js";
 
 export const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 5, idleTimeoutMillis: 10_000, connectionTimeoutMillis: 10_000 });
@@ -485,6 +488,12 @@ export const migrations: string[] = [
   youtubeSubscribersMigration,
   // Titles, descriptions and tags AI wrote for YouTube. See migrations/youtubeWords.ts.
   youtubeWordsMigration,
+  // What a Page earned from Facebook, day by day. See migrations/earnings.ts.
+  earningsMigration,
+  // Where an Inbox thread came from, and when each channel's comments were last read. See migrations/youtubeComments.ts.
+  youtubeCommentsMigration,
+  // What YouTube last said about a channel's numbers, kept for an hour. See migrations/youtubeNumbers.ts.
+  youtubeNumbersMigration,
   // The Instagram account linked to a Page. See migrations/instagram.ts.
   instagramMigration,
 ];

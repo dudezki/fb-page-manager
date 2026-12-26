@@ -87,7 +87,7 @@ function chooseFromSheet(id: string) {
 }
 /** Home also owns its Content plan and Audience tabs, which have addresses of their own. */
 const isActive = (to: string) =>
-  route.path === to || (to === "/" ? route.name === "page-data" || route.name === "audience" : route.path.startsWith(to) && route.name !== "new-batch");
+  route.path === to || (to === "/" ? route.name === "page-data" || route.name === "audience" || route.name === "earnings" : route.path.startsWith(to) && route.name !== "new-batch");
 const accountName = computed(() => store.me?.user.name || store.me?.user.email || "");
 const pageLabel = computed(() => store.selectedPage?.name ?? (!store.batchesLoaded ? "Loading" : store.isOwner ? "No Page connected" : "No Page assigned"));
 

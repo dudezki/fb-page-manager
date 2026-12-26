@@ -47,6 +47,8 @@ const router = createRouter({
     { path: "/automation/:pageId/activity/:runId", name: "automation-run", component: () => import("./views/AutomationPageView.vue"), props: true, meta: { title: "Automation activity" } },
     // Page data's plan and audience are tabs of Home (Figma 72 E); its profile is in the Page's settings.
     { path: "/plan", name: "page-data", component: () => import("./views/HomeView.vue"), meta: { title: "Content plan", owner: true } },
+    // Earnings is a tab of Home too (Figma 94 C).
+    { path: "/earnings", name: "earnings", component: () => import("./views/HomeView.vue"), meta: { title: "Earnings", owner: true } },
     { path: "/audience", name: "audience", component: () => import("./views/HomeView.vue"), meta: { title: "Audience", owner: true } },
     { path: "/page-data", redirect: (to) => ({ name: "page-data", query: to.query, hash: to.hash }) },
     // People and AI spend are panes of Settings (Figma 72 F). The old addresses redirect below.

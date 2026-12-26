@@ -139,6 +139,45 @@ export interface ChannelVideo {
   /** The same video on this Page, when it went to YouTube from here. */
   facebook: { videoId: string | null; batchId: string | null } | null;
 }
+/** A figure, and how it moved against the 28 days before, in percent; null with nothing to compare with. */
+export interface Moved {
+  value: number;
+  change: number | null;
+}
+export interface ChannelNumbers {
+  channel: { title: string } | null;
+  reconnect: boolean;
+  subscribers: number | null;
+  /** Every view the channel ever had. */
+  totalViews: number;
+  /** Null without the analytics permission, or before YouTube has counted a day. The 28 days end at the newest day YouTube has counted. */
+  last28: { subscribers: number; views: Moved; watchMinutes: Moved; averageViewSec: number | null; series: { day: string; value: number }[] } | null;
+  /** The analytics permission is missing and a reconnect would give it. */
+  canReconnect: boolean;
+  asOf: string | null;
+}
+/** AI's rewrite of a channel video's words, with what it cost. */
+export interface RewrittenWords {
+  title: string;
+  description: string;
+  hashtags: string[];
+  tags: string[];
+  model: string;
+  costUsd: number | null;
+  prompt: string;
+}
+export interface ChannelVideoDetails {
+  title: string;
+  description: string;
+  tags: string[];
+  visibility: Visibility;
+  /** Private until this time, then public. */
+  publishAt: string | null;
+  /** The channel gave the access that changing and deleting need. */
+  canChange: boolean;
+  /** Reconnecting would give that access. False while the wider access is switched off for the app. */
+  canReconnect: boolean;
+}
 export interface ChannelSummary {
   id: string;
   title: string;
@@ -169,8 +208,18 @@ export const youtubeApi = {
   cancel: (batchId: string) => request<{ copy: YouTubeCopy }>("DELETE", movie(batchId)),
   uploads: () => request<{ uploads: YouTubeUpload[] }>("GET", "/api/youtube/uploads"),
   /** By Facebook's video id. */
+  /** The channel's numbers for Home's YouTube band. */
+  numbers: (pageId: string) => request<ChannelNumbers>("GET", page(pageId, "/numbers")),
   /** Every video on the Page's channel, a page at a time. */
   videos: (pageId: string, cursor?: string) => request<ChannelVideos>("GET", page(pageId, `/videos${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`)),
+  /** One video's words and setting as YouTube holds them now, and whether this channel may change them. */
+  video: (pageId: string, videoId: string) => request<ChannelVideoDetails>("GET", page(pageId, `/videos/${encodeURIComponent(videoId)}`)),
+  changeVideo: (pageId: string, videoId: string, to: Pick<ChannelVideoDetails, "title" | "description" | "visibility" | "tags">) => request<ChannelVideoDetails>("PUT", page(pageId, `/videos/${encodeURIComponent(videoId)}`), to),
+  /** AI's rewrite of the video's words for search: a draft. Nothing changes on YouTube. */
+  rewriteVideo: (pageId: string, videoId: string, now: { title: string; description: string; hashtags: string[]; tags: string[]; tell?: string }, signal: AbortSignal) =>
+    request<{ words: RewrittenWords }>("POST", page(pageId, `/videos/${encodeURIComponent(videoId)}/words`), now, signal),
+  /** For good, on YouTube only. */
+  deleteVideo: (pageId: string, videoId: string) => request<{ ok: true }>("DELETE", page(pageId, `/videos/${encodeURIComponent(videoId)}`)),
   /** A new thumbnail for any video on the Page's channel, posted from here or not. */
   videoThumbnail: (pageId: string, videoId: string, jpeg: string) => request<{ ok: true }>("POST", page(pageId, `/videos/${encodeURIComponent(videoId)}/thumbnail`), { jpeg }),
   /** AI artwork for a video on the channel: its own drafts, and those made for the same video on Facebook. */

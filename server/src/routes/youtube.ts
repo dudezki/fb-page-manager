@@ -8,7 +8,8 @@ import { inWorkspace } from "../workspace.js";
 import { youtubeOpen } from "../youtube/access.js";
 import { confirmChannel, disconnectChannel, dropAttempts, finishConnect, getTwin, otherConnectedPages, pendingChannel, saveTwinSettings, startConnect, type ConnectOutcome } from "../youtube/channels.js";
 import { copiesOn, dropFile, facebookCopy, finishFile, laterState, sendLater, startFile, thumbnailOnYouTube, uploadsNow } from "../youtube/later.js";
-import { channelVideos, setChannelThumbnail } from "../youtube/library.js";
+import { channelNumbers } from "../youtube/analytics.js";
+import { rewriteChannelVideoWords, changeChannelVideo, channelVideoDetails, channelVideos, deleteChannelVideo, setChannelThumbnail } from "../youtube/library.js";
 import { cancelCopy, getCopy, retryCopy } from "../youtube/plan.js";
 import { releaseCopy, sweepFiles } from "../youtube/upload.js";
 import { keepWords, savedWords, writeWords } from "../youtube/words.js";
@@ -131,6 +132,16 @@ export async function youtubeRoutes(app: FastifyInstance) {
     }),
   );
 
+  /** The channel's numbers for Home's YouTube band: totals, and the last 28 days where the channel gave the analytics permission. */
+  app.get(
+    "/api/pages/:id/youtube/numbers",
+    route(async (req) => {
+      const { user, pageId } = await pageOf(req);
+      await throttle(`youtube-numbers:${user.id}`, 120, 60);
+      return channelNumbers(pageId);
+    }),
+  );
+
   /** Every video on the Page's channel, a page at a time, with YouTube's numbers. Reads only; nothing is stored. */
   app.get(
     "/api/pages/:id/youtube/videos",
@@ -153,6 +164,61 @@ export async function youtubeRoutes(app: FastifyInstance) {
       const { jpeg } = parse(z.object({ jpeg: z.string().min(4).max(4_000_000).regex(/^[A-Za-z0-9+/=]+$/) }).strict(), req.body);
       await throttle(`youtube-thumbnail:${user.id}`, 30, 60);
       await setChannelThumbnail(pageId, videoId, Buffer.from(jpeg, "base64"));
+      return { ok: true };
+    }),
+  );
+
+  /**
+   * One video on the Page's channel: read its words, change them, or delete it. Changing and deleting need the wider
+   * access (`canChange`), cost 50 quota units each, and act on YouTube only; the Facebook post is never touched.
+   */
+  const CHANNEL_VIDEO = "/api/pages/:id/youtube/videos/:videoId";
+  const channelVideoOf = async (req: FastifyRequest) => ({ ...(await pageOf(req)), ...parse(z.object({ videoId: z.string().regex(/^[A-Za-z0-9_-]{6,20}$/, "Invalid video id") }), req.params) });
+  app.get(
+    CHANNEL_VIDEO,
+    route(async (req) => {
+      const { user, pageId, videoId } = await channelVideoOf(req);
+      await throttle(`youtube-videos:${user.id}`, 300, 60);
+      return channelVideoDetails(pageId, videoId);
+    }),
+  );
+  app.put(
+    CHANNEL_VIDEO,
+    route(async (req) => {
+      const { user, pageId, videoId } = await channelVideoOf(req);
+      // Tags left out (a tab opened before they could be changed here) keep the ones the video has.
+      const to = parse(YouTubeAskSchema.pick({ title: true, description: true, visibility: true }).extend({ tags: YouTubeAskSchema.shape.tags.removeDefault().optional() }).strict(), req.body);
+      await throttle(`youtube-change:${user.id}`, 30, 60);
+      return changeChannelVideo(pageId, videoId, to);
+    }),
+  );
+  /** AI's rewrite of the video's words for search: a draft for the drawer. Nothing is kept and nothing changes on YouTube. */
+  app.post(
+    `${CHANNEL_VIDEO}/words`,
+    route(async (req, reply) => {
+      const { user, pageId, videoId } = await channelVideoOf(req);
+      const ask = parse(
+        z
+          .object({
+            title: z.string().trim().min(1).max(1000),
+            description: z.string().max(20_000),
+            hashtags: z.array(z.string().max(200)).max(60),
+            tags: z.array(z.string().max(200)).max(100),
+            tell: z.string().trim().max(500).optional(),
+          })
+          .strict(),
+        req.body,
+      );
+      await throttle(`youtube-words:${user.id}`, 60, 60);
+      return { words: await rewriteChannelVideoWords(pageId, videoId, ask, stopSignal(req, reply)) };
+    }),
+  );
+  app.delete(
+    CHANNEL_VIDEO,
+    route(async (req) => {
+      const { user, pageId, videoId } = await channelVideoOf(req);
+      await throttle(`youtube-change:${user.id}`, 30, 60);
+      await deleteChannelVideo(pageId, videoId);
       return { ok: true };
     }),
   );

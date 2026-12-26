@@ -8,13 +8,14 @@ import { useSkeleton } from "../../composables/useSkeleton";
 import { duration, num } from "../../format";
 import { matches, wordsOf } from "../../lib/search";
 import { loadStill, STILL_COUNT, stillPreview } from "../../lib/youtubeStills";
-import { youtubeApi, type ChannelSummary, type ChannelVideo } from "../../lib/youtubeApi";
+import { youtubeApi, type ChannelSummary, type ChannelVideo, type ChannelVideoDetails } from "../../lib/youtubeApi";
 import { useAppStore } from "../../stores/app";
 import EmptyState from "../EmptyState.vue";
 import Icon, { type IconName } from "../Icon.vue";
 import SkeletonRegion from "../SkeletonRegion.vue";
 import StatusBar from "../StatusBar.vue";
 import YouTubeDialog from "../YouTubeDialog.vue";
+import YouTubeVideoDrawer from "./YouTubeVideoDrawer.vue";
 import YouTubeEmbed from "../YouTubeEmbed.vue";
 import YouTubeIcon from "../YouTubeIcon.vue";
 import VideosSkeleton from "../skeletons/VideosSkeleton.vue";
@@ -237,7 +238,8 @@ const imageInput = ref<HTMLInputElement | null>(null);
 let imageFor: ChannelVideo | null = null;
 /** The pictures just sent, by video: YouTube's own address keeps the old one for a while. */
 const sent = ref<Record<string, string>>({});
-const done = ref<string | null>(null);
+/** The row that just changed and what to say on it, for a few seconds. */
+const done = ref<{ id: string; text: string } | null>(null);
 let doneTimer: number | undefined;
 // A video that is only on YouTube can become a post on the Page. YouTube gives apps no file, so the upload page asks
 // for it; what is known here (title, shape, picture) travels along in the history entry.
@@ -259,6 +261,35 @@ async function make(v: ChannelVideo, image?: File) {
   if (image) await maker.value?.openImage(image);
   else maker.value?.openFrame();
 }
+function say(id: string, text: string) {
+  done.value = { id, text };
+  clearTimeout(doneTimer);
+  doneTimer = window.setTimeout(() => (done.value = null), 6000);
+}
+
+// Changing or deleting a video (Figma 89 C). The list is corrected from what YouTube answered, not read again.
+const editing = ref<ChannelVideo | null>(null);
+/** Said in the status bar: the deleted video's row is gone. */
+const gone = ref<string | null>(null);
+let goneTimer: number | undefined;
+/** For the drawer's search check: a title another video already has costs points. */
+const otherTitles = computed(() => videos.value.filter((v) => v.id !== editing.value?.id).map((v) => v.title));
+function videoChanged(id: string, now: ChannelVideoDetails) {
+  videos.value = videos.value.map((v) => (v.id === id ? { ...v, title: now.title, visibility: now.visibility, publishAt: now.publishAt } : v));
+  say(id, "Changed on YouTube");
+}
+function videoDeleted(id: string) {
+  const had = videos.value.find((v) => v.id === id);
+  videos.value = videos.value.filter((v) => v.id !== id);
+  if (channel.value) channel.value = { ...channel.value, videos: Math.max(0, channel.value.videos - 1) };
+  gone.value = had?.facebook ? "Deleted from YouTube · the Facebook post is unchanged" : "Deleted from YouTube";
+  clearTimeout(goneTimer);
+  goneTimer = window.setTimeout(() => (gone.value = null), 8000);
+}
+function changeThumbnail(v: ChannelVideo) {
+  editing.value = null;
+  chooseImage(v);
+}
 function chooseImage(v: ChannelVideo) {
   imageFor = v;
   imageInput.value?.click();
@@ -272,9 +303,7 @@ function imageChosen(e: Event) {
 function said(v: ChannelVideo, picture: Blob) {
   if (sent.value[v.id]) URL.revokeObjectURL(sent.value[v.id]!);
   sent.value = { ...sent.value, [v.id]: URL.createObjectURL(picture) };
-  done.value = v.id;
-  clearTimeout(doneTimer);
-  doneTimer = window.setTimeout(() => (done.value = null), 6000);
+  say(v.id, "Thumbnail updated on YouTube");
 }
 // ---- AI artwork: the drawer the Facebook side uses, with drafts kept for the YouTube video ---------------
 const artFor = ref<{ video: ChannelVideo; pageId: string } | null>(null);
@@ -300,7 +329,7 @@ const artHost = computed<ArtworkHost>(() => {
   };
 });
 /** The video a thumbnail drawer is open for; its row keeps its tools showing. */
-const drawerId = computed(() => (artOpen.value ? artFor.value?.video.id : makerOpen.value ? making.value?.id : null));
+const drawerId = computed(() => (editing.value ? editing.value.id : artOpen.value ? artFor.value?.video.id : makerOpen.value ? making.value?.id : null));
 async function saveMade(jpeg: Blob) {
   const v = making.value;
   if (!v || !page.value) return;
@@ -318,6 +347,7 @@ async function saveMade(jpeg: Blob) {
 }
 onBeforeUnmount(() => {
   clearTimeout(doneTimer);
+  clearTimeout(goneTimer);
   Object.values(sent.value).forEach((u) => URL.revokeObjectURL(u));
   if (local.value) URL.revokeObjectURL(local.value.url);
 });
@@ -440,8 +470,9 @@ const COLS = "md:grid md:grid-cols-[88px_minmax(0,1fr)_72px_72px] lg:grid-cols-[
               </p>
               <p v-if="numbersLine(v)" class="tnum mt-1 text-small text-fg-3 md:hidden">{{ numbersLine(v) }}</p>
               <p v-if="mark(v)" class="mt-1 truncate text-cap max-md:text-small max-md:whitespace-normal xl:hidden" :class="mark(v)!.tone">{{ mark(v)!.text }}</p>
-              <p v-if="done === v.id" class="mt-1 text-cap text-ok" role="status">Thumbnail updated on YouTube</p>
+              <p v-if="done?.id === v.id" class="mt-1 text-cap text-ok" role="status">{{ done.text }}</p>
               <div class="relative z-10 mt-2 flex flex-wrap gap-1.5 md:hidden">
+                <button type="button" class="btn btn-secondary h-8 text-small max-md:h-[44px]" aria-haspopup="dialog" :aria-label="`Edit ${v.title} on YouTube`" @click="editing = v"><Icon name="edit" /> Edit</button>
                 <button type="button" class="btn btn-secondary h-8 text-small max-md:h-[44px]" aria-haspopup="dialog" :aria-label="`Generate artwork for ${v.title}`" @click="openArt(v)"><Icon name="sparkles" /> Generate</button>
                 <button type="button" class="btn btn-secondary h-8 text-small max-md:h-[44px]" aria-haspopup="dialog" :aria-label="`Upload a thumbnail for ${v.title}`" @click="chooseImage(v)"><Icon name="upload" /> Upload</button>
                 <button type="button" class="btn btn-secondary h-8 text-small max-md:h-[44px]" aria-haspopup="dialog" :aria-label="`Take a frame as the thumbnail for ${v.title}`" @click="takeFrame(v)"><Icon name="film" /> Take a frame</button>
@@ -470,7 +501,8 @@ const COLS = "md:grid md:grid-cols-[88px_minmax(0,1fr)_72px_72px] lg:grid-cols-[
             </span>
             <!-- With a mouse the tools lie over the row's right edge and wait for hover or keyboard focus. Touch screens of that width keep them visible. -->
             <div class="absolute inset-y-0 right-0 z-10 flex items-center gap-1.5 bg-[linear-gradient(to_right,transparent,var(--color-surface)_2.5rem)] pr-2 pl-14 transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100 max-md:hidden hoverable:opacity-0" :class="drawerId === v.id && 'opacity-100!'">
-              <button type="button" class="btn btn-secondary h-8 text-small max-md:h-[44px]" aria-haspopup="dialog" :aria-label="`Generate artwork for ${v.title}`" @click="openArt(v)"><Icon name="sparkles" /> Generate</button>
+              <button type="button" class="btn btn-secondary h-8 text-small max-md:h-[44px]" aria-haspopup="dialog" :aria-label="`Edit ${v.title} on YouTube`" @click="editing = v"><Icon name="edit" /> Edit</button>
+                <button type="button" class="btn btn-secondary h-8 text-small max-md:h-[44px]" aria-haspopup="dialog" :aria-label="`Generate artwork for ${v.title}`" @click="openArt(v)"><Icon name="sparkles" /> Generate</button>
                 <button type="button" class="btn btn-secondary h-8 text-small max-md:h-[44px]" aria-haspopup="dialog" :aria-label="`Upload a thumbnail for ${v.title}`" @click="chooseImage(v)"><Icon name="upload" /> Upload</button>
                 <button type="button" class="btn btn-secondary h-8 text-small max-md:h-[44px]" aria-haspopup="dialog" :aria-label="`Take a frame as the thumbnail for ${v.title}`" @click="takeFrame(v)"><Icon name="film" /> Take a frame</button>
                 <RouterLink v-if="!v.facebook" :to="toFacebook(v)" class="btn btn-secondary h-8 text-small max-md:h-[44px]" :aria-label="`Post ${v.title} to Facebook`"><Icon name="send" /> Post to Facebook</RouterLink>
@@ -503,6 +535,7 @@ const COLS = "md:grid md:grid-cols-[88px_minmax(0,1fr)_72px_72px] lg:grid-cols-[
                 <img v-if="thumb(v, true)" :src="thumb(v, true)!" alt="" loading="lazy" referrerpolicy="no-referrer" class="absolute inset-0 size-full object-cover" />
                 <span v-else class="absolute inset-x-0 top-1/4 flex flex-col items-center gap-1 text-cap text-fg-3"><Icon name="image" /> No thumbnail</span>
                 <div class="absolute top-2 right-2 z-10 flex gap-1.5">
+                  <button type="button" class="grid size-8 place-items-center rounded-md border border-line-strong bg-app/85 text-fg hover:bg-hover max-md:size-[44px]" aria-haspopup="dialog" :aria-label="`Edit ${v.title} on YouTube`" title="Edit on YouTube" @click="editing = v"><Icon name="edit" /></button>
                   <button type="button" class="grid size-8 place-items-center rounded-md border border-line-strong bg-app/85 text-fg hover:bg-hover max-md:size-[44px]" aria-haspopup="dialog" :aria-label="`Generate artwork for ${v.title}`" title="Generate artwork" @click="openArt(v)"><Icon name="sparkles" /></button>
                   <button type="button" class="grid size-8 place-items-center rounded-md border border-line-strong bg-app/85 text-fg hover:bg-hover max-md:size-[44px]" aria-haspopup="dialog" :aria-label="`Upload a thumbnail for ${v.title}`" title="Upload a thumbnail" @click="chooseImage(v)"><Icon name="upload" /></button>
                   <button type="button" class="grid size-8 place-items-center rounded-md border border-line-strong bg-app/85 text-fg hover:bg-hover max-md:hidden" aria-haspopup="dialog" :aria-label="`Take a frame as the thumbnail for ${v.title}`" title="Take a frame" @click="takeFrame(v)"><Icon name="film" /></button>
@@ -536,7 +569,7 @@ const COLS = "md:grid md:grid-cols-[88px_minmax(0,1fr)_72px_72px] lg:grid-cols-[
                     ><template v-if="v.short && type === 'all'"><template v-if="mark(v)"> · </template>Short</template
                     ><template v-if="v.publishedAt && !isScheduled(v)"><template v-if="mark(v) || (v.short && type === 'all')"> · </template>{{ day(v.publishedAt) }}</template>
                   </p>
-                  <p v-if="done === v.id" class="mt-0.5 text-cap text-ok" role="status">Thumbnail updated on YouTube</p>
+                  <p v-if="done?.id === v.id" class="mt-0.5 text-cap text-ok" role="status">{{ done.text }}</p>
                   <div class="mt-1.5 flex items-center gap-3">
                     <button
                       v-if="canPlay(v)"
@@ -581,7 +614,8 @@ const COLS = "md:grid md:grid-cols-[88px_minmax(0,1fr)_72px_72px] lg:grid-cols-[
       <!-- Counts live here only -->
       <StatusBar v-if="channel">
         <span class="flex min-w-0 items-center gap-2"><YouTubeIcon /><span class="tnum truncate">{{ totals }}</span></span>
-        <span v-if="narrowed && (shown.length || looking)" class="tnum ml-auto flex items-center gap-3" role="status">
+        <span v-if="gone" class="ml-auto flex min-w-0 items-center gap-1.5 text-ok" role="status"><Icon name="check" class="shrink-0" /><span class="truncate">{{ gone }}</span></span>
+        <span v-else-if="narrowed && (shown.length || looking)" class="tnum ml-auto flex items-center gap-3" role="status">
           {{ looking ? `Looking through older videos · ${checked} checked` : `${searching ? matchCount : `${shown.length.toLocaleString()} ${kindName}`} in ${next ? `the newest ${checked}` : `all ${checked}`}` }}
           <button v-if="next && shown.length && !looking" type="button" class="font-medium text-accent hover:underline max-md:min-h-[44px]" @click="searchOlder">Look further</button>
         </span>
@@ -628,6 +662,21 @@ const COLS = "md:grid md:grid-cols-[88px_minmax(0,1fr)_72px_72px] lg:grid-cols-[
     >
       <template v-if="artFor.video.short" #intro><p class="mb-3 text-cap text-fg-3">{{ SHORT_NOTE }}</p></template>
     </ArtworkDrawer>
+    <YouTubeVideoDrawer
+      v-if="page"
+      :page-id="page.id"
+      :video="editing"
+      :channel="channel?.title ?? 'the channel'"
+      :when="editing ? [day(editing.publishedAt), length(editing.durationSec)].filter(Boolean).join(' · ') : ''"
+      :thumbnail="editing ? thumb(editing, false) : null"
+      :settings-to="settingsTo"
+      :facebook="editing ? (facebookTo(editing) ?? null) : null"
+      :other-titles="otherTitles"
+      @close="editing = null"
+      @changed="videoChanged"
+      @deleted="videoDeleted"
+      @thumbnail="changeThumbnail"
+    />
     <YouTubeDialog v-if="dialogFor" :key="dialogFor.id" :video-id="dialogFor.id" :label="dialogFor.title" :aspect="shapeOf(dialogFor)" :url="dialogFor.url" @close="dialogFor = null" />
   </div>
 </template>

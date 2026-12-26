@@ -63,6 +63,8 @@ export interface Page {
 /** A Page in the app's own list, with whether its AI has a key: for text, and for pictures and motion videos. */
 export interface ListedPage extends Page {
   ai: { text: boolean; pictures: boolean };
+  /** Facebook has given this Page an amount. Always false for contributors. */
+  earns: boolean;
   /** The Page's YouTube channel. Null without one, where YouTube is off, and for contributors. */
   youtube: {
     id: string;
@@ -71,6 +73,8 @@ export interface ListedPage extends Page {
     needsReconnect: boolean;
     /** As of the server's daily check. Null when the channel hides its count, or it hasn't been checked yet. */
     subscribers: number | null;
+    /** The channel gave the analytics permission: Home shows its last 28 days. */
+    analytics: boolean;
   } | null;
   /** The Page's Instagram account. Null without one, where Instagram is off, and for contributors. */
   instagram: { username: string; followers: number | null; needsReconnect: boolean } | null;
@@ -189,6 +193,36 @@ export interface Dashboard {
   strategy: Strategy | null;
   /** Super admin only; absent for contributors. */
   contributors?: ContributorStat[];
+  /** What Facebook estimates the Page earned in the last 28 days. Super admin only; absent for contributors. */
+  earnings?: EarningsFigure;
+}
+
+/** How the last try to read a Page's earnings ended: read, not in Content Monetization, or refused. Null before the first. */
+export type EarningsState = "ok" | "none" | "denied" | null;
+export interface EarningsFigure {
+  state: EarningsState;
+  syncedAt: string | null;
+  /** The last day Facebook has counted; the figure covers the 28 days that end on it. */
+  through: string | null;
+  currency: string | null;
+  value: number | null;
+  change: number | null;
+}
+export type EarningsPeriod = 7 | 28 | 90;
+/** Home's Earnings tab: the amount over the chosen days, day by day, and what Facebook says it came from. */
+export interface Earnings {
+  state: EarningsState;
+  syncedAt: string | null;
+  through: string | null;
+  currency: string | null;
+  days: EarningsPeriod;
+  total: MetricChange;
+  perThousand: number | null;
+  series: { day: string; value: number }[];
+  /** Facebook's own split, largest first; empty when it gave none. */
+  sources: { source: string; amount: number }[];
+  /** Posts with an amount of their own, largest first; empty when Facebook gave none. */
+  posts: { id: string; title: string | null; format: "reel" | "video"; views: number | null; earnings: number; perThousand: number | null; permalink: string | null; batchId: string | null }[];
 }
 
 /** One person's uploads across every Page over the last 28 days (the super admin included). */
@@ -721,7 +755,9 @@ export const api = {
   pages: () => request<ListedPage[]>("GET", "/api/pages"),
   connect: (token: string) => request<{ pages: Page[] }>("POST", "/api/pages/connect", { token }),
   disconnect: (id: string) => request<{ ok: true }>("DELETE", `/api/pages/${enc(id)}`),
-  sync: (id: string) => request<{ posts: number; problems: string[] }>("POST", `/api/pages/${enc(id)}/sync`),
+  /** `part` syncs one half (the Page's posts and numbers, or its earnings); without it, both. */
+  sync: (id: string, part?: "page" | "earnings") => request<{ posts: number; problems: string[] }>("POST", `/api/pages/${enc(id)}/sync`, part ? { part } : undefined),
+  earnings: (id: string, days: EarningsPeriod) => request<Earnings>("GET", `/api/pages/${enc(id)}/earnings?days=${days}`),
   setRules: (id: string, rules: string[]) => request<Page>("PUT", `/api/pages/${enc(id)}/rules`, { rules }),
   // A Page's own AI Gateway key (super admin). Write-only: the API only says whether one is saved.
   gatewayKey: (id: string) => request<{ hasKey: boolean }>("GET", `/api/pages/${enc(id)}/ai-gateway-key`),
