@@ -33,6 +33,7 @@ import MatchLine from "./MatchLine.vue";
 import { useOlderVideos } from "../../composables/useOlderVideos";
 import { isAway } from "../../lib/attention";
 import { youtubeApi, type CopyMark } from "../../lib/youtubeApi";
+import { useYouTubeStore } from "../../stores/youtube";
 import { usePlayerStore } from "../../stores/player";
 import { matches, postText, wordsOf } from "../../lib/search";
 
@@ -428,6 +429,7 @@ function putBack(videoId: string, thumbnail: string | null) {
 // ---- YouTube (Figma 86): which videos are there or on their way, and sending one -----------------------------
 const copies = ref<Record<string, CopyMark>>({});
 const canSendToYouTube = ref(false);
+const youtube = useYouTubeStore();
 let copiesTimer: ReturnType<typeof setTimeout> | undefined;
 async function loadCopies() {
   clearTimeout(copiesTimer);
@@ -444,6 +446,10 @@ async function loadCopies() {
   clearTimeout(copiesTimer);
   if (Object.values(copies.value).some((c) => MOVING.has(c.status))) copiesTimer = setTimeout(() => (isAway() ? (copiesTimer = setTimeout(loadCopies, 30_000)) : void loadCopies()), 30_000);
 }
+/** The ring asks more often: the same number here. */
+watch(() => youtube.uploads, (list) => {
+  for (const u of list) if (u.videoId && u.pageId === page.value?.id) copies.value[u.videoId] = { status: u.status, progress: u.progress, url: u.url };
+});
 const MOVING = new Set(["waiting", "queued", "uploading", "processing"]);
 watch(() => page.value?.id, () => ((copies.value = {}), (canSendToYouTube.value = false), void loadCopies()), { immediate: true });
 onBeforeUnmount(() => clearTimeout(copiesTimer));
