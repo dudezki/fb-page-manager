@@ -19,6 +19,7 @@ Object.assign(process.env, {
   DATABASE_URL: own.href,
   TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString("base64"),
   CRON_SECRET: "cron",
+  AI_GATEWAY_API_KEY: "test",
   APP_URL: "https://app.test",
   R2_ENDPOINT: "http://storage.test",
   R2_ACCESS_KEY_ID: "k",
@@ -110,6 +111,11 @@ async function standIn(input: unknown, init?: RequestInit): Promise<Response> {
   }
   if (url.href === "https://oauth2.googleapis.com/revoke" && google.busy) return new Response("{}", { status: 503 });
   if (url.href === "https://oauth2.googleapis.com/revoke") return google.revoked.push(new URLSearchParams(String(init!.body)).get("token")!), new Response("{}");
+  if (url.hostname === "ai-gateway.vercel.sh" && method === "POST") {
+    // The writer, then the painter. Both are paid for, so both are counted.
+    if (url.pathname.endsWith("/chat/completions")) return ai.asked.push(JSON.parse(String(init!.body)).messages.at(-1).content), Response.json({ choices: [{ message: { content: JSON.stringify({ prompt: "A singer under a street lamp.", title: "Night Song" }) } }] });
+    return ai.painted++, Response.json({ data: [{ b64_json: PAINTED.toString("base64") }] });
+  }
   if (url.hostname !== "www.googleapis.com") throw new Error(`The app called ${url.href}`);
   if (url.pathname === "/session") {
     const s = sessions[Number(url.searchParams.get("n"))]!;
@@ -146,7 +152,7 @@ async function standIn(input: unknown, init?: RequestInit): Promise<Response> {
   }
   if (url.pathname === "/youtube/v3/videos" && url.searchParams.get("part") === "snippet") {
     const v = google.library.find((x) => x.id === url.searchParams.get("id"));
-    return Response.json({ items: v ? [{ snippet: { channelId: v.owner ?? "UC1" } }] : [] });
+    return Response.json({ items: v ? [{ snippet: { channelId: v.owner ?? "UC1", title: v.title ?? "A video", description: v.description ?? "" } }] : [] });
   }
   if (url.pathname === "/youtube/v3/videos" && url.searchParams.get("part")!.includes("snippet")) {
     assert.ok(url.searchParams.get("part")!.includes("player") && url.searchParams.get("maxHeight"), "the shape is asked for");
@@ -172,6 +178,9 @@ async function standIn(input: unknown, init?: RequestInit): Promise<Response> {
   if (url.pathname === "/youtube/v3/videos") return Response.json({ items: [{ status: google.state }] });
   throw new Error(`Unknown Google address ${url.href}`);
 }
+
+const PAINTED = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(300, 9), Buffer.from([0xff, 0xd9])]);
+const ai = { asked: [] as string[], painted: 0 };
 
 // ---- Helpers ----
 let app: FastifyInstance;
@@ -1299,4 +1308,62 @@ test("a new thumbnail goes on any video of the Page's own channel, and on no oth
   google.thumbnailStatus = 200;
   google.lost = true;
   assert.match((await put()).body.error, /is disconnected/);
+});
+
+test("artwork is drafted for any video on the Page's own channel and goes to YouTube as its thumbnail", { skip }, async () => {
+  await connect();
+  await q("INSERT INTO settings (workspace_id, key, value) VALUES ($1, 'app', $2) ON CONFLICT (workspace_id, key) DO UPDATE SET value = excluded.value", [FIRST_WORKSPACE, JSON.stringify({ aiProvider: "gateway", gatewayModel: "test/writer" })]);
+  await q("DELETE FROM video_artwork");
+  google.library = [{ id: "mine-1234", title: "Huwag Bumitaw #shorts", description: "A song at night." }, { id: "other-1234" }, { id: "theirs-123", owner: "UC-else" }];
+  ai.asked = [];
+  ai.painted = 0;
+  const at = (video: string, page = PAGE) => `/api/pages/${page}/youtube/videos/${video}/artwork`;
+  const make = (who = "owner", video = "mine-1234", page = PAGE) => call(who, "POST", at(video, page), { kind: "reel", model: "gpt-image-2" });
+
+  assert.equal((await make("helper")).status, 403);
+  assert.equal((await make("stranger")).status, 404);
+  assert.equal((await make("owner", "theirs-123")).status, 404, "a video on another channel");
+  assert.equal((await make("owner", "gone-12345")).status, 404, "a video YouTube doesn't have");
+  assert.equal((await make("owner", "x")).status, 400);
+  assert.equal((await make("owner", "mine-1234", PAGE2)).status, 409, "a Page with no channel");
+  assert.deepEqual([ai.asked.length, ai.painted], [0, 0], "nothing is paid for before the video is known to be the channel's");
+
+  const made = await make();
+  assert.equal(made.status, 200, made.text);
+  const art = made.body.artwork;
+  assert.deepEqual([art.videoId, art.aspect, art.title, ai.painted], [null, "9:16", "Night Song", 1]);
+  assert.match(ai.asked[0]!, /Film title: Huwag Bumitaw #shorts/);
+  assert.match(ai.asked[0]!, /thumbnail for a YouTube Short/);
+  assert.match(ai.asked[0]!, /A song at night\./);
+
+  // Its drafts are its own: another video of the channel has none, and neither has the Facebook side.
+  assert.deepEqual((await call("owner", "GET", at("mine-1234"))).body.artwork.map((a: { id: string }) => a.id), [art.id]);
+  assert.deepEqual((await call("owner", "GET", at("other-1234"))).body.artwork, []);
+  assert.equal((await call("helper", "GET", at("mine-1234"))).status, 403);
+  assert.equal((await call("owner", "GET", `/api/artwork/${art.id}/image`)).status, 200);
+  assert.equal((await call("stranger", "GET", `/api/artwork/${art.id}/image`)).status, 404);
+  assert.equal((await call("owner", "POST", `/api/artwork/${art.id}/apply`, {})).status, 404, "Facebook's own route takes no channel draft");
+
+  const use = (who = "owner", video = "mine-1234", id = art.id, body: object = {}) => call(who, "POST", `${at(video)}/${id}/use`, body);
+  assert.equal((await use("helper")).status, 403);
+  assert.equal((await use("stranger")).status, 404);
+  assert.equal((await use("owner", "other-1234")).status, 404, "a draft goes on the video it was made for");
+  assert.equal((await use("owner", "mine-1234", "00000000-0000-4000-8000-000000000000")).status, 404);
+  assert.equal((await use("owner", "mine-1234", art.id, { titledJpeg: "iVBORw0KGgo=" })).status, 400, "the lettered picture must be a JPEG");
+  assert.deepEqual(google.thumbnails, []);
+  assert.equal((await use()).status, 200);
+  assert.deepEqual(google.thumbnails, ["mine-1234"]);
+  assert.ok((await call("owner", "GET", at("mine-1234"))).body.artwork[0].appliedAt, "the draft in use is marked");
+  google.thumbnailStatus = 403;
+  assert.match((await use()).body.error, /phone verified/);
+  google.thumbnailStatus = 200;
+
+  // A video that went up from the Page shows the drafts made on the Facebook side too, and can use them.
+  await q("INSERT INTO youtube_uploads (workspace_id, channel_ref, page_id, fb_video_id, source, title, description, visibility, made_for_kids, synthetic_media, keep_until, status, youtube_id) SELECT workspace_id, id, $1, '555000111', 'facebook', 'T', '', 'public', false, false, now(), 'done', 'other-1234' FROM youtube_channels", [PAGE]);
+  const theirs = "00000000-0000-4000-8000-0000000000fb";
+  await q("INSERT INTO video_artwork (id, page_id, video_id, image, prompt, model, aspect) VALUES ($1, $2, '555000111', $3, 'p', 'gpt-image-2', '9:16')", [theirs, PAGE, PAINTED]);
+  assert.deepEqual((await call("owner", "GET", at("other-1234"))).body.artwork.map((a: { id: string }) => a.id), [theirs]);
+  assert.equal((await use("owner", "other-1234", theirs)).status, 200);
+  assert.equal((await use("owner", "mine-1234", theirs)).status, 404);
+  assert.deepEqual(google.thumbnails.slice(-1), ["other-1234"]);
 });

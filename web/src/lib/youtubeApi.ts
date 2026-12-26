@@ -1,4 +1,4 @@
-import { request } from "../api";
+import { request, type Artwork, type ArtworkRequest } from "../api";
 import type { UploadPart, UploadStart } from "../upload";
 
 /** A Page's YouTube twin and each movie's copy there. Mirrors server/src/youtube. Super admin only. */
@@ -151,6 +151,12 @@ export const youtubeApi = {
   videos: (pageId: string, cursor?: string) => request<ChannelVideos>("GET", page(pageId, `/videos${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`)),
   /** A new thumbnail for any video on the Page's channel, posted from here or not. */
   videoThumbnail: (pageId: string, videoId: string, jpeg: string) => request<{ ok: true }>("POST", page(pageId, `/videos/${encodeURIComponent(videoId)}/thumbnail`), { jpeg }),
+  /** AI artwork for a video on the channel: its own drafts, and those made for the same video on Facebook. */
+  videoArtwork: (pageId: string, videoId: string) => request<{ artwork: Artwork[] }>("GET", page(pageId, `/videos/${encodeURIComponent(videoId)}/artwork`)),
+  generateVideoArtwork: (pageId: string, videoId: string, kind: "video" | "reel", body: ArtworkRequest, signal?: AbortSignal) =>
+    request<{ artwork: Artwork }>("POST", page(pageId, `/videos/${encodeURIComponent(videoId)}/artwork`), { kind, ...body }, signal),
+  useVideoArtwork: (pageId: string, videoId: string, artworkId: string, titledJpeg?: string) =>
+    request<{ ok: true }>("POST", page(pageId, `/videos/${encodeURIComponent(videoId)}/artwork/${encodeURIComponent(artworkId)}/use`), titledJpeg ? { titledJpeg } : {}),
   copies: (pageId: string) => request<{ canSend: boolean; reconnect: boolean; copies: Record<string, CopyMark> }>("GET", page(pageId, "/copies")),
   later: (v: Posted) => request<LaterState>("GET", video(v)),
   facebookFile: (v: Posted) => request<{ file: { bytes: number } | null }>("GET", video(v, "/facebook-file")),
