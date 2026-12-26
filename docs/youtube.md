@@ -63,4 +63,5 @@ If Google doesn't confirm, try step 3 later, or ask the person to remove the acc
 - Tested against a stand-in Google only (`server/src/youtube/youtube.test.ts`), never the real one.
 - Facebook's copy of a real video was never sent yet: whether Facebook gives a usable file for older videos is unproven.
 - Statistics, and changing or deleting videos on YouTube aren't included.
-- Thumbnails: JPG or PNG up to 2 MB, and the channel's phone number must be verified. Videos over 15 minutes need that too.
+- **Also change it on YouTube** in the two thumbnail drawers of Content › Published sends the same picture to the video's copy, after Facebook took it. It needs a copy that is done; "Put back" and Facebook's own frames change Facebook only. YouTube limits how many thumbnails a channel changes in a day.
+- Thumbnails: JPG or PNG up to 2 MB with a new video, and the channel's phone number must be verified. Videos over 15 minutes need that too.

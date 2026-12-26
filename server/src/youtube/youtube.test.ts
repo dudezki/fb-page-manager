@@ -135,7 +135,7 @@ async function standIn(input: unknown, init?: RequestInit): Promise<Response> {
     sessions.push({ notify: url.searchParams.get("notifySubscribers"), meta: JSON.parse(String(init!.body)), received: 0, total: Number(headers.get("x-upload-content-length")), videoId: null, gone: false, by });
     return new Response(null, { headers: { location: `https://www.googleapis.com/session?n=${sessions.length - 1}` } });
   }
-  if (url.pathname.endsWith("/thumbnails/set")) return google.thumbnails.push(url.searchParams.get("videoId")!), google.thumbnailStatus === 200 ? Response.json({}) : no(google.thumbnailStatus, "forbidden");
+  if (url.pathname.endsWith("/thumbnails/set")) return google.thumbnails.push(url.searchParams.get("videoId")!), google.thumbnailStatus === 200 ? Response.json({}) : no(google.thumbnailStatus, google.thumbnailStatus === 429 ? "uploadRateLimitExceeded" : "forbidden");
   if (url.pathname === "/youtube/v3/videos") return Response.json({ items: [{ status: google.state }] });
   throw new Error(`Unknown Google address ${url.href}`);
 }
@@ -932,6 +932,37 @@ test("the ring's list: what is on its way or just ended, for super admins of tha
   await q("UPDATE youtube_uploads SET updated_at = now()");
   Object.assign(config.youtube, { workspaces: [OTHER_WORKSPACE] });
   assert.deepEqual(await list(), []);
+});
+
+test("a new thumbnail goes to the finished YouTube copy only, and a refusal says why", { skip }, async () => {
+  await connect();
+  const put = (who = "owner", video = "4001", jpeg = "/9j/4AAQ") => call(who, "POST", `/api/pages/${PAGE}/videos/${video}/youtube/thumbnail`, { jpeg });
+  assert.equal((await put()).status, 409); // not on YouTube
+  await send("4001");
+  assert.match((await put()).body.error, /isn't on YouTube yet/); // still going up
+  assert.deepEqual(google.thumbnails, []);
+  await q("UPDATE youtube_uploads SET status = 'done', youtube_id = 'abc', note = 'YouTube picked a frame instead.'");
+  assert.equal((await put("helper")).status, 403);
+  assert.equal((await put("stranger")).status, 404);
+  assert.equal((await put("owner", "4002")).status, 409);
+  assert.equal((await put("owner", "4001", "iVBORw0KGgo=")).status, 400); // a PNG
+  assert.deepEqual(google.thumbnails, []);
+  assert.equal((await put()).status, 200);
+  assert.deepEqual(google.thumbnails, ["abc"]);
+  assert.equal((await one<{ note: string | null }>("SELECT note FROM youtube_uploads"))!.note, null);
+  for (const [status, why] of [[403, /phone verified/], [429, /no more thumbnails/], [404, /no longer on YouTube/], [500, /didn't answer/]] as const) {
+    google.thumbnailStatus = status;
+    assert.match((await put()).body.error, why);
+  }
+  google.thumbnailStatus = 200;
+  const copies = async () => (await call("owner", "GET", `/api/pages/${PAGE}/youtube/copies`)).body;
+  assert.equal((await copies()).reconnect, false);
+  google.lost = true;
+  assert.match((await put()).body.error, /is disconnected/);
+  assert.equal((await copies()).reconnect, true);
+  Object.assign(config.youtube, { on: false });
+  assert.equal((await put()).status, 503);
+  assert.equal((await copies()).reconnect, false);
 });
 
 test("an original nobody sent goes after 7 days, and at once when the channel is disconnected or YouTube is closed", { skip }, async () => {

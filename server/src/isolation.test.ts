@@ -140,6 +140,7 @@ const cases = (): Record<string, Case> => ({
   "POST /api/pages/:id/videos/:videoId/youtube": at((x) => `/api/pages/${x.page}/videos/${x.video}/youtube`, (x) => ({ channelId: `UC-${x.letter}`, title: "T", description: "", visibility: "private", madeForKids: false, syntheticMedia: false, source: "facebook" }), [409]),
   "POST /api/pages/:id/videos/:videoId/youtube/retry": at((x) => `/api/pages/${x.page}/videos/${x.video}/youtube/retry`, undefined, [409]),
   "DELETE /api/pages/:id/videos/:videoId/youtube": at((x) => `/api/pages/${x.page}/videos/${x.video}/youtube`, undefined, [409]),
+  "POST /api/pages/:id/videos/:videoId/youtube/thumbnail": at((x) => `/api/pages/${x.page}/videos/${x.video}/youtube/thumbnail`, () => ({ jpeg: "/9j/4AAQ" }), [409]),
   "POST /api/pages/:id/videos/:videoId/youtube/file": at((x) => `/api/pages/${x.page}/videos/${x.video}/youtube/file`, () => ({ name: "a.mp4", size: 5, contentType: "video/mp4" }), [409]),
   "POST /api/pages/:id/videos/:videoId/youtube/file/complete": at((x) => `/api/pages/${x.page}/videos/${x.video}/youtube/file/complete`, () => ({ key: "k", parts: [{ partNumber: 1, etag: "e" }] }), [409]),
   "POST /api/pages/:id/videos/:videoId/youtube/file/drop": at((x) => `/api/pages/${x.page}/videos/${x.video}/youtube/file/drop`, () => ({ key: "k" })),

@@ -5,9 +5,9 @@ import { ThumbError } from "../facebook/thumbnails.js";
 import { currentUserId } from "../spend/context.js";
 import { currentWorkspace } from "../workspace.js";
 import { mustBeOpen, youtubeOpen } from "./access.js";
-import { getTwin } from "./channels.js";
+import { accessFor, getTwin } from "./channels.js";
 import { facebookFile } from "./facebookFile.js";
-import { YouTubeError } from "./google.js";
+import { GoogleError, setThumbnail, YouTubeError } from "./google.js";
 import { channelFor, getCopy, KEEP_DAYS, MAY_SEND_AFRESH, waitingOriginal, type YouTubeAsk, type YouTubeCopy, type YouTubeStatus } from "./plan.js";
 
 /**
@@ -92,6 +92,37 @@ export async function uploadsNow() {
     videoId: r.video_id,
     batchId: r.batch_id,
   }));
+}
+
+/** Why YouTube kept its old thumbnail, in words the person can act on. */
+function thumbnailRefusal(e: GoogleError): YouTubeError {
+  if (e.lostAccess) return new YouTubeError("YouTube is disconnected.", 409);
+  if (e.outOfQuota) return new YouTubeError("The app's YouTube allowance for today is used up. Try again tomorrow.", 409);
+  if (e.status === 429 || e.reason === "uploadRateLimitExceeded") return new YouTubeError("YouTube takes no more thumbnails from this channel for now. Try again later.", 409);
+  if (e.status === 404) return new YouTubeError("The video is no longer on YouTube.", 409);
+  if (e.status === 403) return new YouTubeError("YouTube needs this channel's phone verified.", 409);
+  if (e.passing) return new YouTubeError("YouTube didn't answer. Try again.", 502);
+  return new YouTubeError("YouTube didn't take this picture.", 409);
+}
+
+/** Puts a picture on the YouTube copy of a video. The video itself has to be up there and processed. */
+export async function thumbnailOnYouTube(v: Posted, jpeg: Buffer): Promise<void> {
+  mustBeOpen();
+  if (jpeg.length < 4 || jpeg.readUIntBE(0, 3) !== 0xffd8ff) throw new YouTubeError("That isn't a JPEG picture.", 400);
+  const copy = await one<{ id: string; status: YouTubeStatus; youtube_id: string | null; channel_ref: string }>(
+    `SELECT u.id, u.status, u.youtube_id, u.channel_ref FROM youtube_uploads u LEFT JOIN batches b ON b.id = u.batch_id
+     WHERE u.workspace_id = $1 AND COALESCE(u.page_id, b.page_id) = $2 AND COALESCE(u.fb_video_id, b.fb_video_id) = $3
+     ORDER BY u.status = 'done' DESC LIMIT 1`,
+    [currentWorkspace(), v.pageId, v.videoId],
+  );
+  if (!copy || copy.status !== "done" || !copy.youtube_id) throw new YouTubeError("This video isn't on YouTube yet.", 409);
+  try {
+    await setThumbnail(await accessFor(copy.channel_ref), copy.youtube_id, new Blob([new Uint8Array(jpeg)], { type: "image/jpeg" }));
+  } catch (e) {
+    throw e instanceof GoogleError ? thumbnailRefusal(e) : e;
+  }
+  // A note there only says why YouTube has no thumbnail of its own.
+  await q("UPDATE youtube_uploads SET note = NULL WHERE id = $1 AND status = 'done'", [copy.id]);
 }
 
 /** Where the bytes come from, checked before the person's yes is written down. */
