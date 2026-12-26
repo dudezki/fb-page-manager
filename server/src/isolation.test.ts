@@ -37,6 +37,8 @@ Object.assign(process.env, {
   GOOGLE_CLIENT_SECRET: "g",
   YOUTUBE_SYNC: "on",
   YOUTUBE_WORKSPACES: "all",
+  INSTAGRAM_SYNC: "on",
+  INSTAGRAM_WORKSPACES: "all",
   PRIVACY_URL: "https://policies.test/privacy",
   TERMS_URL: "https://policies.test/terms",
 });
@@ -133,6 +135,10 @@ const cases = (): Record<string, Case> => ({
   "DELETE /api/pages/:id/youtube/pending": id("page"),
   "PUT /api/pages/:id/youtube": id("page", (x) => ({ channelId: `UC-${x.letter}`, visibility: "private", madeForKids: false, syntheticMedia: false, autoSync: false }), [409]),
   "DELETE /api/pages/:id/youtube": id("page"),
+  "DELETE /api/pages/:id/instagram": id("page"),
+  "GET /api/pages/:id/instagram": id("page"),
+  "POST /api/pages/:id/instagram/check": at((x) => `/api/pages/${x.page}/instagram/check`),
+  "POST /api/pages/:id/instagram/connect": at((x) => `/api/pages/${x.page}/instagram/connect`, () => ({ accountId: "17841400000000000" }), [409]),
   "GET /api/youtube/uploads": own_(),
   "GET /api/pages/:id/youtube/videos": at((x) => `/api/pages/${x.page}/youtube/videos`),
   "POST /api/pages/:id/youtube/videos/:videoId/thumbnail": at((x) => `/api/pages/${x.page}/youtube/videos/abcdef12345/thumbnail`, () => ({ jpeg: "/9j/4AAQ" }), [409]),
@@ -442,6 +448,7 @@ async function fill(x: Ids) {
   if (x === A) await q("UPDATE pages SET ai_gateway_key_enc = $2 WHERE id = $1", [x.page, encryptSecret("token-of-a-gateway")]);
   await q("INSERT INTO user_pages (user_id, page_id) VALUES ($1, $2)", [x.helper, x.page]);
   await q("INSERT INTO youtube_channels (id, workspace_id, page_id, channel_id, title, refresh_token_enc) VALUES ($1, $2, $3, $4, $5, $6)", [x.channel, x.workspace, x.page, `UC-${x.letter}`, `Channel ${s}`, encryptSecret(`token-of-${x.letter}-youtube`)]);
+  await q("INSERT INTO instagram_accounts (workspace_id, page_id, ig_id, username, name) VALUES ($1, $2, $3, $4, $5)", [x.workspace, x.page, x === A ? "1784140000000001" : "1784140000000002", `instagram.of.${x.letter}`, `Instagram ${s}`]);
   await q("INSERT INTO settings (workspace_id, key, value) VALUES ($1, 'app', $2)", [x.workspace, JSON.stringify({ timezone: x === A ? "Asia/Manila" : "Europe/Paris", systemInstruction: `Instruction ${s} for every caption`, aiBudgetUsd: 9000 })]);
   await q("INSERT INTO settings (workspace_id, key, value) VALUES ($1, 'image_models', $2)", [x.workspace, JSON.stringify({ models: [{ id: "own-model", gateway: "openai/gpt-image-2", label: `Label ${s}`, api: "images" }], defaultId: "own-model" })]);
   await q("INSERT INTO batches (id, title, description, caption, page_id, uploaded_by, workspace_id, video_path, thumb_path) VALUES ($1, $2, 'd', $2, $3, $4, $5, $6, $6), ($7, $2, 'd', '', NULL, $4, $5, NULL, NULL)", [

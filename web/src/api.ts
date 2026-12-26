@@ -72,6 +72,8 @@ export interface ListedPage extends Page {
     /** As of the server's daily check. Null when the channel hides its count, or it hasn't been checked yet. */
     subscribers: number | null;
   } | null;
+  /** The Page's Instagram account. Null without one, where Instagram is off, and for contributors. */
+  instagram: { username: string; followers: number | null; needsReconnect: boolean } | null;
 }
 
 export type Role = "owner" | "contributor";
@@ -121,6 +123,8 @@ export interface Me {
     minPostsForStrategy: number;
     /** YouTube is set up on the server and switched on for this workspace. */
     youtube: boolean;
+    /** Instagram is switched on for this workspace. */
+    instagram: boolean;
     mailConfigured: boolean;
     storageConfigured: boolean;
   };

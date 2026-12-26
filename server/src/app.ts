@@ -32,6 +32,8 @@ import { settleMovies } from "./aiApps/perform.js";
 import { weekPlanRoutes } from "./routes/weekPlan.js";
 import { FIRST_WORKSPACE } from "./migrations/workspaces.js";
 import { inPageWorkspace, openContext } from "./workspace.js";
+import { instagramRoutes } from "./routes/instagram.js";
+import { accountUpkeep } from "./instagram/account.js";
 import { youtubeRoutes } from "./routes/youtube.js";
 import { channelUpkeep } from "./youtube/channels.js";
 import { runUploads } from "./youtube/upload.js";
@@ -81,6 +83,11 @@ export async function runScheduledWork(budgetMs = 240_000) {
     console.warn("Reference clean-up failed:", e instanceof Error ? e.message : e);
     return 0;
   });
+  // Instagram accounts: fresh names and follower counts, and rows for accounts that stayed out of reach are deleted.
+  const instagram = await accountUpkeep().catch((e) => {
+    console.warn("Instagram account check failed:", e instanceof Error ? e.message : e);
+    return null;
+  });
   // Every workspace's Pages; each is synced inside its own. Last, and with each attempt noted before it starts, so a Page
   // that takes too long or always fails goes to the back of the line and holds up nobody else's Pages or the clean-ups.
   const pages = await q<{ id: string; name: string }>("SELECT id, name FROM pages WHERE token_enc IS NOT NULL ORDER BY GREATEST(last_synced_at, sync_tried_at) NULLS FIRST");
@@ -95,7 +102,7 @@ export async function runScheduledWork(budgetMs = 240_000) {
       results.push({ page: p.name, ok: false, message: e instanceof Error ? e.message : String(e) });
     }
   }
-  return { ownerInvite, results, videosRemoved, motion, looseRefs };
+  return { ownerInvite, results, videosRemoved, motion, looseRefs, instagram };
 }
 
 /** `onRoute` hears every address the server answers, so a test can prove it tried them all. */
@@ -170,6 +177,7 @@ export async function buildApp(onRoute?: (r: { method: string; url: string }) =>
   await app.register(mcpRoutes);
   await app.register(aiConnectionRoutes);
   await app.register(youtubeRoutes);
+  await app.register(instagramRoutes);
   app.setNotFoundHandler((_req, reply) => reply.code(404).send({ error: "Not found." }));
   return app;
 }
