@@ -11,7 +11,8 @@ import { copiesOn, dropFile, facebookCopy, finishFile, laterState, sendLater, st
 import { channelVideos, setChannelThumbnail } from "../youtube/library.js";
 import { cancelCopy, getCopy, retryCopy } from "../youtube/plan.js";
 import { releaseCopy, sweepFiles } from "../youtube/upload.js";
-import { errorReply, HttpError, parse } from "./api.js";
+import { keepWords, savedWords, writeWords } from "../youtube/words.js";
+import { errorReply, HttpError, parse, stopSignal } from "./api.js";
 import { ChannelId, Visibility, YouTubeAskSchema } from "./youtubeAsk.js";
 
 /** A Page's YouTube channel and each movie's copy there. Super admin only, like publishing (role table in DEPLOY.md). */
@@ -152,6 +153,50 @@ export async function youtubeRoutes(app: FastifyInstance) {
       const { jpeg } = parse(z.object({ jpeg: z.string().min(4).max(4_000_000).regex(/^[A-Za-z0-9+/=]+$/) }).strict(), req.body);
       await throttle(`youtube-thumbnail:${user.id}`, 30, 60);
       await setChannelThumbnail(pageId, videoId, Buffer.from(jpeg, "base64"));
+      return { ok: true };
+    }),
+  );
+
+  // ---- Words by AI, for a video that isn't on YouTube yet: a movie here, or any video on the Page ----
+  const WORDS = "/api/pages/:id/youtube/words";
+  const VideoId = z.string().regex(/^\d{1,40}$/);
+  const Which = { movie: z.string().min(1).max(120).optional(), video: VideoId.optional() };
+  const wordsFor = async (req: FastifyRequest, w: { movie?: string; video?: string }) => {
+    const { pageId } = await pageOf(req);
+    if (!w.movie === !w.video) throw new HttpError(400, "Name one movie or video.");
+    return w.movie ? { pageId, movieId: w.movie } : { pageId, videoId: w.video! };
+  };
+  app.get(
+    WORDS,
+    // Not strict: the host adds a field of its own to the query in production.
+    route(async (req) => (requireOwner(req), { words: await savedWords(await wordsFor(req, parse(z.object(Which), req.query))) })),
+  );
+  app.post(
+    WORDS,
+    route(async (req, reply) => {
+      const { id: userId } = requireOwner(req);
+      const { movie, video, ...ask } = parse(
+        z
+          .object({
+            ...Which,
+            title: z.string().trim().min(1).max(1000),
+            text: z.string().max(20_000),
+            change: z.string().trim().max(500).optional(),
+            current: z.object({ title: z.string().max(1000), description: z.string().max(20_000), hashtags: z.array(z.string().max(200)).max(60), tags: z.array(z.string().max(200)).max(100) }).strict().optional(),
+          })
+          .strict(),
+        req.body,
+      );
+      const f = await wordsFor(req, { movie, video });
+      await throttle(`youtube-words:${userId}`, 60, 60);
+      return { words: await writeWords(f, ask, stopSignal(req, reply)) };
+    }),
+  );
+  app.post(
+    `${WORDS}/keep`,
+    route(async (req) => {
+      requireOwner(req);
+      await keepWords(await wordsFor(req, parse(z.object(Which).strict(), req.body)));
       return { ok: true };
     }),
   );

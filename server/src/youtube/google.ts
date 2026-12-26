@@ -162,6 +162,7 @@ export async function ownChannel(access: string): Promise<ChannelNow | null> {
 export interface NewVideo {
   title: string;
   description: string;
+  tags: string[];
   visibility: "private" | "unlisted" | "public";
   madeForKids: boolean;
   syntheticMedia: boolean;
@@ -176,7 +177,7 @@ export async function openUpload(access: string, v: NewVideo, bytes: number): Pr
     method: "POST",
     headers: { ...bearer(access), "content-type": "application/json; charset=UTF-8", "x-upload-content-length": String(bytes), "x-upload-content-type": "video/mp4" },
     body: JSON.stringify({
-      snippet: { title: v.title, description: v.description },
+      snippet: { title: v.title, description: v.description, ...(v.tags.length ? { tags: v.tags } : {}) },
       status: {
         privacyStatus: v.publishAt ? "private" : v.visibility,
         ...(v.publishAt ? { publishAt: v.publishAt } : {}),

@@ -255,7 +255,15 @@ const scheduledIso = computed(() => (pickedTime.value ? new Date(pickedTime.valu
 // The Page's YouTube twin: this movie can go there too, once Facebook has it.
 const youtube = useYouTubeCopy(
   () => (store.isOwner && store.me?.app.youtube && batch.value && !locked.value ? form.value.pageId : null),
-  () => ({ id: batch.value?.id ?? "", failed: batch.value?.status === "failed", title: form.value.title, text: [form.value.caption.trim(), hashtags.value.join(" ")].filter(Boolean).join("\n\n") }),
+  () => ({
+    id: batch.value?.id ?? "",
+    failed: batch.value?.status === "failed",
+    title: form.value.title,
+    text: [form.value.caption.trim(), hashtags.value.join(" ")].filter(Boolean).join("\n\n"),
+    savedFor: batch.value?.pageId ?? null,
+    readable: !!(form.value.caption.trim() || batch.value?.description.trim()),
+    settled: !!(batch.value?.caption.trim() || batch.value?.description.trim()),
+  }),
 );
 const { ask: youtubeAsk, problem: youtubeProblem, twin: youtubeTwin } = youtube;
 
@@ -791,7 +799,8 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
               {{ youtubeTwin.title }} ·
               {{ mode === "now" ? visibilityName(youtubeAsk.visibility) : youtubeAsk.visibility === "public" ? "private until the same time, then public" : `${visibilityName(youtubeAsk.visibility)}, uploaded right after you schedule` }}
               <span class="block text-fg-2">{{ youtubeAsk.title }}</span>
-              <span v-if="youtubeAsk.description" class="block max-h-32 overflow-y-auto whitespace-pre-line text-fg-3">{{ youtubeAsk.description }}</span>
+              <span v-if="youtubeAsk.description" class="block max-h-48 overflow-y-auto whitespace-pre-line text-fg-3">{{ youtubeAsk.description }}</span>
+              <span v-if="youtubeAsk.tags.length" class="block text-fg-3">Tags: {{ youtubeAsk.tags.join(", ") }}</span>
               <span class="block text-cap text-fg-3">{{ youtubeAsk.madeForKids ? "Made for kids" : "Not made for kids" }} · {{ youtubeAsk.syntheticMedia ? "Realistic AI content" : "No realistic AI content" }}</span>
               <span v-if="mode === 'schedule' && youtubeAsk.visibility === 'public'" class="block text-cap text-fg-3">To change or cancel it later, use YouTube Studio as well.</span>
             </dd>

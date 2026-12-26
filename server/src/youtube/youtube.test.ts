@@ -51,7 +51,7 @@ const VIDEO = Buffer.alloc(PART * 2 + 1000, 7);
 const SCOPES = "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly";
 
 // ---- The stand-ins ----
-interface Session { notify: string | null; meta: { snippet: { title: string; description: string }; status: Record<string, unknown> }; received: number; total: number; videoId: string | null; gone: boolean; by: string }
+interface Session { notify: string | null; meta: { snippet: { title: string; description: string; tags?: string[] }; status: Record<string, unknown> }; received: number; total: number; videoId: string | null; gone: boolean; by: string }
 let files: Map<string, { bytes: Buffer; type: string }>;
 let sessions: Session[];
 type FakeChannel = { id: string; title: string; subscribers?: string; hidesCount?: boolean };
@@ -114,7 +114,7 @@ async function standIn(input: unknown, init?: RequestInit): Promise<Response> {
   if (url.href === "https://oauth2.googleapis.com/revoke") return google.revoked.push(new URLSearchParams(String(init!.body)).get("token")!), new Response("{}");
   if (url.hostname === "ai-gateway.vercel.sh" && method === "POST") {
     // The writer, then the painter. Both are paid for, so both are counted.
-    if (url.pathname.endsWith("/chat/completions")) return ai.asked.push(JSON.parse(String(init!.body)).messages.at(-1).content), Response.json({ choices: [{ message: { content: JSON.stringify({ prompt: "A singer under a street lamp.", title: "Night Song" }) } }] });
+    if (url.pathname.endsWith("/chat/completions")) return ai.asked.push(JSON.parse(String(init!.body)).messages.at(-1).content), Response.json({ id: "gen-1", usage: { prompt_tokens: 900, completion_tokens: 200, cost: 0.004 }, choices: [{ message: { content: JSON.stringify(ai.words ?? { prompt: "A singer under a street lamp.", title: "Night Song" }) } }] });
     return ai.painted++, Response.json({ data: [{ b64_json: PAINTED.toString("base64") }] });
   }
   if (url.hostname !== "www.googleapis.com") throw new Error(`The app called ${url.href}`);
@@ -181,7 +181,7 @@ async function standIn(input: unknown, init?: RequestInit): Promise<Response> {
 }
 
 const PAINTED = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(300, 9), Buffer.from([0xff, 0xd9])]);
-const ai = { asked: [] as string[], painted: 0 };
+const ai = { asked: [] as string[], painted: 0, words: null as object | null };
 
 // ---- Helpers ----
 let app: FastifyInstance;
@@ -484,7 +484,7 @@ test("a copy needs every answer and text YouTube accepts, before anything goes t
   await connect();
   const id = await movie();
   const { madeForKids: _, ...unanswered } = ask();
-  for (const bad of [unanswered, ask({ syntheticMedia: null }), ask({ title: "" }), ask({ title: "x".repeat(101) }), ask({ title: "<b>" }), ask({ description: "é".repeat(2501) }), ask({ visibility: "secret" })]) assert.equal((await post(id, bad)).status, 400, JSON.stringify(bad).slice(0, 90));
+  for (const bad of [unanswered, ask({ syntheticMedia: null }), ask({ title: "" }), ask({ title: "x".repeat(101) }), ask({ title: "<b>" }), ask({ description: "é".repeat(2501) }), ask({ visibility: "secret" }), ask({ tags: ["<b>"] }), ask({ tags: ["x".repeat(101)] }), ask({ tags: Array.from({ length: 6 }, (_, i) => `${i}${"x".repeat(89)}`) })]) assert.equal((await post(id, bad)).status, 400, JSON.stringify(bad).slice(0, 90));
   assert.equal((await post(id, ask({ channelId: "UC9" }))).status, 409);
   (config.youtube as { on: boolean }).on = false;
   assert.equal((await post(id, ask())).status, 409);
@@ -1412,4 +1412,76 @@ test("a channel video becomes a post on its Page, tied to it so it never goes to
   // Deleting the draft frees the video again.
   assert.equal((await call("owner", "DELETE", `/api/batches/${made.body.id}`)).status, 200);
   assert.equal((await post()).status, 200);
+});
+
+const WRITTEN = {
+  titles: ["The Last Boat Leaves at Midnight", "Would You Take the <Last> Boat?", "x".repeat(120), "the last boat leaves at midnight"],
+  description: "The last boat leaves at midnight.\n\nWould you get on?\n\n#AIFilm #Boat",
+  hashtags: ["AI Film", "#Boat", "#boat", "#Night!", "#Four"],
+  tags: ["#last boat", "last boat", "x", "boat, film", ...Array.from({ length: 30 }, (_, i) => `phrase ${i} ${"y".repeat(40)}`)],
+};
+const wordsAt = (q_ = "") => `/api/pages/${PAGE}/youtube/words${q_}`;
+
+test("AI writes the YouTube words once per video, inside YouTube's limits, and uploads nothing", { skip }, async () => {
+  await connect();
+  const id = await movie();
+  const write = (o: object = {}, who = "owner") => call(who, "POST", wordsAt(), { movie: id, title: "A title", text: "A caption", ...o });
+  ai.words = WRITTEN;
+  ai.asked = [];
+  assert.equal((await call("owner", "GET", wordsAt(`?movie=${id}&path=x`))).body.words, null, "nothing is written by looking");
+  assert.equal((await write({}, "helper")).status, 403);
+  assert.notEqual((await write({}, "stranger")).status, 200);
+  assert.equal((await write({ video: "123" })).status, 400, "one movie or video, not both");
+  assert.equal((await write({ movie: "nobody" })).status, 404);
+  assert.equal((await write({ text: " " })).status, 400, "nothing to read");
+  assert.equal(ai.asked.length, 0, "a refusal costs nothing");
+
+  const { status, body, text } = await write();
+  assert.equal(status, 200, text);
+  const w = body.words;
+  assert.deepEqual([w.title, w.others, w.hashtags], ["The Last Boat Leaves at Midnight", ["Would You Take the Last Boat?"], ["#AIFilm", "#Boat", "#Night"]]);
+  assert.equal(w.description, "The last boat leaves at midnight.\n\nWould you get on?");
+  assert.deepEqual(w.tags.slice(0, 2), ["last boat", "boat film"]);
+  assert.ok(w.tags.length <= 15 && w.tags.join(" ").length + w.tags.length * 2 <= 500 && !w.tags.includes("x"));
+  assert.equal(w.costUsd, 0.004);
+  assert.deepEqual(w.from, { title: "A title", text: "A caption" });
+  assert.deepEqual((await call("owner", "GET", wordsAt(`?movie=${id}`))).body.words, w, "kept for the next time");
+  assert.equal(sessions.length + facebook.posts.length, 0);
+  ai.words = null;
+});
+
+test("a changed version replaces the kept one only after the person keeps it", { skip }, async () => {
+  await connect();
+  const at = (method: string, url: string, body?: object) => call("owner", method, url, body);
+  const kept = async () => (await at("GET", wordsAt("?video=4001"))).body.words;
+  const current = { title: "Mine", description: "My own", hashtags: ["#Mine"], tags: ["mine"] };
+  ai.words = WRITTEN;
+  await at("POST", wordsAt(), { video: "4001", title: "T", text: "Caption" });
+  assert.equal((await at("POST", wordsAt("/keep"), { video: "4001" })).status, 409);
+  ai.asked = [];
+  ai.words = { ...WRITTEN, titles: ["Part 1"] };
+  assert.equal((await at("POST", wordsAt(), { video: "4001", title: "T", text: "Caption", change: "say part 1", current })).body.words.title, "Part 1");
+  const sent = JSON.parse(ai.asked[0]!);
+  assert.deepEqual([sent.change, sent.current], ["say part 1", current]);
+  assert.equal((await kept()).title, WRITTEN.titles[0], "undone unless kept");
+  assert.equal((await at("POST", wordsAt("/keep"), { video: "4001" })).status, 200);
+  assert.equal((await kept()).title, "Part 1");
+  ai.words = { ...WRITTEN, titles: [] };
+  assert.equal((await at("POST", wordsAt(), { video: "4001", title: "T", text: "Caption" })).status, 502, "an empty answer is not kept");
+  assert.equal((await kept()).title, "Part 1");
+  ai.words = null;
+});
+
+test("tags go up with the video, posted now or later", { skip }, async () => {
+  await connect();
+  const id = await movie();
+  await post(id, ask({ tags: ["last boat", "ai film"] }));
+  await cron();
+  assert.deepEqual(sessions[0]!.meta.snippet.tags, ["last boat", "ai film"]);
+  assert.equal((await send("4001", { tags: ["older"] })).status, 200);
+  await cron();
+  assert.deepEqual(sessions.at(-1)!.meta.snippet.tags, ["older"]);
+  await post(await movie(), ask());
+  await cron();
+  assert.ok(!("tags" in sessions.at(-1)!.meta.snippet), "a request without tags sends none");
 });

@@ -39,6 +39,7 @@ interface Row {
   notify: boolean;
   title: string;
   description: string;
+  tags: string[];
   visibility: "private" | "unlisted" | "public";
   made_for_kids: boolean;
   synthetic_media: boolean;
@@ -148,7 +149,7 @@ async function open(r: Row, b: Batch | null): Promise<void> {
   }
   // A time that has passed meanwhile means now.
   const publishAt = r.publish_at && r.publish_at.getTime() > Date.now() + 60_000 ? r.publish_at.toISOString() : null;
-  const address = await startOrRefund(() => openUpload(access, { title: r.title, description: r.description, visibility: r.visibility, madeForKids: r.made_for_kids, syntheticMedia: r.synthetic_media, publishAt, notify: r.notify }, file.bytes));
+  const address = await startOrRefund(() => openUpload(access, { title: r.title, description: r.description, tags: r.tags, visibility: r.visibility, madeForKids: r.made_for_kids, syntheticMedia: r.synthetic_media, publishAt, notify: r.notify }, file.bytes));
   await save(r, "status = 'uploading', upload_url_enc = $3, bytes_total = $4, bytes_sent = 0, last_part_sent = false, fingerprint = $5, note = NULL", [encryptSecret(address), file.bytes, file.fingerprint]);
   Object.assign(r, { status: "uploading", upload_url_enc: encryptSecret(address), bytes_total: String(file.bytes), bytes_sent: "0", last_part_sent: false, fingerprint: file.fingerprint, opened: true });
 }
