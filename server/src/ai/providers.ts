@@ -6,7 +6,7 @@ import { getSettings } from "../settings.js";
 import { replyCost } from "../spend/cost.js";
 import { assertBudget, recordSpend } from "../spend/spend.js";
 import { gatewayToken as signIn } from "./gatewayKey.js";
-import { textModels } from "./textModels.js";
+import { textModels, type LeastThinking } from "./textModels.js";
 import { OLLAMA_CLOUD, workspaceKey, type AiProviderId } from "./workspaceKeys.js";
 import { mayUsePlatformKeys } from "../workspace.js";
 
@@ -31,6 +31,8 @@ export interface JsonRequest<T extends z.ZodType> {
   image?: SentImage;
   schema: T;
   effort?: "low" | "medium" | "high";
+  /** Short copy that needs no working out: asks a Gateway model not to think first, where its maker allows that. Some think for minutes otherwise. */
+  quick?: boolean;
   /** Aborts the model call, e.g. when the person presses Stop. */
   signal?: AbortSignal;
   /** Told what each model call cost in USD, or null when the provider doesn't say. */
@@ -220,15 +222,17 @@ const gatewayProvider = (model: string, job: Job): AiProvider => ({
       },
     ];
     let structured = true;
+    let least = req.quick ? ((await textModels())?.least.get(model) ?? null) : null;
     let lastProblem = "";
     for (let attempt = 1; attempt <= 2; attempt++) {
       let content: string;
       try {
-        content = await gatewayChat(model, messages, structured ? jsonSchema : null, req.signal, job, req);
+        content = await gatewayChat(model, messages, structured ? jsonSchema : null, req.signal, job, req, least);
       } catch (error) {
         // A model that rejects structured output still gets one plain try; the reply is checked either way.
         if (!(structured && error instanceof AiError && error.status === 400)) throw error;
         structured = false;
+        least = null;
         content = await gatewayChat(model, messages, null, req.signal, job, req);
       }
       const result = parseModelJson(content, req.schema);
@@ -244,7 +248,7 @@ const gatewayProvider = (model: string, job: Job): AiProvider => ({
   },
 });
 
-async function gatewayChat(model: string, messages: GatewayMessage[], jsonSchema: unknown | null, stop: AbortSignal | undefined, job: Job, told: Pick<JsonRequest<z.ZodType>, "onCost" | "onRequest">): Promise<string> {
+async function gatewayChat(model: string, messages: GatewayMessage[], jsonSchema: unknown | null, stop: AbortSignal | undefined, job: Job, told: Pick<JsonRequest<z.ZodType>, "onCost" | "onRequest">, least: LeastThinking | null = null): Promise<string> {
   const token = await gatewayToken(job.pageId);
   const sent = Date.now();
   let res: Response;
@@ -258,9 +262,11 @@ async function gatewayChat(model: string, messages: GatewayMessage[], jsonSchema
         stream: false,
         messages,
         ...(jsonSchema ? { response_format: { type: "json_schema", json_schema: { name: "result", schema: jsonSchema } } } : {}),
+        ...(least ? { reasoning: least } : {}),
       }),
     });
-  } catch {
+  } catch (error) {
+    if (!stop?.aborted && error instanceof Error && error.name === "TimeoutError") throw new AiError(`The model "${model}" took longer than 2 minutes. Try again, or pick a faster one in Settings.`, 504);
     throw new AiError("Could not reach Vercel AI Gateway. Check your internet connection.");
   }
   if (!res.ok) {

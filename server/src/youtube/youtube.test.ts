@@ -112,7 +112,11 @@ async function standIn(input: unknown, init?: RequestInit): Promise<Response> {
   }
   if (url.href === "https://oauth2.googleapis.com/revoke" && google.busy) return new Response("{}", { status: 503 });
   if (url.href === "https://oauth2.googleapis.com/revoke") return google.revoked.push(new URLSearchParams(String(init!.body)).get("token")!), new Response("{}");
+  if (url.hostname === "ai-gateway.vercel.sh" && url.pathname === "/v1/models")
+    return Response.json({ data: [{ id: "test/writer", type: "language", tags: ["structured-output"], modalities: { input: ["text"], output: ["text"] }, reasoning_options: [{ type: "effort", values: ["none", "low"] }] }] });
   if (url.hostname === "ai-gateway.vercel.sh" && method === "POST") {
+    if (ai.late) throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+    ai.thinking.push(JSON.parse(String(init!.body)).reasoning);
     // The writer, then the painter. Both are paid for, so both are counted.
     if (url.pathname.endsWith("/chat/completions")) return ai.asked.push(JSON.parse(String(init!.body)).messages.at(-1).content), Response.json({ id: "gen-1", usage: { prompt_tokens: 900, completion_tokens: 200, cost: 0.004 }, choices: [{ message: { content: JSON.stringify(ai.words ?? { prompt: "A singer under a street lamp.", title: "Night Song" }) } }] });
     return ai.painted++, Response.json({ data: [{ b64_json: PAINTED.toString("base64") }] });
@@ -181,7 +185,7 @@ async function standIn(input: unknown, init?: RequestInit): Promise<Response> {
 }
 
 const PAINTED = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(300, 9), Buffer.from([0xff, 0xd9])]);
-const ai = { asked: [] as string[], painted: 0, words: null as object | null };
+const ai = { asked: [] as string[], thinking: [] as unknown[], late: false, painted: 0, words: null as object | null };
 
 // ---- Helpers ----
 let app: FastifyInstance;
@@ -1470,6 +1474,21 @@ test("a changed version replaces the kept one only after the person keeps it", {
   assert.equal((await at("POST", wordsAt(), { video: "4001", title: "T", text: "Caption" })).status, 502, "an empty answer is not kept");
   assert.equal((await kept()).title, "Part 1");
   ai.words = null;
+});
+
+test("the YouTube words don't wait for the model to think, and say when it took too long", { skip }, async () => {
+  await connect();
+  const write = () => call("owner", "POST", wordsAt(), { video: "4002", title: "T", text: "Caption" });
+  ai.words = WRITTEN;
+  ai.thinking = [];
+  assert.equal((await write()).status, 200);
+  assert.deepEqual(ai.thinking, [{ effort: "none" }]);
+  ai.late = true;
+  const r = await write();
+  ai.late = false;
+  ai.words = null;
+  assert.equal(r.status, 504);
+  assert.match(r.text, /longer than 2 minutes/);
 });
 
 test("tags go up with the video, posted now or later", { skip }, async () => {

@@ -130,6 +130,7 @@ export function useYouTubeWords(target: () => WordsFor | null, source: () => { t
       }
     } catch (e) {
       if (!mine()) return;
+      late.value = e instanceof ApiError && e.status === 504;
       reason.value = e instanceof Error ? e.message : String(e);
       if (ctl.signal.aborted || (e instanceof ApiError && e.status === STOPPED)) state.value = "stopped";
       else if (e instanceof ApiError && e.status === 403 && /AI budget/.test(e.message)) {
@@ -172,6 +173,9 @@ export function useYouTubeWords(target: () => WordsFor | null, source: () => { t
     ctl?.abort();
   });
 
+  /** The model ran into the time limit, which another try may not cure. */
+  const late = ref(false);
+
   /** As it goes to YouTube: hashtags are the last line of the description. */
   const fullDescription = computed(() => [description.value.trim(), hashtags.value.join(" ")].filter(Boolean).join("\n\n"));
   const problem = (choices: YouTubeChoices) => {
@@ -186,5 +190,5 @@ export function useYouTubeWords(target: () => WordsFor | null, source: () => { t
     description: bytesOf(fullDescription.value) > DESCRIPTION_MAX_BYTES,
     tags: tagsLength(tags.value) > TAGS_MAX,
   }));
-  return { state, saved, next, change, startedAt, reason, title, description, hashtags, tags, touched, outdated, readable: computed(() => source().readable), tooLong, fullDescription, problem, write, stop, keep, undo, reset };
+  return { state, saved, next, change, startedAt, reason, late, title, description, hashtags, tags, touched, outdated, readable: computed(() => source().readable), tooLong, fullDescription, problem, write, stop, keep, undo, reset };
 }

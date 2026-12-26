@@ -34,7 +34,7 @@ const line = computed((): { text: string; icon: "sparkles" | "check" | "alert"; 
     case "stopped":
       return { ...quiet, text: "Stopped · nothing changed", action: "Write" };
     case "failed":
-      return { text: "Couldn't write it", icon: "alert", tone: "text-bad", action: "Try again" };
+      return { text: w.late ? "AI took too long" : "Couldn't write it", icon: "alert", tone: "text-bad", action: "Try again" };
     case "budget":
       return { text: "AI budget reached", icon: "alert", tone: "text-warn", action: "See budget", to: { name: "ai-spend", hash: "#ai-budget" } };
     case "nokey":

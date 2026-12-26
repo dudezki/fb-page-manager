@@ -69,6 +69,16 @@ const takesPhotos = (m: Record<string, unknown>) => {
   return (Array.isArray(input) && input.includes("image")) || (Array.isArray(m.tags) && m.tags.includes("vision"));
 };
 
+/** How a model is asked to think as little as it can, in the Gateway's own terms. Null when the list doesn't say. */
+export type LeastThinking = { effort: string } | { enabled: false };
+export function leastThinking(m: Record<string, unknown>): LeastThinking | null {
+  const options = Array.isArray(m.reasoning_options) ? (m.reasoning_options as { type?: unknown; values?: unknown }[]) : [];
+  const levels = options.find((o) => o?.type === "effort")?.values;
+  const effort = Array.isArray(levels) ? ["none", "minimal", "low"].find((l) => levels.includes(l)) : undefined;
+  if (effort) return { effort };
+  return options.some((o) => o?.type === "toggle") ? { enabled: false } : null;
+}
+
 const rank = (m: TextModel) => (m.recommended ? RECOMMENDED.indexOf(m.id) : RECOMMENDED.length);
 
 export interface TextModelList {
@@ -77,6 +87,8 @@ export interface TextModelList {
   others: string[];
   /** Whether each model takes photos, by id. */
   sees: Map<string, boolean>;
+  /** How to ask each model to think as little as it can, by id. */
+  least: Map<string, LeastThinking | null>;
 }
 let cache: { at: number; list: TextModelList } | null = null;
 let inflight: Promise<TextModelList | null> | null = null;
@@ -97,7 +109,7 @@ export async function textModels(): Promise<TextModelList | null> {
         .sort((a, b) => rank(a) - rank(b));
       if (!models.length) return cache?.list ?? null;
       const listed = new Set(models.map((m) => m.id));
-      const list = { models, others: data.map((m) => String(m.id)).filter((id) => !listed.has(id)), sees: new Map(data.map((m) => [String(m.id), takesPhotos(m)])) };
+      const list = { models, others: data.map((m) => String(m.id)).filter((id) => !listed.has(id)), sees: new Map(data.map((m) => [String(m.id), takesPhotos(m)])), least: new Map(data.map((m) => [String(m.id), leastThinking(m)])) };
       cache = { at: Date.now(), list };
       return list;
     } catch {
