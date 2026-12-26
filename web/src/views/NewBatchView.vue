@@ -51,7 +51,8 @@ const makerOpen = ref(false);
 const meta = ref<VideoMeta>({ durationSec: null, width: null, height: null });
 const title = ref(from?.title.slice(0, 200) ?? "");
 const format = ref<PostFormat>(from && !from.short ? "video" : "reel");
-const pageId = ref<string | null>(from ? from.pageId : (store.selectedPage?.id ?? null));
+// The movie goes to the Page that is active in the sidebar: no second picker here. A copy keeps its original's Page.
+const pageId = computed<string | null>(() => (from ? from.pageId : (store.selectedPage?.id ?? null)));
 const dragging = ref<"video" | "thumb" | null>(null);
 
 const step = ref<"form" | "uploading">("form");
@@ -90,7 +91,7 @@ const lengthProblem = computed(() => {
   if (!video.value || a === null || b === null || Math.abs(a - b) <= 2) return null;
   return `This file is ${duration(a)} long and the YouTube video is ${duration(b)}. Check that it is the same video.`;
 });
-// What the Upload button still waits for. Owners may leave the Page for later, so it's only listed for contributors.
+// What the Upload button still waits for. A super admin with no Page yet may still upload and choose one on the movie's screen.
 const checklist = computed(() => [
   { label: "Video", ok: !!video.value },
   { label: "Title", ok: title.value.trim().length > 0 },
@@ -569,19 +570,6 @@ async function submit() {
           </p>
         </fieldset>
 
-        <label v-if="!from" class="block">
-          <span class="label">Page</span>
-          <select
-            v-model="pageId"
-            class="field mt-1.5 w-full"
-            :required="!store.isOwner"
-          >
-            <option v-if="store.isOwner" :value="null">Decide later</option>
-            <option v-for="p in store.pages" :key="p.id" :value="p.id">
-              {{ p.name }}
-            </option>
-          </select>
-        </label>
       </div>
 
       <!-- Thumbnail -->
