@@ -112,13 +112,14 @@ import { getPageSettings, PageSettingsFormSchema, PageSettingsSchema, savePageSe
 import { defaultSystemInstruction, getSettings, saveSettings, SettingsSchema } from "../settings.js";
 import { StudioError } from "../studio/studio.js";
 import { WardrobeError } from "../studio/wardrobe.js";
-import { instagramOpen } from "../instagram/access.js";
+import { InstagramError, instagramOpen } from "../instagram/access.js";
 import { accountsByPage } from "../instagram/account.js";
 import { youtubeOpen } from "../youtube/access.js";
 import { channelsByPage } from "../youtube/channels.js";
 import { YouTubeError } from "../youtube/google.js";
 import { channelArtwork, channelVideoForPost, generateForChannelVideo, useChannelArtwork } from "../youtube/library.js";
 import { YouTubeAskSchema } from "./youtubeAsk.js";
+import { InstagramAskSchema } from "./instagramAsk.js";
 import { saveThumbnailDefault, ThumbnailDesignSchema, thumbnailDefaults } from "../thumbnailDefaults.js";
 
 const IdParam = z.object({ id: z.string().min(1).max(120) });
@@ -171,7 +172,8 @@ export function errorReply(reply: FastifyReply, error: unknown) {
     error instanceof ModelListError ||
     error instanceof StudioError ||
     error instanceof WardrobeError ||
-    error instanceof YouTubeError
+    error instanceof YouTubeError ||
+    error instanceof InstagramError
   ) {
     return reply.code(error.status).send({ error: error.message });
   }
@@ -835,9 +837,9 @@ export async function apiRoutes(app: FastifyInstance) {
     route(async (req) => {
       requireOwner(req);
       const p = parse(IdParam, req.params);
-      const body = parse(z.object({ mode: z.enum(["now", "schedule"]), scheduledFor: z.iso.datetime({ offset: true }).optional(), youtube: YouTubeAskSchema.nullish() }).strict(), req.body);
+      const body = parse(z.object({ mode: z.enum(["now", "schedule"]), scheduledFor: z.iso.datetime({ offset: true }).optional(), youtube: YouTubeAskSchema.nullish(), instagram: InstagramAskSchema.nullish() }).strict(), req.body);
       if (body.mode === "schedule" && !body.scheduledFor) throw new HttpError(400, "Pick a time to schedule.");
-      return { batch: outward(await publish(p.id, body.mode === "schedule" ? body.scheduledFor! : null, undefined, body.youtube ?? null)) };
+      return { batch: outward(await publish(p.id, body.mode === "schedule" ? body.scheduledFor! : null, undefined, body.youtube ?? null, body.instagram ?? null)) };
     }),
   );
 

@@ -6,6 +6,7 @@ import { getPageToken } from "./pages.js";
 import { inWorkspace } from "../workspace.js";
 import { openWorkspaces } from "../youtube/access.js";
 import { keepsFile, planFor, savePlan, youtubeNeedsFile, type YouTubeAsk } from "../youtube/plan.js";
+import { instagramNeedsFile, NEEDS_FILE as INSTAGRAM_NEEDS_FILE, planFor as instagramPlanFor, savePlan as saveInstagramPlan, type InstagramAsk } from "../instagram/plan.js";
 import { MAX_AHEAD_MS, MIN_LEAD_MS } from "./scheduleWindow.js";
 
 const VIDEO_MAX_AHEAD_MS = 180 * 24 * 3600_000;
@@ -227,12 +228,12 @@ async function videoRound(batchId: string, startedAt: number): Promise<Batch> {
  * Facebook now holds the video, so the stored copy is deleted to save storage. The movie keeps its
  * Facebook video id and permalink (the link to the real post) plus the file's name, size and length.
  * The thumbnail stays; it is small and the app's lists show it. A failed delete keeps the file and the
- * path, so nothing points at a missing file. It stays while its YouTube copy needs it,
+ * path, so nothing points at a missing file. It stays while its YouTube or Instagram copy needs it,
  * and for 7 days on a Page with a YouTube channel, in case the person sends it there later.
  */
 export async function releaseVideo(batch: Batch): Promise<Batch> {
   if (!batch.videoPath || !["published", "scheduled", "removed"].includes(batch.status)) return batch;
-  if (await youtubeNeedsFile(batch.id)) return batch;
+  if ((await youtubeNeedsFile(batch.id)) || (await instagramNeedsFile(batch.id))) return batch;
   try {
     await deleteBlobs([batch.videoPath], { throwOnError: true });
   } catch (error) {
@@ -246,7 +247,7 @@ export async function releaseVideo(batch: Batch): Promise<Batch> {
 /** Clears stored copies of videos that are already on Facebook (posted before auto-delete, or a delete that failed). Runs from the daily job. */
 export async function releasePostedVideos(limit = 50) {
   const rows = await q<{ id: string; workspace_id: string }>(
-    `SELECT id, workspace_id FROM batches b WHERE status IN ('published','scheduled','removed') AND video_path IS NOT NULL AND fb_video_id IS NOT NULL AND NOT ${keepsFile("$2")} ORDER BY updated_at LIMIT $1`,
+    `SELECT id, workspace_id FROM batches b WHERE status IN ('published','scheduled','removed') AND video_path IS NOT NULL AND fb_video_id IS NOT NULL AND NOT ${keepsFile("$2")} AND NOT ${INSTAGRAM_NEEDS_FILE} ORDER BY updated_at LIMIT $1`,
     [limit, openWorkspaces()],
   );
   let removed = 0;
@@ -279,8 +280,9 @@ export async function continueUpload(batchId: string): Promise<Batch> {
  * A conditional status update guarantees only one upload per batch at a time.
  * With `approved`, it posts only if the movie is still exactly what a person said yes to.
  * `youtube` is its copy for the Page's channel, as the person approved it (youtube/plan.ts); without it nothing goes there.
+ * `instagram` is the same for the Page's Instagram account (instagram/plan.ts).
  */
-export async function publish(batchId: string, scheduledFor: string | null, approved?: ApprovedMovie, youtube: YouTubeAsk | null = null): Promise<Batch> {
+export async function publish(batchId: string, scheduledFor: string | null, approved?: ApprovedMovie, youtube: YouTubeAsk | null = null, instagram: InstagramAsk | null = null): Promise<Batch> {
   const startedAt = Date.now();
   const b = await getBatch(batchId);
   if (!b) throw new PublishError("Batch not found.", 404);
@@ -295,6 +297,7 @@ export async function publish(batchId: string, scheduledFor: string | null, appr
   if (changed.length) throw new PublishError(changed.join(" "));
 
   const copy = await planFor(b, youtube);
+  const reel = await instagramPlanFor(b, instagram);
 
   const claimed = await q(
     `UPDATE batches SET status = 'uploading', error = NULL, warnings = $2, scheduled_for = $3, submitted_at = now(), updated_at = now(),
@@ -309,6 +312,7 @@ export async function publish(batchId: string, scheduledFor: string | null, appr
   const token = (await getPageToken(b.pageId!))!;
   try {
     await savePlan(b, copy, scheduledFor);
+    await saveInstagramPlan(b, reel, scheduledFor);
   } catch (error) {
     return failUpload(batchId, error, warnings);
   }

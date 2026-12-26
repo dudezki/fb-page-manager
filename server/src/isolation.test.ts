@@ -166,6 +166,9 @@ const cases = (): Record<string, Case> => ({
   "GET /api/batches/:id/youtube": id("batch"),
   "POST /api/batches/:id/youtube/retry": id("batch", undefined, [409]),
   "DELETE /api/batches/:id/youtube": id("batch", undefined, [409]),
+  "GET /api/batches/:id/instagram": id("batch"),
+  "POST /api/batches/:id/instagram/retry": id("batch", undefined, [409]),
+  "DELETE /api/batches/:id/instagram": id("batch", undefined, [409]),
   "POST /api/pages/:id/instruction-draft": id("page", () => ({ settings: pageSettings, rules: [], withoutInsights: true })),
   "POST /api/ai/polish": { about: "id", url: () => "", body: (x) => ({ kind: "rules", text: "be kind", pageId: x.page }) },
   "GET /api/pages/:id/dashboard": id("page"),
@@ -389,6 +392,7 @@ const WITHOUT_SESSION = [
   "GET /api/cron/sync",
   "GET /api/cron/automation",
   "GET /api/cron/youtube",
+  "GET /api/cron/instagram", // instagram/posting.test.ts
   // Checks the session itself: youtube/youtube.test.ts.
   "GET /api/youtube/callback",
   "POST /api/auth/login",

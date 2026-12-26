@@ -67,7 +67,7 @@ async function run(kind: "connect" | "disconnect", work: () => Promise<Instagram
     // The Page menu shows the account too.
     const listed = store.pages.find((p) => p.id === props.pageId);
     const a = state.value.account;
-    if (listed) listed.instagram = a && state.value.on ? { username: a.username, followers: a.followers, needsReconnect: a.needsReconnect } : null;
+    if (listed) listed.instagram = a && state.value.on ? { id: a.id, username: a.username, followers: a.followers, needsReconnect: a.needsReconnect } : null;
   } catch (e) {
     msg.value = { ok: false, text: e instanceof Error ? e.message : String(e) };
   } finally {
@@ -77,7 +77,9 @@ async function run(kind: "connect" | "disconnect", work: () => Promise<Instagram
 const connect = () => run("connect", () => instagramApi.connect(props.pageId, offered.value!.id), "Instagram account connected.");
 async function disconnect() {
   const a = account.value!;
-  if (!confirm(`Disconnect @${a.username} from ${props.pageName}? Its details are deleted from Page Manager now. Nothing changes on Instagram.`)) return;
+  const n = state.value?.waiting ?? 0;
+  const lost = n ? ` ${n === 1 ? "1 post that hasn't gone up yet is" : `${n} posts that haven't gone up yet are`} dropped.` : "";
+  if (!confirm(`Disconnect @${a.username} from ${props.pageName}? Its details are deleted from Page Manager now.${lost} Nothing changes on Instagram.`)) return;
   await run("disconnect", () => instagramApi.disconnect(props.pageId), `@${a.username} is disconnected and its stored details deleted.`);
   found.value = null;
   if (state.value?.on) void check();
@@ -104,10 +106,10 @@ async function disconnect() {
           </div>
         </div>
         <div v-if="!state.on" class="notice notice-warn">Instagram is switched off for this workspace, so this account isn't read.</div>
-        <p v-else-if="account.needsReconnect" class="text-small text-warn">{{ account.lostReason ?? "Instagram can't be reached for this account." }} Its stored details are deleted after 29 days.</p>
+        <p v-else-if="account.needsReconnect" class="text-small text-warn">{{ account.lostReason ?? "Instagram can't be reached for this account." }} <template v-if="state.waiting">{{ state.waiting === 1 ? "1 post waits" : `${state.waiting} posts wait` }} for it. </template>Its stored details are deleted after 29 days.</p>
         <div v-else class="grid gap-1 border-t border-line pt-4 text-cap">
           <p v-if="account.posts" class="tnum text-fg-2">Posts today: {{ num(account.posts.used) }} of {{ num(account.posts.limit) }}</p>
-          <p v-else class="text-fg-2">This Page's token can read the account but not post to it. Posting will need instagram_content_publish.</p>
+          <p v-else class="text-fg-2">This Page can read the account but not post to it. Posting needs instagram_content_publish.</p>
           <p class="text-fg-3">Connected {{ connectedOn }}<template v-if="account.connectedBy"> by {{ account.connectedBy }}</template></p>
         </div>
         <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -148,16 +150,19 @@ async function disconnect() {
           <li>On Facebook, open the Page's settings › Linked accounts and connect Instagram.</li>
           <li>Come back and check again.</li>
         </ol>
-        <p class="max-w-[68ch] text-cap text-fg-3">If one is linked already, the Page's token can't see it: make a new token with instagram_basic and reconnect the Page.</p>
+        <p class="max-w-[68ch] text-cap text-fg-3">If one is linked already, the app may be missing instagram_basic: grant it on Facebook, then check again.</p>
         <div>
           <button type="button" class="btn btn-secondary" :disabled="!!busy" @click="check()">{{ busy === "check" ? "Checking…" : "Check again" }}</button>
         </div>
       </template>
 
       <template v-else-if="found?.outcome === 'permission'">
-        <div class="notice notice-warn">This Page's token can't read Instagram. It needs instagram_basic, and instagram_content_publish to post later.</div>
-        <p class="max-w-[68ch] text-cap text-fg-2">Make a new token with both and reconnect the Page. Its posts, settings and YouTube channel stay.</p>
-        <div><RouterLink :to="{ name: 'settings-connect' }" class="btn btn-secondary">Reconnect the Page</RouterLink></div>
+        <div class="notice notice-warn">Page Manager can't read Instagram for this Page. It needs instagram_basic, and instagram_content_publish to post.</div>
+        <p class="max-w-[68ch] text-cap text-fg-2">Grant both to the app on Facebook, then check again. If that isn't enough, reconnect the Page with a new token; its posts, settings and YouTube channel stay.</p>
+        <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <button type="button" class="btn btn-secondary" :disabled="!!busy" @click="check()">{{ busy === "check" ? "Checking…" : "Check again" }}</button>
+          <RouterLink :to="{ name: 'settings-connect' }" class="text-small font-medium text-accent hover:underline">Reconnect the Page</RouterLink>
+        </div>
       </template>
 
       <template v-else-if="found?.outcome === 'token'">

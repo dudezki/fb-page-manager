@@ -1,0 +1,463 @@
+import assert from "node:assert/strict";
+import { after, before, beforeEach, test } from "node:test";
+import type { FastifyInstance } from "fastify";
+import pg from "pg";
+import { dropTestDatabase } from "../testDatabase.js";
+
+/**
+ * A movie's copy on Instagram, end to end against a stand-in Facebook, Instagram and storage. Nothing leaves this
+ * computer: any other address fails the test. Needs TEST_DATABASE_URL (a throwaway local Postgres).
+ */
+const TEST_DB = process.env.TEST_DATABASE_URL;
+if (TEST_DB && !/@?(localhost|127\.0\.0\.1)[:/]/.test(TEST_DB)) throw new Error("TEST_DATABASE_URL must be on this computer.");
+const NAME = `instagram_posting_test_${process.pid}`;
+const own = new URL(TEST_DB ?? "postgres://nobody@127.0.0.1:1/none");
+own.pathname = `/${NAME}`;
+Object.assign(process.env, {
+  VERCEL: "",
+  DATABASE_URL: own.href,
+  TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString("base64"),
+  CRON_SECRET: "cron",
+  AI_GATEWAY_API_KEY: "test",
+  APP_URL: "https://app.test",
+  INSTAGRAM_SYNC: "on",
+  INSTAGRAM_WORKSPACES: "all",
+  PRIVACY_URL: "https://policies.test/privacy",
+  TERMS_URL: "https://policies.test/terms",
+  R2_ENDPOINT: "http://storage.test",
+  R2_ACCESS_KEY_ID: "k",
+  R2_SECRET_ACCESS_KEY: "s",
+  R2_BUCKET: "b",
+});
+const skip = !TEST_DB && "needs TEST_DATABASE_URL";
+const db = await import("../db.js");
+const { q, one } = db;
+const { config } = await import("../config.js");
+const { FIRST_WORKSPACE } = await import("../migrations/workspaces.js");
+const { releasePostedVideos } = await import("../facebook/publish.js");
+
+const OTHER_WORKSPACE = "bbbbbbbb-0000-4000-8000-000000000001";
+const [OWNER, HELPER, STRANGER] = [1, 2, 3].map((n) => `aaaaaaaa-0000-4000-8000-00000000000${n}`) as [string, string, string];
+const [PAGE, THEIRS] = ["7100000001", "7200000001"];
+const IG = "17841400000000001";
+const VIDEO = Buffer.alloc(4096, 7);
+const files = new Map<string, { bytes: Buffer; type: string }>();
+
+// ---- The stand-in Facebook and Instagram ----
+let meta: {
+  /** Facebook's side of the post. */
+  facebookPosts: string[]; facebookFails: boolean;
+  quota: { used: number; total: number };
+  /** Containers Instagram was asked to make, with what each was given. */
+  containers: { id: string; params: URLSearchParams; bytes: number | null; state: string; status?: string }[];
+  /** What the next container becomes once its file is in. */
+  becomes: { state: string; status?: string };
+  createError: { code: number; subcode?: number; message: string } | null;
+  uploadFails: boolean;
+  published: string[];
+  /** Instagram publishes, but the answer is lost. */
+  loseAnswer: boolean;
+  publishError: { code: number; subcode?: number; message: string } | null;
+  tokenRefused: boolean;
+  noLink: boolean;
+};
+const realFetch = globalThis.fetch;
+const refuse = (e: { code: number; subcode?: number; message: string }) => Response.json({ error: { message: e.message, code: e.code, error_subcode: e.subcode } }, { status: 400 });
+
+async function standIn(input: unknown, init?: RequestInit): Promise<Response> {
+  const req = input instanceof Request ? input : null;
+  const url = new URL(req ? req.url : String(input));
+  const method = req?.method ?? init?.method ?? "GET";
+  const headers = req?.headers ?? new Headers(init?.headers);
+  if (url.hostname === "storage.test") {
+    const key = decodeURIComponent(url.pathname.slice(3));
+    const f = files.get(key);
+    if (method === "DELETE") return files.delete(key), new Response(null, { status: 204 });
+    if (!f) return new Response(null, { status: 404 });
+    if (method === "HEAD") return new Response(null, { headers: { "content-length": String(f.bytes.length), "content-type": f.type } });
+    return new Response(new Uint8Array(f.bytes), { headers: { "content-type": f.type } });
+  }
+  assert.ok(!url.search.includes("page-token"), "the token is never in the address");
+  if (url.hostname === "rupload.facebook.com") {
+    assert.equal(headers.get("authorization"), "OAuth page-token");
+    const facebookReel = url.pathname === "/fb-reel";
+    if (facebookReel) return Response.json({ success: true });
+    const id = /^\/ig-api-upload\/v\d+\.\d+\/(\d+)$/.exec(url.pathname)?.[1];
+    const c = meta.containers.find((x) => x.id === id);
+    assert.ok(c, `an upload goes to a container Instagram made: ${url.pathname}`);
+    assert.equal(headers.get("offset"), "0");
+    if (meta.uploadFails) return Response.json({ debug_info: { retriable: false, type: "ProcessingFailedError", message: "stand-in" } }, { status: 400 });
+    c.bytes = (init!.body as ArrayBuffer).byteLength;
+    assert.equal(headers.get("file_size"), String(c.bytes));
+    Object.assign(c, meta.becomes);
+    return Response.json({ success: true, message: "Upload successful." });
+  }
+  assert.equal(url.hostname, "graph.facebook.com", `nothing but Facebook is asked: ${url.href}`);
+  assert.equal(headers.get("authorization"), "Bearer page-token", "the Page's own token, in the header");
+  if (meta.tokenRefused) return refuse({ code: 190, message: "Error validating access token" });
+  const path = url.pathname.replace(/^\/v\d+\.\d+\//, "");
+  const body = init?.body instanceof URLSearchParams ? init.body : new URLSearchParams();
+  // Facebook's own Reel
+  if (path === `${PAGE}/video_reels`) {
+    if (body.get("upload_phase") === "start") return Response.json({ video_id: "900", upload_url: "https://rupload.facebook.com/fb-reel" });
+    if (meta.facebookFails) return refuse({ code: 1, message: "no" });
+    meta.facebookPosts.push(body.get("video_state")!);
+    return Response.json({ success: true });
+  }
+  if (path === "900" || path === "900/thumbnails") return method === "GET" ? Response.json({ permalink_url: "/reel/900" }) : Response.json({ success: true });
+  // Instagram
+  if (path === `${IG}/content_publishing_limit`) return Response.json({ data: [{ quota_usage: meta.quota.used, config: { quota_total: meta.quota.total } }] });
+  if (path === `${IG}/media` && method === "POST") {
+    if (meta.createError) return refuse(meta.createError);
+    const id = String(5000 + meta.containers.length);
+    meta.containers.push({ id, params: body, bytes: null, state: "IN_PROGRESS" });
+    return Response.json({ id, uri: `https://rupload.facebook.com/ig-api-upload/v27.0/${id}` });
+  }
+  if (path === `${IG}/media_publish`) {
+    if (meta.publishError) return refuse(meta.publishError);
+    const c = meta.containers.find((x) => x.id === body.get("creation_id"));
+    assert.equal(c?.state, "FINISHED", "only a prepared container is published");
+    meta.published.push(c!.id);
+    c!.state = "PUBLISHED";
+    if (meta.loseAnswer) throw new Error("network");
+    return Response.json({ id: `9${c!.id}` });
+  }
+  const c = meta.containers.find((x) => x.id === path);
+  if (c) return Response.json({ id: c.id, status_code: c.state, status: c.status });
+  if (/^9\d+$/.test(path)) return meta.noLink ? Response.json({ id: path }) : Response.json({ id: path, permalink: `https://www.instagram.com/reel/${path}/` });
+  throw new Error(`the stand-in doesn't know ${method} ${path}`);
+}
+
+let app: FastifyInstance;
+const cookies: Record<string, string> = {};
+async function call(who: string | null, method: string, url: string, body?: object) {
+  const r = await app.inject({ method: method as "GET", url, headers: who === "cron" ? { authorization: "Bearer cron" } : who ? { cookie: cookies[who]! } : {}, ...(body ? { payload: body } : {}) });
+  return { status: r.statusCode, body: r.headers["content-type"]?.toString().includes("json") ? r.json() : null, text: r.body };
+}
+let made = 0;
+async function movie(o: { page?: string; workspace?: string; thumb?: string; seconds?: number; format?: string } = {}) {
+  const id = `movie-${++made}`;
+  files.set(`batches/${id}/v.mp4`, { bytes: VIDEO, type: "video/mp4" });
+  if (o.thumb) files.set(`batches/${id}/t`, { bytes: Buffer.alloc(500, 1), type: o.thumb });
+  await q("INSERT INTO batches (id, title, description, caption, hashtags, page_id, workspace_id, format, video_path, video_bytes, thumb_path, duration_sec) VALUES ($1, 'A title', '', 'A caption', '[\"#tag\"]', $2, $3, $8, $4, $5, $6, $7)", [
+    id, o.page ?? PAGE, o.workspace ?? FIRST_WORKSPACE, `batches/${id}/v.mp4`, VIDEO.length, o.thumb ? `batches/${id}/t` : null, o.seconds ?? 41, o.format ?? "reel",
+  ]);
+  return id;
+}
+const ask = (o: object = {}) => ({ accountId: IG, caption: "On Instagram #film", aiGenerated: true, ...o });
+const post = (id: string, instagram?: object | null, scheduledFor?: string, who = "owner") =>
+  call(who, "POST", `/api/batches/${id}/publish`, { mode: scheduledFor ? "schedule" : "now", ...(scheduledFor ? { scheduledFor } : {}), ...(instagram === undefined ? {} : { instagram }) });
+/** One pass of the job, with every wait between steps over. */
+const cron = async () => {
+  await q("UPDATE instagram_posts SET next_try_at = now() WHERE next_try_at < now() + interval '3 hours'");
+  const r = await call("cron", "GET", "/api/cron/instagram");
+  assert.equal(r.status, 200, r.text);
+  return r.body as { rounds: number; expired: number };
+};
+const copy = async (id: string, who = "owner") => (await call(who, "GET", `/api/batches/${id}/instagram`)).body?.copy;
+const row = (id: string) => one<Record<string, unknown>>("SELECT * FROM instagram_posts WHERE batch_id = $1", [id]);
+const stored = (id: string) => files.has(`batches/${id}/v.mp4`);
+
+before(async () => {
+  if (!TEST_DB) return;
+  const admin = new pg.Client({ connectionString: TEST_DB });
+  await admin.connect();
+  await admin.query(`CREATE DATABASE ${NAME}`);
+  await admin.end();
+  await db.ready();
+  const { encryptSecret } = await import("../security.js");
+  const { createSession, COOKIE } = await import("../auth.js");
+  await q("INSERT INTO workspaces (id, name) VALUES ($1, 'Other')", [OTHER_WORKSPACE]);
+  for (const [id, name, role, w] of [[OWNER, "owner", "owner", FIRST_WORKSPACE], [HELPER, "helper", "contributor", FIRST_WORKSPACE], [STRANGER, "stranger", "owner", OTHER_WORKSPACE]] as const) {
+    await q("INSERT INTO users (id, email, name, role) VALUES ($1, $2, $3, 'contributor')", [id, `${name}@posting.test`, name]);
+    await q("INSERT INTO workspace_members (workspace_id, user_id, role, status, uploads_per_day, ai_per_day, accepted_at) VALUES ($1, $2, $3, 'active', 9, 9, now())", [w, id, role]);
+    cookies[name] = `${COOKIE}=${await createSession(id, w)}`;
+  }
+  for (const [p, w] of [[PAGE, FIRST_WORKSPACE], [THEIRS, OTHER_WORKSPACE]] as const) await q("INSERT INTO pages (id, name, token_enc, workspace_id) VALUES ($1, 'Page', $2, $3)", [p, encryptSecret("page-token"), w]);
+  await q("INSERT INTO user_pages (user_id, page_id) VALUES ($1, $2)", [HELPER, PAGE]);
+  globalThis.fetch = standIn as typeof fetch;
+  const { buildApp } = await import("../app.js");
+  app = await buildApp();
+  await app.ready();
+});
+beforeEach(async () => {
+  meta = { facebookPosts: [], facebookFails: false, quota: { used: 3, total: 100 }, containers: [], becomes: { state: "FINISHED" }, createError: null, uploadFails: false, published: [], loseAnswer: false, publishError: null, tokenRefused: false, noLink: false };
+  Object.assign(config.instagram, { on: true, workspaces: "all" });
+  files.clear();
+  if (!TEST_DB) return;
+  for (const t of ["instagram_posts", "instagram_accounts", "batches", "login_attempts"]) await q(`DELETE FROM ${t}`);
+  const { encryptSecret } = await import("../security.js");
+  await q("UPDATE pages SET token_enc = $1", [encryptSecret("page-token")]);
+  await q("INSERT INTO instagram_accounts (workspace_id, page_id, ig_id, username, name, connected_by) VALUES ($1, $2, $3, 'skye.valencia', 'Skye Valencia', $4)", [FIRST_WORKSPACE, PAGE, IG, OWNER]);
+});
+after(async () => {
+  globalThis.fetch = realFetch;
+  await app?.close();
+  await db.pool.end();
+  if (!TEST_DB) return;
+  const admin = new pg.Client({ connectionString: TEST_DB });
+  await admin.connect();
+  await dropTestDatabase(admin, NAME);
+  await admin.end();
+});
+
+test("without a yes nothing goes to Instagram", { skip }, async () => {
+  const id = await movie();
+  assert.equal((await post(id)).status, 200);
+  assert.equal(await copy(id), null);
+  assert.equal((await cron()).rounds, 0);
+  assert.equal(meta.containers.length, 0);
+  assert.equal(stored(id), false, "Facebook has it, and nobody else needs the file");
+});
+
+test("posted now: after Facebook, a container, the file, then published once, with the movie's cover", { skip }, async () => {
+  const id = await movie({ thumb: "image/jpeg" });
+  const r = await post(id, ask());
+  assert.equal(r.status, 200, r.text);
+  assert.deepEqual(meta.facebookPosts, ["PUBLISHED"]);
+  assert.equal(meta.containers.length, 0, "Instagram starts from the job, not from the request");
+  assert.equal(stored(id), true, "the file stays for Instagram");
+  assert.partialDeepStrictEqual(await copy(id), { status: "waiting", account: "skye.valencia", waitsFor: null, canStop: true });
+
+  meta.becomes = { state: "IN_PROGRESS" };
+  await cron();
+  const c = meta.containers[0]!;
+  assert.equal(c.params.get("media_type"), "REELS");
+  assert.equal(c.params.get("upload_type"), "resumable");
+  assert.equal(c.params.get("caption"), "On Instagram #film");
+  assert.equal(c.params.get("is_ai_generated"), "true");
+  assert.match(c.params.get("cover_url")!, /^http:\/\/storage\.test\/b\/batches\/movie-\d+\/t\?.*X-Amz-Signature=/, "the cover is a link to that one file, which expires");
+  assert.equal(c.bytes, VIDEO.length);
+  assert.equal((await copy(id)).status, "processing");
+  await cron();
+  assert.deepEqual(meta.published, [], "not published while Instagram is still preparing it");
+
+  c.state = "FINISHED";
+  await cron();
+  assert.deepEqual(meta.published, [c.id]);
+  assert.partialDeepStrictEqual(await copy(id), { status: "done", url: `https://www.instagram.com/reel/9${c.id}/`, canStop: false, canRetry: false });
+  assert.equal(stored(id), false, "the file goes once Instagram has it");
+  await cron();
+  assert.equal(meta.published.length, 1);
+  assert.equal(meta.containers.length, 1);
+});
+
+test("no AI label unless the person said so, and a cover Instagram can't take is only noted", { skip }, async () => {
+  const id = await movie({ thumb: "image/png" });
+  await post(id, ask({ aiGenerated: false }));
+  await cron();
+  await cron();
+  const c = meta.containers[0]!;
+  assert.equal(c.params.has("is_ai_generated"), false);
+  assert.equal(c.params.has("cover_url"), false);
+  assert.partialDeepStrictEqual(await copy(id), { status: "done", note: "Instagram takes only JPEG covers. Instagram picked a frame instead." });
+});
+
+test("scheduled: the app posts it at the time, and the file waits until then", { skip }, async () => {
+  const id = await movie();
+  const at = new Date(Date.now() + 3 * 3600_000).toISOString();
+  assert.equal((await post(id, ask(), at)).status, 200);
+  assert.deepEqual(meta.facebookPosts, ["SCHEDULED"]);
+  assert.partialDeepStrictEqual(await copy(id), { status: "waiting", waitsFor: "time", publishAt: at });
+  assert.equal((await cron()).rounds, 0, "nothing before its time");
+  assert.equal(await releasePostedVideos(), 0);
+  assert.equal(stored(id), true);
+  assert.ok(new Date((await copy(id)).keepUntil).getTime() > Date.parse(at) + 6 * 86400_000, "kept for days after its time, not after the yes");
+
+  await q("UPDATE instagram_posts SET publish_at = now() - interval '1 minute'");
+  await cron();
+  await cron();
+  assert.equal(meta.published.length, 1);
+  assert.equal(stored(id), false);
+});
+
+test("today's posts are used: it waits by itself and nothing is made", { skip }, async () => {
+  const id = await movie();
+  await post(id, ask());
+  meta.quota = { used: 100, total: 100 };
+  await cron();
+  assert.equal(meta.containers.length, 0);
+  assert.partialDeepStrictEqual(await copy(id), { status: "waiting", note: "Today's 100 Instagram posts are used. Page Manager tries again every hour.", canStop: true });
+  assert.ok((await row(id))!.next_try_at as Date > new Date(Date.now() + 50 * 60_000));
+  meta.quota.used = 99;
+  await cron();
+  await cron();
+  assert.equal((await copy(id)).status, "done");
+});
+
+test("Instagram refuses at publish because the day is full: nothing is posted, and it waits", { skip }, async () => {
+  const id = await movie();
+  await post(id, ask());
+  await cron();
+  meta.publishError = { code: 9, subcode: 2207042, message: "reached maximum number of posts" };
+  await cron();
+  const r = (await row(id))!;
+  assert.equal(r.publishing, false);
+  assert.equal(r.status, "waiting");
+  assert.equal(stored(id), true);
+});
+
+test("a video Instagram can't prepare says why; a passing reason offers Try again, a format doesn't", { skip }, async () => {
+  const a = await movie();
+  await post(a, ask());
+  meta.becomes = { state: "ERROR", status: "Error: Instagram server error (2207001)" };
+  await cron();
+  await cron();
+  assert.partialDeepStrictEqual(await copy(a), { status: "failed", error: "Instagram had a problem on its side.", canRetry: true });
+  assert.equal(stored(a), true);
+  meta.becomes = { state: "FINISHED" };
+  assert.equal((await call("owner", "POST", `/api/batches/${a}/instagram/retry`)).status, 200);
+  await cron();
+  await cron();
+  assert.equal((await copy(a)).status, "done");
+  assert.equal(meta.containers.length, 2, "a new container for the new try");
+
+  const b = await movie();
+  await post(b, ask());
+  meta.becomes = { state: "ERROR", status: "2207026" };
+  await cron();
+  await cron();
+  assert.partialDeepStrictEqual(await copy(b), { status: "refused", canRetry: false });
+  assert.match((await copy(b)).error, /can't read this video's format/);
+  assert.equal(stored(b), false, "nothing more will need the file");
+  assert.equal((await call("owner", "POST", `/api/batches/${b}/instagram/retry`)).status, 409);
+});
+
+test("a send that was cut off starts over with a new container", { skip }, async () => {
+  const id = await movie();
+  await post(id, ask());
+  meta.uploadFails = true;
+  await cron();
+  assert.partialDeepStrictEqual(await row(id), { status: "waiting", container_id: null, attempts: 1 });
+  meta.uploadFails = false;
+  await cron();
+  await cron();
+  assert.equal(meta.containers.length, 2);
+  assert.deepEqual(meta.published, [meta.containers[1]!.id]);
+});
+
+test("a lost answer to publishing never posts twice", { skip }, async () => {
+  const id = await movie();
+  await post(id, ask());
+  await cron();
+  meta.loseAnswer = true;
+  await cron();
+  assert.partialDeepStrictEqual(await row(id), { status: "processing", publishing: true });
+  assert.partialDeepStrictEqual(await copy(id), { canStop: false, canRetry: false });
+  assert.equal((await call("owner", "DELETE", `/api/batches/${id}/instagram`)).status, 409, "too late to stop");
+  meta.loseAnswer = false;
+  await cron();
+  assert.equal(meta.published.length, 1);
+  assert.partialDeepStrictEqual(await copy(id), { status: "done", url: null, note: "It's on Instagram, but Instagram didn't send its link." });
+});
+
+test("stopping before it is published sends nothing more and frees the file", { skip }, async () => {
+  const id = await movie();
+  await post(id, ask());
+  meta.becomes = { state: "IN_PROGRESS" };
+  await cron();
+  assert.equal((await call("owner", "DELETE", `/api/batches/${id}/instagram`)).status, 200);
+  assert.equal((await copy(id)).status, "cancelled");
+  assert.equal(stored(id), false);
+  meta.containers[0]!.state = "FINISHED";
+  await cron();
+  assert.deepEqual(meta.published, []);
+});
+
+test("a movie Instagram can't take stops the whole post, with the reason", { skip }, async () => {
+  const long = await movie({ seconds: 22 * 60, format: "video" });
+  const r = await post(long, ask());
+  assert.equal(r.status, 409);
+  assert.match(r.body.error, /This movie is 22 minutes\. Instagram takes videos from 3 seconds to 15 minutes, up to 300 MB\./);
+  assert.match(r.body.error, /Turn off “Also post to Instagram”/);
+  assert.deepEqual(meta.facebookPosts, [], "Facebook got nothing either: the person decides");
+  assert.equal(await copy(long), null);
+  const { unfit } = await import("./plan.js");
+  assert.match(unfit({ durationSec: 41, videoBytes: 301 * 1024 ** 2 })!, /^This movie is 301 MB\./);
+  assert.match(unfit({ durationSec: 2, videoBytes: 1 })!, /under 3 seconds/);
+  assert.equal(unfit({ durationSec: 15 * 60, videoBytes: 300 * 1024 ** 2 }), null);
+  assert.equal(unfit({ durationSec: null, videoBytes: null }), null);
+});
+
+test("the yes names the account on screen, and bad captions are refused", { skip }, async () => {
+  const id = await movie();
+  assert.equal((await post(id, ask({ accountId: "17841400000000999" }))).status, 409);
+  assert.equal((await post(id, ask({ caption: "x".repeat(2201) }))).status, 400);
+  assert.equal((await post(id, ask({ caption: Array.from({ length: 31 }, (_, i) => `#t${i}`).join(" ") }))).status, 400);
+  assert.equal((await post(id, { accountId: IG, caption: "no answer about AI" })).status, 400, "the AI question has no default");
+  assert.deepEqual(meta.facebookPosts, []);
+});
+
+test("Facebook refuses the post: Instagram gets nothing, and a second try replaces the plan", { skip }, async () => {
+  const id = await movie();
+  meta.facebookFails = true;
+  await post(id, ask());
+  assert.equal((await cron()).rounds, 0);
+  assert.equal(meta.containers.length, 0);
+  assert.equal((await copy(id)).waitsFor, "facebook");
+  meta.facebookFails = false;
+  assert.equal((await post(id, null)).status, 200);
+  assert.equal(await copy(id), null, "posting again without Instagram drops the earlier yes");
+});
+
+test("a refused token holds the post and asks for a reconnect; a check brings it back", { skip }, async () => {
+  const id = await movie();
+  await post(id, ask());
+  meta.tokenRefused = true;
+  await cron();
+  assert.partialDeepStrictEqual(await copy(id), { status: "waiting", hold: "reconnect" });
+  assert.equal((await call("owner", "GET", `/api/pages/${PAGE}/instagram`)).body.waiting, 1);
+  meta.tokenRefused = false;
+  assert.equal((await cron()).rounds, 0, "skipped until the account is found again");
+  await q("UPDATE instagram_accounts SET lost_at = NULL, lost_reason = NULL");
+  await cron();
+  await cron();
+  assert.equal((await copy(id)).status, "done");
+  const other = await movie();
+  await q("UPDATE instagram_accounts SET lost_at = now()");
+  assert.equal((await post(other, ask())).status, 409, "no new yes while the account is out of reach");
+});
+
+test("switched off: no new yes and nothing sent, but stopping still works", { skip }, async () => {
+  const id = await movie();
+  await post(id, ask());
+  config.instagram.on = false;
+  assert.equal((await cron()).rounds, 0);
+  assert.equal((await copy(id)).hold, "off");
+  assert.equal((await post(await movie(), ask())).status, 409);
+  assert.equal((await call("owner", "DELETE", `/api/batches/${id}/instagram`)).status, 200);
+  config.instagram.on = true;
+  Object.assign(config.instagram, { workspaces: [OTHER_WORKSPACE] });
+  const next = await movie();
+  assert.equal((await post(next, ask())).status, 409, "not for a workspace that isn't named");
+});
+
+test("a copy that never went out ends after its days, and the file is deleted", { skip }, async () => {
+  const id = await movie();
+  await post(id, ask());
+  meta.createError = { code: 1, message: "An unknown error occurred" };
+  await cron();
+  assert.equal((await copy(id)).status, "waiting", "a passing problem only waits");
+  await q("UPDATE instagram_posts SET keep_until = now() - interval '1 minute'");
+  assert.equal((await cron()).expired, 1);
+  assert.partialDeepStrictEqual(await copy(id), { status: "refused" });
+  assert.match((await copy(id)).error, /wasn't sent in time/);
+  assert.equal(stored(id), false);
+});
+
+test("only the workspace's super admin, and only its own movies; disconnecting drops what waits", { skip }, async () => {
+  const id = await movie();
+  assert.equal((await post(id, ask(), undefined, "helper")).status, 403);
+  await post(id, ask());
+  for (const [method, path] of [["GET", ""], ["POST", "/retry"], ["DELETE", ""]] as const) {
+    assert.equal((await call("helper", method, `/api/batches/${id}/instagram${path}`)).status, 403);
+    assert.equal((await call("stranger", method, `/api/batches/${id}/instagram${path}`)).status, 404);
+    assert.equal((await call(null, method, `/api/batches/${id}/instagram${path}`)).status, 401);
+  }
+  assert.equal((await call(null, "GET", "/api/cron/instagram")).status, 401);
+  assert.equal((await call("owner", "DELETE", `/api/pages/${PAGE}/instagram`)).status, 200);
+  assert.equal(await copy(id), null);
+  assert.equal((await cron()).rounds, 0);
+  await releasePostedVideos();
+  assert.equal(stored(id), false);
+});

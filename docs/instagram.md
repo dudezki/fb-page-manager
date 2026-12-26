@@ -1,10 +1,10 @@
 # Instagram twin
 
-A Page can be linked to the Instagram professional account that is connected to it on Facebook: one Page, one account. This first stage only reads: it finds the account, links it after a yes, and shows its name, picture, followers and today's post count. Nothing is posted to Instagram yet. It is off until the server is switched on, and then open only to the workspaces named.
+A Page can be linked to the Instagram professional account that is connected to it on Facebook: one Page, one account. Page Manager finds the account, links it after a yes, shows its name, picture, followers and today's post count, and can send a movie there as a Reel along with its Facebook post. It is off until the server is switched on, and then open only to the workspaces named.
 
 ## Setting it up
 1. The Instagram account must be Professional (Business or Creator) and linked to the Page on Facebook (the Page's settings › Linked accounts).
-2. The Page's token needs `instagram_basic` and `pages_read_engagement` to read the account. `instagram_content_publish` is not needed to link it, but today's post count stays hidden without it, and posting will need it. Make the new token and paste it in Settings › Connect a Page; the Page keeps everything else.
+2. The person whose token connected the Page must have granted the app `instagram_basic` and `pages_read_engagement` (to read the account) and `instagram_content_publish` (to post, and to see today's post count). Permissions follow the person's grant, not the stored token: after granting a missing one, press **Check again**. On 2026-12-27 a stored Page token gained them without being replaced. Only a token Facebook refuses needs replacing, in Settings › Connect a Page.
 3. Set these, then redeploy. While one is missing, Instagram stays closed.
    - `PRIVACY_URL`, `TERMS_URL`: this app's own pages, as https addresses (the same ones YouTube uses). They must name Instagram before it is switched on.
    - `INSTAGRAM_WORKSPACES`: ids of the workspaces that may use it, separated by commas, or `all`. Empty means none.
@@ -12,7 +12,7 @@ A Page can be linked to the Instagram professional account that is connected to 
 
 There is no second sign-in and no second secret: every read uses the Page's own token, in the request header. While the Meta app is unpublished, this works for accounts of people with a role on that app; others need Meta's App Review and Business Verification.
 
-To stop one workspace, take it off `INSTAGRAM_WORKSPACES`; to stop everything, set `INSTAGRAM_SYNC=off`. Then redeploy. Nothing more is read; disconnecting still works, and rows for accounts out of reach are still deleted on time.
+To stop one workspace, take it off `INSTAGRAM_WORKSPACES`; to stop everything, set `INSTAGRAM_SYNC=off`. Then redeploy. Nothing more is read or posted; what waits is held, stopping a post and disconnecting still work, and rows for accounts out of reach are still deleted on time.
 
 ## Connecting
 Settings › a Page › Instagram, super admin only, on a tablet or larger screen. Opening the section asks Facebook which account the Page has (`GET /{page}?fields=instagram_business_account{…}`) and stores nothing. The account is shown by name and linked only after **Connect account**; the server then asks Facebook again and links only the account it names, so an id from anywhere else links nothing. An account can be linked to one Page.
@@ -22,16 +22,36 @@ What the section says for each answer:
 | Facebook's answer | Shown |
 |---|---|
 | An account | The account and **Connect account** |
-| The Page, with no account | The steps to link one, and that a token without `instagram_basic` looks the same |
-| A missing permission | Which permissions the token needs, and **Reconnect the Page** |
+| The Page, with no account | The steps to link one, and that a missing `instagram_basic` looks the same |
+| A missing permission | Which permissions to grant, **Check again**, and a link to reconnect the Page |
 | The token is refused, or the Page has none | **Reconnect the Page** |
 | Anything else, or no answer | Facebook's reason and **Try again** |
 
 Routes, super admin only (`server/src/routes/instagram.ts`, `server/src/instagram/account.ts`): `GET /api/pages/:id/instagram` (what is stored), `POST …/instagram/check` (asks Facebook; 30 an hour a person), `POST …/instagram/connect`, `DELETE …/instagram`. `GET /api/pages` adds each Page's account for the Page menu; contributors are never sent it.
 
+## Posting a movie as a Reel
+A movie's page shows **Also post to Instagram** under YouTube's block, for the super admin of a Page with a linked account. It is off for every movie. Switched on, it has its own caption (starting from the Facebook one, 2,200 characters, 30 hashtags and 20 mentions at most) and asks "Made or changed with AI?", which has no default. A movie Instagram can't take (under 3 seconds, over 15 minutes or over 300 MB) shows the reason instead of the switch. The confirmation names every place, and the server takes only the account that was on screen.
+
+After that the 5-minute job (`/api/cron/instagram`, `server/src/instagram/post.ts`) does the rest:
+
+1. It waits until Facebook has the movie, and for a scheduled one until its time. Facebook schedules its own post; Instagram can't, so Page Manager posts it then, within about 5 minutes.
+2. It asks for today's count. When the limit is used, it waits and asks again every hour.
+3. It makes a container (`POST /{account}/media`, `REELS`, resumable), with the movie's thumbnail as cover through a signed link that lasts an hour. Instagram takes JPEG covers up to 8 MB; for any other it picks a frame, and the movie's page says so.
+4. It sends the file to `rupload.facebook.com`, waits until Instagram has prepared it, publishes it, and keeps the link.
+
+Each step is saved before the next one (`instagram_posts`). Before publishing, a cut-off send starts over with a new container, up to 8 times. From the moment Instagram is asked to publish, the job only asks how it stands and never publishes again, so a lost answer can't post twice.
+
+The movie's page shows how it stands, with at most one of: **View on Instagram**, **Try again** (a problem that may pass) or **Stop Instagram post** (until it is being published). When the token is refused or a permission is missing, the post is held and the Page must be reconnected; it goes on by itself once the account answers. Posting a scheduled movie early on Facebook sends the Reel then too. Cancelling the Facebook post before its time doesn't cancel the Reel: stop it on the movie's page. A post removed from Facebook before the Reel was sent is not sent.
+
+The Instagram caption and cover can't be changed after posting, and Page Manager can't delete a Reel. Posts made through the AI app connection go to Facebook only.
+
+Routes, super admin only: `POST /api/batches/:id/publish` takes `instagram: { accountId, caption, aiGenerated }`; `GET /api/batches/:id/instagram`, `POST …/instagram/retry`, `DELETE …/instagram`.
+
 ## What is stored, and for how long
 | | Kept |
 |---|---|
+| A movie's Reel: caption, AI answer, time, who approved it, status, Instagram's ids and link (`instagram_posts`) | Until the movie is deleted or the account is disconnected |
+| The movie's video, while Instagram still needs it | Until Instagram has it, 7 days past its posting time at most |
 | The account's id, username, name, picture link, follower count, today's post count and limit, who linked it and when (`instagram_accounts`) | Until disconnected, or the Page is removed |
 | The same, for an account that can no longer be reached | 29 days after it was lost, then deleted by the daily job |
 
@@ -40,7 +60,7 @@ No token or other secret is stored for Instagram. **Disconnect** deletes the row
 The daily job (`/api/cron/sync`) reads each linked account again, at most 20 a round, oldest first: one request for the account and one for the count. It marks an account as lost when Facebook refuses the token, names a missing permission, or no longer lists the account for the Page, and clears that by itself when it answers again. A different account linked to the Page never takes the stored one's place: the section asks to disconnect and connect it. A read that only failed changes nothing.
 
 ## Limits
-- Tested against a stand-in Facebook only (`server/src/instagram/instagram.test.ts`), never the real one.
-- Not confirmed with a real token: that a Page without `instagram_basic` gets an error and not simply no account, and whether Instagram's daily limit reads 100 or 50.
+- Linking and reading work with the real Facebook (2026-12-27): the daily limit reads 100, and a Page without `instagram_basic` got "no account", not an error.
+- Posting is tested against a stand-in only (`server/src/instagram/posting.test.ts`), never the real Instagram. Not confirmed there: that `share_to_feed` and `is_ai_generated` are taken with a resumable upload, that Instagram fetches the cover from a signed storage link, and that a file near 300 MB, which is read into memory, is sent within the function's time and memory.
 - The picture link is Instagram's own and expires; it is fetched again with each check.
-- Posting Reels and photos, the account's posts, comments and messages are later stages (`docs/instagram-plan.md` is kept outside the repository).
+- Photos, the account's posts, comments and messages are later stages (`docs/instagram-plan.md` is kept outside the repository).

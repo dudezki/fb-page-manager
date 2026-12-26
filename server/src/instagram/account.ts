@@ -92,12 +92,12 @@ export async function getAccount(pageId: string): Promise<LinkedAccount | null> 
   return r ? linked(r) : null;
 }
 
-export interface PageInstagram { username: string; followers: number | null; needsReconnect: boolean }
+export interface PageInstagram { id: string; username: string; followers: number | null; needsReconnect: boolean }
 /** Each Page's account in this workspace, for the Page switcher. */
 export async function accountsByPage(): Promise<Map<string, PageInstagram>> {
   if (!instagramOpen()) return new Map();
   const rows = await q<Row>(`${SELECT} WHERE a.workspace_id = $1`, [currentWorkspace()]);
-  return new Map(rows.map((r) => [r.page_id, { username: r.username, followers: r.followers, needsReconnect: !!r.lost_at || r.no_token }]));
+  return new Map(rows.map((r) => [r.page_id, { id: r.ig_id, username: r.username, followers: r.followers, needsReconnect: !!r.lost_at || r.no_token }]));
 }
 
 export class LinkError extends Error {}
