@@ -1,12 +1,17 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { AssistantState } from "../../lib/automationApi";
-import { inboxApi, type InboxItem, type ThreadDetail } from "../../lib/inboxApi";
+import { canTranslate, inboxApi, isStandIn, type InboxItem, type ThreadDetail } from "../../lib/inboxApi";
+import { useTranslations } from "../../composables/useTranslations";
+import { useAiReady } from "../../lib/aiReady";
+import AiStatus from "../AiStatus.vue";
 import Avatar from "../Avatar.vue";
 import Icon from "../Icon.vue";
 import CommentNotice from "./CommentNotice.vue";
 import Attachments from "./Attachments.vue";
 import ReplyComposer from "./ReplyComposer.vue";
+import TranslateButton from "./TranslateButton.vue";
+import TranslatedText from "./TranslatedText.vue";
 import { ago } from "../../format";
 import { dayLabel, postTitle, shortDate, stamp, windowLeft } from "./time";
 
@@ -46,9 +51,8 @@ const days = computed(() => {
   }
   return out;
 });
-/** "Sent a photo" and the like stand in for a message without words; with the media shown they are left out. */
-const AUTO = /^Sent (an attachment|a photo|\d+ photos|a video|a voice message|a sticker|a file|\d+ files)$/;
-const showText = (i: InboxItem) => !(i.attachments.length && AUTO.test(i.text.trim()));
+/** With the media shown, "Sent a photo" and the like are left out. */
+const showText = (i: InboxItem) => !isStandIn(i);
 // The person's picture on their own messages. In a comment thread, other people's replies keep their initials.
 const personPictureFor = (i: InboxItem) =>
   !i.fromPage && (isMessage.value || !i.senderName || i.senderName === thread.value.personName) ? thread.value.personPicture : null;
@@ -85,6 +89,24 @@ async function act(i: InboxItem, kind: "like" | "hide" | "unhide") {
   } finally {
     busy.value = null;
   }
+}
+
+// ---- Translating a message a person wrote (its own words only; the Page's AI must have a key) ------------
+const aiReady = useAiReady("text", () => thread.value.pageId);
+const translations = useTranslations(() => thread.value.id);
+const canRead = (i: InboxItem) => aiReady.value && canTranslate(i);
+const jobOf = (i: InboxItem) => translations.of(i.id);
+const shown = (i: InboxItem) => (jobOf(i)?.open ? jobOf(i)!.result : null);
+const translating = (i: InboxItem) => jobOf(i)?.state === "working";
+/** Said beside the time, where it moves nothing. */
+const translateNote = (i: InboxItem) => {
+  const j = jobOf(i);
+  return j?.state === "stopped" ? " · Stopped, the provider may still charge" : j?.result?.same ? " · Already in English" : "";
+};
+async function translate(i: InboxItem) {
+  if (!(await translations.press(i.id)) || !pinned) return;
+  await nextTick(); // at the newest message, what opened under it stays above the reply box
+  toBottom();
 }
 
 // Open at the newest message, and stay there while photos load above it (they grow the list after the first
@@ -181,16 +203,18 @@ watch(
           <h3 class="text-cap text-fg-3">{{ d.label }}</h3>
           <template v-for="i in d.items" :key="i.id">
           <CommentNotice v-if="detail.comments?.[i.id]" :comment="detail.comments[i.id]!" :first="first" :at="stamp(i.createdAt)" />
-          <div v-else class="flex flex-col" :class="i.fromPage ? 'items-end' : 'items-start'">
+          <div v-else class="group/msg flex flex-col" :class="i.fromPage ? 'items-end' : 'items-start'">
             <Attachments v-if="i.attachments.length" :items="i.attachments" :align="i.fromPage ? 'end' : 'start'" :class="{ 'mb-1': showText(i) }" />
-            <p
-              v-if="showText(i)"
-              class="max-w-[min(75%,560px)] rounded-lg px-3 py-2 text-body break-words whitespace-pre-line"
-              :class="i.fromPage ? 'bg-accent-soft text-fg' : 'bg-raised text-fg'"
-            >
-              {{ i.text }}
-            </p>
-            <span class="mt-1 flex items-center gap-1 text-cap text-fg-3"><Icon v-if="i.automated" name="wand" :size="12" />{{ i.fromPage ? pageMeta(i) : first }} · {{ stamp(i.createdAt) }}</span>
+            <div v-if="showText(i)" class="flex w-full items-start gap-1" :class="{ 'justify-end': i.fromPage }">
+              <div class="max-w-[min(75%,560px)] rounded-lg px-3 py-2 text-body" :class="i.fromPage ? 'bg-accent-soft text-fg' : 'bg-raised text-fg'">
+                <p class="break-words whitespace-pre-line">{{ i.text }}</p>
+                <TranslatedText v-if="shown(i)" :result="shown(i)!" />
+              </div>
+              <TranslateButton v-if="canRead(i)" :job="jobOf(i)" @press="translate(i)" />
+            </div>
+            <p v-if="jobOf(i)?.state === 'failed'" role="alert" class="mt-1 text-cap text-bad">{{ jobOf(i)!.error }}</p>
+            <AiStatus v-if="translating(i)" state="working" :steps="['Translating…']" :started-at="jobOf(i)!.startedAt" class="-mb-1" />
+            <span v-else class="mt-1 flex items-center gap-1 text-cap text-fg-3"><Icon v-if="i.automated" name="wand" :size="12" />{{ i.fromPage ? pageMeta(i) : first }} · {{ stamp(i.createdAt) }}{{ translateNote(i) }}</span>
           </div>
           </template>
         </section>
@@ -207,19 +231,25 @@ watch(
           </p>
         </div>
         <ul class="flex flex-col gap-4">
-          <li v-for="(i, n) in detail.items" :key="i.id" class="flex gap-3" :class="{ 'ml-11': n > 0, 'opacity-60': i.hidden }">
+          <li v-for="(i, n) in detail.items" :key="i.id" class="group/msg flex gap-3" :class="{ 'ml-11': n > 0, 'opacity-60': i.hidden }">
             <Avatar :name="i.fromPage ? pageName : i.senderName || name" :src="personPictureFor(i)" :size="32" />
             <div class="min-w-0">
-              <div class="rounded-lg bg-raised px-3 py-2">
+              <div class="flex items-start gap-1">
+              <div class="min-w-0 rounded-lg bg-raised px-3 py-2">
                 <p class="text-small font-medium">
                   <button v-if="personButton && n === 0 && !i.fromPage" type="button" class="hover:text-accent" @click="emit('person')">{{ i.senderName || name }}</button
                   ><template v-else>{{ i.fromPage ? pageName : i.senderName || name }}</template><span v-if="i.hidden" class="ml-2 font-normal text-fg-3">Hidden</span>
                 </p>
                 <p v-if="i.text" class="text-body break-words whitespace-pre-line">{{ i.text }}</p>
+                <TranslatedText v-if="shown(i)" :result="shown(i)!" />
+              </div>
+              <TranslateButton v-if="canRead(i)" :job="jobOf(i)" @press="translate(i)" />
               </div>
               <Attachments v-if="i.attachments.length" :items="i.attachments" class="mt-1.5 max-w-full" />
+              <p v-if="jobOf(i)?.state === 'failed'" role="alert" class="mt-1 text-cap text-bad">{{ jobOf(i)!.error }}</p>
               <p class="mt-1 flex flex-wrap items-center gap-x-1 text-cap text-fg-3">
-                <span>{{ i.fromPage && i.sentByName ? `Sent by ${i.sentByName} · ` : "" }}{{ ago(i.createdAt) }}</span>
+                <AiStatus v-if="translating(i)" state="working" :steps="['Translating…']" :started-at="jobOf(i)!.startedAt" class="-my-1" />
+                <span v-else>{{ i.fromPage && i.sentByName ? `Sent by ${i.sentByName} · ` : "" }}{{ ago(i.createdAt) }}{{ translateNote(i) }}</span>
                 <template v-if="!i.fromPage">
                   <span aria-hidden="true">·</span>
                   <span v-if="i.liked" class="text-accent">Liked</span>

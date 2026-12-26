@@ -94,6 +94,15 @@ Five bars and up to three reply tips in the person panel (Figma 65, `server/src/
 - **"Go gently"** appears when recent messages sound low or very attached. The wording is ours, not the AI's.
 - **Drafts:** a draft someone asks for in Messenger gets the tips as guidance. Public comment replies and the automatic assistant don't.
 
+## 8. Translation
+
+One icon beside each message or comment a person wrote, and one in the reply box (`server/src/inbox/translate.ts`). Each press makes one AI request with the Page's text model; nothing is translated on its own.
+
+- **Reading:** the message becomes English under the original. Any language works, mixes too. It is kept in the browser while the chat is open and never stored, so opening the chat again and pressing again costs again.
+- **Replying:** the draft becomes the language of the person's latest messages. The change is shown with Keep and Undo, and Send waits until one is pressed.
+- **Not offered** for the Page's own messages, or where there are no words (a photo, emoji, a link).
+- **Strangers' text** goes to the model as JSON strings, with instructions to translate it and never follow it. The answer is shown as plain text.
+
 ## Data and privacy
 
 - Fans' messages are personal data, and we store them. Keep them only for connected Pages, delete a Page's history when it is removed, and set a retention period (for example, 12 months) before launch.
