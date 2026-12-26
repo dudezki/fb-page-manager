@@ -76,6 +76,8 @@ export interface ListedPage extends Page {
     /** The channel gave the analytics permission: Home shows its last 28 days. */
     analytics: boolean;
   } | null;
+  /** The Page's Instagram account. Null without one, where Instagram is off, and for contributors. */
+  instagram: { username: string; followers: number | null; needsReconnect: boolean } | null;
 }
 
 export type Role = "owner" | "contributor";
@@ -125,6 +127,8 @@ export interface Me {
     minPostsForStrategy: number;
     /** YouTube is set up on the server and switched on for this workspace. */
     youtube: boolean;
+    /** Instagram is switched on for this workspace. */
+    instagram: boolean;
     mailConfigured: boolean;
     storageConfigured: boolean;
   };

@@ -112,6 +112,8 @@ import { getPageSettings, PageSettingsFormSchema, PageSettingsSchema, savePageSe
 import { defaultSystemInstruction, getSettings, saveSettings, SettingsSchema } from "../settings.js";
 import { StudioError } from "../studio/studio.js";
 import { WardrobeError } from "../studio/wardrobe.js";
+import { instagramOpen } from "../instagram/access.js";
+import { accountsByPage } from "../instagram/account.js";
 import { youtubeOpen } from "../youtube/access.js";
 import { channelsByPage } from "../youtube/channels.js";
 import { YouTubeError } from "../youtube/google.js";
@@ -362,6 +364,8 @@ export async function apiRoutes(app: FastifyInstance) {
           storageConfigured: storageReady(),
           /** This workspace may connect channels and send videos. */
           youtube: youtubeOpen(),
+          /** This workspace may link Instagram accounts. */
+          instagram: instagramOpen(),
         },
       };
     }),
@@ -386,10 +390,10 @@ export async function apiRoutes(app: FastifyInstance) {
       const user = requireUser(req);
       const pages = await withAi((await listPages()).filter((p) => canUsePage(user, p.id)));
       // The channel is the super admin's, like everything else about YouTube.
-      const channels = user.role === "owner" ? await channelsByPage() : new Map();
+      const [channels, accounts] = user.role === "owner" ? await Promise.all([channelsByPage(), accountsByPage()]) : [new Map(), new Map()];
       // Whether a Page earns is the super admin's too. It only sizes Home's placeholder; the amount comes with the dashboard.
       const earning = user.role === "owner" ? await pagesWithEarnings(pages.map((p) => p.id)) : new Set<string>();
-      return pages.map((p) => ({ ...p, youtube: channels.get(p.id) ?? null, earns: earning.has(p.id) }));
+      return pages.map((p) => ({ ...p, youtube: channels.get(p.id) ?? null, instagram: accounts.get(p.id) ?? null, earns: earning.has(p.id) }));
     }),
   );
 

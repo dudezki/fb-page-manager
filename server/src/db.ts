@@ -33,6 +33,7 @@ import { youtubeCommentsMigration } from "./migrations/youtubeComments.js";
 import { youtubeNumbersMigration } from "./migrations/youtubeNumbers.js";
 import { youtubeSubscribersMigration } from "./migrations/youtubeSubscribers.js";
 import { earningsMigration } from "./migrations/earnings.js";
+import { instagramMigration } from "./migrations/instagram.js";
 
 export const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 5, idleTimeoutMillis: 10_000, connectionTimeoutMillis: 10_000 });
 if (config.isVercel) attachDatabasePool(pool);
@@ -493,6 +494,8 @@ export const migrations: string[] = [
   youtubeCommentsMigration,
   // What YouTube last said about a channel's numbers, kept for an hour. See migrations/youtubeNumbers.ts.
   youtubeNumbersMigration,
+  // The Instagram account linked to a Page. See migrations/instagram.ts.
+  instagramMigration,
 ];
 
 let readyPromise: Promise<void> | null = null;

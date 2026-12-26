@@ -59,6 +59,11 @@ const Env = z.object({
   // This app's own privacy policy and terms (https), shown where a channel is connected. Without both, YouTube stays hidden.
   PRIVACY_URL: z.string().default(""),
   TERMS_URL: z.string().default(""),
+  // Whether a Page's Instagram account can be looked up and linked (docs/instagram.md). It also needs PRIVACY_URL and
+  // TERMS_URL. "off" stops both at once; disconnecting always works.
+  INSTAGRAM_SYNC: z.enum(["on", "off"]).default("off"),
+  // The workspaces that may use Instagram: ids separated by commas, or "all". Empty means none.
+  INSTAGRAM_WORKSPACES: z.string().default(""),
   AI_PROVIDER: z.enum(["anthropic", "ollama", "gateway"]).default("anthropic"),
   // Vercel AI Gateway model for text, as "creator/model". On Vercel the Gateway signs in by itself;
   // elsewhere it needs AI_GATEWAY_API_KEY.
@@ -77,12 +82,12 @@ if (!parsed.success) {
 }
 const env = parsed.data;
 
-/** A mistyped setting closes YouTube instead of stopping the whole app, and says so in the log. */
-function youtubeWorkspaces(list: string): "all" | string[] {
+/** A mistyped setting closes YouTube (or Instagram) instead of stopping the whole app, and says so in the log. */
+function youtubeWorkspaces(list: string, setting = "YOUTUBE_WORKSPACES"): "all" | string[] {
   const names = list.split(",").map((w) => w.trim().toLowerCase()).filter(Boolean);
   if (names.length === 1 && names[0] === "all") return "all";
   const ids = names.filter((w) => z.guid().safeParse(w).success);
-  if (ids.length < names.length) console.warn("YOUTUBE_WORKSPACES: ignored what isn't a workspace id.");
+  if (ids.length < names.length) console.warn(`${setting}: ignored what isn't a workspace id.`);
   return ids;
 }
 const httpsAddress = (s: string) => (URL.parse(s.trim())?.protocol === "https:" ? s.trim() : "");
@@ -112,6 +117,12 @@ export const config = {
     workspaces: youtubeWorkspaces(env.YOUTUBE_WORKSPACES),
     /** Connecting also asks for the wider access. */
     fullAccess: env.YOUTUBE_ACCESS === "full",
+    policies,
+  },
+  instagram: {
+    /** Everything is set up. Whether a workspace may use it is for instagram/access.ts to say. */
+    on: env.INSTAGRAM_SYNC === "on" && !!policies.privacy && !!policies.terms,
+    workspaces: youtubeWorkspaces(env.INSTAGRAM_WORKSPACES, "INSTAGRAM_WORKSPACES"),
     policies,
   },
   facebook: { graphVersion: env.FB_GRAPH_VERSION },
