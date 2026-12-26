@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { api, type PostFormat } from "../api";
 import Icon from "../components/Icon.vue";
@@ -18,10 +18,27 @@ const route = useRoute();
 
 // File: upload a finished movie. Motion (super admin): make one with Kling motion control. The tab is in the URL.
 const tab = computed<"file" | "motion">(() =>
-  store.isOwner && route.query.tab === "motion" ? "motion" : "file",
+  store.isOwner && route.query.tab === "motion" && !from ? "motion" : "file",
 );
 const setTab = (t: "file" | "motion") =>
   router.replace({ query: t === "motion" ? { tab: "motion" } : {} });
+
+// Posting a video of the Page's YouTube channel to the Page (super admin). YouTube gives apps no file, so the person
+// chooses it here; the list passed along what it knew. Without that (a typed address) only the tie to the video is kept.
+interface FromYouTube {
+  id: string;
+  pageId: string | null;
+  title: string;
+  short: boolean;
+  durationSec: number | null;
+  thumbnail: string | null;
+}
+const from: FromYouTube | null = (() => {
+  const id = typeof route.query.youtube === "string" ? route.query.youtube : null;
+  if (!id || !store.isOwner) return null;
+  const known = (history.state as { youtube?: FromYouTube } | null)?.youtube;
+  return known?.id === id ? known : { id, pageId: store.selectedPage?.id ?? null, title: "", short: true, durationSec: null, thumbnail: null };
+})();
 
 const video = ref<File | null>(null);
 const thumb = ref<File | null>(null);
@@ -32,9 +49,9 @@ const reading = ref(false);
 const maker = ref<InstanceType<typeof ThumbnailMaker> | null>(null);
 const makerOpen = ref(false);
 const meta = ref<VideoMeta>({ durationSec: null, width: null, height: null });
-const title = ref("");
-const format = ref<PostFormat>("reel");
-const pageId = ref<string | null>(store.selectedPage?.id ?? null);
+const title = ref(from?.title.slice(0, 200) ?? "");
+const format = ref<PostFormat>(from && !from.short ? "video" : "reel");
+const pageId = ref<string | null>(from ? from.pageId : (store.selectedPage?.id ?? null));
 const dragging = ref<"video" | "thumb" | null>(null);
 
 const step = ref<"form" | "uploading">("form");
@@ -66,11 +83,18 @@ const reelProblem = computed(() => {
     return "This video is landscape. Reels should be vertical 9:16, so Video may suit it better.";
   return null;
 });
+// The chosen file should be the YouTube video: its length is the one thing that can be compared.
+const lengthProblem = computed(() => {
+  const a = meta.value.durationSec;
+  const b = from?.durationSec ?? null;
+  if (!video.value || a === null || b === null || Math.abs(a - b) <= 2) return null;
+  return `This file is ${duration(a)} long and the YouTube video is ${duration(b)}. Check that it is the same video.`;
+});
 // What the Upload button still waits for. Owners may leave the Page for later, so it's only listed for contributors.
 const checklist = computed(() => [
   { label: "Video", ok: !!video.value },
   { label: "Title", ok: title.value.trim().length > 0 },
-  ...(store.isOwner ? [] : [{ label: "Page", ok: !!pageId.value }]),
+  ...(store.isOwner && !from ? [] : [{ label: "Page", ok: !!pageId.value }]),
 ]);
 const missing = computed(() =>
   checklist.value.filter((c) => !c.ok).map((c) => c.label.toLowerCase()),
@@ -106,7 +130,7 @@ const canSubmit = computed(
   () =>
     !!video.value &&
     title.value.trim().length > 0 &&
-    (store.isOwner || !!pageId.value) &&
+    ((store.isOwner && !from) || !!pageId.value) &&
     !limitReached.value,
 );
 
@@ -158,6 +182,30 @@ onBeforeUnmount(() => {
   if (videoSrc.value) URL.revokeObjectURL(videoSrc.value);
 });
 
+// The YouTube video's picture becomes the thumbnail to start with. YouTube lets a page read its pictures, so it is
+// loaded as an image and drawn again as a JPEG; where that fails the thumbnail is simply left to the person.
+onMounted(async () => {
+  if (from) document.title = document.title.replace("Upload a movie", "Post to Facebook");
+  if (!from?.thumbnail) return;
+  const img = new Image();
+  img.crossOrigin = "anonymous";
+  img.referrerPolicy = "no-referrer";
+  img.src = from.thumbnail;
+  try {
+    await img.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = img.naturalWidth;
+    canvas.height = img.naturalHeight;
+    canvas.getContext("2d")!.drawImage(img, 0, 0);
+    const jpeg = await new Promise<Blob | null>((done) => canvas.toBlob(done, "image/jpeg", 0.92));
+    if (!jpeg || thumb.value) return; // the person chose one meanwhile
+    const file = new File([jpeg], "youtube-thumbnail.jpg", { type: "image/jpeg" });
+    if (await maker.value?.setImage(file)) setThumb(file, "upload");
+  } catch {
+    /* no picture: the person adds one */
+  }
+});
+
 async function pickThumb(file: File | undefined) {
   error.value = null;
   if (!file) return;
@@ -205,6 +253,7 @@ async function submit() {
       title: title.value.trim(),
       format: format.value,
       pageId: pageId.value,
+      ...(from ? { youtubeId: from.id } : {}),
       ...meta.value,
     });
   } catch (e) {
@@ -238,9 +287,9 @@ async function submit() {
           class="-ml-1 mb-1 inline-flex h-11 items-center gap-1 text-body text-accent md:hidden"
           ><Icon name="chevron-left" :size="18" /> Content</RouterLink
         >
-        <h1 class="text-page font-semibold">Upload a movie</h1>
+        <h1 class="text-page font-semibold">{{ from ? "Post to Facebook" : "Upload a movie" }}</h1>
         <div
-          v-if="store.isOwner"
+          v-if="store.isOwner && !from"
           class="mt-2 inline-flex rounded-md border border-line-strong p-0.5"
           role="tablist"
           aria-label="How to add the movie"
@@ -275,6 +324,13 @@ async function submit() {
           <template v-if="tab === 'motion'"
             >Move one of your characters like a person in a short clip. The
             result becomes a normal upload.</template
+          >
+          <template v-else-if="from"
+            >YouTube doesn't give the video file to apps, so choose the .mp4{{
+              from.title ? ` of “${from.title}”` : ""
+            }}
+            from your computer. Nothing is posted until you say so on the next
+            screen.</template
           >
           <template v-else
             >One movie: the .mp4 and its thumbnail. You can write the caption on
@@ -508,9 +564,12 @@ async function submit() {
           <p v-if="reelProblem" class="mt-2 text-cap text-warn">
             {{ reelProblem }}
           </p>
+          <p v-if="lengthProblem" class="mt-2 text-cap text-warn">
+            {{ lengthProblem }}
+          </p>
         </fieldset>
 
-        <label class="block">
+        <label v-if="!from" class="block">
           <span class="label">Page</span>
           <select
             v-model="pageId"
