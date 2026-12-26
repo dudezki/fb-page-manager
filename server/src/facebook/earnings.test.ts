@@ -16,7 +16,7 @@ const db = await import("../db.js");
 const { FIRST_WORKSPACE } = await import("../migrations/workspaces.js");
 const { inWorkspace } = await import("../workspace.js");
 const { GraphError } = await import("./graph.js");
-const { earnings, earningsFigure, isDenied, readAmount, readSeries, shapeOf, syncEarnings } = await import("./earnings.js");
+const { earnings, earningsFigure, isDenied, readAmount, readPostAmount, readSeries, shapeOf, syncEarnings } = await import("./earnings.js");
 const { syncPage } = await import("./insights.js");
 
 test("an amount is read as a number or from an object, and millionths become whole units", () => {
@@ -85,7 +85,8 @@ const here = <T>(fn: () => Promise<T>) => inWorkspace(FIRST_WORKSPACE, fn);
 const realFetch = globalThis.fetch;
 const DAY = 86_400_000;
 /** What the stand-in answers for the Page's earnings: amounts per day, nothing, or a refusal. */
-let fb: { earnings: "amounts" | "empty" | "denied" | "broken"; perDay: number; asked: string[] };
+/** `posts`: what each post earned to date; null for an empty answer, absent for an error. */
+let fb: { earnings: "amounts" | "empty" | "denied" | "broken"; perDay: number; asked: string[]; posts: Record<string, number | null> };
 const state = async () => (await db.one<{ s: string | null; probed: Date | null }>("SELECT earnings_state AS s, earnings_probed_at AS probed FROM pages WHERE id = $1", [PAGE]))!;
 
 before(async () => {
@@ -102,6 +103,14 @@ before(async () => {
     const metric = url.searchParams.get("metric") ?? "";
     fb.asked.push(`${url.pathname.split("/").slice(2).join("/")}?${metric}${url.searchParams.get("breakdown") ? `&${url.searchParams.get("breakdown")}` : ""}`);
     if (!metric.includes("earnings")) return Response.json({ data: [] });
+    const post = /^\/v[\d.]+\/\d+_(\w+)\/insights$/.exec(url.pathname)?.[1];
+    if (post) {
+      const answer = fb.posts[post];
+      if (answer === undefined) return Response.json({ error: { message: "An unknown error has occurred.", code: 1 } }, { status: 500 });
+      // As the live answer came: the metric twice, each a lifetime figure.
+      const entry = { name: metric, period: "lifetime", values: [{ value: { currency: "USD", microAmount: answer * 1e6 } }] };
+      return Response.json({ data: answer === null ? [] : [entry, entry] });
+    }
     if (fb.earnings === "denied") return Response.json({ error: { message: "This data is only visible to Page admins with access to monetization insights.", code: 100 } }, { status: 400 });
     if (fb.earnings === "broken") return Response.json({ error: { message: "An unknown error occurred", code: 1 } }, { status: 500 });
     if (fb.earnings === "empty" || url.searchParams.get("period") !== "day") return Response.json({ data: [] });
@@ -113,7 +122,7 @@ before(async () => {
   }) as typeof fetch;
 });
 beforeEach(async () => {
-  fb = { earnings: "amounts", perDay: 2, asked: [] };
+  fb = { earnings: "amounts", perDay: 2, asked: [], posts: {} };
   if (!TEST_DB) return;
   await db.q("DELETE FROM page_earnings");
   await db.q("DELETE FROM posts");
@@ -175,13 +184,56 @@ test("an answer nobody can read keeps the last state and is reported", { skip },
   assert.equal((await earnings(PAGE, 28)).total.value! > 0, true, "what was stored stays");
 });
 
-test("the variants are asked about once per Page", { skip }, async () => {
+test("the split is asked about once per Page, and again for a Page asked the first, wrong way", { skip }, async () => {
   await syncEarnings(PAGE, "t", () => {});
   assert.equal(fb.asked.some((a) => a.endsWith("&content_type")), true);
   assert.notEqual((await state()).probed, null);
   fb.asked = [];
   await syncEarnings(PAGE, "t", () => {});
   assert.deepEqual(fb.asked.filter((a) => a.includes("&")), []);
+  await db.q("UPDATE pages SET earnings_probed_at = '2026-12-26T08:58:00Z' WHERE id = $1", [PAGE]);
+  await syncEarnings(PAGE, "t", () => {});
+  assert.equal(fb.asked.filter((a) => a.includes("&")).length, 4);
+});
+
+test("a post's amount is its lifetime figure, counted once however often Facebook repeats it", () => {
+  const entry = (period: string, micro: number) => ({ name: "content_monetization_earnings", period, values: [{ value: { currency: "USD", microAmount: micro } }] });
+  assert.deepEqual(readPostAmount([entry("lifetime", 4_250_000), entry("lifetime", 4_250_000)]), { amount: 4.25, currency: "USD" });
+  assert.equal(readPostAmount([entry("day", 9_000_000), entry("lifetime", 4_000_000)])!.amount, 4);
+  assert.equal(readPostAmount([entry("day", 3_000_000)])!.amount, 3);
+  assert.equal(readPostAmount([{ name: "other_metric", period: "lifetime", values: [{ value: 5 }] }]), null);
+  assert.equal(readPostAmount([]), null);
+});
+
+test("each recent post gets its own amount; one Facebook won't answer for keeps what it had", { skip }, async () => {
+  const post = (id: string, daysAgo: number, views: number, earnings: number | null = null) =>
+    db.q(
+      "INSERT INTO posts (id, page_id, format, title, published_at, views, synced_at, earnings) VALUES ($1, $2, 'reel', $1, now() - make_interval(days => $3), $4, now(), $5)",
+      [id, PAGE, daysAgo, views, earnings],
+    );
+  await post("911", 3, 4000);
+  await post("912", 10, 1000);
+  await post("913", 5, 500, 7); // Facebook errors for this one
+  await post("914", 6, 500); // an empty answer
+  await post("915", 200, 9000); // older than the window: not asked
+  fb.posts = { "911": 12, "912": 30, "914": null, "915": 99 };
+  await db.q("UPDATE pages SET earnings_probed_at = now() WHERE id = $1", [PAGE]); // the probe asks about a post of its own
+  const problems: string[] = [];
+  assert.equal(await syncEarnings(PAGE, "t", (l) => problems.push(l)), "ok");
+  assert.deepEqual(problems, []);
+  assert.equal(fb.asked.some((a) => a.startsWith(`${PAGE}_915/`)), false);
+  const stored = await db.q<{ id: string; e: number | null }>("SELECT id, earnings::float8 AS e FROM posts ORDER BY id");
+  assert.deepEqual(stored.map((r) => [r.id, r.e]), [["911", 12], ["912", 30], ["913", 7], ["914", null], ["915", null]]);
+  const e = await earnings(PAGE, 28);
+  assert.deepEqual(e.posts.map((p) => [p.id, p.earnings, p.perThousand]), [["912", 30, 30], ["913", 7, 14], ["911", 12, 3]].sort((a, b) => (b[1] as number) - (a[1] as number)));
+  assert.deepEqual((await earnings(PAGE, 7)).posts.map((p) => p.id), ["911", "913"]);
+});
+
+test("posts are not asked about when the Page's earnings were refused", { skip }, async () => {
+  await db.q("INSERT INTO posts (id, page_id, format, published_at, synced_at) VALUES ('921', $1, 'reel', now(), now())", [PAGE]);
+  fb.earnings = "denied";
+  await syncEarnings(PAGE, "t", () => {});
+  assert.equal(fb.asked.some((a) => a.includes("_921/")), false);
 });
 
 test("a full sync reads earnings too; the earnings part alone leaves the posts be", { skip }, async () => {
