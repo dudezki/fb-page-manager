@@ -849,7 +849,7 @@ export const api = {
 
   // Batches
   batches: () => request<Batch[]>("GET", "/api/batches"),
-  createBatch: (input: { title: string; format: PostFormat; pageId: string | null; durationSec: number | null; width: number | null; height: number | null }) =>
+  createBatch: (input: { title: string; format: PostFormat; pageId: string | null; youtubeId?: string; durationSec: number | null; width: number | null; height: number | null }) =>
     request<Batch>("POST", "/api/batches", input),
   batch: (id: string) => request<BatchResult>("GET", `/api/batches/${enc(id)}`),
   patchBatch: (id: string, patch: Partial<Pick<Batch, "title" | "description" | "format" | "pageId" | "caption" | "hashtags" | "scheduledFor">>) =>

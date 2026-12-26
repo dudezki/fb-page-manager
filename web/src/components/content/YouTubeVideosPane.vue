@@ -239,6 +239,13 @@ let imageFor: ChannelVideo | null = null;
 const sent = ref<Record<string, string>>({});
 const done = ref<string | null>(null);
 let doneTimer: number | undefined;
+// A video that is only on YouTube can become a post on the Page. YouTube gives apps no file, so the upload page asks
+// for it; what is known here (title, shape, picture) travels along in the history entry.
+const toFacebook = (v: ChannelVideo) => ({
+  name: "new-batch",
+  query: { youtube: v.id },
+  state: { youtube: { id: v.id, pageId: page.value?.id ?? null, title: v.title, short: v.short, durationSec: v.durationSec, thumbnail: thumb(v, true) } },
+});
 function thumb(v: ChannelVideo, large = false) {
   if (sent.value[v.id]) return sent.value[v.id]!;
   const src = large ? (v.thumbnailLarge ?? v.thumbnail) : v.thumbnail;
@@ -438,6 +445,7 @@ const COLS = "md:grid md:grid-cols-[88px_minmax(0,1fr)_72px_72px] lg:grid-cols-[
                 <button type="button" class="btn btn-secondary h-8 text-small max-md:h-[44px]" aria-haspopup="dialog" :aria-label="`Generate artwork for ${v.title}`" @click="openArt(v)"><Icon name="sparkles" /> Generate</button>
                 <button type="button" class="btn btn-secondary h-8 text-small max-md:h-[44px]" aria-haspopup="dialog" :aria-label="`Upload a thumbnail for ${v.title}`" @click="chooseImage(v)"><Icon name="upload" /> Upload</button>
                 <button type="button" class="btn btn-secondary h-8 text-small max-md:h-[44px]" aria-haspopup="dialog" :aria-label="`Take a frame as the thumbnail for ${v.title}`" @click="takeFrame(v)"><Icon name="film" /> Take a frame</button>
+                <RouterLink v-if="!v.facebook" :to="toFacebook(v)" class="btn btn-secondary h-8 text-small max-md:h-[44px]" :aria-label="`Post ${v.title} to Facebook`"><Icon name="send" /> Post to Facebook</RouterLink>
               </div>
             </div>
             <span class="truncate text-cap max-xl:hidden" :class="mark(v)?.tone">{{ mark(v)?.text }}</span>
@@ -465,6 +473,7 @@ const COLS = "md:grid md:grid-cols-[88px_minmax(0,1fr)_72px_72px] lg:grid-cols-[
               <button type="button" class="btn btn-secondary h-8 text-small max-md:h-[44px]" aria-haspopup="dialog" :aria-label="`Generate artwork for ${v.title}`" @click="openArt(v)"><Icon name="sparkles" /> Generate</button>
                 <button type="button" class="btn btn-secondary h-8 text-small max-md:h-[44px]" aria-haspopup="dialog" :aria-label="`Upload a thumbnail for ${v.title}`" @click="chooseImage(v)"><Icon name="upload" /> Upload</button>
                 <button type="button" class="btn btn-secondary h-8 text-small max-md:h-[44px]" aria-haspopup="dialog" :aria-label="`Take a frame as the thumbnail for ${v.title}`" @click="takeFrame(v)"><Icon name="film" /> Take a frame</button>
+                <RouterLink v-if="!v.facebook" :to="toFacebook(v)" class="btn btn-secondary h-8 text-small max-md:h-[44px]" :aria-label="`Post ${v.title} to Facebook`"><Icon name="send" /> Post to Facebook</RouterLink>
             </div>
           </li>
         </ul>
@@ -498,6 +507,13 @@ const COLS = "md:grid md:grid-cols-[88px_minmax(0,1fr)_72px_72px] lg:grid-cols-[
                   <button type="button" class="grid size-8 place-items-center rounded-md border border-line-strong bg-app/85 text-fg hover:bg-hover max-md:size-[44px]" aria-haspopup="dialog" :aria-label="`Upload a thumbnail for ${v.title}`" title="Upload a thumbnail" @click="chooseImage(v)"><Icon name="upload" /></button>
                   <button type="button" class="grid size-8 place-items-center rounded-md border border-line-strong bg-app/85 text-fg hover:bg-hover max-md:hidden" aria-haspopup="dialog" :aria-label="`Take a frame as the thumbnail for ${v.title}`" title="Take a frame" @click="takeFrame(v)"><Icon name="film" /></button>
                 </div>
+                <RouterLink
+                  v-if="!v.facebook"
+                  :to="toFacebook(v)"
+                  class="absolute top-2 left-2 z-10 inline-flex h-8 items-center gap-1.5 rounded-md border border-line-strong bg-app/85 px-2 text-cap text-fg hover:bg-hover max-md:size-[44px] max-md:justify-center max-md:px-0"
+                  :aria-label="`Post ${v.title} to Facebook`"
+                  ><Icon name="send" :size="14" /><span class="max-md:sr-only">Post to Facebook</span></RouterLink
+                >
                 <component
                   :is="facebookTo(v)!.is"
                   v-if="facebookTo(v)"

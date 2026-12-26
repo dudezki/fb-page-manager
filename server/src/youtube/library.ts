@@ -155,6 +155,33 @@ export async function useChannelArtwork(pageId: string, videoId: string, artwork
   await markChannelArtworkUsed(artworkId, videoId);
 }
 
+/**
+ * A channel video about to become a post on its Page. YouTube gives no file to apps, so the person uploads the video
+ * themselves; this only checks whose video it is and that no post has it yet, and returns how to tie the new post to
+ * it. The tie is an upload that is already done: the post shows its YouTube copy, the list shows the post, and the
+ * video is never sent to YouTube a second time.
+ */
+export async function channelVideoForPost(pageId: string, videoId: string, userId: string) {
+  const { twin, access, words } = await ownVideo(pageId, videoId);
+  if ((await facebookTwins(twin.ref, [videoId])).has(videoId)) throw new YouTubeError("This video already has a post on this Page.", 409);
+  let listed: ListedVideo | undefined;
+  try {
+    [listed] = await videosById(access, [videoId]);
+  } catch (e) {
+    return inWords(e);
+  }
+  return {
+    description: words.description,
+    tie: (batchId: string) =>
+      q(
+        `INSERT INTO youtube_uploads (workspace_id, channel_ref, batch_id, title, description, visibility, made_for_kids, synthetic_media, approved_by, status, youtube_id, last_part_sent, keep_until)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'done', $10, true, now())`,
+        // The two answers are the channel's own: YouTube already has them for this video, and nothing is sent.
+        [currentWorkspace(), twin.ref, batchId, words.title.slice(0, 100), words.description, listed?.visibility ?? twin.visibility, twin.madeForKids ?? false, twin.syntheticMedia ?? false, userId, videoId],
+      ),
+  };
+}
+
 /** Which of these YouTube videos went up from this Page, by YouTube's id. */
 async function facebookTwins(ref: string, ids: string[]) {
   if (!ids.length) return new Map<string, { videoId: string | null; batchId: string | null }>();

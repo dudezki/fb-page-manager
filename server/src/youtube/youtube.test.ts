@@ -1379,3 +1379,37 @@ test("artwork is drafted for any video on the Page's own channel and goes to You
   assert.equal((await use("owner", "mine-1234", theirs)).status, 404);
   assert.deepEqual(google.thumbnails.slice(-1), ["other-1234"]);
 });
+
+test("a channel video becomes a post on its Page, tied to it so it never goes to YouTube a second time", { skip }, async () => {
+  await connect();
+  google.library = [{ id: "mine-1234", title: "Huwag Bumitaw #shorts", description: "A song at night." }, { id: "theirs-123", owner: "UC-else" }];
+  const post = (who = "owner", youtubeId = "mine-1234", pageId: string | null = PAGE) =>
+    call(who, "POST", "/api/batches", { title: "Huwag Bumitaw", format: "reel", pageId, youtubeId, durationSec: 52, width: 1080, height: 1920 });
+  const movies = async () => (await q<{ n: number }>("SELECT count(*)::int AS n FROM batches"))[0]!.n;
+  const before = await movies();
+
+  assert.equal((await post("helper")).status, 403);
+  assert.notEqual((await post("stranger")).status, 200);
+  assert.equal((await post("owner", "theirs-123")).status, 404, "a video on another channel");
+  assert.equal((await post("owner", "gone-12345")).status, 404, "a video YouTube doesn't have");
+  assert.equal((await post("owner", "x")).status, 400);
+  assert.equal((await post("owner", "mine-1234", null)).status, 400, "the Page is the channel's");
+  assert.equal((await post("owner", "mine-1234", PAGE2)).status, 409, "a Page with no channel");
+  assert.equal(await movies(), before, "a refusal leaves no movie behind");
+
+  const made = await post();
+  assert.equal(made.status, 200, made.text);
+  assert.equal(made.body.pageId, PAGE);
+  assert.equal(made.body.caption, "A song at night.", "YouTube's description starts the caption");
+  const tie = (await q<{ status: string; youtube_id: string; bytes_sent: string }>("SELECT status, youtube_id, bytes_sent FROM youtube_uploads WHERE batch_id = $1", [made.body.id]))[0]!;
+  assert.deepEqual([tie.status, tie.youtube_id, Number(tie.bytes_sent)], ["done", "mine-1234", 0], "tied as a finished copy; nothing was sent");
+
+  const listed = (await call("owner", "GET", `/api/pages/${PAGE}/youtube/videos`)).body.videos.find((v: { id: string }) => v.id === "mine-1234");
+  assert.equal(listed.facebook.batchId, made.body.id, "the channel list shows the post");
+  assert.equal((await post()).status, 409, "one post per video");
+  assert.equal(await movies(), before + 1);
+
+  // Deleting the draft frees the video again.
+  assert.equal((await call("owner", "DELETE", `/api/batches/${made.body.id}`)).status, 200);
+  assert.equal((await post()).status, 200);
+});

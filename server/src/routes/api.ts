@@ -114,7 +114,7 @@ import { WardrobeError } from "../studio/wardrobe.js";
 import { youtubeOpen } from "../youtube/access.js";
 import { channelsByPage } from "../youtube/channels.js";
 import { YouTubeError } from "../youtube/google.js";
-import { channelArtwork, generateForChannelVideo, useChannelArtwork } from "../youtube/library.js";
+import { channelArtwork, channelVideoForPost, generateForChannelVideo, useChannelArtwork } from "../youtube/library.js";
 import { YouTubeAskSchema } from "./youtubeAsk.js";
 import { saveThumbnailDefault, ThumbnailDesignSchema, thumbnailDefaults } from "../thumbnailDefaults.js";
 
@@ -584,6 +584,8 @@ export async function apiRoutes(app: FastifyInstance) {
             title: z.string().trim().min(1).max(200),
             format: z.enum(["reel", "video"]),
             pageId: z.string().max(64).nullable().optional(),
+            // A video on the Page's YouTube channel that this post is the Facebook copy of. Super admin only.
+            youtubeId: z.string().regex(/^[A-Za-z0-9_-]{6,20}$/, "Invalid video id").optional(),
             ...Dimensions,
           })
           .strict(),
@@ -592,10 +594,24 @@ export async function apiRoutes(app: FastifyInstance) {
       if (user.role !== "owner" && !user.pageIds.length) throw new HttpError(403, "You haven't been assigned to a Page yet. Ask the super admin.");
       if (body.pageId) requirePage(user, body.pageId);
       if (body.pageId && !(await getPage(body.pageId))) throw new HttpError(400, "Unknown Page.");
+      const { youtubeId, ...movie } = body;
+      if (youtubeId && user.role !== "owner") throw new HttpError(403, "Only the super admin can post a YouTube video to the Page.");
+      if (youtubeId && !body.pageId) throw new HttpError(400, "Choose the Page this YouTube video belongs to.");
+      // Asked before anything is made, so a video from another channel leaves no movie behind.
+      const from = youtubeId ? await channelVideoForPost(body.pageId!, youtubeId, user.id) : null;
       await consume(user, "upload");
-      const b = await createBatch({ ...body, uploadedBy: user.id });
+      const b = await createBatch({ ...movie, uploadedBy: user.id });
       const pageId = body.pageId ?? (user.role !== "owner" && user.pageIds.length === 1 ? user.pageIds[0]! : null);
-      return outward(pageId ? await updateBatch(b.id, { pageId }) : b);
+      if (from) {
+        try {
+          await from.tie(b.id);
+        } catch (e) {
+          await deleteBatchRow(b.id);
+          throw e;
+        }
+      }
+      // YouTube's description starts the caption; the person edits it before posting.
+      return outward(pageId || from ? await updateBatch(b.id, { ...(pageId ? { pageId } : {}), ...(from?.description.trim() ? { caption: from.description.slice(0, 10_000) } : {}) }) : b);
     }),
   );
 
