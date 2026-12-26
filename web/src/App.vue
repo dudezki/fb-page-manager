@@ -241,7 +241,7 @@ function choose(id: string) {
             <span class="min-w-0 flex-1">
               <span v-if="!store.selectedPage && !store.batchesLoaded" class="bone h-3 w-28" aria-hidden="true" />
               <span v-else class="block truncate text-small font-medium text-fg">{{ pageLabel }}</span>
-              <PageStats v-if="store.selectedPage" :page="store.selectedPage" class="mt-0.5" />
+              <PageStats v-if="store.selectedPage" :page="store.selectedPage" marks-only class="mt-0.5" />
             </span>
             <!-- Another Page has something waiting: beside the arrows that open it -->
             <span v-if="elsewhere" aria-hidden="true" class="size-2 shrink-0 rounded-full bg-alert" />
@@ -384,7 +384,7 @@ function choose(id: string) {
             <span v-else class="grid size-8 shrink-0 place-items-center rounded-full bg-accent-soft text-accent"><Icon name="play" :size="14" /></span>
             <span class="min-w-0">
               <span class="block truncate text-small font-semibold text-fg">{{ pageLabel }}</span>
-              <PageStats v-if="store.selectedPage" :page="store.selectedPage" />
+              <PageStats v-if="store.selectedPage" :page="store.selectedPage" marks-only />
             </span>
             <!-- Another Page has something waiting: beside the arrows that open it -->
             <span v-if="elsewhere" aria-hidden="true" class="size-2 shrink-0 rounded-full bg-alert" />

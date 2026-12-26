@@ -38,8 +38,9 @@ import { youtubeRoutes } from "./routes/youtube.js";
 import { youtubeCommentsRound } from "./youtube/comments.js";
 import { channelUpkeep } from "./youtube/channels.js";
 import { runUploads } from "./youtube/upload.js";
+import { runPosts } from "./instagram/post.js";
 
-const PUBLIC = new Set(["/api/auth/login", "/api/auth/logout", "/api/auth/forgot", "/api/auth/request-access", "/api/auth/link", "/api/auth/set-password", "/api/cron/sync", "/api/cron/automation", "/api/cron/youtube", "/api/youtube/callback", ...MCP_PUBLIC]);
+const PUBLIC = new Set(["/api/auth/login", "/api/auth/logout", "/api/auth/forgot", "/api/auth/request-access", "/api/auth/link", "/api/auth/set-password", "/api/cron/sync", "/api/cron/automation", "/api/cron/instagram", "/api/cron/youtube", "/api/youtube/callback", ...MCP_PUBLIC]);
 /** Meta calls each Page's webhook without a session; the route checks that Page's own verify token and app secret. */
 const PUBLIC_PREFIXES = ["/api/webhooks/meta/", "/api/webhooks/motion/"];
 
@@ -164,6 +165,12 @@ export async function buildApp(onRoute?: (r: { method: string; url: string }) =>
       return null;
     });
     return { channels, comments, ...(await runUploads()) };
+  });
+
+  /** Posts approved Reels to Instagram in rounds, each at its time. Every 5 minutes (vercel.json). */
+  app.get("/api/cron/instagram", async (req, reply) => {
+    if (!config.cronSecret || !sameSecret(req.headers.authorization, `Bearer ${config.cronSecret}`)) return reply.code(401).send({ error: "Unauthorized." });
+    return await runPosts();
   });
 
   await app.register(apiRoutes);

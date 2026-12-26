@@ -1,3 +1,4 @@
+import type { InstagramAsk } from "../lib/instagramApi";
 import type { YouTubeAsk } from "../lib/youtubeApi";
 import { defineStore } from "pinia";
 import { computed, ref, shallowRef } from "vue";
@@ -105,13 +106,13 @@ export const useUploadsStore = defineStore("uploads", () => {
   }
 
   /** Posts to Facebook. Regular videos keep going in rounds until done, wherever you are in the app. */
-  async function publish(batch: Batch, mode: "now" | "schedule", scheduledFor: string | undefined, youtube: YouTubeAsk | null): Promise<Batch> {
+  async function publish(batch: Batch, mode: "now" | "schedule", scheduledFor: string | undefined, youtube: YouTubeAsk | null, instagram: InstagramAsk | null = null): Promise<Batch> {
     const app = useAppStore();
     const id = `facebook:${batch.id}`;
     const job = add({ id, batchId: batch.id, title: batch.title, stage: "facebook", pct: batch.format === "video" ? 0 : null, bytes: batch.videoBytes ?? 0 });
     let r: { batch: Batch };
     try {
-      r = await api.publish(batch.id, mode, scheduledFor, youtube);
+      r = await api.publish(batch.id, mode, scheduledFor, youtube, instagram);
     } catch (e) {
       dismiss(id); // nothing started; the screen shows the error
       throw e;
