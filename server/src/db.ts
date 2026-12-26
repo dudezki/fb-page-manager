@@ -34,6 +34,7 @@ import { youtubeNumbersMigration } from "./migrations/youtubeNumbers.js";
 import { youtubeSubscribersMigration } from "./migrations/youtubeSubscribers.js";
 import { earningsMigration } from "./migrations/earnings.js";
 import { instagramMigration } from "./migrations/instagram.js";
+import { instagramPostsMigration } from "./migrations/instagramPosts.js";
 
 export const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 5, idleTimeoutMillis: 10_000, connectionTimeoutMillis: 10_000 });
 if (config.isVercel) attachDatabasePool(pool);
@@ -496,6 +497,8 @@ export const migrations: string[] = [
   youtubeNumbersMigration,
   // The Instagram account linked to a Page. See migrations/instagram.ts.
   instagramMigration,
+  // A movie's copy on the Page's Instagram account. See migrations/instagramPosts.ts.
+  instagramPostsMigration,
 ];
 
 let readyPromise: Promise<void> | null = null;

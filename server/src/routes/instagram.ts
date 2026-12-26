@@ -4,10 +4,13 @@ import { requireOwner, throttle } from "../auth.js";
 import { config } from "../config.js";
 import { getPage } from "../facebook/pages.js";
 import { instagramOpen } from "../instagram/access.js";
+import { getBatch } from "../batches/repository.js";
 import { getAccount, link, LinkError, lookUp, refresh, unlink } from "../instagram/account.js";
+import { cancelCopy, getCopy, retryCopy, waitingPosts } from "../instagram/plan.js";
+import { releaseCopy } from "../instagram/post.js";
 import { errorReply, HttpError, parse } from "./api.js";
 
-/** A Page's Instagram account. Super admin only, like the Page's token and its YouTube channel (role table in DEPLOY.md). */
+/** A Page's Instagram account and each movie's copy there. Super admin only, like the Page's token and its YouTube channel (role table in DEPLOY.md). */
 
 const Id = z.object({ id: z.string().min(1).max(120) });
 
@@ -30,7 +33,13 @@ export async function instagramRoutes(app: FastifyInstance) {
   const mustBeOpen = () => {
     if (!instagramOpen()) throw new HttpError(503, "Instagram isn't switched on for this workspace.");
   };
-  const state = async (pageId: string) => ({ on: instagramOpen(), policies: config.instagram.policies, account: await getAccount(pageId) });
+  const state = async (pageId: string) => ({ on: instagramOpen(), policies: config.instagram.policies, account: await getAccount(pageId), waiting: await waitingPosts(pageId) });
+  const movieOf = async (req: FastifyRequest) => {
+    requireOwner(req);
+    const b = await getBatch(parse(Id, req.params).id);
+    if (!b) throw new HttpError(404, "Batch not found.");
+    return b.id;
+  };
 
   // What is stored. Asks Facebook nothing.
   app.get(
@@ -71,6 +80,30 @@ export async function instagramRoutes(app: FastifyInstance) {
       const { pageId } = await pageOf(req);
       await unlink(pageId);
       return state(pageId);
+    }),
+  );
+
+  // ---- One movie's copy ----
+  app.get(
+    "/api/batches/:id/instagram",
+    route(async (req) => ({ copy: await getCopy(await movieOf(req)) })),
+  );
+  app.post(
+    "/api/batches/:id/instagram/retry",
+    route(async (req) => {
+      const id = await movieOf(req);
+      await retryCopy(id);
+      return { copy: await getCopy(id) };
+    }),
+  );
+  // Always works, also while Instagram is switched off.
+  app.delete(
+    "/api/batches/:id/instagram",
+    route(async (req) => {
+      const id = await movieOf(req);
+      await cancelCopy(id);
+      await releaseCopy(id);
+      return { copy: await getCopy(id) };
     }),
   );
 }

@@ -21,8 +21,10 @@ import StatusBadge from "../components/StatusBadge.vue";
 import { bytes, duration, toLocalInput, when } from "../format";
 import { useAppStore } from "../stores/app";
 import { useUploadsStore } from "../stores/uploads";
+import InstagramCopyPanel from "../components/InstagramCopyPanel.vue";
 import YouTubeCopyPanel from "../components/YouTubeCopyPanel.vue";
 import YouTubeNotice from "../components/YouTubeNotice.vue";
+import { useInstagramCopy } from "../composables/useInstagramCopy";
 import { useYouTubeCopy } from "../composables/useYouTubeCopy";
 import { visibilityName } from "../lib/youtubeApi";
 import AiKeyNotice from "../components/AiKeyNotice.vue";
@@ -267,6 +269,25 @@ const youtube = useYouTubeCopy(
 );
 const { ask: youtubeAsk, problem: youtubeProblem, twin: youtubeTwin } = youtube;
 
+// The Page's Instagram account: this movie can go there too, as a Reel, once Facebook has it (Figma 95 B).
+const instagram = useInstagramCopy(
+  () => (store.isOwner && store.me?.app.instagram && batch.value && !locked.value ? (store.pages.find((p) => p.id === form.value.pageId)?.instagram ?? null) : null),
+  () => ({
+    id: batch.value?.id ?? "",
+    failed: batch.value?.status === "failed",
+    text: [form.value.caption.trim(), hashtags.value.join(" ")].filter(Boolean).join("\n\n"),
+    durationSec: batch.value?.durationSec ?? null,
+    videoBytes: batch.value?.videoBytes ?? null,
+    hasThumbnail: !!batch.value?.thumbPath,
+  }),
+);
+const { ask: instagramAsk, problem: instagramProblem } = instagram;
+/** Every place the video goes, for the dialog's title and button. */
+const places = computed(() => {
+  const all = ["Facebook", youtubeAsk.value && "YouTube", instagramAsk.value && "Instagram"].filter((p): p is string => !!p);
+  return all.length > 1 ? `${all.slice(0, -1).join(", ")} and ${all.at(-1)}` : all[0]!;
+});
+
 async function openConfirm() {
   if (!(await save())) return;
   // Re-check with the chosen time so the dialog shows real blockers.
@@ -316,7 +337,7 @@ async function publish() {
   error.value = null;
   // Runs in the shared store: the upload job (and the ring) appear at once, and a regular video
   // keeps sending in rounds while you move around the app.
-  const started = uploads.publish(batch.value, mode.value, mode.value === "schedule" ? (scheduledIso.value ?? undefined) : undefined, youtubeAsk.value);
+  const started = uploads.publish(batch.value, mode.value, mode.value === "schedule" ? (scheduledIso.value ?? undefined) : undefined, youtubeAsk.value, instagramAsk.value);
   started.catch(() => undefined); // handled below, after the animation
   await flyToRing();
   confirmOpen.value = false;
@@ -733,6 +754,7 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
         </section>
 
         <YouTubeCopyPanel v-if="store.isOwner && form.pageId" :copy="youtube" :page-id="form.pageId" />
+        <InstagramCopyPanel v-if="store.isOwner && form.pageId" :copy="instagram" :page-id="form.pageId" />
 
         <p v-if="!store.isOwner" class="rounded-md bg-raised px-3 py-2 text-small text-fg-2">
           When the caption is ready, save it. The Page owner reviews it and schedules the post.
@@ -777,7 +799,7 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
         @keydown.esc="confirmOpen = false"
       >
         <span class="mx-auto mb-3 block h-[5px] w-9 rounded-full bg-line-strong md:hidden" aria-hidden="true" />
-        <h2 id="confirm-h" class="text-section font-semibold">Post to {{ pageName }}{{ youtubeAsk ? " and YouTube" : "" }}?</h2>
+        <h2 id="confirm-h" class="text-section font-semibold">Post to {{ pageName }}{{ youtubeAsk && instagramAsk ? ", YouTube and Instagram" : youtubeAsk ? " and YouTube" : instagramAsk ? " and Instagram" : "" }}?</h2>
         <dl class="mt-4 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-small">
           <dt class="text-fg-3">Movie</dt>
           <dd>{{ form.title }}</dd>
@@ -805,6 +827,15 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
               <span v-if="mode === 'schedule' && youtubeAsk.visibility === 'public'" class="block text-cap text-fg-3">To change or cancel it later, use YouTube Studio as well.</span>
             </dd>
           </template>
+          <template v-if="instagramAsk && instagram.account.value">
+            <dt class="text-fg-3">Instagram</dt>
+            <dd class="min-w-0 break-words">
+              @{{ instagram.account.value.username }} · as a Reel ·
+              {{ mode === "now" ? "once Facebook has accepted the video" : pickedTime ? `${when(scheduledIso)}, posted by Page Manager within about 5 minutes` : "at the same time" }}
+              <span class="block max-h-48 overflow-y-auto whitespace-pre-line text-fg-3">{{ instagramAsk.caption || "No caption" }}</span>
+              <span class="block text-cap text-fg-3">{{ instagramAsk.aiGenerated ? "AI label on" : "No AI label" }} · {{ instagram.cover.value }}</span>
+            </dd>
+          </template>
         </dl>
         <ul v-if="preflight.errors.length" class="notice notice-bad mt-4 space-y-1">
           <li v-for="e in preflight.errors" :key="e">{{ e }}</li>
@@ -813,8 +844,12 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
           <li v-for="w in preflight.warnings" :key="w">{{ w }}</li>
         </ul>
         <p v-if="youtubeProblem" role="alert" class="notice notice-warn mt-3">{{ youtubeProblem }}</p>
+        <p v-if="instagramProblem" role="alert" class="notice notice-warn mt-3">{{ instagramProblem }}</p>
         <p class="mt-4 text-cap text-fg-3">
           {{ youtubeAsk ? "Facebook posts" : "Posts" }} are public. The server sends the video and thumbnail to Facebook; keep this tab open until it finishes (up to a few minutes).{{ youtubeAsk ? " YouTube gets the same video and thumbnail afterwards, by itself." : "" }}
+        </p>
+        <p v-if="instagramAsk" class="mt-2 text-cap text-fg-3">
+          The Instagram caption and cover can't be changed after posting, and changing the Facebook post later doesn't change Instagram.{{ mode === "schedule" ? " The original file is kept until Instagram has it. Cancelling the Facebook post doesn't cancel Instagram; stop it on the movie's page." : "" }}
         </p>
         <YouTubeNotice v-if="youtubeAsk" class="mt-3" />
         <div class="mt-5 flex justify-end gap-2 max-md:flex-col-reverse">
@@ -823,11 +858,11 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
             type="button"
             class="btn btn-primary"
             :disabled="
-              publishing || !!youtubeProblem || (mode === 'schedule' && !pickedTime) || preflight.errors.some((e) => !e.startsWith('Schedule') && !e.includes('scheduled'))
+              publishing || !!youtubeProblem || !!instagramProblem || (mode === 'schedule' && !pickedTime) || preflight.errors.some((e) => !e.startsWith('Schedule') && !e.includes('scheduled'))
             "
             @click="publish"
           >
-            {{ publishing ? "Uploading to Facebook…" : youtubeAsk ? (mode === "now" ? "Upload to Facebook and YouTube" : "Schedule and upload to YouTube") : mode === "now" ? "Publish now" : "Schedule post" }}
+            {{ publishing ? "Uploading to Facebook…" : instagramAsk ? (mode === "now" ? `Post to ${places}` : `Schedule for ${places}`) : youtubeAsk ? (mode === "now" ? "Upload to Facebook and YouTube" : "Schedule and upload to YouTube") : mode === "now" ? "Publish now" : "Schedule post" }}
           </button>
         </div>
       </div>

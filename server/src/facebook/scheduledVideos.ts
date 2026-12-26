@@ -1,3 +1,4 @@
+import { dropPublishTime as dropInstagramTime } from "../instagram/plan.js";
 import { one, q } from "../db.js";
 import { getBatch, updateBatch, type Batch } from "../batches/repository.js";
 import { currentWorkspace } from "../workspace.js";
@@ -100,6 +101,7 @@ export async function postScheduledNow(batchId: string): Promise<Batch> {
     if (state !== "published") throw new PublishError("Facebook hasn't confirmed it's live, so it still shows as scheduled. Check the Page before trying again.", 502);
     const link = await graphGet<{ permalink_url?: string }>(b.fbVideoId, token, { fields: "permalink_url" }).then((r) => r.permalink_url, () => undefined);
     await dropPublishTime(b.id);
+    await dropInstagramTime(b.id);
     return await updateBatch(b.id, {
       status: "published",
       scheduledFor: null,
