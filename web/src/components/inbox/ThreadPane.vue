@@ -4,6 +4,7 @@ import type { AssistantState } from "../../lib/automationApi";
 import { inboxApi, type InboxItem, type ThreadDetail } from "../../lib/inboxApi";
 import Avatar from "../Avatar.vue";
 import Icon from "../Icon.vue";
+import CommentNotice from "./CommentNotice.vue";
 import Attachments from "./Attachments.vue";
 import ReplyComposer from "./ReplyComposer.vue";
 import { ago } from "../../format";
@@ -178,7 +179,9 @@ watch(
       <template v-if="isMessage">
         <section v-for="d in days" :key="d.label" class="mb-6 flex flex-col gap-3">
           <h3 class="text-cap text-fg-3">{{ d.label }}</h3>
-          <div v-for="i in d.items" :key="i.id" class="flex flex-col" :class="i.fromPage ? 'items-end' : 'items-start'">
+          <template v-for="i in d.items" :key="i.id">
+          <CommentNotice v-if="detail.comments?.[i.id]" :comment="detail.comments[i.id]!" :first="first" :at="stamp(i.createdAt)" />
+          <div v-else class="flex flex-col" :class="i.fromPage ? 'items-end' : 'items-start'">
             <Attachments v-if="i.attachments.length" :items="i.attachments" :align="i.fromPage ? 'end' : 'start'" :class="{ 'mb-1': showText(i) }" />
             <p
               v-if="showText(i)"
@@ -189,6 +192,7 @@ watch(
             </p>
             <span class="mt-1 flex items-center gap-1 text-cap text-fg-3"><Icon v-if="i.automated" name="wand" :size="12" />{{ i.fromPage ? pageMeta(i) : first }} · {{ stamp(i.createdAt) }}</span>
           </div>
+          </template>
         </section>
         <p v-if="!detail.items.length" class="text-small text-fg-3">No messages yet.</p>
       </template>

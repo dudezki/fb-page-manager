@@ -58,6 +58,13 @@ export interface InboxItem {
   createdAt: string;
 }
 
+/** The comment a chat was opened for by Facebook. `post` is null when the comment isn't in the Inbox. */
+export interface ChatComment {
+  url: string;
+  post: { message: string; picture: string | null } | null;
+  attachments: InboxAttachment[];
+}
+
 export interface InboxDraft {
   text: string;
   provider: string | null;
@@ -119,6 +126,8 @@ export interface Insight {
 export interface ThreadDetail {
   thread: InboxThread;
   items: InboxItem[];
+  /** By message id: the notices Facebook puts in a chat it opened because of a comment. */
+  comments: Record<string, ChatComment>;
   draft: InboxDraft | null;
   notes: string;
   /** Until when the AI has read this person's messages for the notes (null: never), and how many they sent since. */

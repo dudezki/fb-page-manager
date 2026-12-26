@@ -84,6 +84,12 @@ export function fromWebhookMessage(message: Record<string, unknown>): Attachment
   return out.slice(0, MAX);
 }
 
+/** From a comment in a feed webhook, which has a bare link: `photo` or `video`. The next sync brings its size and a still. */
+export function fromWebhookComment(v: Record<string, unknown>): Attachment[] {
+  const att = clean({ kind: "video", url: url(v.video) }) ?? clean({ kind: "image", url: url(v.photo) });
+  return att ? [att] : [];
+}
+
 /** What a message without words shows as in the list and to the AI. */
 export function attachmentText(list: Attachment[]): string {
   const k = list[0]?.kind;
