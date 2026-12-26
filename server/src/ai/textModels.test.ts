@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { toTextModel } from "./textModels.js";
+import { leastThinking, toTextModel } from "./textModels.js";
 
 const raw = (o: object = {}) => ({
   id: "google/gemini-3.8-flash",
@@ -23,6 +23,16 @@ test("a text model reads as a name, a description and a price", () => {
   assert.equal(m.privacy, null);
   assert.deepEqual(toTextModel(raw({ pricing: { input: "0.000002", output: "0.00001" } }))!.price, { in: "$2", out: "$10" });
   assert.deepEqual(toTextModel(raw({ pricing: { input: "0.000000035", output: "0.00000014" } }))!.price, { in: "$0.035", out: "$0.14" });
+});
+
+test("thinking as little as possible is asked for in a way the model takes", () => {
+  const effort = (...values: string[]) => ({ type: "effort", values });
+  assert.deepEqual(leastThinking({ reasoning_options: [{ type: "toggle" }, effort("none", "low", "high")] }), { effort: "none" });
+  assert.deepEqual(leastThinking({ reasoning_options: [effort("low", "medium", "high")] }), { effort: "low" });
+  assert.deepEqual(leastThinking({ reasoning_options: [{ type: "toggle" }, effort("high", "max")] }), { enabled: false });
+  assert.equal(leastThinking({ reasoning_options: [effort("high", "max")] }), null);
+  assert.equal(leastThinking({ reasoning_options: [{ type: "budget_tokens", min: 1024 }] }), null);
+  assert.equal(leastThinking({}), null);
 });
 
 test("image, video, batch, retired and filter models are left out", () => {

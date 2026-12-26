@@ -66,7 +66,8 @@ export async function writeWords(f: WordsFor, ask: WordsRequest, stop?: AbortSig
         system,
         prompt,
         schema: Answer,
-        effort: "medium",
+        effort: "low",
+        quick: true,
         signal: stop,
         onCost: (usd) => {
           if (usd !== null) costUsd = (costUsd ?? 0) + usd;
