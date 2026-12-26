@@ -18,6 +18,7 @@ import PostToYouTubeDrawer from "../PostToYouTubeDrawer.vue";
 import VideoDialog from "../VideoDialog.vue";
 import VideoPlayer from "../VideoPlayer.vue";
 import ThumbnailMark from "./ThumbnailMark.vue";
+import YouTubeMark from "./YouTubeMark.vue";
 import ThumbnailResultDrawer from "./ThumbnailResultDrawer.vue";
 import { bestKind, hasMark } from "../../lib/thumbnailResults";
 import VideosSkeleton from "../skeletons/VideosSkeleton.vue";
@@ -1022,8 +1023,7 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
               <a v-if="v.permalink" :href="v.permalink" target="_blank" rel="noopener noreferrer" class="ml-1 inline-flex items-center gap-0.5 hover:text-fg">
                 · Facebook <Icon name="arrow-up-right" :size="12" />
               </a>
-              <span v-if="copies[v.id] && !failedCopy(v)" class="whitespace-nowrap"> · <a v-if="copies[v.id]!.url" :href="copies[v.id]!.url!" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-0.5 hover:text-fg">YouTube <Icon name="arrow-up-right" :size="12" /></a
-                      ><template v-else>{{ copyText(v) }}</template></span>
+              <span v-if="copies[v.id] && !failedCopy(v)" class="whitespace-nowrap"> · <YouTubeMark v-if="copies[v.id]!.url" :url="copies[v.id]!.url!" :label="label(v)" /><template v-else>{{ copyText(v) }}</template></span>
             </p>
             <p v-if="failedCopy(v) && !planned(v)" class="mt-0.5 text-cap text-bad">YouTube upload failed. <button type="button" class="font-medium underline max-md:min-h-[44px]" aria-haspopup="dialog" @click="toYouTube(v)">See why</button></p>
             <p v-if="refused[v.id] || pinFailed[v.id]" role="alert" class="mt-1 text-cap text-bad">{{ refused[v.id] || pinFailed[v.id] }}</p>
@@ -1133,8 +1133,7 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
                     {{ " " }}<a v-if="v.permalink" :href="v.permalink" target="_blank" rel="noopener noreferrer" class="pointer-events-auto mr-1 inline-flex items-center gap-0.5 hover:text-fg">
                       <template v-if="v.createdAt">· </template>Facebook <Icon name="arrow-up-right" :size="12" />
                     </a>
-                    <span v-if="copies[v.id] && !failedCopy(v)" class="mr-1.5 whitespace-nowrap">· <a v-if="copies[v.id]!.url" :href="copies[v.id]!.url!" target="_blank" rel="noopener noreferrer" class="pointer-events-auto inline-flex items-center gap-0.5 hover:text-fg">YouTube <Icon name="arrow-up-right" :size="12" /></a
-                      ><template v-else>{{ copyText(v) }}</template></span>
+                    <span v-if="copies[v.id] && !copies[v.id]!.url && !failedCopy(v)" class="mr-1.5 whitespace-nowrap">· {{ copyText(v) }}</span>
                     <ThumbnailMark v-if="marks.has(v.id)" :class="quietId !== v.id && 'pointer-events-auto'" :change="marks.get(v.id)!" @open="resultFor = marks.get(v.id)!" />
                   </p>
                   <p v-if="failedCopy(v) && !planned(v)" class="mt-0.5 text-cap text-bad">YouTube upload failed. <button type="button" class="pointer-events-auto font-medium underline max-md:min-h-[44px]" aria-haspopup="dialog" @click="toYouTube(v)">See why</button></p>
@@ -1154,13 +1153,14 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
                 </button>
               </template>
             </VideoPlayer>
-            <div class="pointer-events-none absolute top-2 left-2 max-w-[calc(100%-3.5rem)] transition-opacity duration-200 motion-reduce:transition-none max-md:max-w-[calc(100%-4rem)]" :class="quietId === v.id && 'opacity-0'">
+            <div class="pointer-events-none absolute top-2 left-2 flex max-w-[calc(100%-3.5rem)] flex-wrap gap-1.5 transition-opacity duration-200 motion-reduce:transition-none max-md:max-w-[calc(100%-4rem)]" :class="quietId === v.id && 'opacity-0'">
               <span v-if="planned(v)" class="scheduled-tag"><Icon name="clock" :size="14" /> Scheduled</span>
               <p v-else-if="counts(v)" class="tnum flex h-8 items-center gap-2.5 rounded-md border border-line-strong bg-app/85 px-2 text-cap text-fg max-md:h-7 max-md:gap-2 max-md:px-1.5">
                 <span v-for="c in counts(v)" :key="c.unit" class="pointer-events-auto inline-flex items-center gap-1" :title="`${c.value.toLocaleString()} ${c.unit}`">
                   <Icon :name="c.icon" :size="14" /> {{ compact(c.value) }}<span class="sr-only"> {{ c.unit }}</span>
                 </span>
               </p>
+              <YouTubeMark v-if="copies[v.id]?.url && !failedCopy(v)" chip :class="quietId !== v.id && 'pointer-events-auto'" :url="copies[v.id]!.url!" :label="label(v)" />
             </div>
           </div>
 
