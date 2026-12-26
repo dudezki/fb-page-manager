@@ -43,7 +43,7 @@ Settings › a Page › YouTube, super admin only. The text above **Connect YouT
 
 ## The channel's videos
 
-Content › Published has a Facebook / YouTube switch on a Page with a channel (`/content/published?on=youtube`). The YouTube side lists every video on the channel, posted from here or not, newest first, 25 at a time: title, length, date, views, likes and comments, and what differs from a public video that plays (private, unlisted, goes public later, still processing, failed). A video that went up from here links to its Facebook post. The docked bar gives the channel's subscribers, videos and views. The Page switcher names the channel.
+Content › Published has a Facebook / YouTube switch on a Page with a channel (`/content/published?on=youtube`). The YouTube side lists every video on the channel, posted from here or not, newest first, 25 at a time: title, length, date, views, likes and comments, and what differs from a public video that plays (private, unlisted, goes public later, still processing, failed). A video that went up from here links to its Facebook post. The docked bar gives the channel's subscribers, videos and views. The Page switcher shows each Page's channel as a YouTube mark with its subscribers: red when connected, grey when the Page has none or it must be reconnected.
 
 - `GET /api/pages/:id/youtube/videos?cursor=` (`server/src/youtube/library.ts`), super admin only. It reads with the `youtube.readonly` access the channel already gave: `channels.list` (totals and the uploads playlist), `playlistItems.list` and `videos.list`, one quota unit each, so 3 units a page of the 10,000 a day.
 - Nothing read this way is stored: it is fetched when the list is opened and passed to the browser.
@@ -61,10 +61,10 @@ Content › Published has a Facebook / YouTube switch on a Page with a channel (
 | The stored video, when it also goes to YouTube | Until YouTube is done with it, at most 7 days after the yes |
 | The stored video of a movie posted to Facebook only, on a Page with a channel | 7 days after it went live, so it can still go to YouTube; less when YouTube is off for the workspace |
 | An original uploaded again for YouTube | Until YouTube is done with it or it is stopped, at most 7 days; a day when it was never sent |
-| Google's token (encrypted), the channel's name, handle and picture, settings, upload records | Until disconnected |
+| Google's token (encrypted), the channel's name, handle, picture and subscriber count, settings, upload records | Until disconnected |
 | A sign-in nobody confirmed | 10 minutes |
 
-**Disconnect** withdraws the permission at Google and deletes everything above at once; videos stay on YouTube. When Google refuses the token (removed in the Google Account, or expired), the token goes at once, uploads wait, and the rest is deleted after 7 days unless the channel is connected again. Channel details are refreshed daily and deleted if they can't be confirmed for 29 days. Removing a Page's Facebook token doesn't disconnect its channel.
+**Disconnect** withdraws the permission at Google and deletes everything above at once; videos stay on YouTube. When Google refuses the token (removed in the Google Account, or expired), the token goes at once, uploads wait, and the rest is deleted after 7 days unless the channel is connected again. Channel details, the subscriber count among them, are refreshed daily (`channels.list`, one quota unit a channel) and deleted if they can't be confirmed for 29 days. Removing a Page's Facebook token doesn't disconnect its channel.
 
 Google withdraws an account's permission as a whole, so disconnecting one of several channels under the same Google account can also cut off the others. The question before disconnecting names the other connected Pages, and the next round checks them, so one that was cut off soon shows **Reconnect**.
 
