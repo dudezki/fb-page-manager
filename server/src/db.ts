@@ -28,6 +28,7 @@ import { youtubeMigration } from "./migrations/youtube.js";
 import { youtubeLaterMigration } from "./migrations/youtubeLater.js";
 import { youtubeArtworkMigration } from "./migrations/youtubeArtwork.js";
 import { youtubeScopesMigration } from "./migrations/youtubeScopes.js";
+import { youtubeSubscribersMigration } from "./migrations/youtubeSubscribers.js";
 
 export const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 5, idleTimeoutMillis: 10_000, connectionTimeoutMillis: 10_000 });
 if (config.isVercel) attachDatabasePool(pool);
@@ -478,6 +479,8 @@ export const migrations: string[] = [
   youtubeScopesMigration,
   // Thumbnail artwork for a video on a Page's YouTube channel. See migrations/youtubeArtwork.ts.
   youtubeArtworkMigration,
+  // Each channel's subscriber count, for the Page switcher. See migrations/youtubeSubscribers.ts.
+  youtubeSubscribersMigration,
 ];
 
 let readyPromise: Promise<void> | null = null;

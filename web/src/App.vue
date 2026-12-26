@@ -4,8 +4,9 @@ import { RouterLink, RouterView, useRoute, useRouter } from "vue-router";
 import { api } from "./api";
 import Avatar from "./components/Avatar.vue";
 import PageAvatar from "./components/PageAvatar.vue";
+import PageRow from "./components/PageRow.vue";
+import PageStats from "./components/PageStats.vue";
 import BudgetBanner from "./components/BudgetBanner.vue";
-import CountBadge from "./components/CountBadge.vue";
 import Drawer from "./components/Drawer.vue";
 import Icon, { type IconName } from "./components/Icon.vue";
 import NewPostMenu from "./components/NewPostMenu.vue";
@@ -21,8 +22,6 @@ import { useLiveStore } from "./stores/live";
 import { useUploadsStore } from "./stores/uploads";
 import { useYouTubeStore } from "./stores/youtube";
 import { usePlayerStore } from "./stores/player";
-import { num } from "./format";
-import type { Page } from "./api";
 import { isAway, onBack } from "./lib/attention";
 
 const store = useAppStore();
@@ -129,15 +128,6 @@ watch(
 );
 const waiting = computed(() => live.total(store.selectedPage?.id));
 const elsewhere = computed(() => store.pages.some((p) => p.id !== store.selectedPage?.id && live.total(p.id) > 0));
-/** What a Page's total is made of; a kind with nothing waiting is left out. */
-const split = (id: string) => {
-  const { comment, message } = live.of(id);
-  return [
-    ...(comment ? [{ icon: "comment" as const, text: `${comment} ${comment === 1 ? "comment" : "comments"} to answer` }] : []),
-    ...(message ? [{ icon: "message" as const, text: `${message} ${message === 1 ? "chat" : "chats"} waiting` }] : []),
-  ];
-};
-const splitText = (id: string) => split(id).map((x) => x.text).join(", ");
 // The browser tab carries the number too, so it is seen from another tab.
 watchEffect(() => {
   const n = waiting.value;
@@ -172,15 +162,8 @@ async function signOut() {
   await router.push({ name: "login" });
 }
 
-/** "12.4K followers"; null when the count is unknown or the Page needs reconnecting. */
 /** The selected Page's YouTube channel, for the super admin. */
 const channel = computed(() => store.selectedPage?.youtube ?? null);
-function pageMeta(p: Page | null | undefined) {
-  if (!p) return null;
-  if (p.needsReconnect) return "Reconnect needed";
-  if (p.followers === null) return null;
-  return `${num(p.followers)} ${p.followers === 1 ? "follower" : "followers"}`;
-}
 
 // Page menu: opens on the selected Page, arrows move, Esc or a click outside closes.
 const pickerRoot = ref<HTMLElement>();
@@ -258,47 +241,39 @@ function choose(id: string) {
             <span class="min-w-0 flex-1">
               <span v-if="!store.selectedPage && !store.batchesLoaded" class="bone h-3 w-28" aria-hidden="true" />
               <span v-else class="block truncate text-small font-medium text-fg">{{ pageLabel }}</span>
-              <span v-if="pageMeta(store.selectedPage)" class="tnum block truncate text-cap" :class="store.selectedPage?.needsReconnect ? 'text-warn' : 'text-fg-3'">{{
-                pageMeta(store.selectedPage)
-              }}</span>
+              <PageStats v-if="store.selectedPage" :page="store.selectedPage" class="mt-0.5" />
             </span>
             <!-- Another Page has something waiting: beside the arrows that open it -->
             <span v-if="elsewhere" aria-hidden="true" class="size-2 shrink-0 rounded-full bg-alert" />
             <Icon name="chevrons-up-down" class="text-fg-3" />
           </button>
+          <!-- Wider than the sidebar, over the page: each Page's name and audience, and what waits in two fixed columns (Figma 91). -->
           <div
             v-if="pickerOpen"
             role="menu"
             aria-label="Switch Page"
-            class="absolute inset-x-0 top-full z-20 mt-1.5 rounded-lg border border-line-strong bg-raised p-1 shadow-[0_12px_32px_-8px_rgb(0_0_0/0.6)]"
+            class="absolute top-full left-0 z-20 mt-1.5 w-[440px] max-w-[calc(100vw-1.5rem)] rounded-lg border border-line-strong bg-raised p-1.5 shadow-[0_12px_32px_-8px_rgb(0_0_0/0.6)]"
             @keydown="onMenuKey"
           >
-            <p class="px-2 pt-1.5 pb-1 text-cap font-medium text-fg-3" aria-hidden="true">Switch Page</p>
-            <button
-              v-for="p in store.pages"
-              :key="p.id"
-              role="menuitemradio"
-              :aria-checked="p.id === store.selectedPage?.id"
-              tabindex="-1"
-              class="group relative flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left outline-offset-[-2px]"
-              :class="p.id === store.selectedPage?.id ? 'bg-accent-soft' : 'hover:bg-hover focus-visible:bg-hover'"
-              @click="choose(p.id)"
-            >
-              <PageAvatar :page="p" :size="32" ring="ring-raised" />
-              <span class="min-w-0 flex-1">
-                <span class="block truncate text-small font-medium text-fg">{{ p.name }}</span>
-                <span v-if="pageMeta(p)" class="tnum block truncate text-cap" :class="p.needsReconnect ? 'text-warn' : 'text-fg-3'">{{ pageMeta(p) }}</span>
-              </span>
-              <span v-if="p.youtube" class="shrink-0" role="img" :aria-label="p.youtube.needsReconnect ? 'YouTube needs reconnecting' : 'Has a YouTube channel'" :class="{ 'opacity-50': p.youtube.needsReconnect }"><YouTubeIcon /></span>
-              <CountBadge v-if="live.total(p.id)" :n="live.total(p.id)" :label="splitText(p.id)" />
-              <span
-                v-if="live.total(p.id)"
-                aria-hidden="true"
-                class="pointer-events-none absolute top-1/2 left-full z-10 ml-3 hidden -translate-y-1/2 flex-col gap-1.5 rounded-md border border-line-strong bg-raised px-2.5 py-2 text-cap whitespace-nowrap text-fg shadow-[0_12px_32px_-8px_rgb(0_0_0/0.6)] group-hover:flex group-focus-visible:flex"
+            <div class="flex items-center gap-2.5 px-2 pt-1 pb-0.5 text-cap text-fg-3" aria-hidden="true">
+              <span class="min-w-0 flex-1 font-medium">Switch Page</span>
+              <span v-if="store.pages.length" class="flex shrink-0"><span class="w-[76px] text-center">Comments</span><span class="w-[76px] text-center">Messages</span></span>
+            </div>
+            <!-- More than eight Pages scroll under the headings. Half of the next row shows, and no scrollbar shifts the columns. -->
+            <div class="max-h-[440px] space-y-0.5 overflow-y-auto [scrollbar-width:none]">
+              <button
+                v-for="p in store.pages"
+                :key="p.id"
+                role="menuitemradio"
+                :aria-checked="p.id === store.selectedPage?.id"
+                tabindex="-1"
+                class="flex w-full items-center gap-2.5 rounded-md px-2 py-[7px] text-left outline-offset-[-2px]"
+                :class="p.id === store.selectedPage?.id ? 'bg-accent-soft' : 'hover:bg-hover focus-visible:bg-hover'"
+                @click="choose(p.id)"
               >
-                <span v-for="x in split(p.id)" :key="x.icon" class="tnum flex items-center gap-2"><Icon :name="x.icon" class="text-fg-2" />{{ x.text }}</span>
-              </span>
-            </button>
+                <PageRow :page="p" ring="ring-raised" />
+              </button>
+            </div>
             <p v-if="!store.pages.length" class="px-2 py-1.5 text-small text-fg-3">{{ pageLabel }}</p>
             <template v-if="store.isOwner">
               <div class="mx-1 my-1 h-px bg-line" role="separator"></div>
@@ -409,12 +384,7 @@ function choose(id: string) {
             <span v-else class="grid size-8 shrink-0 place-items-center rounded-full bg-accent-soft text-accent"><Icon name="play" :size="14" /></span>
             <span class="min-w-0">
               <span class="block truncate text-small font-semibold text-fg">{{ pageLabel }}</span>
-              <span
-                v-if="pageMeta(store.selectedPage)"
-                class="tnum block truncate text-[11px] leading-4"
-                :class="store.selectedPage?.needsReconnect ? 'text-warn' : 'text-fg-3'"
-                >{{ pageMeta(store.selectedPage) }}</span
-              >
+              <PageStats v-if="store.selectedPage" :page="store.selectedPage" />
             </span>
             <!-- Another Page has something waiting: beside the arrows that open it -->
             <span v-if="elsewhere" aria-hidden="true" class="size-2 shrink-0 rounded-full bg-alert" />
@@ -474,25 +444,25 @@ function choose(id: string) {
       </nav>
       <Drawer :open="sheetOpen" title="Pages and account" @close="sheetOpen = false">
         <p v-if="live.staleSince" class="tnum mb-3 flex items-center gap-1.5 text-cap text-fg-3"><Icon name="refresh" :size="14" /> Reconnecting. Counts from {{ live.staleSince }}</p>
-        <p class="mb-2 text-cap font-medium text-fg-3">Pages</p>
-        <div class="space-y-1.5" role="radiogroup" aria-label="Page">
+        <div class="mb-1 flex items-center gap-3 px-1 text-fg-3">
+          <p class="min-w-0 flex-1 text-cap font-medium">Pages</p>
+          <span v-if="store.pages.length" class="flex shrink-0">
+            <span class="grid w-11 place-items-center" role="img" aria-label="Comments"><Icon name="comment" /></span>
+            <span class="grid w-11 place-items-center" role="img" aria-label="Messages"><Icon name="message" /></span>
+          </span>
+        </div>
+        <div class="space-y-0.5" role="radiogroup" aria-label="Page">
           <button
             v-for="p in store.pages"
             :key="p.id"
             type="button"
             role="radio"
             :aria-checked="p.id === store.selectedPage?.id"
-            class="flex min-h-14 w-full items-center gap-3 rounded-xl px-3 py-2 text-left"
-            :class="p.id === store.selectedPage?.id ? 'bg-accent-soft' : 'bg-surface active:bg-hover'"
+            class="flex min-h-14 w-full items-center gap-3 rounded-lg px-1 py-2.5 text-left"
+            :class="p.id === store.selectedPage?.id ? 'bg-accent-soft' : 'active:bg-hover'"
             @click="chooseFromSheet(p.id)"
           >
-            <PageAvatar :page="p" :size="36" ring="ring-surface" />
-            <span class="min-w-0 flex-1">
-              <span class="block truncate text-body font-medium text-fg">{{ p.name }}</span>
-              <span v-if="pageMeta(p)" class="tnum block truncate text-cap" :class="p.needsReconnect ? 'text-warn' : 'text-fg-3'">{{ pageMeta(p) }}</span>
-            </span>
-            <span v-if="p.youtube" class="shrink-0" role="img" :aria-label="p.youtube.needsReconnect ? 'YouTube needs reconnecting' : 'Has a YouTube channel'" :class="{ 'opacity-50': p.youtube.needsReconnect }"><YouTubeIcon /></span>
-            <CountBadge v-if="live.total(p.id)" :n="live.total(p.id)" :label="splitText(p.id)" />
+            <PageRow :page="p" sheet ring="ring-raised" />
           </button>
           <p v-if="!store.pages.length" class="rounded-xl bg-surface px-3 py-3 text-small text-fg-3">{{ pageLabel }}</p>
         </div>
