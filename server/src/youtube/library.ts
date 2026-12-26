@@ -2,7 +2,8 @@ import { q } from "../db.js";
 import { currentWorkspace } from "../workspace.js";
 import { youtubeOpen } from "./access.js";
 import { accessFor, getTwin } from "./channels.js";
-import { channelWithTotals, GoogleError, uploadsPage, videosById, YouTubeError, type ListedVideo } from "./google.js";
+import { channelWithTotals, GoogleError, setThumbnail, uploadsPage, videoChannel, videosById, YouTubeError, type ListedVideo } from "./google.js";
+import { thumbnailRefusal } from "./later.js";
 
 /**
  * What is on a Page's channel: every video it holds, posted from here or not, with YouTube's own numbers. Read from
@@ -66,6 +67,26 @@ export async function channelVideos(pageId: string, cursor?: string): Promise<Ch
     if (e instanceof GoogleError && e.reason === "invalidPageToken") throw new YouTubeError("This list is out of date. Reload it.", 409);
     return inWords(e);
   }
+}
+
+/**
+ * Puts a picture on any video of the Page's channel, posted from here or not. YouTube is asked first whose video it
+ * is, so an id from another channel changes nothing even where the Google account could reach it.
+ */
+export async function setChannelThumbnail(pageId: string, videoId: string, jpeg: Buffer): Promise<void> {
+  if (jpeg.length < 4 || jpeg.readUIntBE(0, 3) !== 0xffd8ff) throw new YouTubeError("That isn't a JPEG picture.", 400);
+  const twin = await getTwin(pageId);
+  if (!twin || !youtubeOpen()) throw new YouTubeError("This Page has no YouTube channel.", 409);
+  if (twin.needsReconnect) throw new YouTubeError("YouTube is disconnected.", 409);
+  try {
+    const access = await accessFor(twin.ref);
+    if ((await videoChannel(access, videoId)) !== twin.id) throw new YouTubeError("That video isn't on this channel.", 404);
+    await setThumbnail(access, videoId, new Blob([new Uint8Array(jpeg)], { type: "image/jpeg" }));
+  } catch (e) {
+    throw e instanceof GoogleError ? thumbnailRefusal(e) : e;
+  }
+  // A note on its upload here only says why YouTube has no thumbnail of its own.
+  await q("UPDATE youtube_uploads SET note = NULL WHERE workspace_id = $1 AND channel_ref = $2 AND youtube_id = $3 AND status = 'done'", [currentWorkspace(), twin.ref, videoId]);
 }
 
 /** Which of these YouTube videos went up from this Page, by YouTube's id. */

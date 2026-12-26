@@ -95,7 +95,7 @@ export async function uploadsNow() {
 }
 
 /** Why YouTube kept its old thumbnail, in words the person can act on. */
-function thumbnailRefusal(e: GoogleError): YouTubeError {
+export function thumbnailRefusal(e: GoogleError): YouTubeError {
   if (e.lostAccess) return new YouTubeError("YouTube is disconnected.", 409);
   if (e.outOfQuota) return new YouTubeError("The app's YouTube allowance for today is used up. Try again tomorrow.", 409);
   if (e.status === 429 || e.reason === "uploadRateLimitExceeded") return new YouTubeError("YouTube takes no more thumbnails from this channel for now. Try again later.", 409);

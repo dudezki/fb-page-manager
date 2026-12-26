@@ -138,6 +138,8 @@ export const youtubeApi = {
   /** By Facebook's video id. */
   /** Every video on the Page's channel, a page at a time. */
   videos: (pageId: string, cursor?: string) => request<ChannelVideos>("GET", page(pageId, `/videos${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`)),
+  /** A new thumbnail for any video on the Page's channel, posted from here or not. */
+  videoThumbnail: (pageId: string, videoId: string, jpeg: string) => request<{ ok: true }>("POST", page(pageId, `/videos/${encodeURIComponent(videoId)}/thumbnail`), { jpeg }),
   copies: (pageId: string) => request<{ canSend: boolean; reconnect: boolean; copies: Record<string, CopyMark> }>("GET", page(pageId, "/copies")),
   later: (v: Posted) => request<LaterState>("GET", video(v)),
   facebookFile: (v: Posted) => request<{ file: { bytes: number } | null }>("GET", video(v, "/facebook-file")),

@@ -280,6 +280,13 @@ export function isoSeconds(d: string | undefined): number | null {
   const m = /^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/.exec(d ?? "");
   return m && d !== "P" ? Number(m[1] ?? 0) * 86400 + Number(m[2] ?? 0) * 3600 + Number(m[3] ?? 0) * 60 + Number(m[4] ?? 0) : null;
 }
+/** The channel a video is on. Null when YouTube has no such video, or it can't be seen with this permission. */
+export async function videoChannel(access: string, id: string): Promise<string | null> {
+  const p = new URLSearchParams({ part: "snippet", id, fields: "items(snippet/channelId)" });
+  const r = await json<{ items?: { snippet?: { channelId?: string } }[] }>(await send(`${API}/videos?${p}`, { headers: bearer(access) }));
+  return r.items?.[0]?.snippet?.channelId ?? null;
+}
+
 /** YouTube's own limit for a Short: three minutes, square or upright. */
 export const SHORT_MAX_SEC = 180;
 /**

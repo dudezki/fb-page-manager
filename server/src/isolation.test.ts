@@ -135,6 +135,7 @@ const cases = (): Record<string, Case> => ({
   "DELETE /api/pages/:id/youtube": id("page"),
   "GET /api/youtube/uploads": own_(),
   "GET /api/pages/:id/youtube/videos": at((x) => `/api/pages/${x.page}/youtube/videos`),
+  "POST /api/pages/:id/youtube/videos/:videoId/thumbnail": at((x) => `/api/pages/${x.page}/youtube/videos/abcdef12345/thumbnail`, () => ({ jpeg: "/9j/4AAQ" }), [409]),
   "GET /api/pages/:id/youtube/copies": at((x) => `/api/pages/${x.page}/youtube/copies`),
   "GET /api/pages/:id/videos/:videoId/youtube": at((x) => `/api/pages/${x.page}/videos/${x.video}/youtube`),
   "GET /api/pages/:id/videos/:videoId/youtube/facebook-file": at((x) => `/api/pages/${x.page}/videos/${x.video}/youtube/facebook-file`),

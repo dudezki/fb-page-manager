@@ -8,7 +8,7 @@ import { inWorkspace } from "../workspace.js";
 import { youtubeOpen } from "../youtube/access.js";
 import { confirmChannel, disconnectChannel, dropAttempts, finishConnect, getTwin, otherConnectedPages, pendingChannel, saveTwinSettings, startConnect, type ConnectOutcome } from "../youtube/channels.js";
 import { copiesOn, dropFile, facebookCopy, finishFile, laterState, sendLater, startFile, thumbnailOnYouTube, uploadsNow } from "../youtube/later.js";
-import { channelVideos } from "../youtube/library.js";
+import { channelVideos, setChannelThumbnail } from "../youtube/library.js";
 import { cancelCopy, getCopy, retryCopy } from "../youtube/plan.js";
 import { releaseCopy, sweepFiles } from "../youtube/upload.js";
 import { errorReply, HttpError, parse } from "./api.js";
@@ -139,6 +139,20 @@ export async function youtubeRoutes(app: FastifyInstance) {
       const { cursor } = parse(z.object({ cursor: z.string().regex(/^[A-Za-z0-9_-]{1,200}$/).optional() }), req.query);
       await throttle(`youtube-videos:${user.id}`, 300, 60);
       return channelVideos(pageId, cursor);
+    }),
+  );
+
+  /** A new thumbnail for any video on the Page's channel. 50 quota units each, so it is throttled like the other one. */
+  app.post(
+    "/api/pages/:id/youtube/videos/:videoId/thumbnail",
+    { bodyLimit: 4 * 1024 * 1024 }, // JPEG as base64; stays under Vercel's 4.5 MB request limit
+    route(async (req) => {
+      const { user, pageId } = await pageOf(req);
+      const { videoId } = parse(z.object({ videoId: z.string().regex(/^[A-Za-z0-9_-]{6,20}$/) }), req.params);
+      const { jpeg } = parse(z.object({ jpeg: z.string().min(4).max(4_000_000).regex(/^[A-Za-z0-9+/=]+$/) }).strict(), req.body);
+      await throttle(`youtube-thumbnail:${user.id}`, 30, 60);
+      await setChannelThumbnail(pageId, videoId, Buffer.from(jpeg, "base64"));
+      return { ok: true };
     }),
   );
 
