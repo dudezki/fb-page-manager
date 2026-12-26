@@ -8,6 +8,7 @@ import { duration as clock } from "../format";
 import { formatCost, modelById, useImageModelChoice } from "../lib/imageModels";
 import { bestShape } from "../lib/shapes";
 import { useStopGeneration } from "../lib/stopGeneration";
+import { TILE_GRID } from "../lib/masonry";
 import { useAppStore } from "../stores/app";
 import type { AlsoYouTube as Also } from "../composables/useAlsoYouTube";
 import AlsoYouTube from "./AlsoYouTube.vue";
@@ -191,7 +192,6 @@ async function rate(a: Artwork, value: number | null) {
 
 // ---- The result box ----
 const RATIO: Record<Aspect, number> = { "16:9": 16 / 9, "9:16": 9 / 16, "1:1": 1, "4:5": 4 / 5 };
-const GRID: Record<Aspect, [number, number]> = { "16:9": [12, 7], "9:16": [6, 10], "1:1": [8, 8], "4:5": [6, 8] };
 const boxAspect = computed<Aspect>(() => (busy.value === "generating" || !chosen.value ? aspect.value : (chosen.value.aspect ?? bestShape(props.kind))));
 const tilesOn = computed(() => busy.value === "generating" || revealing.value);
 const empty = computed(() => !chosen.value && !tilesOn.value && busy.value !== "loading");
@@ -293,7 +293,7 @@ function close() {
               enter-active-class="transition-opacity duration-300 motion-reduce:transition-none"
               leave-active-class="transition-opacity duration-500 motion-reduce:transition-none"
             >
-              <GeneratingTiles v-if="tilesOn" :grid="GRID[boxAspect]" :src="tileSrc" :revealing="revealing" :steps="steps" />
+              <GeneratingTiles v-if="tilesOn" :grid="TILE_GRID[boxAspect]" :src="tileSrc" :revealing="revealing" :steps="steps" />
             </Transition>
             <!-- Over a draft these lie on its lower edge; with nothing there yet they stand in the middle. -->
             <div v-if="failed" role="alert" class="absolute inset-x-0 flex flex-col items-center gap-2.5 px-4 text-center" :class="chosen ? 'bottom-0 bg-app py-3' : 'inset-y-0 justify-center'">
