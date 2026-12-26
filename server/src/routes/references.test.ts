@@ -113,3 +113,23 @@ test("clothes and background photos on a real database", { skip: !TEST_DB }, asy
     assert.equal((await make()).status, 404);
   });
 });
+
+test("a new photo replaces a single one, and never drops the others from a post with several", { skip: !TEST_DB }, async () => {
+  const { q } = await import("../db.js");
+  role = "owner";
+  await q("INSERT INTO users (id, email, role, status) VALUES ($1, 'owner@example.test', 'owner', 'active') ON CONFLICT DO NOTHING", [OWNER]);
+  await q("INSERT INTO pages (id, name) VALUES ('p1', 'Test Page') ON CONFLICT DO NOTHING");
+  const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(300, 7), Buffer.from([0xff, 0xd9])]).toString("base64");
+  const id = (await call("POST", "/api/pages/p1/photo-posts", {})).body.post.id as string;
+  const add = async () => (await call("POST", `/api/photo-posts/${id}/uploads`, { jpeg })).body as { image: { id: string }; post: { imageIds: string[] } };
+  const a = await add();
+  assert.deepEqual(a.post.imageIds, [a.image.id]);
+  const b = await add();
+  assert.deepEqual(b.post.imageIds, [b.image.id]);
+  await call("PATCH", `/api/photo-posts/${id}`, { imageIds: [a.image.id, b.image.id] });
+  const c = await add();
+  assert.deepEqual(c.post.imageIds, [a.image.id, b.image.id]);
+  // Plan a week swaps the first; the rest stay.
+  const swapped = await call("PATCH", `/api/photo-posts/${id}`, { imageIds: [c.image.id, b.image.id] });
+  assert.deepEqual(swapped.body.post.imageIds, [c.image.id, b.image.id]);
+});

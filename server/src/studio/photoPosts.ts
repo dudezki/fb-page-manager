@@ -226,6 +226,15 @@ const COLUMN: Record<keyof DraftPatch, string> = {
   aiLabel: "ai_label",
 };
 
+/**
+ * A new image becomes the draft's photo. A draft with several photos keeps them: the person adds the new one or swaps it
+ * in. Read again first, because the list may have changed while the image was being made.
+ */
+export async function chooseNewest(id: string, imageId: string) {
+  const post = (await getPhotoPost(id))!;
+  return post.imageIds.length > 1 ? post : updateDraft(post, { imageId });
+}
+
 /** Saves what changed in a draft. A chosen image must be one made for this draft. */
 export async function updateDraft(post: PhotoPost, patch: DraftPatch) {
   if (post.status !== "draft") throw new StudioError("This post is already on Facebook and can't be changed here.", 409);

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import NewPostMenu from "../NewPostMenu.vue";
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import { aiImageUrl, api, type PhotoPost, type PhotoPostListItem } from "../../api";
 import Icon, { type IconName } from "../Icon.vue";
 import StatusBar from "../StatusBar.vue";
@@ -9,6 +9,7 @@ import PostHoverCard from "../PostHoverCard.vue";
 import { ago, usd, when } from "../../format";
 import { POST_STATUS, postIn, type ContentStatus } from "../../lib/content";
 import { modelById } from "../../lib/imageModels";
+import { useMasonry } from "../../lib/masonry";
 import { postText } from "../../lib/search";
 import { useAppStore } from "../../stores/app";
 import EmptyState from "../EmptyState.vue";
@@ -100,28 +101,7 @@ const hide = () => (hover.value = null);
 watch(tab, hide);
 
 // ---- Masonry: shortest-column placement so reading order stays left to right ---------------------------------
-const RATIO: Record<PhotoPost["aspect"], number> = { "16:9": 9 / 16, "9:16": 16 / 9, "1:1": 1, "4:5": 5 / 4 };
-const masonryEl = ref<HTMLElement | null>(null);
-const width = ref(0);
-let observer: ResizeObserver | null = null;
-watch(masonryEl, (el) => {
-  observer?.disconnect();
-  if (!el) return;
-  observer = new ResizeObserver(([e]) => (width.value = e!.contentRect.width));
-  observer.observe(el);
-});
-onBeforeUnmount(() => observer?.disconnect());
-const columns = computed(() => {
-  const n = width.value >= 1024 ? 4 : width.value >= 640 ? 3 : 2;
-  const cols: PhotoPostListItem[][] = Array.from({ length: n }, () => []);
-  const heights = Array(n).fill(0) as number[];
-  for (const p of rows.value) {
-    const i = heights.indexOf(Math.min(...heights));
-    cols[i]!.push(p);
-    heights[i]! += RATIO[p.aspect] + 0.45; // image plus roughly the card's text, in column widths
-  }
-  return cols;
-});
+const { el: masonryEl, columns } = useMasonry(() => rows.value);
 </script>
 
 <template>

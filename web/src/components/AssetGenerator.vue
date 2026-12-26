@@ -18,6 +18,7 @@ import ModelPicker from "./ModelPicker.vue";
 import ReferencePhotos from "./ReferencePhotos.vue";
 import PresetPicker from "./PresetPicker.vue";
 import type { CustomOutfit } from "../lib/wardrobeApi";
+import { TILE_GRID } from "../lib/masonry";
 
 /**
  * Generate asset (Figma 31): New Post's image generator in the Assets drawer. Every image it makes, and every
@@ -119,7 +120,6 @@ const originalLine = computed(() => (props.reuse ? `Original · ${when(props.reu
 
 // ---- Preview (Figma 35): shaped like the aspect; Uploads' checkered tiles while painting ----
 const RATIO: Record<Aspect, number> = { "16:9": 16 / 9, "9:16": 9 / 16, "1:1": 1, "4:5": 4 / 5 };
-const GRID: Record<Aspect, [number, number]> = { "16:9": [12, 7], "9:16": [6, 10], "1:1": [8, 8], "4:5": [6, 8] };
 const shownId = ref<string | null>(null);
 const shown = computed(() => onOriginal.value ? null : made.value.find((i) => i.id === shownId.value) ?? made.value[0] ?? null);
 const revealing = ref(false);
@@ -370,7 +370,7 @@ async function upload(file: File | undefined) {
       <img v-if="reuse && onOriginal" :src="aiImageUrl(reuse.original.id)" alt="The original photo" class="size-full object-cover" />
       <img v-else-if="shown" :src="aiImageUrl(shown.id)" :alt="shown.prompt || 'Generated image'" class="size-full object-cover" />
       <span v-else-if="!tilesOn" class="absolute inset-0 grid place-items-center px-4 text-center text-cap text-fg-3">Your image appears here</span>
-      <GeneratingTiles v-if="tilesOn" :key="String(generating)" :src="tilesSrc" :grid="GRID[boxAspect]" :revealing="revealing" :steps="genJob.steps.value" />
+      <GeneratingTiles v-if="tilesOn" :key="String(generating)" :src="tilesSrc" :grid="TILE_GRID[boxAspect]" :revealing="revealing" :steps="genJob.steps.value" />
       <!-- The result line lies over the preview's lower edge, so nothing below moves. Stop lives in the model bar. -->
       <div v-if="!generating && genJob.state.value && genJob.state.value !== 'working'" class="absolute inset-x-2 bottom-2 flex justify-center">
         <AiStatus class="max-w-full rounded-md bg-black/75 px-2.5 py-1" :state="genJob.state.value" :label="genJob.label.value" @retry="generate" />

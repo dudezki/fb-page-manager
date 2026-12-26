@@ -32,7 +32,7 @@ import {
 import { photoPostStats } from "../studio/postStats.js";
 import { addAssetsToDraft } from "../assets/assets.js";
 import { ENVIRONMENT_IDS, ENVIRONMENTS, MOOD_IDS, MOOD_PRESETS, OUTFIT_COLOURS, PLACE_IDS, PLACE_PRESETS, SHOT_IDS as PHOTO_SHOT_IDS, SHOT_PRESETS } from "../studio/presets.js";
-import { MAX_PHOTOS, clearDraft, createDraft, removeReference, setReference, deleteDraft, DraftFields, getPhotoPost, listPhotoPosts, postedMeta, publishDraft, cancelSchedule, scheduleDraft, settleScheduled, updateDraft } from "../studio/photoPosts.js";
+import { MAX_PHOTOS, chooseNewest, clearDraft, createDraft, removeReference, setReference, deleteDraft, DraftFields, getPhotoPost, listPhotoPosts, postedMeta, publishDraft, cancelSchedule, scheduleDraft, settleScheduled, updateDraft } from "../studio/photoPosts.js";
 import { listOwnPresets, presetId } from "../studio/ownPresets.js";
 import { suggestSlots } from "../analytics/stats.js";
 import { forPlan } from "../spend/context.js";
@@ -339,8 +339,7 @@ export async function studioRoutes(app: FastifyInstance) {
       const image = await forPlan(post.planId, () =>
         generatePostImage(post.pageId, user.id, { ...body, character, modelId, postId: post.id, extra: post }, stop),
       );
-      // The newest image becomes the chosen one, saved with the draft.
-      return { image, post: await updateDraft(post, { imageId: image.id }) };
+      return { image, post: await chooseNewest(post.id, image.id) };
     }),
   );
 
@@ -373,7 +372,7 @@ export async function studioRoutes(app: FastifyInstance) {
       if (post.status !== "draft") throw new HttpError(409, "This post is already on Facebook.");
       const body = parse(Jpeg.strict(), req.body);
       const image = await uploadImage({ pageId: post.pageId, userId: user.id, purpose: "post", characterId: null, jpeg: Buffer.from(body.jpeg, "base64"), postId: post.id });
-      return { image, post: await updateDraft(post, { imageId: image.id }) };
+      return { image, post: await chooseNewest(post.id, image.id) };
     }),
   );
 
