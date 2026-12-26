@@ -32,7 +32,7 @@ const shown = computed(() => (state.value ? state.value.on || !!twin.value : !!s
 const more = computed(() => {
   const t = twin.value;
   if (!t || !t.canGiveMore || t.needsReconnect || !state.value?.on) return null;
-  const parts = [...(t.access.manage ? [] : ["edit and delete videos", "answer comments"]), ...(t.access.analytics ? [] : ["see the channel's numbers"])];
+  const parts = [...(t.access.manage ? [] : ["edit and delete videos", "answer comments"]), ...(t.access.analytics ? [] : ["see the channel's analytics"])];
   return new Intl.ListFormat("en", { type: "conjunction" }).format(parts);
 });
 /** What the channel waiting to be confirmed would let the app do, beyond uploading. */
