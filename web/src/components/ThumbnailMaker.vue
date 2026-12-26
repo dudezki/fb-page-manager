@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useId, watch } from "vue";
 import type { PostFormat } from "../api";
+import type { AlsoYouTube as Also } from "../composables/useAlsoYouTube";
+import AlsoYouTube from "./AlsoYouTube.vue";
 import { canvasJpeg, fileToCanvas } from "../lib/cropImage";
 import {
   COLORS,
@@ -58,6 +60,8 @@ const props = defineProps<{
   savingLabel?: string;
   /** Offers another way to a frame when the video can't be shown; emits "other". */
   other?: string;
+  /** The checkbox for the video's YouTube copy. */
+  also?: Also;
 }>();
 const open = defineModel<boolean>("open", { required: true });
 const emit = defineEmits<{ use: [jpeg: Blob, source: "frame" | "upload", worded: boolean]; other: [] }>();
@@ -388,6 +392,7 @@ watch(
 onBeforeUnmount(closeVideo);
 
 const drawing = ref(false);
+watch([picture, design], () => props.also?.forget(), { deep: 1 });
 const canUse = computed(() => !!picture.value && (source.value === "upload" ? !measuring.value : !frameLoading.value) && !drawing.value && !props.saving && (!hasWords.value || readyFonts.has(design.value.font)));
 async function use() {
   if (!canUse.value || !picture.value) return;
@@ -454,7 +459,7 @@ defineExpose({
 </script>
 
 <template>
-  <Drawer :open="open" wide title="Thumbnail" :subtitle="subtitle" :locked="saving" @close="open = false">
+  <Drawer :open="open" wide title="Thumbnail" :subtitle="subtitle" :locked="saving || also?.sending" @close="open = false">
     <input ref="fileInput" type="file" accept="image/jpeg,image/png,image/webp" class="hidden" @change="setImage(($event.target as HTMLInputElement).files?.[0])" />
 
     <PicturePanel v-if="!wide" v-bind="panel" v-model:design="design" v-model:time="time" @small="small = $event" @image="chooseImage" @frame="useFrame" @retry="startVideo" @other="emit('other')" />
@@ -631,7 +636,11 @@ defineExpose({
             </button>
           </template>
         </div>
-        <button type="button" class="btn btn-primary max-md:h-[48px] max-md:flex-1" :disabled="!canUse" @click="use">{{ saving ? (savingLabel ?? "Saving…") : (useLabel ?? "Use as thumbnail") }}</button>
+        <AlsoYouTube v-if="also" class="max-md:!order-none" :also="also" :disabled="saving" />
+        <button v-if="!also?.failed" type="button" class="btn btn-primary max-md:h-[48px] max-md:flex-1" :disabled="!canUse" @click="use">
+          <template v-if="saving">{{ also?.on ? "Saving…" : (savingLabel ?? "Saving…") }}</template>
+          <span v-else><template v-if="also?.on">Use on <span class="md:hidden">both</span><span class="max-md:hidden">Facebook and YouTube</span></template><template v-else>{{ useLabel ?? "Use as thumbnail" }}</template></span>
+        </button>
       </div>
     </template>
   </Drawer>

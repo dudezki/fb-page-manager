@@ -7,7 +7,7 @@ import { getPage } from "../facebook/pages.js";
 import { inWorkspace } from "../workspace.js";
 import { youtubeOpen } from "../youtube/access.js";
 import { confirmChannel, disconnectChannel, dropAttempts, finishConnect, getTwin, otherConnectedPages, pendingChannel, saveTwinSettings, startConnect, type ConnectOutcome } from "../youtube/channels.js";
-import { copiesOn, dropFile, facebookCopy, finishFile, laterState, sendLater, startFile, uploadsNow } from "../youtube/later.js";
+import { copiesOn, dropFile, facebookCopy, finishFile, laterState, sendLater, startFile, thumbnailOnYouTube, uploadsNow } from "../youtube/later.js";
 import { cancelCopy, getCopy, retryCopy } from "../youtube/plan.js";
 import { releaseCopy, sweepFiles } from "../youtube/upload.js";
 import { errorReply, HttpError, parse } from "./api.js";
@@ -167,7 +167,7 @@ export async function youtubeRoutes(app: FastifyInstance) {
     route(async (req) => {
       const { pageId } = await pageOf(req);
       const [twin, copies] = await Promise.all([getTwin(pageId), copiesOn(pageId)]);
-      return { canSend: youtubeOpen() && !!twin && !twin.needsReconnect, copies };
+      return { canSend: youtubeOpen() && !!twin && !twin.needsReconnect, reconnect: youtubeOpen() && !!twin?.needsReconnect, copies };
     }),
   );
   const VIDEO = "/api/pages/:id/videos/:videoId/youtube";
@@ -186,6 +186,19 @@ export async function youtubeRoutes(app: FastifyInstance) {
       const { source, file, ...ask } = parse(YouTubeAskSchema.extend({ source: z.enum(["stored", "facebook", "upload"]), file: z.string().max(400).optional() }), req.body);
       await sendLater(v, ask, source, file);
       return laterState(v);
+    }),
+  );
+  // A new thumbnail for the copy there. Facebook gets it first, in its own request, so this one can be tried again alone.
+  app.post(
+    `${VIDEO}/thumbnail`,
+    { bodyLimit: 4 * 1024 * 1024 }, // JPEG as base64; stays under Vercel's 4.5 MB request limit
+    route(async (req) => {
+      const { id: userId } = requireOwner(req);
+      const v = await videoOf(req);
+      const { jpeg } = parse(z.object({ jpeg: z.string().min(4).max(4_000_000).regex(/^[A-Za-z0-9+/=]+$/) }).strict(), req.body);
+      await throttle(`youtube-thumbnail:${userId}`, 30, 60);
+      await thumbnailOnYouTube(v, Buffer.from(jpeg, "base64"));
+      return { ok: true };
     }),
   );
   app.post(

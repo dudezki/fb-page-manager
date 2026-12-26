@@ -26,6 +26,7 @@ import MatchLine from "./MatchLine.vue";
 import { useOlderVideos } from "../../composables/useOlderVideos";
 import { isAway } from "../../lib/attention";
 import { youtubeApi, type CopyMark } from "../../lib/youtubeApi";
+import { useAlsoYouTube } from "../../composables/useAlsoYouTube";
 import { useYouTubeStore } from "../../stores/youtube";
 import { usePlayerStore } from "../../stores/player";
 import { matches, postText, wordsOf } from "../../lib/search";
@@ -422,6 +423,7 @@ function putBack(videoId: string, thumbnail: string | null) {
 // ---- YouTube (Figma 86): which videos are there or on their way, and sending one -----------------------------
 const copies = ref<Record<string, CopyMark>>({});
 const canSendToYouTube = ref(false);
+const lostYouTube = ref(false); // the channel has to be connected again
 const youtube = useYouTubeStore();
 let copiesTimer: ReturnType<typeof setTimeout> | undefined;
 async function loadCopies() {
@@ -433,6 +435,7 @@ async function loadCopies() {
     if (page.value?.id !== id) return;
     copies.value = r.copies;
     canSendToYouTube.value = r.canSend;
+    lostYouTube.value = r.reconnect;
   } catch {
     // The list does its job without them.
   }
@@ -444,7 +447,7 @@ watch(() => youtube.uploads, (list) => {
   for (const u of list) if (u.videoId && u.pageId === page.value?.id) copies.value[u.videoId] = { status: u.status, progress: u.progress, url: u.url };
 });
 const MOVING = new Set(["waiting", "queued", "uploading", "processing"]);
-watch(() => page.value?.id, () => ((copies.value = {}), (canSendToYouTube.value = false), void loadCopies()), { immediate: true });
+watch(() => page.value?.id, () => ((copies.value = {}), (canSendToYouTube.value = lostYouTube.value = false), void loadCopies()), { immediate: true });
 onBeforeUnmount(() => clearTimeout(copiesTimer));
 const failedCopy = (v: PageVideo) => ["failed", "refused"].includes(copies.value[v.id]?.status ?? "");
 /** There and watchable: YouTube gives a link while it is still processing, which is too early. */
@@ -481,6 +484,30 @@ const chosen = ref<string | null>(null);
 const busy = ref<"loading" | "applying" | null>(null);
 const panelError = ref<string | null>(null);
 const done = ref<string | null>(null); // video id that just got a new thumbnail
+const doneBoth = ref(false); // YouTube has it too
+const also = useAlsoYouTube(
+  ({ videoId }) => {
+    const c = copies.value[videoId];
+    if (!c || (!canSendToYouTube.value && !lostYouTube.value)) return "none";
+    if (MOVING.has(c.status)) return "waiting";
+    return c.status !== "done" || !c.url ? "none" : lostYouTube.value ? "reconnect" : "ready";
+  },
+  // Tried again, and YouTube took it.
+  () => {
+    const id = also.video?.videoId;
+    if (id) said(id, true);
+    artOpen.value = makerOpen.value = false;
+  },
+);
+/** After Facebook took a picture. False when YouTube was asked for too and refused. */
+async function alsoYouTube(video: PageVideo, thumbnail: string | null, wanted: boolean, jpeg: string): Promise<boolean> {
+  updated(video, thumbnail);
+  if (!wanted) return true;
+  const ok = await also.send(jpeg);
+  if (ok) said(video.id, true);
+  else void loadCopies(); // the connection may be what was lost
+  return ok;
+}
 
 function close() {
   artOpen.value = false;
@@ -510,6 +537,7 @@ const artFor = ref<{ video: PageVideo; pageId: string } | null>(null);
 const artOpen = ref(false);
 async function openArtwork(v: PageVideo) {
   artFor.value = { video: v, pageId: page.value!.id };
+  also.start({ pageId: page.value!.id, videoId: v.id });
   await nextTick(); // the drawer has to be there, closed, to slide in
   artOpen.value = true;
 }
@@ -522,15 +550,24 @@ const artHost = computed<ArtworkHost>(() => {
     generate: (body, signal) => api.generateArtwork(pageId, video.id, video.kind, body, signal),
     remove: api.deleteArtwork,
     src: artworkUrl,
-    use: async (a, jpeg) => updated(video, (await api.useArtwork(a.id, jpeg)).thumbnail),
+    use: async (a, jpeg) => {
+      const wanted = also.on;
+      return alsoYouTube(video, (await api.useArtwork(a.id, jpeg)).thumbnail, wanted, jpeg);
+    },
   };
 });
 
 function updated(v: PageVideo, thumbnail: string | null) {
   v.thumbnail = thumbnail ?? v.thumbnail;
-  done.value = v.id;
+  said(v.id, false);
   void loadResults(); // the old mark no longer speaks for this thumbnail
-  setTimeout(() => done.value === v.id && (done.value = null), 6000);
+}
+let doneTimer: ReturnType<typeof setTimeout> | undefined;
+function said(id: string, both: boolean) {
+  done.value = id;
+  doneBoth.value = both;
+  clearTimeout(doneTimer);
+  doneTimer = setTimeout(() => (done.value = null), 6000);
 }
 
 async function apply(v: PageVideo) {
@@ -560,6 +597,7 @@ const imageInput = ref<HTMLInputElement | null>(null);
 let imageFor: PageVideo | null = null;
 
 async function make(v: PageVideo, image?: File) {
+  also.start({ pageId: page.value!.id, videoId: v.id });
   if (making.value?.id !== v.id) {
     making.value = v;
     makerSize.value = { width: null, height: null };
@@ -594,9 +632,10 @@ async function saveMade(jpeg: Blob, source: "frame" | "upload", worded: boolean)
   makerSaving.value = true;
   makerError.value = null;
   try {
-    const r = await api.useImage(page.value.id, v.id, await blobBase64(jpeg), source === "upload" ? "upload" : worded ? "frame_text" : "frame");
-    updated(v, r.thumbnail);
-    makerOpen.value = false;
+    const wanted = also.on;
+    const picture = await blobBase64(jpeg);
+    const r = await api.useImage(page.value.id, v.id, picture, source === "upload" ? "upload" : worded ? "frame_text" : "frame");
+    if (await alsoYouTube(v, r.thumbnail, wanted, picture)) makerOpen.value = false;
   } catch (e) {
     makerError.value = e instanceof Error ? e.message : String(e);
   } finally {
@@ -895,7 +934,7 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
             <img v-if="v.thumbnail" :src="v.thumbnail" alt="" class="size-full" :class="v.kind === 'reel' ? 'object-contain' : 'object-cover'" loading="lazy" />
             <span v-else class="flex flex-col items-center gap-1 text-cap text-fg-3"><Icon name="image" /> No thumbnail</span>
             <VideoPlayer v-if="page && v.playable !== false" compact :page-id="page.id" :video-id="v.id" :label="label(v)" :length-sec="v.lengthSec" :current="false" @start="openDialog(v)" />
-            <span v-if="done === v.id" class="absolute inset-x-0 bottom-0 bg-ok-soft/90 py-0.5 text-center text-cap text-ok" role="status">Updated</span>
+            <span v-if="done === v.id" class="absolute inset-x-0 bottom-0 bg-ok-soft/90 py-0.5 text-center text-cap text-ok" :role="doneBoth ? undefined : 'status'">Updated</span>
           </div>
 
           <div class="min-w-0 flex-1">
@@ -913,6 +952,7 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
               </a>
               <span v-if="copies[v.id] && !failedCopy(v)" class="whitespace-nowrap"> · <YouTubeMark v-if="onYouTube(v)" :url="copies[v.id]!.url!" :label="label(v)" /><template v-else>{{ copyText(v) }}</template></span>
             </p>
+            <p v-if="done === v.id && doneBoth" class="mt-0.5 text-cap text-ok" role="status">Thumbnail updated on Facebook and YouTube</p>
             <p v-if="failedCopy(v) && !planned(v)" class="mt-0.5 text-cap text-bad">YouTube upload failed. <button type="button" class="relative font-medium underline max-md:after:absolute max-md:after:-inset-x-2 max-md:after:-inset-y-3.5 max-md:after:content-['']" aria-haspopup="dialog" @click="toYouTube(v)">See why</button></p>
             <p v-if="refused[v.id] || pinFailed[v.id]" role="alert" class="mt-1 text-cap text-bad">{{ refused[v.id] || pinFailed[v.id] }}</p>
             <p v-if="(counts(v) || marks.has(v.id)) && !planned(v)" class="tnum mt-1.5 flex items-center gap-3 text-cap text-fg-2">
@@ -1040,7 +1080,7 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
                   <p v-if="v.playable === false" class="tnum mt-0.5 text-cap text-fg-2">{{ about(v) }}</p>
                   <p v-else-if="hasAction(v)" class="tnum mt-0.5 text-cap text-fg-2 md:hidden">{{ about(v) }}</p>
                   <p v-if="refused[v.id] || pinFailed[v.id]" role="alert" class="mt-0.5 text-cap text-bad [overflow-wrap:anywhere]">{{ refused[v.id] || pinFailed[v.id] }}</p>
-                  <p v-if="done === v.id" class="mt-0.5 text-cap text-ok" role="status">Thumbnail updated</p>
+                  <p v-if="done === v.id" class="mt-0.5 text-cap text-ok" role="status">Thumbnail updated<template v-if="doneBoth"> on Facebook and YouTube</template></p>
                 </template>
               </template>
               <template v-if="hasAction(v)" #action>
@@ -1204,6 +1244,7 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
     use-label="Use on Facebook"
     saving-label="Sending to Facebook…"
     other="Facebook's frames"
+    :also="also"
     @use="saveMade"
     @other="facebookFrames"
   />
@@ -1247,6 +1288,7 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
     :kind="artFor.video.kind"
     :host="artHost"
     :cover="artFor.video.thumbnail"
+    :also="also"
     use-label="Use on Facebook"
     using-label="Sending to Facebook…"
     @close="artOpen = false"

@@ -21,7 +21,7 @@ The **platform admin** is the first workspace's super admin (`users.is_platform_
 | Invite people, assign Pages, set daily limits | ✓ | – |
 | Answer access requests (Settings › People; platform admin only): approve with an invite, or decline. Anyone can ask from the sign-in page (`/request-access`); the super admin gets an email, up to 20 a day | ✓ | – |
 | Publish and schedule | ✓ | – |
-| YouTube twin (`docs/youtube.md`): connect or disconnect a Page's channel, turn automatic sync on or off, send a movie there with its Facebook post or a published video later, try again or stop it | ✓ | – |
+| YouTube twin (`docs/youtube.md`): connect or disconnect a Page's channel, turn automatic sync on or off, send a movie there with its Facebook post or a published video later, try again or stop it, change its thumbnail there | ✓ | – |
 | Generate the Home AI strategy | ✓ | – |
 | See everyone's uploads, views and AI artwork spend on Home (all Pages, super admin included) | ✓ | – |
 | Upload movies, write descriptions, generate captions | ✓ (no limits) | Assigned Pages only, within daily limits |

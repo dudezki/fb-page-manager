@@ -8,6 +8,8 @@ import { formatCost, modelById, useImageModelChoice } from "../lib/imageModels";
 import { bestShape } from "../lib/shapes";
 import { useStopGeneration } from "../lib/stopGeneration";
 import { useAppStore } from "../stores/app";
+import type { AlsoYouTube as Also } from "../composables/useAlsoYouTube";
+import AlsoYouTube from "./AlsoYouTube.vue";
 import ArtDirectionFields from "./ArtDirectionFields.vue";
 import DraftHoverCard from "./DraftHoverCard.vue";
 import Drawer from "./Drawer.vue";
@@ -24,8 +26,8 @@ export interface ArtworkHost {
   generate: (body: ArtworkRequest, signal: AbortSignal) => Promise<{ artwork: Artwork }>;
   remove: (id: string) => Promise<unknown>;
   src: (id: string) => string;
-  /** Makes the draft the thumbnail. The drawer closes once this resolves. */
-  use: (a: Artwork, jpeg: string) => Promise<void>;
+  /** Makes the draft the thumbnail. The drawer closes once this resolves, unless it says false. */
+  use: (a: Artwork, jpeg: string) => Promise<boolean | void>;
 }
 
 /**
@@ -42,6 +44,8 @@ const props = defineProps<{
   cover?: string | null;
   useLabel: string;
   usingLabel: string;
+  /** The checkbox for the video's YouTube copy. */
+  also?: Also;
 }>();
 const emit = defineEmits<{ close: [] }>();
 const store = useAppStore();
@@ -221,27 +225,29 @@ const draftLabel = (a: Artwork) =>
   [`${modelById(a.model)?.label ?? "Draft"} draft from ${day(a.createdAt)}`, a.refsUsed ? "made from a reference" : "", a.rating ? `rated ${a.rating} of 5` : "not rated", formatCost(a.costUsd), a.appliedAt ? "used" : ""].filter(Boolean).join(", ");
 const draftHover = useDraftHover();
 
+const locked = computed(() => busy.value === "saving" || !!props.also?.sending);
+watch(chosenId, () => props.also?.forget());
 async function save() {
   const a = chosen.value;
   if (!a || !canvas.value || drawnId.value !== a.id) return;
   busy.value = "saving";
   error.value = null;
   try {
-    await props.host.use(a, await canvasJpegBase64(canvas.value));
+    const finished = await props.host.use(a, await canvasJpegBase64(canvas.value));
     busy.value = null;
-    emit("close");
+    if (finished !== false) emit("close");
   } catch (e) {
     error.value = message(e);
     busy.value = null;
   }
 }
 function close() {
-  if (busy.value !== "saving") emit("close"); // closing mid-generation stops it (see the watcher on `open`)
+  if (!locked.value) emit("close"); // closing mid-generation stops it (see the watcher on `open`)
 }
 </script>
 
 <template>
-  <Drawer :open="open" :locked="busy === 'saving'" title="Generate artwork" :subtitle="subtitle" wide @close="close">
+  <Drawer :open="open" :locked="locked" title="Generate artwork" :subtitle="subtitle" wide @close="close">
     <p v-if="error" role="alert" class="notice notice-bad mb-3">{{ error }}</p>
     <slot name="intro" />
     <div class="studio" :class="RATIO[boxAspect] < 1 ? 'tall' : 'flat'">
@@ -344,11 +350,14 @@ function close() {
     </div>
 
     <template #footer>
-      <button v-if="drafts.length" type="button" class="btn btn-primary max-md:flex-1" :disabled="!chosen || drawnId !== chosenId || !!busy" @click="save">
+      <button v-if="drafts.length && !also?.failed" type="button" class="btn btn-primary max-md:flex-1" :disabled="!chosen || drawnId !== chosenId || !!busy" @click="save">
         <Icon name="check" />
-        {{ busy === "saving" ? usingLabel : useLabel }}
+        <template v-if="busy === 'saving'">{{ also?.on ? "Saving…" : usingLabel }}</template>
+        <span v-else><template v-if="also?.on">Use on <span class="md:hidden">both</span><span class="max-md:hidden">Facebook and YouTube</span></template><template v-else>{{ useLabel }}</template></span>
       </button>
-      <button type="button" class="btn btn-ghost" :disabled="busy === 'saving'" @click="close">Cancel</button>
+      <AlsoYouTube v-if="also?.failed" :also="also" />
+      <button v-if="!also?.failed" type="button" class="btn btn-ghost" :disabled="locked" @click="close">Cancel</button>
+      <AlsoYouTube v-if="also && !also.failed && drafts.length" class="md:ml-3" :also="also" :disabled="!!busy" />
     </template>
   </Drawer>
 </template>
