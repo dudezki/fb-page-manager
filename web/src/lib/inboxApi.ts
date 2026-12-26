@@ -123,6 +123,15 @@ export interface Insight {
   costUsd: number | null;
 }
 
+/** A message in English. `same`: it already was. The server stores nothing. */
+export interface ItemTranslation {
+  text: string;
+  language: string;
+  same: boolean;
+  provider: string;
+  costUsd: number | null;
+}
+
 export interface ThreadDetail {
   thread: InboxThread;
   items: InboxItem[];
@@ -175,6 +184,11 @@ export const inboxApi = {
   discardDraft: (id: string) => request<{ ok: true }>("DELETE", `/api/inbox/threads/${enc(id)}/draft`),
   aiDraft: (id: string, body: { instruction?: string; current?: string }, signal?: AbortSignal) =>
     request<{ text: string; provider: string; draft: InboxDraft | null }>("POST", `/api/inbox/threads/${enc(id)}/draft`, body, signal),
+  /** A person's message or comment, in English. */
+  translate: (itemId: string, signal?: AbortSignal) => request<ItemTranslation>("POST", `/api/inbox/items/${enc(itemId)}/translate`, {}, signal),
+  /** The draft in the person's language, saved as the draft. `draft` is null when it already was in it. */
+  translateDraft: (id: string, text: string, signal?: AbortSignal) =>
+    request<{ text: string; language: string; provider: string; costUsd: number | null; draft: InboxDraft | null }>("POST", `/api/inbox/threads/${enc(id)}/draft/translate`, { text }, signal),
   draftPrompt: (id: string, body: { instruction?: string; current?: string }) =>
     request<{ system: string; prompt: string; provider: string }>("POST", `/api/inbox/threads/${enc(id)}/draft/prompt`, body),
   saveNotes: (id: string, notes: string, readThrough?: string) =>
@@ -192,6 +206,12 @@ export const inboxApi = {
   hide: (itemId: string, hidden: boolean) => request<ThreadDetail>("POST", `/api/inbox/items/${enc(itemId)}/hide`, { hidden }),
   like: (itemId: string) => request<ThreadDetail>("POST", `/api/inbox/items/${enc(itemId)}/like`, {}),
 };
+
+/** "Sent a photo" and the like stand in for a message without words. */
+const STAND_IN = /^Sent (an attachment|a photo|\d+ photos|a video|a voice message|a sticker|a file|\d+ files)$/;
+export const isStandIn = (i: InboxItem) => !!i.attachments.length && STAND_IN.test(i.text.trim());
+/** A person's own words, not only emoji, numbers or links: worth translating. Same rule as the server. */
+export const canTranslate = (i: InboxItem) => !i.fromPage && !isStandIn(i) && /\p{L}/u.test(i.text.replace(/(?:https?:\/\/|www\.)\S+/gi, " "));
 
 /** Short bracketed gaps the AI leaves for facts it doesn't know, e.g. "[café name]". Same rule as the server. */
 const GAP = /\[([^[\]\n]{1,40})\](?!\()/gu;

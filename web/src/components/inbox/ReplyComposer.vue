@@ -10,6 +10,7 @@ import AiStatus from "../AiStatus.vue";
 import CaptionTools from "../CaptionTools.vue";
 import Drawer from "../Drawer.vue";
 import Icon, { type IconName } from "../Icon.vue";
+import IconButton from "../IconButton.vue";
 import { textDiff } from "../pageData/textDiff";
 import PhotoPicker from "./PhotoPicker.vue";
 import { aiImageUrl } from "../../api";
@@ -17,12 +18,12 @@ import { useAiJob } from "../../composables/useAiJob";
 import { useAppStore } from "../../stores/app";
 import { useAiReady } from "../../lib/aiReady";
 import { modelName, replyCost } from "../../lib/automationApi";
-import { ApiError, findGaps, gapParts, INBOX_LIMITS, inboxApi, type SavedReply, type ThreadDetail } from "../../lib/inboxApi";
+import { ApiError, canTranslate, findGaps, gapParts, INBOX_LIMITS, inboxApi, type SavedReply, type ThreadDetail } from "../../lib/inboxApi";
 
 /**
  * The reply box (concept 27d): one text box with a wand and Send, like Teams. The wand opens the AI: say what to
  * write or pick an action. A draft lands in the box as plain text; a rewrite of your text shows as a diff first
- * (Keep or Undo). Nothing is sent without pressing Send. The text saves as a draft while typing.
+ * (Keep or Undo). The translate icon turns your text into the person's language the same way. Nothing is sent without pressing Send. The text saves as a draft while typing.
  *
  * mode (messages only): "open" sends normally. "agent" and "closed" are past Facebook's 24 hours: until Meta
  * approves this app's Human Agent permission the reply is copied and sent from Facebook.
@@ -179,12 +180,6 @@ const actions = computed<{ section: string | null; items: Action[] }[]>(() =>
             { label: "Warmer", icon: "heart", instruction: "Make it warmer and friendlier.", rewrite: true },
             { label: `More playful, as ${props.pageName}`, icon: "sparkles", instruction: `Make it more playful, in ${props.pageName}'s voice.`, rewrite: true },
             { label: "Fix spelling and grammar", icon: "check", instruction: "Fix spelling and grammar only. Change nothing else.", rewrite: true },
-            {
-              label: `Match ${first.value}'s language`,
-              icon: "user",
-              instruction: `Write it in the same language, or mix of languages (for example Taglish), that ${first.value} writes in.`,
-              rewrite: true,
-            },
           ],
         },
         { section: null, items: [{ label: "Start over from the chat", icon: "refresh", instruction: "", rewrite: false }] },
@@ -276,34 +271,69 @@ const working = computed(() => job.state.value === "working");
 let ctl: AbortController | null = null;
 const stoppedNote = ref(false);
 /** A rewrite waiting for Keep or Undo: the text before and after, and what was asked. */
-const review = ref<{ before: string; after: string; label: string } | null>(null);
+const review = ref<{ before: string; after: string; label: string; provider: string | null } | null>(null);
+/** What "Try again" does after a failure. */
+let retry: () => void = openMenu;
 
-async function run(a: Action) {
-  if (working.value) return;
-  closeMenu(false);
-  ctl = new AbortController();
-  error.value = null;
-  stoppedNote.value = false;
-  const before = text.value;
-  const rewrite = a.rewrite && !!before.trim();
+function run(a: Action) {
+  const rewrite = a.rewrite && !!text.value.trim();
   const fanItems = props.detail.items.filter((i) => !i.fromPage).length;
-  job.start(
-    rewrite
+  return ask({
+    rewrite,
+    steps: rewrite
       ? [`${a.label}…`]
       : [
           `Reading ${fanItems} ${isMessage.value ? "message" : "comment"}${fanItems === 1 ? "" : "s"}${props.detail.notes.trim() ? ", your notes" : ""} and ${props.pageName}'s persona…`,
           `Writing as ${props.pageName}…`,
         ],
-  );
+    retry: openMenu,
+    call: async (signal, before) => ({ ...(await inboxApi.aiDraft(thread.value.id, { instruction: a.instruction || undefined, current: rewrite ? before : undefined }, signal)), label: a.label }),
+  });
+}
+
+// ---- Translating the draft into the person's language: a rewrite like any other, so Keep or Undo ----------
+const their = computed(() => (thread.value.personName ? `${first.value}'s` : "their"));
+/** Only when they have written words that show their language. */
+const canMatch = computed(() => aiReady.value && props.detail.items.some(canTranslate));
+function translate() {
+  if (!text.value.trim() || review.value || sending.value) return;
+  return ask({
+    rewrite: true,
+    steps: [`Translating to ${their.value} language…`],
+    retry: translate,
+    call: async (signal, before) => {
+      const r = await inboxApi.translateDraft(thread.value.id, before, signal);
+      return { ...r, label: r.draft ? [`Translated to ${r.language || `${their.value} language`}`, replyCost(r.costUsd)].filter(Boolean).join(" · ") : `Already in ${r.language || `${their.value} language`}`, same: !r.draft };
+    },
+  });
+}
+
+/** One AI request on the box. A rewrite waits for Keep or Undo; a new draft goes straight in. */
+async function ask(o: {
+  rewrite: boolean;
+  steps: string[];
+  retry: () => void;
+  call: (signal: AbortSignal, before: string) => Promise<{ text: string; provider: string; label: string; same?: boolean }>;
+}) {
+  if (working.value) return;
+  closeMenu(false);
+  retry = o.retry;
+  ctl = new AbortController();
+  error.value = null;
+  stoppedNote.value = false;
+  const before = text.value;
+  const providerBefore = provider.value;
+  job.start(o.steps);
   await save();
   try {
-    const r = await inboxApi.aiDraft(thread.value.id, { instruction: a.instruction || undefined, current: rewrite ? before : undefined }, ctl.signal);
+    const r = await o.call(ctl.signal, before);
+    if (r.same) return job.done(r.label);
     provider.value = r.provider;
     autoRun.value = null;
     job.clear();
-    if (rewrite && r.text !== before) {
+    if (o.rewrite && r.text !== before) {
       // The server saved the new text as the draft; Undo saves the old one back.
-      review.value = { before, after: r.text, label: a.label };
+      review.value = { before, after: r.text, label: r.label, provider: providerBefore };
       text.value = saved = r.text;
     } else {
       text.value = saved = r.text;
@@ -358,6 +388,7 @@ async function keep() {
 async function undo() {
   if (!review.value) return;
   text.value = review.value.before;
+  provider.value = review.value.provider;
   review.value = null;
   await save();
   await nextTick();
@@ -646,7 +677,7 @@ function onBoxKey(e: KeyboardEvent) {
       </div>
 
       <!-- Wraps on phones when the send button is long ("Copy and open Facebook"). -->
-      <div class="flex flex-wrap items-center gap-1.5 p-1.5">
+      <div class="flex flex-wrap items-center gap-1.5 p-1.5 max-md:gap-0.5">
         <button
           ref="wandBtn"
           type="button"
@@ -681,9 +712,11 @@ function onBoxKey(e: KeyboardEvent) {
           >
             <Icon name="list" :size="16" />
           </button>
+          <IconButton v-if="canMatch" small side="top" :label="`Translate to ${their} language`" :disabled="!text.trim() || sending" @click="translate"><Icon name="translate" /></IconButton>
         </template>
         <AiStatus v-if="working" state="working" :steps="job.steps.value" :started-at="job.startedAt.value" class="min-w-0 flex-1" />
-        <span v-else-if="review" class="min-w-0 flex-1 truncate text-cap text-fg-3">{{ review.label }}{{ provider ? ` · ${provider}` : "" }}</span>
+        <AiStatus v-else-if="job.state.value === 'done'" state="done" :label="job.label.value" class="min-w-0 flex-1" />
+        <span v-else-if="review" class="min-w-0 flex-1 truncate text-cap text-fg-3">{{ review.label }}{{ provider ? ` · ${modelName(provider)}` : "" }}</span>
         <span v-else-if="text && provider && !autoLine" class="min-w-0 flex-1 truncate text-cap text-fg-3">AI draft · {{ provider }}</span>
         <span v-else class="flex-1" />
 
@@ -709,7 +742,7 @@ function onBoxKey(e: KeyboardEvent) {
     </div>
 
     <p v-if="review" class="text-cap text-fg-3">Send comes back once you keep or undo.</p>
-    <AiStatus v-if="job.state.value === 'failed'" state="failed" :label="job.label.value" class="min-w-0" @retry="openMenu" />
+    <AiStatus v-if="job.state.value === 'failed'" state="failed" :label="job.label.value" class="min-w-0" @retry="retry()" />
     <p v-if="stoppedNote" class="text-cap text-fg-3">The provider may still charge for this draft.</p>
     <p v-if="gapLine" :id="`${uid}-gap`" class="flex items-start gap-1.5 text-small text-warn"><Icon name="alert" class="mt-0.5 shrink-0" /> {{ gapLine }}</p>
     <slot />
