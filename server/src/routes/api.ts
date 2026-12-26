@@ -114,6 +114,7 @@ import { WardrobeError } from "../studio/wardrobe.js";
 import { youtubeOpen } from "../youtube/access.js";
 import { channelsByPage } from "../youtube/channels.js";
 import { YouTubeError } from "../youtube/google.js";
+import { channelArtwork, generateForChannelVideo, useChannelArtwork } from "../youtube/library.js";
 import { YouTubeAskSchema } from "./youtubeAsk.js";
 import { saveThumbnailDefault, ThumbnailDesignSchema, thumbnailDefaults } from "../thumbnailDefaults.js";
 
@@ -1152,6 +1153,43 @@ export async function apiRoutes(app: FastifyInstance) {
           await artworkReferences(body.reference, p.id, user.role === "owner"),
         ),
       };
+    }),
+  );
+
+  // The same drawer for a video on the Page's YouTube channel. Drafts are rated, shown and deleted by the routes below.
+  const ChannelVideoParams = z.object({ id: z.string().min(1).max(100), videoId: z.string().regex(/^[A-Za-z0-9_-]{6,20}$/, "Invalid video id") });
+  app.get(
+    "/api/pages/:id/youtube/videos/:videoId/artwork",
+    route(async (req) => {
+      await ownedPage(req);
+      const p = parse(ChannelVideoParams, req.params);
+      return { artwork: await channelArtwork(p.id, p.videoId) };
+    }),
+  );
+  app.post(
+    "/api/pages/:id/youtube/videos/:videoId/artwork",
+    { bodyLimit: 4 * 1024 * 1024 }, // may carry a reference photo as base64; stays under Vercel's 4.5 MB request limit
+    route(async (req, reply) => {
+      const user = requireOwner(req);
+      await ownedPage(req);
+      const p = parse(ChannelVideoParams, req.params);
+      const body = parse(z.object({ kind: z.enum(["video", "reel"]), model: ImageModelParam, aspect: z.enum(ASPECTS).optional(), ...ArtDirectionFields, reference: ArtworkReference.optional() }).strict(), req.body);
+      return {
+        artwork: await generateForChannelVideo(p.id, p.videoId, body.kind, user.id, await pickModel(body.model), body.aspect, stopSignal(req, reply), body, await artworkReferences(body.reference, p.id, true)),
+      };
+    }),
+  );
+  app.post(
+    "/api/pages/:id/youtube/videos/:videoId/artwork/:artId/use",
+    { bodyLimit: 4 * 1024 * 1024 }, // titled JPEG as base64
+    route(async (req) => {
+      const user = requireOwner(req);
+      await ownedPage(req);
+      const p = parse(ChannelVideoParams.extend({ artId: z.string().uuid() }), req.params);
+      const body = parse(z.object({ titledJpeg: z.string().max(4_000_000).regex(/^[A-Za-z0-9+/=]+$/).optional() }).strict(), req.body ?? {});
+      await throttle(`youtube-thumbnail:${user.id}`, 30, 60);
+      await useChannelArtwork(p.id, p.videoId, p.artId, body.titledJpeg ? Buffer.from(body.titledJpeg, "base64") : undefined);
+      return { ok: true };
     }),
   );
 

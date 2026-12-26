@@ -295,11 +295,11 @@ export function isoSeconds(d: string | undefined): number | null {
   const m = /^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/.exec(d ?? "");
   return m && d !== "P" ? Number(m[1] ?? 0) * 86400 + Number(m[2] ?? 0) * 3600 + Number(m[3] ?? 0) * 60 + Number(m[4] ?? 0) : null;
 }
-/** The channel a video is on. Null when YouTube has no such video, or it can't be seen with this permission. */
-export async function videoChannel(access: string, id: string): Promise<string | null> {
-  const p = new URLSearchParams({ part: "snippet", id, fields: "items(snippet/channelId)" });
-  const r = await json<{ items?: { snippet?: { channelId?: string } }[] }>(await send(`${API}/videos?${p}`, { headers: bearer(access) }));
-  return r.items?.[0]?.snippet?.channelId ?? null;
+/** A video's channel and its own words. Null when YouTube has no such video, or it can't be seen with this permission. */
+export async function videoWords(access: string, id: string): Promise<{ channelId: string | null; title: string; description: string } | null> {
+  const p = new URLSearchParams({ part: "snippet", id, fields: "items(snippet(channelId,title,description))" });
+  const s = (await json<{ items?: { snippet?: { channelId?: string; title?: string; description?: string } }[] }>(await send(`${API}/videos?${p}`, { headers: bearer(access) }))).items?.[0]?.snippet;
+  return s ? { channelId: s.channelId ?? null, title: s.title ?? "", description: s.description ?? "" } : null;
 }
 
 /** YouTube's own limit for a Short: three minutes, square or upright. */

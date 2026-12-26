@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
-import { api } from "../../api";
+import { api, artworkUrl } from "../../api";
 import { blobBase64 } from "../../lib/cropImage";
+import ArtworkDrawer, { type ArtworkHost } from "../ArtworkDrawer.vue";
 import ThumbnailMaker from "../ThumbnailMaker.vue";
 import { useSkeleton } from "../../composables/useSkeleton";
 import { duration, num } from "../../format";
@@ -219,6 +220,38 @@ function imageChosen(e: Event) {
   input.value = "";
   if (file && imageFor) void make(imageFor, file);
 }
+function said(v: ChannelVideo, picture: Blob) {
+  if (sent.value[v.id]) URL.revokeObjectURL(sent.value[v.id]!);
+  sent.value = { ...sent.value, [v.id]: URL.createObjectURL(picture) };
+  done.value = v.id;
+  clearTimeout(doneTimer);
+  doneTimer = window.setTimeout(() => (done.value = null), 6000);
+}
+// ---- AI artwork: the drawer the Facebook side uses, with drafts kept for the YouTube video ---------------
+const artFor = ref<{ video: ChannelVideo; pageId: string } | null>(null);
+const artOpen = ref(false);
+async function openArt(v: ChannelVideo) {
+  if (!page.value) return;
+  artFor.value = { video: v, pageId: page.value.id };
+  await nextTick(); // the drawer has to be there, closed, to slide in
+  artOpen.value = true;
+}
+const artKind = (v: ChannelVideo) => (v.short ? "reel" : "video");
+const artHost = computed<ArtworkHost>(() => {
+  const { video, pageId } = artFor.value!;
+  return {
+    list: () => youtubeApi.videoArtwork(pageId, video.id),
+    generate: (body, signal) => youtubeApi.generateVideoArtwork(pageId, video.id, artKind(video), body, signal),
+    remove: api.deleteArtwork,
+    src: artworkUrl,
+    use: async (a, jpeg) => {
+      await youtubeApi.useVideoArtwork(pageId, video.id, a.id, jpeg);
+      said(video, await (await fetch(`data:image/jpeg;base64,${jpeg}`)).blob());
+    },
+  };
+});
+/** The video a thumbnail drawer is open for; its row keeps its tools showing. */
+const drawerId = computed(() => (artOpen.value ? artFor.value?.video.id : makerOpen.value ? making.value?.id : null));
 async function saveMade(jpeg: Blob) {
   const v = making.value;
   if (!v || !page.value) return;
@@ -226,12 +259,8 @@ async function saveMade(jpeg: Blob) {
   makerError.value = null;
   try {
     await youtubeApi.videoThumbnail(page.value.id, v.id, await blobBase64(jpeg));
-    if (sent.value[v.id]) URL.revokeObjectURL(sent.value[v.id]!);
-    sent.value = { ...sent.value, [v.id]: URL.createObjectURL(jpeg) };
     makerOpen.value = false;
-    done.value = v.id;
-    clearTimeout(doneTimer);
-    doneTimer = window.setTimeout(() => (done.value = null), 6000);
+    said(v, jpeg);
   } catch (e) {
     makerError.value = e instanceof Error ? e.message : String(e);
   } finally {
@@ -363,6 +392,7 @@ const COLS = "md:grid md:grid-cols-[88px_minmax(0,1fr)_72px_72px] lg:grid-cols-[
               <p v-if="mark(v)" class="mt-1 truncate text-cap max-md:text-small max-md:whitespace-normal xl:hidden" :class="mark(v)!.tone">{{ mark(v)!.text }}</p>
               <p v-if="done === v.id" class="mt-1 text-cap text-ok" role="status">Thumbnail updated on YouTube</p>
               <div class="relative z-10 mt-2 flex flex-wrap gap-1.5 md:hidden">
+                <button type="button" class="btn btn-secondary h-8 text-small max-md:h-[44px]" aria-haspopup="dialog" :aria-label="`Generate artwork for ${v.title}`" @click="openArt(v)"><Icon name="sparkles" /> Generate</button>
                 <button type="button" class="btn btn-secondary h-8 text-small max-md:h-[44px]" aria-haspopup="dialog" :aria-label="`Upload a thumbnail for ${v.title}`" @click="chooseImage(v)"><Icon name="upload" /> Upload</button>
                 <button v-if="frameSrc(v)" type="button" class="btn btn-secondary h-8 text-small max-md:h-[44px]" aria-haspopup="dialog" :aria-label="`Take a frame as the thumbnail for ${v.title}`" @click="make(v)"><Icon name="film" /> Take a frame</button>
               </div>
@@ -388,8 +418,9 @@ const COLS = "md:grid md:grid-cols-[88px_minmax(0,1fr)_72px_72px] lg:grid-cols-[
               </component>
             </span>
             <!-- With a mouse the tools lie over the row's right edge and wait for hover or keyboard focus. Touch screens of that width keep them visible. -->
-            <div class="absolute inset-y-0 right-0 z-10 flex items-center gap-1.5 bg-[linear-gradient(to_right,transparent,var(--color-surface)_2.5rem)] pr-2 pl-14 transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100 max-md:hidden hoverable:opacity-0" :class="making?.id === v.id && makerOpen && 'opacity-100!'">
-              <button type="button" class="btn btn-secondary h-8 text-small max-md:h-[44px]" aria-haspopup="dialog" :aria-label="`Upload a thumbnail for ${v.title}`" @click="chooseImage(v)"><Icon name="upload" /> Upload</button>
+            <div class="absolute inset-y-0 right-0 z-10 flex items-center gap-1.5 bg-[linear-gradient(to_right,transparent,var(--color-surface)_2.5rem)] pr-2 pl-14 transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100 max-md:hidden hoverable:opacity-0" :class="drawerId === v.id && 'opacity-100!'">
+              <button type="button" class="btn btn-secondary h-8 text-small max-md:h-[44px]" aria-haspopup="dialog" :aria-label="`Generate artwork for ${v.title}`" @click="openArt(v)"><Icon name="sparkles" /> Generate</button>
+                <button type="button" class="btn btn-secondary h-8 text-small max-md:h-[44px]" aria-haspopup="dialog" :aria-label="`Upload a thumbnail for ${v.title}`" @click="chooseImage(v)"><Icon name="upload" /> Upload</button>
                 <button v-if="frameSrc(v)" type="button" class="btn btn-secondary h-8 text-small max-md:h-[44px]" aria-haspopup="dialog" :aria-label="`Take a frame as the thumbnail for ${v.title}`" @click="make(v)"><Icon name="film" /> Take a frame</button>
             </div>
           </li>
@@ -420,6 +451,7 @@ const COLS = "md:grid md:grid-cols-[88px_minmax(0,1fr)_72px_72px] lg:grid-cols-[
                 <img v-if="thumb(v, true)" :src="thumb(v, true)!" alt="" loading="lazy" referrerpolicy="no-referrer" class="absolute inset-0 size-full object-cover" />
                 <span v-else class="absolute inset-x-0 top-1/4 flex flex-col items-center gap-1 text-cap text-fg-3"><Icon name="image" /> No thumbnail</span>
                 <div class="absolute top-2 right-2 z-10 flex gap-1.5">
+                  <button type="button" class="grid size-8 place-items-center rounded-md border border-line-strong bg-app/85 text-fg hover:bg-hover max-md:size-[44px]" aria-haspopup="dialog" :aria-label="`Generate artwork for ${v.title}`" title="Generate artwork" @click="openArt(v)"><Icon name="sparkles" /></button>
                   <button type="button" class="grid size-8 place-items-center rounded-md border border-line-strong bg-app/85 text-fg hover:bg-hover max-md:size-[44px]" aria-haspopup="dialog" :aria-label="`Upload a thumbnail for ${v.title}`" title="Upload a thumbnail" @click="chooseImage(v)"><Icon name="upload" /></button>
                   <button v-if="frameSrc(v)" type="button" class="grid size-8 place-items-center rounded-md border border-line-strong bg-app/85 text-fg hover:bg-hover max-md:hidden" aria-haspopup="dialog" :aria-label="`Take a frame as the thumbnail for ${v.title}`" title="Take a frame" @click="make(v)"><Icon name="film" /></button>
                 </div>
@@ -516,6 +548,22 @@ const COLS = "md:grid md:grid-cols-[88px_minmax(0,1fr)_72px_72px] lg:grid-cols-[
       saving-label="Sending to YouTube…"
       @use="saveMade"
     />
+    <ArtworkDrawer
+      v-if="artFor"
+      :key="artFor.video.id"
+      :open="artOpen"
+      :subtitle="artFor.video.title"
+      :page-id="artFor.pageId"
+      :kind="artKind(artFor.video)"
+      :host="artHost"
+      :cover="thumb(artFor.video, true)"
+      :video-src="frameSrc(artFor.video)"
+      use-label="Use on YouTube"
+      using-label="Sending to YouTube…"
+      @close="artOpen = false"
+    >
+      <template v-if="artFor.video.short" #intro><p class="mb-3 text-cap text-fg-3">{{ SHORT_NOTE }}</p></template>
+    </ArtworkDrawer>
     <YouTubeDialog v-if="dialogFor" :key="dialogFor.id" :video-id="dialogFor.id" :label="dialogFor.title" :aspect="shapeOf(dialogFor)" :url="dialogFor.url" @close="dialogFor = null" />
   </div>
 </template>

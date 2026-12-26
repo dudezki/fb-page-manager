@@ -347,6 +347,21 @@ export async function generateArtwork(
 }
 
 /** The same, for a movie that isn't on Facebook yet: works from its title and description. Counts toward its Page's daily cap. */
+/** The same, for a video on the Page's YouTube channel, from the words YouTube has for it. The caller has checked whose video it is. */
+export async function generateChannelArtwork(
+  v: { pageId: string; youtubeId: string; title: string; description: string; kind: VideoKind },
+  userId: string,
+  modelId: string,
+  aspect: Aspect = v.kind === "reel" ? "9:16" : "16:9",
+  unlimited = false,
+  stop?: AbortSignal,
+  direction?: ArtDirection,
+  refs?: ArtworkRefs,
+): Promise<Artwork> {
+  await checkArtworkCap(v.pageId, unlimited);
+  return paint({ pageId: v.pageId, videoId: null, batchId: null, youtubeId: v.youtubeId, title: v.title, description: v.description, kind: v.kind, userId, modelId, aspect, direction, refs }, stop);
+}
+
 export async function generateMovieArtwork(
   movie: { id: string; pageId: string; title: string; description: string; kind: VideoKind },
   userId: string,
@@ -380,6 +395,8 @@ async function paint(o: {
   pageId: string;
   videoId: string | null;
   batchId: string | null;
+  /** A draft for a video on the Page's YouTube channel. */
+  youtubeId?: string | null;
   title: string;
   description: string;
   kind: VideoKind;
@@ -407,7 +424,7 @@ async function paint(o: {
       system: frameAt !== null ? ART_SYSTEM + ART_FRAME : refs.length ? ART_SYSTEM + ART_REFERENCE : ART_SYSTEM,
       prompt: [
         `Film title: ${o.title.trim() || "(untitled)"}`,
-        `Format: ${aspectWords(aspect)} thumbnail for a Facebook ${kind === "reel" ? "Reel" : "video"}. Compose for this frame shape: keep the subject and focal point inside it, with room in the lower third for a title.`,
+        `Format: ${aspectWords(aspect)} thumbnail for a ${o.youtubeId ? (kind === "reel" ? "YouTube Short" : "YouTube video") : `Facebook ${kind === "reel" ? "Reel" : "video"}`}. Compose for this frame shape: keep the subject and focal point inside it, with room in the lower third for a title.`,
         "Description:",
         o.description.trim().slice(0, 1500) || "(none; work from the title only)",
         ...(notes ? ["Direction from the user:", notes] : []),
@@ -444,17 +461,17 @@ async function paint(o: {
   // Drafts live in the database (a few hundred KB each), so artwork doesn't depend on file storage.
   if (stop?.aborted) throw stopped(true);
   const row = await one<Record<string, unknown>>(
-    `INSERT INTO video_artwork (id, page_id, video_id, batch_id, image, prompt, title, model, lettered, tokens_in, tokens_out, cost_usd, created_by, aspect, refs_used, frame_at)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+    `INSERT INTO video_artwork (id, page_id, video_id, batch_id, image, prompt, title, model, lettered, tokens_in, tokens_out, cost_usd, created_by, aspect, refs_used, frame_at, youtube_id)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
      RETURNING ${ART_COLS}`,
-    [randomUUID(), o.pageId, o.videoId, o.batchId, drawn.image, fullPrompt, artTitle || null, modelId, lettered, drawn.tokensIn, drawn.tokensOut, drawn.costUsd, o.userId, aspect, refs.length, frameAt],
+    [randomUUID(), o.pageId, o.videoId, o.batchId, drawn.image, fullPrompt, artTitle || null, modelId, lettered, drawn.tokensIn, drawn.tokensOut, drawn.costUsd, o.userId, aspect, refs.length, frameAt, o.youtubeId ?? null],
   );
   return artRow(row!);
 }
 
 export async function getArtwork(id: string) {
-  const r = await one<Record<string, unknown>>(`SELECT ${ART_COLS}, page_id, batch_id FROM video_artwork WHERE id = $1 AND ${pageInWorkspace("$2")}`, [id, currentWorkspace()]);
-  return r ? { ...artRow(r), pageId: r.page_id as string, batchId: (r.batch_id as string | null) ?? null } : null;
+  const r = await one<Record<string, unknown>>(`SELECT ${ART_COLS}, page_id, batch_id, youtube_id FROM video_artwork WHERE id = $1 AND ${pageInWorkspace("$2")}`, [id, currentWorkspace()]);
+  return r ? { ...artRow(r), pageId: r.page_id as string, batchId: (r.batch_id as string | null) ?? null, youtubeId: (r.youtube_id as string | null) ?? null } : null;
 }
 
 /** The stored JPEG of a draft, or null once it has been cleaned up. */
@@ -475,6 +492,19 @@ export async function deleteArtwork(id: string) {
 export async function listArtwork(pageId: string, videoId: string) {
   const rows = await q<Record<string, unknown>>(`SELECT ${ART_COLS} FROM video_artwork WHERE page_id = $1 AND video_id = $2 AND image IS NOT NULL ORDER BY created_at DESC LIMIT 200`, [pageId, videoId]);
   return rows.map(artRow);
+}
+
+/** Drafts for a video on the Page's channel, newest first: its own, and those made for the same video on Facebook. */
+export async function listChannelArtwork(pageId: string, youtubeId: string, facebookVideoId: string | null) {
+  const rows = await q<Record<string, unknown>>(
+    `SELECT ${ART_COLS} FROM video_artwork WHERE page_id = $1 AND (youtube_id = $2 OR ($3::text IS NOT NULL AND video_id = $3)) AND image IS NOT NULL ORDER BY created_at DESC LIMIT 200`,
+    [pageId, youtubeId, facebookVideoId],
+  );
+  return rows.map(artRow);
+}
+/** Marks a channel video's own draft as the one in use there. */
+export async function markChannelArtworkUsed(id: string, youtubeId: string) {
+  await q("UPDATE video_artwork SET applied_at = now() WHERE id = $1 AND youtube_id = $2", [id, youtubeId]);
 }
 
 /** A movie's drafts, newest first. */
@@ -499,7 +529,7 @@ export const isJpeg = (b: Buffer) => b.length > 4 && b[0] === 0xff && b[1] === 0
  */
 export async function applyArtwork(id: string, userId: string, titled?: Buffer) {
   const a = await getArtwork(id);
-  if (!a || !a.videoId) throw new ThumbError("Artwork not found.", 404); // movie drafts are applied on the movie page
+  if (!a || !a.videoId) throw new ThumbError("Artwork not found.", 404); // movie drafts are applied on the movie page, a channel video's from the channel's list
   if (titled && (!isJpeg(titled) || titled.length > TITLED_MAX_BYTES)) throw new ThumbError("The titled image is not a valid JPEG under 3 MB.");
   const token = await tokenFor(a.pageId);
   const videoId = a.videoId;

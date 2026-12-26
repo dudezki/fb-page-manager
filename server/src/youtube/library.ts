@@ -2,7 +2,10 @@ import { q } from "../db.js";
 import { currentWorkspace } from "../workspace.js";
 import { youtubeOpen } from "./access.js";
 import { accessFor, getTwin } from "./channels.js";
-import { channelWithTotals, GoogleError, setThumbnail, uploadsPage, videoChannel, videosById, YouTubeError, type ListedVideo } from "./google.js";
+import { imageMime, type Aspect } from "../facebook/imageModels.js";
+import { artworkImage, generateChannelArtwork, getArtwork, isJpeg, listChannelArtwork, markChannelArtworkUsed, TITLED_MAX_BYTES, type ArtDirection, type Artwork, type VideoKind } from "../facebook/thumbnails.js";
+import type { ArtworkRefs } from "../studio/artworkReference.js";
+import { channelWithTotals, GoogleError, setThumbnail, uploadsPage, videoWords, videosById, YouTubeError, type ListedVideo } from "./google.js";
 import { thumbnailRefusal } from "./later.js";
 
 /**
@@ -75,18 +78,81 @@ export async function channelVideos(pageId: string, cursor?: string): Promise<Ch
  */
 export async function setChannelThumbnail(pageId: string, videoId: string, jpeg: Buffer): Promise<void> {
   if (jpeg.length < 4 || jpeg.readUIntBE(0, 3) !== 0xffd8ff) throw new YouTubeError("That isn't a JPEG picture.", 400);
+  await putThumbnail(pageId, videoId, jpeg, "image/jpeg");
+}
+
+/** The Page's channel, or a refusal in words. */
+async function channelOf(pageId: string) {
   const twin = await getTwin(pageId);
   if (!twin || !youtubeOpen()) throw new YouTubeError("This Page has no YouTube channel.", 409);
+  return twin;
+}
+/** The Page's channel and one of its videos, with the video's own words. Refuses a video that isn't on this channel. */
+async function ownVideo(pageId: string, videoId: string) {
+  const twin = await channelOf(pageId);
   if (twin.needsReconnect) throw new YouTubeError("YouTube is disconnected.", 409);
+  const access = await accessFor(twin.ref);
+  const words = await videoWords(access, videoId);
+  if (words?.channelId !== twin.id) throw new YouTubeError("That video isn't on this channel.", 404);
+  return { twin, access, words };
+}
+
+async function putThumbnail(pageId: string, videoId: string, image: Buffer, mime: string): Promise<void> {
+  let twin;
   try {
-    const access = await accessFor(twin.ref);
-    if ((await videoChannel(access, videoId)) !== twin.id) throw new YouTubeError("That video isn't on this channel.", 404);
-    await setThumbnail(access, videoId, new Blob([new Uint8Array(jpeg)], { type: "image/jpeg" }));
+    const own = await ownVideo(pageId, videoId);
+    twin = own.twin;
+    await setThumbnail(own.access, videoId, new Blob([new Uint8Array(image)], { type: mime }));
   } catch (e) {
     throw e instanceof GoogleError ? thumbnailRefusal(e) : e;
   }
   // A note on its upload here only says why YouTube has no thumbnail of its own.
   await q("UPDATE youtube_uploads SET note = NULL WHERE workspace_id = $1 AND channel_ref = $2 AND youtube_id = $3 AND status = 'done'", [currentWorkspace(), twin.ref, videoId]);
+}
+
+// ---- AI artwork for a channel video (the same drawer as on the Facebook side) ---------------------------
+
+const facebookId = async (ref: string, videoId: string) => (await facebookTwins(ref, [videoId])).get(videoId)?.videoId ?? null;
+
+/** A channel video's drafts: its own, and those made on the Facebook side when the same video is on the Page. */
+export async function channelArtwork(pageId: string, videoId: string): Promise<Artwork[]> {
+  const twin = await channelOf(pageId);
+  return listChannelArtwork(pageId, videoId, await facebookId(twin.ref, videoId));
+}
+
+/** Drafts an artwork from the title and description YouTube has for the video. */
+export async function generateForChannelVideo(
+  pageId: string,
+  videoId: string,
+  kind: VideoKind,
+  userId: string,
+  modelId: string,
+  aspect: Aspect | undefined,
+  stop: AbortSignal | undefined,
+  direction: ArtDirection,
+  refs: ArtworkRefs | undefined,
+): Promise<Artwork> {
+  let words;
+  try {
+    ({ words } = await ownVideo(pageId, videoId));
+  } catch (e) {
+    throw e instanceof GoogleError ? thumbnailRefusal(e) : e;
+  }
+  // Super admin only (the route checks), so the Page's daily cap doesn't apply, as on the Facebook side.
+  return generateChannelArtwork({ pageId, youtubeId: videoId, title: words.title, description: words.description, kind }, userId, modelId, aspect, true, stop, direction, refs);
+}
+
+/** Makes a draft the video's thumbnail on YouTube. `titled` is the same artwork with words drawn on in the browser. */
+export async function useChannelArtwork(pageId: string, videoId: string, artworkId: string, titled?: Buffer): Promise<void> {
+  const twin = await channelOf(pageId);
+  const a = await getArtwork(artworkId);
+  const mine = !!a && a.pageId === pageId && (a.youtubeId === videoId || (a.videoId !== null && a.videoId === (await facebookId(twin.ref, videoId))));
+  if (!a || !mine) throw new YouTubeError("Artwork not found.", 404);
+  if (titled && (!isJpeg(titled) || titled.length > TITLED_MAX_BYTES)) throw new YouTubeError("The titled image is not a valid JPEG under 3 MB.", 400);
+  const bytes = titled ?? (await artworkImage(artworkId));
+  if (!bytes) throw new YouTubeError("This draft's image was cleaned up. Generate a new one.", 410);
+  await putThumbnail(pageId, videoId, bytes, imageMime(bytes) ?? "image/jpeg");
+  await markChannelArtworkUsed(artworkId, videoId);
 }
 
 /** Which of these YouTube videos went up from this Page, by YouTube's id. */
