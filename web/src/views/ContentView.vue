@@ -5,6 +5,8 @@ import { api, type PhotoPostListItem } from "../api";
 import ContentList from "../components/content/ContentList.vue";
 import PhotosPane from "../components/content/PhotosPane.vue";
 import PublishedPane from "../components/content/PublishedPane.vue";
+import YouTubeVideosPane from "../components/content/YouTubeVideosPane.vue";
+import YouTubeIcon from "../components/YouTubeIcon.vue";
 import ThumbnailResultsPane from "../components/content/ThumbnailResultsPane.vue";
 import Icon from "../components/Icon.vue";
 import { batchIn, postIn, type ContentStatus } from "../lib/content";
@@ -31,6 +33,10 @@ const TABS: { name: string; status: ContentStatus; label: string }[] = [
 const status = computed<ContentStatus>(() => TABS.find((t) => t.name === route.name)?.status ?? "todo");
 /** Published, for the super admin, is what Facebook has; everyone else sees this app's own records. */
 const fromFacebook = computed(() => status.value === "published" && store.isOwner);
+/** Published has two sides where the Page has a channel (Figma 89): what Facebook has, and what YouTube has. */
+const channel = computed(() => (fromFacebook.value ? (page.value?.youtube ?? null) : null));
+const onYouTube = computed(() => !!channel.value && route.query.on === "youtube");
+const sourceTo = (youtube: boolean): RouteLocationRaw => ({ name: "videos", query: { ...(youtube ? { on: "youtube" } : {}), ...searchQuery.value } });
 
 // ---- Photo posts made here: the super admin's only ----------------------------------------------------
 const posts = ref<PhotoPostListItem[]>([]);
@@ -121,6 +127,7 @@ const FILTERS = computed(() =>
 );
 const type = computed(() => {
   if (!store.isOwner) return "movies";
+  if (onYouTube.value) return "all"; // the channel's list has no types
   const q = route.query.type;
   return typeof q === "string" && FILTERS.value.some((f) => f.key === q) ? q : "all";
 });
@@ -155,7 +162,7 @@ function filterCount(key: string): number | null {
 const bare = computed(() => ready.value && !fromFacebook.value && !store.pageBatches.some(batchIn(status.value)) && !posts.value.some(postIn(status.value)));
 /** Facebook's own list says when Published has nothing; with no Page there is nothing to filter either. */
 const nothingPublished = ref(false);
-const showFilters = computed(() => !bare.value && !(fromFacebook.value && (!page.value || (type.value === "all" && nothingPublished.value))));
+const showFilters = computed(() => !bare.value && (!!channel.value || !(fromFacebook.value && (!page.value || (type.value === "all" && nothingPublished.value)))));
 const tabTo = (t: (typeof TABS)[number]): RouteLocationRaw => ({
   name: t.name,
   // Movies and Photos mean the same on To do and Scheduled; Published has its own filters.
@@ -211,14 +218,33 @@ const removed = (id: string) => (posts.value = posts.value.filter((p) => p.id !=
 
   <!-- Filters on the left; the open list puts its view switch on the right (#content-tools). -->
   <div v-show="showFilters" class="flex min-h-[52px] items-center gap-3 py-2 max-md:flex-wrap max-md:gap-y-2">
+    <!-- Facebook or YouTube: only on a Page that has a channel. -->
+    <div v-if="channel" role="group" aria-label="Published on" class="flex shrink-0 overflow-hidden rounded-md border border-line-strong">
+      <RouterLink
+        v-for="s in [false, true]"
+        :key="String(s)"
+        :to="sourceTo(s)"
+        :aria-current="onYouTube === s ? 'true' : undefined"
+        class="flex h-8 items-center gap-2 px-3 text-small outline-offset-[-2px] max-md:h-[44px] max-md:px-4"
+        :class="[onYouTube === s ? 'bg-hover font-medium text-fg' : 'text-fg-2 hover:text-fg', { 'border-l border-line-strong': s }]"
+      >
+        <YouTubeIcon v-if="s" />
+        <svg v-else width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" class="shrink-0">
+          <circle cx="8" cy="8" r="8" fill="#1877F2" />
+          <path d="M10.9 10.3l.35-2.3H9.05V6.5c0-.63.3-1.25 1.3-1.25h1V3.3s-.9-.16-1.77-.16c-1.8 0-2.98 1.1-2.98 3.07V8H4.6v2.3h2V16h2.45v-5.7z" fill="#fff" />
+        </svg>
+        {{ s ? "YouTube" : "Facebook" }}
+      </RouterLink>
+    </div>
     <nav
       v-if="store.isOwner"
       ref="chips"
       aria-label="Content by type"
-      class="flex min-w-0 flex-1 gap-2 max-md:-mx-4 max-md:overflow-x-auto max-md:px-4 max-md:[scrollbar-width:none]"
+      class="-my-1 flex min-w-0 flex-1 gap-2 overflow-x-auto py-1 [scrollbar-width:none] max-md:-mx-4 max-md:px-4"
+      :class="{ 'max-md:basis-full': channel, 'max-md:hidden': onYouTube }"
     >
       <RouterLink
-        v-for="f in FILTERS"
+        v-for="f in onYouTube ? [] : FILTERS"
         :key="f.key"
         :to="filterTo(f.key)"
         :aria-current="type === f.key ? 'true' : undefined"
@@ -239,8 +265,8 @@ const removed = (id: string) => (posts.value = posts.value.filter((p) => p.id !=
         enterkeyhint="search"
         autocomplete="off"
         maxlength="100"
-        placeholder="Search content"
-        aria-label="Search content"
+        :placeholder="onYouTube ? 'Search this channel' : 'Search content'"
+        :aria-label="onYouTube ? 'Search this channel' : 'Search content'"
         class="field h-8 w-full px-8 max-md:h-[44px] max-md:pr-11 max-md:text-[16px]"
         @keydown.esc="clearSearch"
       />
@@ -253,6 +279,7 @@ const removed = (id: string) => (posts.value = posts.value.filter((p) => p.id !=
 
   <!-- Movies can be uploaded before a Page is connected, so their list still shows. -->
   <NoPage v-if="!page && store.isOwner && (fromFacebook || type === 'photos')" />
+  <YouTubeVideosPane v-else-if="onYouTube" :query="search" @clear="clearSearch" />
   <PhotosPane v-else-if="type === 'photos' && !bare" :key="`photos-${status}`" :status="status" :posts="foundPosts" :loaded="postsLoaded" :query="search.trim()" @clear="clearSearch" @deleted="removed" @error="error = $event" />
   <ThumbnailResultsPane v-else-if="type === 'thumbnails'" />
   <PublishedPane v-else-if="fromFacebook" :type="type as 'all' | 'videos' | 'reels'" :posts="posts" :posts-loaded="postsLoaded" :query="search" @nothing="nothingPublished = $event" @clear="clearSearch" />

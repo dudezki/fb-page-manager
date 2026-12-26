@@ -134,6 +134,7 @@ const cases = (): Record<string, Case> => ({
   "PUT /api/pages/:id/youtube": id("page", (x) => ({ channelId: `UC-${x.letter}`, visibility: "private", madeForKids: false, syntheticMedia: false, autoSync: false }), [409]),
   "DELETE /api/pages/:id/youtube": id("page"),
   "GET /api/youtube/uploads": own_(),
+  "GET /api/pages/:id/youtube/videos": at((x) => `/api/pages/${x.page}/youtube/videos`),
   "GET /api/pages/:id/youtube/copies": at((x) => `/api/pages/${x.page}/youtube/copies`),
   "GET /api/pages/:id/videos/:videoId/youtube": at((x) => `/api/pages/${x.page}/videos/${x.video}/youtube`),
   "GET /api/pages/:id/videos/:videoId/youtube/facebook-file": at((x) => `/api/pages/${x.page}/videos/${x.video}/youtube/facebook-file`),

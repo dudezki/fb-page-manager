@@ -58,7 +58,10 @@ let google: {
   /** Called for each part before it is taken: throw, or answer something else. */
   onPart: ((s: Session, from: number) => Response | void) | null;
   /** The part arrives, but its answer is lost. */
-  loseAnswer: boolean; openError: { status: number; reason: string } | null; state: { uploadStatus: string; failureReason?: string; rejectionReason?: string };
+  loseAnswer: boolean;
+  /** What is on the channel, newest first, and what a read answers instead. */
+  library: { id: string; title?: string; privacy?: string; publishAt?: string; upload?: string; views?: string; likes?: string; comments?: string; duration?: string }[]; readError: { status: number; reason: string } | null; reads: string[];
+  openError: { status: number; reason: string } | null; state: { uploadStatus: string; failureReason?: string; rejectionReason?: string };
 };
 let facebook: { fail: boolean; posts: string[]; onFinish: (() => void) | null; /** The file Facebook gives for a published video; null for none. */ file: Buffer | null; owner: string; reads: number };
 const realFetch = globalThis.fetch;
@@ -129,7 +132,31 @@ async function standIn(input: unknown, init?: RequestInit): Promise<Response> {
   const by = /^Bearer access (.+)$/.exec(headers.get("authorization") ?? "")?.[1];
   assert.ok(by);
   const channel = google.owners[by] ?? google.channel;
-  if (url.pathname.endsWith("/channels")) return channel ? Response.json({ items: [{ id: channel.id, snippet: { title: channel.title, customUrl: "@twin", thumbnails: { default: { url: "https://yt3.test/p.jpg" } } } }] }) : no(401, "youtubeSignupRequired");
+  if (url.pathname.endsWith("/channels"))
+    return channel
+      ? Response.json({ items: [{ id: channel.id, snippet: { title: channel.title, customUrl: "@twin", thumbnails: { default: { url: "https://yt3.test/p.jpg" } } }, statistics: { subscriberCount: "12400", viewCount: "1200000", videoCount: String(google.library.length) }, contentDetails: { relatedPlaylists: { uploads: `UU-${channel.id}` } } }] })
+      : no(401, "youtubeSignupRequired");
+  if (url.pathname.endsWith("/playlistItems")) {
+    google.reads.push(url.search);
+    if (google.readError) return no(google.readError.status, google.readError.reason);
+    assert.equal(url.searchParams.get("playlistId"), `UU-${channel!.id}`, "only the channel's own uploads are listed");
+    const from = Number((url.searchParams.get("pageToken") ?? "p0").slice(1));
+    const size = Number(url.searchParams.get("maxResults"));
+    return Response.json({ items: google.library.slice(from, from + size).map((v) => ({ contentDetails: { videoId: v.id } })), ...(from + size < google.library.length ? { nextPageToken: `p${from + size}` } : {}) });
+  }
+  if (url.pathname === "/youtube/v3/videos" && url.searchParams.get("part")!.includes("snippet")) {
+    const ids = url.searchParams.get("id")!.split(",");
+    return Response.json({
+      // In YouTube's order, not the one asked for.
+      items: google.library.filter((v) => ids.includes(v.id)).reverse().map((v) => ({
+        id: v.id,
+        snippet: { title: v.title ?? `Video ${v.id}`, publishedAt: "2026-12-20T10:00:00Z", thumbnails: { medium: { url: `https://i.ytimg.test/${v.id}.jpg` } } },
+        status: { uploadStatus: v.upload ?? "processed", privacyStatus: v.privacy ?? "public", ...(v.publishAt ? { publishAt: v.publishAt } : {}) },
+        statistics: { ...(v.views ? { viewCount: v.views } : {}), ...(v.likes ? { likeCount: v.likes } : {}), ...(v.comments ? { commentCount: v.comments } : {}) },
+        contentDetails: { duration: v.duration ?? "PT41S" },
+      })),
+    });
+  }
   if (url.pathname === "/upload/youtube/v3/videos") {
     if (google.openError) return no(google.openError.status, google.openError.reason);
     sessions.push({ notify: url.searchParams.get("notifySubscribers"), meta: JSON.parse(String(init!.body)), received: 0, total: Number(headers.get("x-upload-content-length")), videoId: null, gone: false, by });
@@ -206,7 +233,7 @@ before(async () => {
 beforeEach(async () => {
   files = new Map();
   sessions = [];
-  google = { scope: SCOPES, busy: false, refresh: "refresh-token", channel: { id: "UC1", title: "Twin" }, lost: false, dead: [], owners: {}, revoked: [], exchanged: [], thumbnails: [], thumbnailStatus: 200, onPart: null, loseAnswer: false, openError: null, state: { uploadStatus: "processed" } };
+  google = { scope: SCOPES, busy: false, refresh: "refresh-token", channel: { id: "UC1", title: "Twin" }, lost: false, dead: [], owners: {}, revoked: [], exchanged: [], thumbnails: [], thumbnailStatus: 200, onPart: null, loseAnswer: false, library: [], readError: null, reads: [], openError: null, state: { uploadStatus: "processed" } };
   facebook = { fail: false, posts: [], onFinish: null, file: Buffer.alloc(PART * 2 + 77, 3), owner: PAGE, reads: 0 };
   Object.assign(config.youtube, { on: true, workspaces: [FIRST_WORKSPACE, OTHER_WORKSPACE] });
   if (TEST_DB) for (const t of ["youtube_channels", "youtube_connect_attempts", "youtube_daily_use", "youtube_files", "batches", "login_attempts"]) await q(`DELETE FROM ${t}`);
@@ -1108,4 +1135,87 @@ test("sending later is for the super admin of the Page's workspace, with every a
   Object.assign(config.youtube, { workspaces: [] });
   assert.equal((await send("4011")).status, 409);
   assert.deepEqual([(await state("4011")).channel, await q("SELECT 1 FROM youtube_uploads")], [null, []]);
+});
+
+// ---- The channel's own videos ----
+test("the channel's videos are listed newest first with YouTube's numbers, a page at a time, and nothing is stored", { skip }, async () => {
+  await connect();
+  const id = await movie();
+  await q("UPDATE batches SET fb_video_id = '900', status = 'published' WHERE id = $1", [id]);
+  await q(
+    "INSERT INTO youtube_uploads (workspace_id, channel_ref, batch_id, title, description, visibility, made_for_kids, synthetic_media, keep_until, status, youtube_id) SELECT workspace_id, id, $1, 'T', '', 'public', false, false, now(), 'done', 'v1' FROM youtube_channels",
+    [id],
+  );
+  google.library = [
+    { id: "v1", title: "The Last Boat", views: "18200", likes: "1204", comments: "86", duration: "PT41S" },
+    { id: "v2", privacy: "private", publishAt: "2027-01-02T09:00:00Z", duration: "PT8M54S" },
+    { id: "v3", upload: "failed", duration: "PT1H2M3S" },
+    ...Array.from({ length: 30 }, (_, i) => ({ id: `old${i}` })),
+  ];
+  const before = await one<{ n: string }>("SELECT (SELECT count(*) FROM youtube_uploads) + (SELECT count(*) FROM youtube_channels) AS n");
+  const at = `/api/pages/${PAGE}/youtube/videos`;
+  const first = (await call("owner", "GET", at)).body;
+  assert.deepEqual(first.channel, { id: "UC1", title: "Twin", handle: "@twin", subscribers: 12400, views: 1200000, videos: 33 });
+  assert.equal(first.reconnect, false);
+  assert.equal(first.videos.length, 25);
+  assert.deepEqual(first.videos.slice(0, 4).map((v: { id: string }) => v.id), ["v1", "v2", "v3", "old0"], "in the channel's order, whatever order YouTube answers in");
+  const [a, b, c] = first.videos;
+  assert.deepEqual([a.title, a.views, a.likes, a.comments, a.durationSec, a.visibility, a.state, a.url], ["The Last Boat", 18200, 1204, 86, 41, "public", "ready", "https://www.youtube.com/watch?v=v1"]);
+  assert.deepEqual(a.facebook, { videoId: "900", batchId: id }, "the one that went up from here names its post");
+  assert.deepEqual([b.visibility, b.publishAt, b.durationSec, b.views, b.facebook], ["private", "2027-01-02T09:00:00Z", 534, null, null]);
+  assert.deepEqual([c.state, c.durationSec], ["failed", 3723]);
+  const second = (await call("owner", "GET", `${at}?cursor=${first.next}`)).body;
+  assert.deepEqual([second.videos.length, second.videos[0].id, second.next], [8, "old22", null]);
+  assert.deepEqual(await one("SELECT (SELECT count(*) FROM youtube_uploads) + (SELECT count(*) FROM youtube_channels) AS n"), before);
+  // An empty channel, and one that never uploaded.
+  google.library = [];
+  assert.deepEqual((await call("owner", "GET", at)).body.videos, []);
+  google.readError = { status: 404, reason: "playlistNotFound" };
+  assert.deepEqual([(await call("owner", "GET", at)).status, (await call("owner", "GET", at)).body.videos], [200, []]);
+});
+
+test("the list is for the super admin of the Page's workspace, and says what is wrong instead of failing", { skip }, async () => {
+  const at = `/api/pages/${PAGE}/youtube/videos`;
+  assert.deepEqual((await call("owner", "GET", at)).body, { channel: null, reconnect: false, videos: [], next: null }, "no channel");
+  await connect();
+  google.library = [{ id: "v1" }];
+  assert.equal((await call("helper", "GET", at)).status, 403);
+  assert.equal((await call("stranger", "GET", at)).status, 404);
+  assert.equal((await call(null, "GET", at)).status, 401);
+  for (const bad of ["a b", "x".repeat(201), "p0&playlistId=PL-other"]) assert.equal((await call("owner", "GET", `${at}?cursor=${encodeURIComponent(bad)}`)).status, 400, bad);
+  assert.equal((await call("owner", "GET", `${at}?path=added-by-the-host`)).status, 200);
+
+  // The Pages list names the channel for the super admin only.
+  const pages = (await call("owner", "GET", "/api/pages")).body;
+  assert.deepEqual(pages.find((p: { id: string }) => p.id === PAGE).youtube, { id: "UC1", title: "Twin", handle: "@twin", needsReconnect: false });
+  assert.equal(pages.find((p: { id: string }) => p.id === PAGE2).youtube, null);
+  assert.equal((await call("helper", "GET", "/api/pages")).body.find((p: { id: string }) => p.id === PAGE).youtube, null);
+
+  google.readError = { status: 403, reason: "quotaExceeded" };
+  let r = await call("owner", "GET", at);
+  assert.deepEqual([r.status, /daily limit/.test(r.body.error)], [503, true]);
+  google.readError = { status: 500, reason: "backendError" };
+  r = await call("owner", "GET", at);
+  assert.deepEqual([r.status, r.body.error], [502, "Couldn’t reach YouTube. Try again."]);
+  google.readError = null;
+
+  // The permission now belongs to another channel: nobody else's videos are shown.
+  google.owners["refresh-token"] = { id: "UC-someone-else", title: "Other" };
+  google.reads = [];
+  r = await call("owner", "GET", at);
+  assert.deepEqual([r.body.reconnect, r.body.videos, r.body.channel.title, google.reads.length], [true, [], "Twin", 0]);
+  google.owners = {};
+
+  // Withdrawn at Google.
+  google.lost = true;
+  r = await call("owner", "GET", at);
+  assert.deepEqual([r.status, r.body.reconnect, r.body.videos], [200, true, []]);
+  assert.equal((await call("owner", "GET", "/api/pages")).body.find((p: { id: string }) => p.id === PAGE).youtube.needsReconnect, true);
+  google.lost = false;
+  await connect();
+
+  // Switched off for the workspace: as if there were no channel.
+  Object.assign(config.youtube, { workspaces: [OTHER_WORKSPACE] });
+  assert.equal((await call("owner", "GET", at)).body.channel, null);
+  assert.equal((await call("owner", "GET", "/api/pages")).body.find((p: { id: string }) => p.id === PAGE).youtube, null);
 });

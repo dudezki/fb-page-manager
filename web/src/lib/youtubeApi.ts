@@ -80,6 +80,39 @@ export interface YouTubeUpload extends CopyMark {
 }
 export type CopyMark = Pick<YouTubeCopy, "status" | "progress" | "url">;
 
+/** A video on the channel, with YouTube's own numbers. Null where YouTube gives none. */
+export interface ChannelVideo {
+  id: string;
+  title: string;
+  thumbnail: string | null;
+  durationSec: number | null;
+  publishedAt: string | null;
+  visibility: Visibility;
+  /** Private until this time, then public. */
+  publishAt: string | null;
+  state: "ready" | "working" | "failed" | "rejected";
+  views: number | null;
+  likes: number | null;
+  comments: number | null;
+  url: string;
+  /** The same video on this Page, when it went to YouTube from here. */
+  facebook: { videoId: string | null; batchId: string | null } | null;
+}
+export interface ChannelSummary {
+  id: string;
+  title: string;
+  handle: string | null;
+  subscribers: number | null;
+  views: number;
+  videos: number;
+}
+export interface ChannelVideos {
+  channel: ChannelSummary | null;
+  reconnect: boolean;
+  videos: ChannelVideo[];
+  next: string | null;
+}
+
 const page = (id: string, path = "") => `/api/pages/${encodeURIComponent(id)}/youtube${path}`;
 const movie = (id: string, path = "") => `/api/batches/${encodeURIComponent(id)}/youtube${path}`;
 const video = (v: Posted, path = "") => `/api/pages/${encodeURIComponent(v.pageId)}/videos/${encodeURIComponent(v.videoId)}/youtube${path}`;
@@ -95,6 +128,8 @@ export const youtubeApi = {
   cancel: (batchId: string) => request<{ copy: YouTubeCopy }>("DELETE", movie(batchId)),
   uploads: () => request<{ uploads: YouTubeUpload[] }>("GET", "/api/youtube/uploads"),
   /** By Facebook's video id. */
+  /** Every video on the Page's channel, a page at a time. */
+  videos: (pageId: string, cursor?: string) => request<ChannelVideos>("GET", page(pageId, `/videos${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`)),
   copies: (pageId: string) => request<{ canSend: boolean; reconnect: boolean; copies: Record<string, CopyMark> }>("GET", page(pageId, "/copies")),
   later: (v: Posted) => request<LaterState>("GET", video(v)),
   facebookFile: (v: Posted) => request<{ file: { bytes: number } | null }>("GET", video(v, "/facebook-file")),

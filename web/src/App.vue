@@ -13,6 +13,7 @@ import InboxCounts from "./components/InboxCounts.vue";
 import SkeletonRegion from "./components/SkeletonRegion.vue";
 import UploadRing from "./components/UploadRing.vue";
 import YouTubeRing from "./components/YouTubeRing.vue";
+import YouTubeIcon from "./components/YouTubeIcon.vue";
 import FloatingPlayer from "./components/FloatingPlayer.vue";
 import { useSkeleton } from "./composables/useSkeleton";
 import { useAppStore } from "./stores/app";
@@ -172,6 +173,8 @@ async function signOut() {
 }
 
 /** "12.4K followers"; null when the count is unknown or the Page needs reconnecting. */
+/** The selected Page's YouTube channel, for the super admin. */
+const channel = computed(() => store.selectedPage?.youtube ?? null);
 function pageMeta(p: Page | null | undefined) {
   if (!p) return null;
   if (p.needsReconnect) return "Reconnect needed";
@@ -286,6 +289,7 @@ function choose(id: string) {
                 <span class="block truncate text-small font-medium text-fg">{{ p.name }}</span>
                 <span v-if="pageMeta(p)" class="tnum block truncate text-cap" :class="p.needsReconnect ? 'text-warn' : 'text-fg-3'">{{ pageMeta(p) }}</span>
               </span>
+              <span v-if="p.youtube" class="shrink-0" role="img" :aria-label="p.youtube.needsReconnect ? 'YouTube needs reconnecting' : 'Has a YouTube channel'" :class="{ 'opacity-50': p.youtube.needsReconnect }"><YouTubeIcon /></span>
               <CountBadge v-if="live.total(p.id)" :n="live.total(p.id)" :label="splitText(p.id)" />
               <span
                 v-if="live.total(p.id)"
@@ -312,6 +316,24 @@ function choose(id: string) {
         </div>
 
         <InboxCounts v-if="store.selectedPage?.connected" :page-id="store.selectedPage.id" class="border-t border-line" />
+        <!-- The Page's YouTube channel (Figma 89 A): only where it has one. -->
+        <RouterLink
+          v-if="channel?.needsReconnect"
+          :to="{ name: 'settings-page', params: { pageId: store.selectedPage!.id }, hash: '#youtube' }"
+          class="flex items-center gap-2 rounded-b-[5px] border-t border-line px-2.5 py-2 text-cap text-warn hover:bg-hover"
+        >
+          <YouTubeIcon /><span class="min-w-0 flex-1 truncate">Reconnect YouTube</span><span aria-hidden="true" class="size-2 shrink-0 rounded-full bg-warn" />
+        </RouterLink>
+        <a
+          v-else-if="channel"
+          :href="`https://www.youtube.com/channel/${encodeURIComponent(channel.id)}`"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="flex items-center gap-2 rounded-b-[5px] border-t border-line px-2.5 py-2 text-cap text-fg-2 hover:bg-hover hover:text-fg"
+          :aria-label="`YouTube channel ${channel.handle ?? channel.title}. Open on YouTube`"
+        >
+          <YouTubeIcon /><span class="min-w-0 flex-1 truncate">{{ channel.handle ?? channel.title }}</span><Icon name="arrow-up-right" :size="14" class="shrink-0 text-fg-3" />
+        </a>
       </div>
       <p v-if="live.staleSince && store.selectedPage?.connected" role="status" class="tnum mt-1 flex items-center gap-1.5 px-2 text-cap text-fg-3">
         <Icon name="refresh" :size="14" /> Reconnecting. Counts from {{ live.staleSince }}
@@ -469,6 +491,7 @@ function choose(id: string) {
               <span class="block truncate text-body font-medium text-fg">{{ p.name }}</span>
               <span v-if="pageMeta(p)" class="tnum block truncate text-cap" :class="p.needsReconnect ? 'text-warn' : 'text-fg-3'">{{ pageMeta(p) }}</span>
             </span>
+            <span v-if="p.youtube" class="shrink-0" role="img" :aria-label="p.youtube.needsReconnect ? 'YouTube needs reconnecting' : 'Has a YouTube channel'" :class="{ 'opacity-50': p.youtube.needsReconnect }"><YouTubeIcon /></span>
             <CountBadge v-if="live.total(p.id)" :n="live.total(p.id)" :label="splitText(p.id)" />
           </button>
           <p v-if="!store.pages.length" class="rounded-xl bg-surface px-3 py-3 text-small text-fg-3">{{ pageLabel }}</p>
