@@ -173,13 +173,13 @@ export async function listItems(threadId: string, limit = 200): Promise<Item[]> 
   }));
 }
 
-export async function getItem(id: string): Promise<{ id: string; threadId: string; fbId: string; fromPage: boolean; hidden: boolean; liked: boolean } | null> {
-  const r = await one<{ id: string; thread_id: string; fb_id: string; from_page: boolean; hidden: boolean; liked: boolean }>(
-    `SELECT i.id, i.thread_id, i.fb_id, i.from_page, i.hidden, i.liked FROM inbox_items i JOIN inbox_threads t ON t.id = i.thread_id
+export async function getItem(id: string): Promise<(Pick<Item, "id" | "fbId" | "fromPage" | "text" | "hidden" | "liked" | "attachments"> & { threadId: string }) | null> {
+  const r = await one<{ id: string; thread_id: string; fb_id: string; from_page: boolean; text: string; hidden: boolean; liked: boolean; attachments: Attachment[] | null }>(
+    `SELECT i.id, i.thread_id, i.fb_id, i.from_page, i.text, i.hidden, i.liked, i.attachments FROM inbox_items i JOIN inbox_threads t ON t.id = i.thread_id
      WHERE i.id = $1 AND ${pageInWorkspace("$2", "t.page_id")}`,
     [id, currentWorkspace()],
   );
-  return r ? { id: r.id, threadId: r.thread_id, fbId: r.fb_id, fromPage: r.from_page, hidden: r.hidden, liked: r.liked } : null;
+  return r ? { id: r.id, threadId: r.thread_id, fbId: r.fb_id, fromPage: r.from_page, text: r.text, hidden: r.hidden, liked: r.liked, attachments: r.attachments ?? [] } : null;
 }
 
 export async function markRead(threadId: string) {

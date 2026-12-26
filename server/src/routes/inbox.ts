@@ -35,6 +35,7 @@ import {
 } from "../inbox/store.js";
 import { timezoneFor } from "../pageSettings.js";
 import { friendlyError, InboxError, isPermissionError, NEEDED_PERMISSIONS, safetySync, syncInbox } from "../inbox/sync.js";
+import { checkReadable, theirWriting, translateDraft, translateMessage } from "../inbox/translate.js";
 import { agentWindowLeftMs, fillReply, LIMITS, windowLeftMs } from "../inbox/text.js";
 import { parseWebhook, verifyChallenge, verifySignature } from "../inbox/webhook.js";
 import { setAppSecret, webhookSecrets, webhookSetup } from "../inbox/webhookConfig.js";
@@ -78,11 +79,16 @@ export async function inboxRoutes(app: FastifyInstance) {
     if (!thread || !canUsePage(user, thread.pageId)) throw new HttpError(404, "Conversation not found.");
     return { user, thread };
   };
-  const itemFor = async (req: FastifyRequest) => {
+  /** A message or comment on a Page the person may use. */
+  const anyItemFor = async (req: FastifyRequest, missing: string) => {
     const user = requireUser(req);
     const item = await getItem(parse(Uuid, req.params).id);
     const thread = item ? await getThread(item.threadId) : null;
-    if (!item || !thread || !canUsePage(user, thread.pageId)) throw new HttpError(404, "Comment not found.");
+    if (!item || !thread || !canUsePage(user, thread.pageId)) throw new HttpError(404, missing);
+    return { user, item, thread };
+  };
+  const itemFor = async (req: FastifyRequest) => {
+    const { user, item, thread } = await anyItemFor(req, "Comment not found.");
     if (thread.kind !== "comment") throw new HttpError(400, "Only comments can be liked or hidden.");
     if (item.fromPage) throw new HttpError(400, "This is the Page's own comment.");
     return { user, item, thread };
@@ -211,6 +217,30 @@ export async function inboxRoutes(app: FastifyInstance) {
         req.body,
       );
       return draftPromptPreview(thread, body);
+    }),
+  );
+
+  // ---- Translation: one AI request each, only when someone presses the button --------------------
+  // A person's message, for the team to read. Nothing is stored.
+  app.post(
+    "/api/inbox/items/:id/translate",
+    route(async (req, reply) => {
+      const { user, item, thread } = await anyItemFor(req, "Message not found.");
+      checkReadable(item); // refuses before anything is spent
+      await consume(user, "ai");
+      return translateMessage(thread, item.text, stopSignal(req, reply));
+    }),
+  );
+
+  // The draft, into the language the person writes in. It becomes the draft; nothing is sent.
+  app.post(
+    "/api/inbox/threads/:id/draft/translate",
+    route(async (req, reply) => {
+      const { user, thread } = await threadFor(req);
+      const { text } = parse(z.object({ text: z.string().trim().min(1, "Write a reply first.").max(thread.kind === "message" ? LIMITS.message : LIMITS.comment) }).strict(), req.body);
+      const theirs = await theirWriting(thread, text);
+      await consume(user, "ai");
+      return translateDraft(thread, user.id, text, theirs, stopSignal(req, reply));
     }),
   );
 
