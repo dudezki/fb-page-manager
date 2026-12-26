@@ -9,7 +9,7 @@ import { youtubeOpen } from "../youtube/access.js";
 import { confirmChannel, disconnectChannel, dropAttempts, finishConnect, getTwin, otherConnectedPages, pendingChannel, saveTwinSettings, startConnect, type ConnectOutcome } from "../youtube/channels.js";
 import { copiesOn, dropFile, facebookCopy, finishFile, laterState, sendLater, startFile, thumbnailOnYouTube, uploadsNow } from "../youtube/later.js";
 import { channelNumbers } from "../youtube/analytics.js";
-import { changeChannelVideo, channelVideoDetails, channelVideos, deleteChannelVideo, setChannelThumbnail } from "../youtube/library.js";
+import { rewriteChannelVideoWords, changeChannelVideo, channelVideoDetails, channelVideos, deleteChannelVideo, setChannelThumbnail } from "../youtube/library.js";
 import { cancelCopy, getCopy, retryCopy } from "../youtube/plan.js";
 import { releaseCopy, sweepFiles } from "../youtube/upload.js";
 import { keepWords, savedWords, writeWords } from "../youtube/words.js";
@@ -186,9 +186,31 @@ export async function youtubeRoutes(app: FastifyInstance) {
     CHANNEL_VIDEO,
     route(async (req) => {
       const { user, pageId, videoId } = await channelVideoOf(req);
-      const to = parse(YouTubeAskSchema.pick({ title: true, description: true, visibility: true }).strict(), req.body);
+      // Tags left out (a tab opened before they could be changed here) keep the ones the video has.
+      const to = parse(YouTubeAskSchema.pick({ title: true, description: true, visibility: true }).extend({ tags: YouTubeAskSchema.shape.tags.removeDefault().optional() }).strict(), req.body);
       await throttle(`youtube-change:${user.id}`, 30, 60);
       return changeChannelVideo(pageId, videoId, to);
+    }),
+  );
+  /** AI's rewrite of the video's words for search: a draft for the drawer. Nothing is kept and nothing changes on YouTube. */
+  app.post(
+    `${CHANNEL_VIDEO}/words`,
+    route(async (req, reply) => {
+      const { user, pageId, videoId } = await channelVideoOf(req);
+      const ask = parse(
+        z
+          .object({
+            title: z.string().trim().min(1).max(1000),
+            description: z.string().max(20_000),
+            hashtags: z.array(z.string().max(200)).max(60),
+            tags: z.array(z.string().max(200)).max(100),
+            tell: z.string().trim().max(500).optional(),
+          })
+          .strict(),
+        req.body,
+      );
+      await throttle(`youtube-words:${user.id}`, 60, 60);
+      return { words: await rewriteChannelVideoWords(pageId, videoId, ask, stopSignal(req, reply)) };
     }),
   );
   app.delete(

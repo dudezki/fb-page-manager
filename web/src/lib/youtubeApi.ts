@@ -156,9 +156,20 @@ export interface ChannelNumbers {
   canReconnect: boolean;
   asOf: string | null;
 }
+/** AI's rewrite of a channel video's words, with what it cost. */
+export interface RewrittenWords {
+  title: string;
+  description: string;
+  hashtags: string[];
+  tags: string[];
+  model: string;
+  costUsd: number | null;
+  prompt: string;
+}
 export interface ChannelVideoDetails {
   title: string;
   description: string;
+  tags: string[];
   visibility: Visibility;
   /** Private until this time, then public. */
   publishAt: string | null;
@@ -203,7 +214,10 @@ export const youtubeApi = {
   videos: (pageId: string, cursor?: string) => request<ChannelVideos>("GET", page(pageId, `/videos${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`)),
   /** One video's words and setting as YouTube holds them now, and whether this channel may change them. */
   video: (pageId: string, videoId: string) => request<ChannelVideoDetails>("GET", page(pageId, `/videos/${encodeURIComponent(videoId)}`)),
-  changeVideo: (pageId: string, videoId: string, to: Pick<ChannelVideoDetails, "title" | "description" | "visibility">) => request<ChannelVideoDetails>("PUT", page(pageId, `/videos/${encodeURIComponent(videoId)}`), to),
+  changeVideo: (pageId: string, videoId: string, to: Pick<ChannelVideoDetails, "title" | "description" | "visibility" | "tags">) => request<ChannelVideoDetails>("PUT", page(pageId, `/videos/${encodeURIComponent(videoId)}`), to),
+  /** AI's rewrite of the video's words for search: a draft. Nothing changes on YouTube. */
+  rewriteVideo: (pageId: string, videoId: string, now: { title: string; description: string; hashtags: string[]; tags: string[]; tell?: string }, signal: AbortSignal) =>
+    request<{ words: RewrittenWords }>("POST", page(pageId, `/videos/${encodeURIComponent(videoId)}/words`), now, signal),
   /** For good, on YouTube only. */
   deleteVideo: (pageId: string, videoId: string) => request<{ ok: true }>("DELETE", page(pageId, `/videos/${encodeURIComponent(videoId)}`)),
   /** A new thumbnail for any video on the Page's channel, posted from here or not. */

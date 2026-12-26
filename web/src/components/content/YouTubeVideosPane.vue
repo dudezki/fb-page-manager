@@ -272,6 +272,8 @@ const editing = ref<ChannelVideo | null>(null);
 /** Said in the status bar: the deleted video's row is gone. */
 const gone = ref<string | null>(null);
 let goneTimer: number | undefined;
+/** For the drawer's search check: a title another video already has costs points. */
+const otherTitles = computed(() => videos.value.filter((v) => v.id !== editing.value?.id).map((v) => v.title));
 function videoChanged(id: string, now: ChannelVideoDetails) {
   videos.value = videos.value.map((v) => (v.id === id ? { ...v, title: now.title, visibility: now.visibility, publishAt: now.publishAt } : v));
   say(id, "Changed on YouTube");
@@ -669,6 +671,7 @@ const COLS = "md:grid md:grid-cols-[88px_minmax(0,1fr)_72px_72px] lg:grid-cols-[
       :thumbnail="editing ? thumb(editing, false) : null"
       :settings-to="settingsTo"
       :facebook="editing ? (facebookTo(editing) ?? null) : null"
+      :other-titles="otherTitles"
       @close="editing = null"
       @changed="videoChanged"
       @deleted="videoDeleted"
