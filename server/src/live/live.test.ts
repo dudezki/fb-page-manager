@@ -18,15 +18,16 @@ process.env.TOKEN_ENCRYPTION_KEY = Buffer.alloc(32, 1).toString("base64");
 
 const hub = await import("./hub.js");
 const person = (role: User["role"], pageIds: string[]) => ({ id: "u", role, pageIds }) as User;
-const n = (message: number, comment: number, rev = 1) => ({ message, comment, rev });
+const n = (message: number, comment: number, youtube = 0, rev = 1) => ({ message, comment, youtube, rev });
 
 test("everyone hears only about their own Pages: a contributor the assigned ones, an owner their workspace's", () => {
   const got: Record<string, LiveMessage[]> = { owner: [], a: [], none: [], elsewhere: [] };
   const client = (key: string, user: User) => ({ user, watch: null, send: (m: LiveMessage) => got[key]!.push(m) });
   const clients = [client("owner", person("owner", ["A", "B"])), client("a", person("contributor", ["A"])), client("none", person("contributor", [])), client("elsewhere", person("owner", ["C"]))];
-  hub.announce(clients, { A: n(1, 2), B: n(3, 4) });
-  assert.deepEqual(got.owner, [{ v: 1, type: "counts", full: false, pages: { A: n(1, 2), B: n(3, 4) } }]);
-  assert.deepEqual(got.a, [{ v: 1, type: "counts", full: false, pages: { A: n(1, 2) } }]);
+  // YouTube's number is for the super admin alone.
+  hub.announce(clients, { A: n(1, 2, 5), B: n(3, 4) });
+  assert.deepEqual(got.owner, [{ v: 1, type: "counts", full: false, pages: { A: n(1, 2, 5), B: n(3, 4) } }]);
+  assert.deepEqual(got.a, [{ v: 1, type: "counts", full: false, pages: { A: n(1, 2, 0) } }]);
   assert.deepEqual([got.none, got.elsewhere], [[], []]);
   hub.sendFull(clients[2]!, { A: n(1, 2) });
   assert.deepEqual(got.none, [{ v: 1, type: "counts", full: true, pages: {} }]);

@@ -29,6 +29,7 @@ import { youtubeLaterMigration } from "./migrations/youtubeLater.js";
 import { youtubeArtworkMigration } from "./migrations/youtubeArtwork.js";
 import { youtubeScopesMigration } from "./migrations/youtubeScopes.js";
 import { youtubeWordsMigration } from "./migrations/youtubeWords.js";
+import { youtubeCommentsMigration } from "./migrations/youtubeComments.js";
 import { youtubeSubscribersMigration } from "./migrations/youtubeSubscribers.js";
 import { earningsMigration } from "./migrations/earnings.js";
 
@@ -487,6 +488,8 @@ export const migrations: string[] = [
   youtubeWordsMigration,
   // What a Page earned from Facebook, day by day. See migrations/earnings.ts.
   earningsMigration,
+  // Where an Inbox thread came from, and when each channel's comments were last read. See migrations/youtubeComments.ts.
+  youtubeCommentsMigration,
 ];
 
 let readyPromise: Promise<void> | null = null;

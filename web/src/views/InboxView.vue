@@ -79,10 +79,13 @@ async function loadList(o: { force?: boolean; quiet?: boolean; stored?: boolean 
 
 const threads = computed(() => (list.value && list.value.kind === kind.value ? list.value.threads : []));
 /** Loaded, and this half of the Inbox has nothing at all: one empty state in place of an empty list beside an empty chat. */
-const nothingYet = computed(() => !props.threadId && !listError.value && list.value?.kind === kind.value && !threads.value.length);
+const nothingYet = computed(() => !props.threadId && !listError.value && list.value?.kind === kind.value && !threads.value.length && !(youtube.value && (youtube.value.reconnect || !youtube.value.canRead)));
 const counts = computed(() => live.of(page.value?.id));
 const sync = computed(() => list.value?.sync ?? null);
-const permissionBlocked = computed(() => !!sync.value?.permissionMissing && !threads.value.length);
+const permissionBlocked = computed(() => !!sync.value?.permissionMissing && !threads.value.length && !youtube.value);
+/** The Page's YouTube channel on Comments, for the super admin (Figma 89 D); null otherwise. */
+const youtube = computed(() => (list.value?.kind === kind.value ? (list.value.youtube ?? null) : null));
+const reconnectTo = computed(() => ({ name: "settings-page", params: { pageId: page.value?.id ?? "" }, hash: "#youtube" }));
 
 function switchKind(k: ThreadKind) {
   if (k === kind.value && !props.threadId) return;
@@ -250,7 +253,9 @@ const statusLine = computed(() => {
   if (sync.value?.syncedAt) parts.push(`last synced ${ago(sync.value.syncedAt)}`);
   return parts.join(" · ");
 });
-const syncProblem = computed(() => (sync.value?.error && !permissionBlocked.value ? sync.value.error : null));
+const syncProblem = computed(() => (sync.value?.error && !permissionBlocked.value ? sync.value.error : youtube.value?.error ? `YouTube: ${youtube.value.error}` : null));
+/** Who a reply goes out as: the channel on a YouTube comment, the Page elsewhere. */
+const replyName = computed(() => (detail.value?.thread.source === "youtube" ? (page.value?.youtube?.title ?? list.value?.youtube?.channel ?? pageName.value) : pageName.value));
 const pageName = computed(() => page.value?.name ?? "the Page");
 </script>
 
@@ -301,7 +306,7 @@ const pageName = computed(() => page.value?.name ?? "the Page");
 
     <div v-else-if="nothingYet" class="flex flex-1 flex-col justify-center">
       <EmptyState v-if="kind === 'message'" graphic="messages" title="No messages yet" text="When someone messages this Page, the chat appears here." />
-      <EmptyState v-else graphic="comments" title="No comments yet" text="Comments on this Page’s posts appear here, ready to answer." />
+      <EmptyState v-else graphic="comments" title="No comments yet" :text="youtube ? `Comments on this Page’s posts and on ${youtube.channel}’s videos appear here, ready to answer.` : 'Comments on this Page’s posts appear here, ready to answer.'" />
     </div>
 
     <div
@@ -312,7 +317,7 @@ const pageName = computed(() => page.value?.name ?? "the Page");
       <!-- List -->
       <aside aria-label="Conversations" class="flex min-h-0 min-w-0 flex-col md:border-r md:border-line" :class="{ 'max-md:hidden': threadId }">
         <p v-if="listError" role="alert" class="px-4 pt-3 text-small text-bad">{{ listError }}</p>
-        <ThreadList :threads="threads" :kind="kind" :selected-id="threadId ?? null" :loading="listLoading" :now="now" :waiting="showWaiting" class="min-h-0 flex-1" @filter="onFilter" />
+        <ThreadList :threads="threads" :kind="kind" :selected-id="threadId ?? null" :loading="listLoading" :now="now" :waiting="showWaiting" :youtube="youtube" :reconnect-to="reconnectTo" class="min-h-0 flex-1" @filter="onFilter" />
       </aside>
 
       <!-- Thread: full screen on phones -->
@@ -337,7 +342,7 @@ const pageName = computed(() => page.value?.name ?? "the Page");
         <ThreadPane
           v-else-if="detail"
           :detail="detail"
-          :page-name="pageName"
+          :page-name="replyName"
           :now="now"
           :person-button="!wide"
           :assistant="assistant"
@@ -350,7 +355,7 @@ const pageName = computed(() => page.value?.name ?? "the Page");
 
       <!-- Person -->
       <aside v-if="detail && wide" aria-label="Person" class="min-h-0 overflow-y-auto border-l border-line [scrollbar-width:thin]">
-        <PersonPanel :detail="detail" :page-name="pageName" />
+        <PersonPanel :detail="detail" :page-name="replyName" />
       </aside>
     </div>
 
@@ -364,7 +369,7 @@ const pageName = computed(() => page.value?.name ?? "the Page");
     </footer>
 
     <Drawer v-if="!wide" :open="personOpen && !!detail" :title="detail?.thread.personName || 'Person'" @close="personOpen = false">
-      <PersonPanel v-if="detail" :detail="detail" :page-name="pageName" in-drawer />
+      <PersonPanel v-if="detail" :detail="detail" :page-name="replyName" in-drawer />
     </Drawer>
   </div>
 </template>

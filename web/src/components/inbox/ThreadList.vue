@@ -1,13 +1,19 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { isWaiting, type InboxThread, type ThreadKind } from "../../lib/inboxApi";
+import type { RouteLocationRaw } from "vue-router";
+import { isWaiting, type InboxThread, type ThreadKind, type YouTubeInbox } from "../../lib/inboxApi";
 import Avatar from "../Avatar.vue";
 import Icon from "../Icon.vue";
 import { listTime, postTitle } from "./time";
 import EmptyState from "../EmptyState.vue";
+import FacebookIcon from "../FacebookIcon.vue";
+import YouTubeIcon from "../YouTubeIcon.vue";
 
-/** The conversation list: filter chips, then one row per thread. The row is the link. */
-const props = defineProps<{ threads: InboxThread[]; kind: ThreadKind; selectedId: string | null; loading: boolean; now: number; waiting?: boolean }>();
+/**
+ * The conversation list: filter chips, then one row per thread. The row is the link. On a Page with a YouTube channel
+ * the comments of both sit in one list, each row marked with where it came from, and the chips choose a side (Figma 89 D).
+ */
+const props = defineProps<{ threads: InboxThread[]; kind: ThreadKind; selectedId: string | null; loading: boolean; now: number; waiting?: boolean; youtube?: YouTubeInbox | null; reconnectTo?: RouteLocationRaw }>();
 const emit = defineEmits<{ filter: [waiting: boolean] }>();
 
 type Filter = "all" | "unread" | "needs" | "unanswered" | "hidden";
@@ -23,8 +29,22 @@ function pick(f: Filter) {
   emit("filter", f === waitingFilter());
 }
 
+// ---- Facebook or YouTube (comments, when the Page has a channel) -------------------------------
+type Source = "all" | "facebook" | "youtube";
+const sided = computed(() => props.kind === "comment" && !!props.youtube);
+const source = ref<Source>("all");
+watch(sided, (on) => !on && (source.value = "all"));
+const sources = [
+  { key: "all", label: "All" },
+  { key: "facebook", label: "Facebook" },
+  { key: "youtube", label: "YouTube" },
+] as const;
+const ofSource = computed(() => (!sided.value || source.value === "all" ? props.threads : props.threads.filter((t) => t.source === source.value)));
+/** The channel can't be read: one line and one action in place of its comments. */
+const youtubeBlocked = computed(() => (sided.value && source.value === "youtube" && (props.youtube!.reconnect || !props.youtube!.canRead) ? (props.youtube!.reconnect ? "YouTube needs to be reconnected." : "Reconnect YouTube to read and answer its comments here.") : null));
+
 const chips = computed(() => {
-  const ts = props.threads;
+  const ts = ofSource.value;
   return props.kind === "message"
     ? [
         { key: "all" as const, label: "All", n: 0 },
@@ -32,14 +52,15 @@ const chips = computed(() => {
         { key: "needs" as const, label: "Needs reply", n: ts.filter((t) => t.needsReply).length },
       ]
     : [
-        { key: "all" as const, label: "All", n: 0 },
+        // With the sides shown, "All" is theirs: these two switch on and off.
+        ...(sided.value ? [] : [{ key: "all" as const, label: "All", n: 0 }]),
         { key: "unanswered" as const, label: "Unanswered", n: ts.filter((t) => t.needsReply && !t.hidden).length },
         { key: "hidden" as const, label: "Hidden", n: ts.filter((t) => t.hidden).length },
       ];
 });
 const rows = computed(() => {
   const f = filter.value;
-  const ts = props.threads;
+  const ts = ofSource.value;
   if (f === "unread") return ts.filter(isWaiting);
   if (f === "needs") return ts.filter((t) => t.needsReply);
   if (f === "unanswered") return ts.filter((t) => t.needsReply && !t.hidden);
@@ -50,24 +71,42 @@ const rows = computed(() => {
 const caughtUp = computed(() => ({ all: "", unread: "Nothing waiting", needs: "Every chat has a reply", unanswered: "Every comment has a reply", hidden: "" })[filter.value]);
 
 const windowClosed = (t: InboxThread) => t.kind === "message" && t.needsReply && (!t.lastFanAt || props.now - Date.parse(t.lastFanAt) > 7 * 24 * 3600_000);
-const name = (t: InboxThread) => t.personName || (t.kind === "message" ? "Messenger user" : "Facebook user");
+const name = (t: InboxThread) => t.personName || (t.kind === "message" ? "Messenger user" : t.source === "youtube" ? "YouTube user" : "Facebook user");
 </script>
 
 <template>
   <div class="flex min-h-0 flex-col">
-    <div role="radiogroup" aria-label="Filter" class="flex gap-2 overflow-x-auto px-4 py-3 [scrollbar-width:none] md:px-4">
-      <button
-        v-for="c in chips"
-        :key="c.key"
-        type="button"
-        role="radio"
-        :aria-checked="filter === c.key"
-        class="flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 text-small font-medium max-md:h-11"
-        :class="filter === c.key ? 'border-accent bg-accent-soft text-fg' : 'border-line text-fg-2 hover:border-line-strong hover:text-fg'"
-        @click="pick(c.key)"
-      >
-        {{ c.label }}<span v-if="c.n" class="tnum text-cap font-normal text-fg-3">{{ c.n }}</span>
-      </button>
+    <!-- With both sides the list is too narrow for one row: where from, then which. -->
+    <div class="flex gap-2 px-4 py-3 md:px-4" :class="sided ? 'flex-col' : 'overflow-x-auto [scrollbar-width:none]'">
+      <div v-if="sided" role="radiogroup" aria-label="Where from" class="flex shrink-0 gap-2">
+        <button
+          v-for="s in sources"
+          :key="s.key"
+          type="button"
+          role="radio"
+          :aria-checked="source === s.key"
+          class="flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 text-small font-medium max-md:h-11"
+          :class="source === s.key ? 'border-accent bg-accent-soft text-fg' : 'border-line text-fg-2 hover:border-line-strong hover:text-fg'"
+          @click="source = s.key"
+        >
+          <FacebookIcon v-if="s.key === 'facebook'" /><YouTubeIcon v-else-if="s.key === 'youtube'" :width="16" />{{ s.label }}
+        </button>
+      </div>
+      <div :role="sided ? 'group' : 'radiogroup'" aria-label="Filter" class="flex shrink-0 gap-2">
+        <button
+          v-for="c in chips"
+          :key="c.key"
+          type="button"
+          :role="sided ? undefined : 'radio'"
+          :aria-checked="sided ? undefined : filter === c.key"
+          :aria-pressed="sided ? filter === c.key : undefined"
+          class="flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 text-small font-medium max-md:h-11"
+          :class="filter === c.key ? 'border-accent bg-accent-soft text-fg' : 'border-line text-fg-2 hover:border-line-strong hover:text-fg'"
+          @click="pick(sided && filter === c.key ? 'all' : c.key)"
+        >
+          {{ c.label }}<span v-if="c.n" class="tnum text-cap font-normal text-fg-3">{{ c.n }}</span>
+        </button>
+      </div>
     </div>
 
     <ul v-if="loading && !threads.length" class="divide-y divide-line border-t border-line" aria-hidden="true">
@@ -76,6 +115,12 @@ const name = (t: InboxThread) => t.personName || (t.kind === "message" ? "Messen
         <span class="flex min-w-0 flex-1 flex-col gap-2 pt-0.5"><span class="bone h-3.5 w-1/3" /><span class="bone h-3 w-4/5" /></span>
       </li>
     </ul>
+
+    <!-- One line and one action -->
+    <div v-else-if="youtubeBlocked" class="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 border-t border-line px-4 text-center">
+      <p class="flex items-center gap-2 text-small"><Icon name="alert" class="shrink-0 text-warn" /> {{ youtubeBlocked }}</p>
+      <RouterLink v-if="reconnectTo" :to="reconnectTo" class="btn btn-secondary max-md:h-11">Reconnect YouTube</RouterLink>
+    </div>
 
     <ul v-else-if="rows.length" class="min-h-0 flex-1 divide-y divide-line overflow-y-auto border-t border-line [scrollbar-width:thin]">
       <li v-for="t in rows" :key="t.id" class="relative" :class="selectedId === t.id ? 'bg-raised' : 'hover:bg-raised/60'">
@@ -87,6 +132,7 @@ const name = (t: InboxThread) => t.personName || (t.kind === "message" ? "Messen
           <Avatar :name="name(t)" :src="t.personPicture" :size="36" />
           <span class="min-w-0 flex-1">
             <span class="flex items-baseline gap-2">
+              <span v-if="sided" class="shrink-0 self-center"><YouTubeIcon v-if="t.source === 'youtube'" :width="16" /><FacebookIcon v-else /><span class="sr-only">{{ t.source === "youtube" ? "YouTube" : "Facebook" }}</span></span>
               <span class="min-w-0 flex-1 truncate text-body" :class="t.unread ? 'font-semibold text-fg' : 'font-medium text-fg'">{{ name(t) }}</span>
               <span class="tnum shrink-0 text-cap text-fg-3">{{ listTime(t.lastActivityAt, new Date(now)) }}</span>
             </span>
@@ -111,6 +157,7 @@ const name = (t: InboxThread) => t.personName || (t.kind === "message" ? "Messen
 
     <div v-else class="flex min-h-0 flex-1 flex-col justify-center border-t border-line">
       <EmptyState v-if="caughtUp" small graphic="done" :title="caughtUp" :text="`New ${kind === 'message' ? 'messages' : 'comments'} appear here as they arrive.`" />
+      <EmptyState v-else-if="sided && source !== 'all' && filter === 'all'" small graphic="comments" :title="`No ${source === 'youtube' ? 'YouTube' : 'Facebook'} comments yet`" :text="source === 'youtube' ? `Comments on ${youtube!.channel}’s videos appear here within about 5 minutes.` : 'Comments on this Page’s posts appear here.'" />
       <EmptyState v-else-if="filter === 'hidden'" small graphic="no-match" title="No hidden comments">
         <button type="button" class="btn btn-secondary max-md:h-11" @click="pick('all')">Show all</button>
       </EmptyState>

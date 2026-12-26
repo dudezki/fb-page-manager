@@ -41,7 +41,7 @@ Settings › a Page › YouTube, super admin only. The text above **Connect YouT
 - A channel must give uploading and reading to be connected. The two extras are optional: Google lets people untick them, and the app stores Google's own list of what was given (`youtube_channels.scopes`) and offers only what it covers.
 - Channels connected earlier keep working as they were. Settings › a Page › YouTube shows one line, "Reconnect to edit and delete videos, answer comments and see the channel's numbers here", until the channel gives them. Reconnecting keeps the channel's settings.
 - Switching back to `basic` asks for less from then on; it takes nothing away from channels that already gave more. To take it away, disconnect the channel or remove the access in the Google Account.
-- Editing and deleting videos use it (below). Comments and analytics come in later changes.
+- Editing and deleting videos and comments in the Inbox use it (below). Analytics comes in a later change.
 
 ## The channel's videos
 
@@ -62,6 +62,14 @@ Content › Published has a Facebook / YouTube switch on a Page with a channel (
   - Both need the wider access (`youtube.force-ssl`). A channel connected for uploading only sees the same drawer read-only, with "Reconnect YouTube" and a link to YouTube Studio. The server checks the stored access too, and the video must be on the Page's own channel.
   - Each change or deletion costs 50 quota units plus 1 for the read, and is limited to 30 a minute per person.
 
+## Comments in the Inbox
+Comments on the channel's videos sit in the Page's Inbox › Comments beside Facebook's, for the super admin only (`server/src/youtube/comments.ts`). Each row carries its source's mark, and "All | Facebook | YouTube" chooses a side. The red Inbox counts add the YouTube comments that wait for an answer; contributors see neither the comments nor that number, and a YouTube thread asked for by id answers "not found" to them.
+
+- **Reading.** YouTube sends no notice, so the app asks: when the super admin opens or refreshes Comments (at most once a minute), and every five minutes from the timed job (`/api/cron/youtube`, 10 channels a round). One read is the channel's 50 newest comment threads with up to five replies each (`commentThreads.list`, 1 quota unit), plus 1 unit for the titles of videos not seen before and 1 for each longer thread read in full (five a round at most). The channel's own top-level comments are left out. Who wrote a reply is told by the writer's channel id being this channel's: YouTube has no "by the owner" field.
+- **Answering.** A person presses Reply; it goes out as the channel (`comments.insert`, 50 units), text only. The assistant and automation never answer a YouTube comment. Saved replies, the wand and translation work as on Facebook. Liking and hiding are Facebook's and aren't offered. There is no 24-hour limit.
+- **Access.** Needs `youtube.force-ssl`. Without it the YouTube filter shows one line and "Reconnect YouTube", and nothing is asked of Google. A refusal from YouTube (the daily limit, lost access) is kept in words and shown in the status bar; the stored comments stay.
+- A new comment appears within about five minutes, not at once.
+
 ## What is stored, and for how long
 | | Kept |
 |---|---|
@@ -69,6 +77,7 @@ Content › Published has a Facebook / YouTube switch on a Page with a channel (
 | The stored video of a movie posted to Facebook only, on a Page with a channel | 7 days after it went live, so it can still go to YouTube; less when YouTube is off for the workspace |
 | An original uploaded again for YouTube | Until YouTube is done with it or it is stopped, at most 7 days; a day when it was never sent |
 | Google's token (encrypted), the channel's name, handle, picture and subscriber count, settings, upload records | Until disconnected |
+| Comments on the channel's videos and their replies: the text, the writer's channel name, id and picture link, the video's title and picture link (`inbox_threads` and `inbox_items` with `source = 'youtube'`) | Refreshed at every read. A thread YouTube no longer lists among the newest 50 is deleted 30 days after its last activity. All of them go when the channel is disconnected or removed |
 | A sign-in nobody confirmed | 10 minutes |
 | The AI's title, description, hashtags and tags for a video (`youtube_words`; nothing from Google) | With the Page, also after disconnecting |
 
@@ -93,7 +102,9 @@ If Google doesn't confirm, try step 3 later, or ask the person to remove the acc
 ## Limits
 - Tested against a stand-in Google only (`server/src/youtube/youtube.test.ts`), never the real one.
 - Facebook's copy of a real video was never sent yet: whether Facebook gives a usable file for older videos is unproven.
-- Changing or deleting videos on YouTube isn't included: a row in the channel's list opens the video on YouTube.
+- Changing and deleting videos and reading and answering comments were never run against the real YouTube: they wait for `YOUTUBE_ACCESS=full` and a reconnect.
+- Only the channel's 50 newest comment threads are read each time. On a channel that gets more than 50 new threads in five minutes, some never arrive.
+- A comment deleted or edited on YouTube stays as it was here until its thread is read again; a thread deleted on YouTube stays up to 30 days.
 - The channel's list can't tell a Short from a video (YouTube's API has no field for it), so it has no Shorts filter.
 - **AI artwork for a channel video.** "Generate" in the same list opens the artwork drawer the Facebook side uses (`ArtworkDrawer.vue`), for any video on the channel. Drafts are rows of `video_artwork` with `youtube_id` set (migration `youtubeArtwork.ts`) and no Facebook video; the prompt is written from the title and description YouTube has (`videos.list`, 1 unit, which also checks the video is the channel's before anything is paid for). A video that went up from the Page shows the drafts made for it on the Facebook side as well. Routes, super admin only: `GET` and `POST /api/pages/:id/youtube/videos/:videoId/artwork`, and `POST …/artwork/:artId/use`, which sends the draft with `thumbnails.set`. Rating, the picture and deleting use the existing `/api/artwork/:id` routes. Spend is recorded as artwork, as on the Facebook side. Repainting from a video frame needs the video file, so it is offered only for a video that is also on the Page; a reference photo, an asset or a character work for every video.
 - **Also change it on YouTube** in the two thumbnail drawers of Content › Published sends the same picture to the video's copy, after Facebook took it. It needs a copy that is done; "Put back" and Facebook's own frames change Facebook only. YouTube limits how many thumbnails a channel changes in a day.

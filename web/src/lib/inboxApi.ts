@@ -8,6 +8,8 @@ export interface InboxThread {
   id: string;
   pageId: string;
   kind: ThreadKind;
+  /** Where it came from. YouTube: a comment on the Page's channel, shown to the super admin only. */
+  source: "facebook" | "youtube";
   fbId: string;
   personId: string;
   personName: string;
@@ -74,11 +76,22 @@ export interface InboxDraft {
   run: { outcome: string; reason: string | null; provider: string | null; costUsd: number | null } | null;
 }
 
+export interface YouTubeInbox {
+  /** Replies go out as it. */
+  channel: string;
+  reconnect: boolean;
+  /** The channel gave the access comments need. */
+  canRead: boolean;
+  syncedAt: string | null;
+  error: string | null;
+}
 export interface InboxList {
   kind: ThreadKind;
   threads: InboxThread[];
-  counts: { message: number; comment: number };
+  counts: { message: number; comment: number; youtube: number };
   connected: boolean;
+  /** The Page's YouTube channel, for the super admin on Comments; null without one. */
+  youtube: YouTubeInbox | null;
   sync: { syncedAt: string | null; error: string | null; permissionMissing: boolean; permissions: string[] };
 }
 
@@ -163,7 +176,10 @@ export interface WebhookSetup {
 
 export interface PageCounts {
   message: number;
+  /** Facebook comments without a reply. */
   comment: number;
+  /** The same on the Page's YouTube channel; 0 for anyone but the super admin. */
+  youtube: number;
   /** Goes up with every change to that Page's Inbox. */
   rev: number;
 }

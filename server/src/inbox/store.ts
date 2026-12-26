@@ -8,11 +8,14 @@ import type { CommentEvent, InboxEvent, MessageEvent } from "./webhook.js";
 /** Inbox storage: threads, their items, per-person notes, one saved draft per thread, and sync state. */
 
 export type ThreadKind = "message" | "comment";
+export type ThreadSource = "facebook" | "youtube";
 
 export interface Thread {
   id: string;
   pageId: string;
   kind: ThreadKind;
+  /** Where it came from: the Page on Facebook, or the Page's YouTube channel (comments only; super admin only). */
+  source: ThreadSource;
   fbId: string;
   personId: string;
   personName: string;
@@ -63,7 +66,7 @@ export interface Draft {
 
 const iso = (d: unknown) => (d instanceof Date ? d.toISOString() : null);
 
-const THREAD_COLS = `t.id, t.page_id, t.kind, t.fb_id, t.person_id, t.person_name, t.person_picture, t.post_id, t.post_message, t.post_permalink, t.post_picture,
+const THREAD_COLS = `t.id, t.page_id, t.kind, t.source, t.fb_id, t.person_id, t.person_name, t.person_picture, t.post_id, t.post_message, t.post_permalink, t.post_picture,
   t.post_created_at, t.permalink, t.snippet, t.last_fan_at, t.last_activity_at, t.unread, t.needs_reply, t.hidden, t.handler, t.handed_over_at, t.handover_reason, t.tags,
   (SELECT d.updated_at FROM inbox_drafts d WHERE d.thread_id = t.id) AS draft_at`;
 
@@ -71,6 +74,7 @@ const threadFromRow = (r: Record<string, unknown>): Thread => ({
   id: r.id as string,
   pageId: r.page_id as string,
   kind: r.kind as ThreadKind,
+  source: r.source as ThreadSource,
   fbId: r.fb_id as string,
   personId: r.person_id as string,
   personName: r.person_name as string,
@@ -101,18 +105,23 @@ const threadFromRow = (r: Record<string, unknown>): Thread => ({
 
 // ---- Reading -----------------------------------------------------------------------------
 
-export async function listThreads(pageId: string, kind: ThreadKind, limit = 200): Promise<Thread[]> {
-  const rows = await q(`SELECT ${THREAD_COLS} FROM inbox_threads t WHERE t.page_id = $1 AND t.kind = $2 ORDER BY t.last_activity_at DESC LIMIT $3`, [
+/** `youtube`: also the threads from the Page's YouTube channel, which only the super admin may see. */
+export async function listThreads(pageId: string, kind: ThreadKind, limit = 200, youtube = false): Promise<Thread[]> {
+  const rows = await q(`SELECT ${THREAD_COLS} FROM inbox_threads t WHERE t.page_id = $1 AND t.kind = $2 AND (t.source = 'facebook' OR $4) ORDER BY t.last_activity_at DESC LIMIT $3`, [
     pageId,
     kind,
     limit,
+    youtube,
   ]);
   return rows.map(threadFromRow);
 }
 
 export interface PageCounts {
   message: number;
+  /** Facebook comments. */
   comment: number;
+  /** Comments on the Page's YouTube channel. Only the super admin is told (see live/hub.ts and the counts route). */
+  youtube: number;
   /** Goes up with every change to the Page's Inbox, so an older answer never replaces a newer one. */
   rev: number;
 }
@@ -123,20 +132,21 @@ export interface PageCounts {
  */
 export async function countsByPage(pageIds: string[] | null): Promise<Record<string, PageCounts>> {
   if (pageIds && !pageIds.length) return {};
-  const rows = await q<{ id: string; rev: string; m: string; c: string }>(
-    `SELECT p.id, p.inbox_rev AS rev, count(t.id) FILTER (WHERE t.kind = 'message') AS m, count(t.id) FILTER (WHERE t.kind = 'comment') AS c
+  const rows = await q<{ id: string; rev: string; m: string; c: string; y: string }>(
+    `SELECT p.id, p.inbox_rev AS rev, count(t.id) FILTER (WHERE t.kind = 'message') AS m, count(t.id) FILTER (WHERE t.kind = 'comment' AND t.source = 'facebook') AS c,
+            count(t.id) FILTER (WHERE t.kind = 'comment' AND t.source = 'youtube') AS y
      FROM pages p LEFT JOIN inbox_threads t
        ON t.page_id = p.id AND ((t.kind = 'message' AND (t.handed_over_at IS NOT NULL OR (t.unread AND t.handler <> 'assistant'))) OR (t.kind = 'comment' AND t.needs_reply AND NOT t.hidden))
      WHERE $1::text[] IS NULL OR p.id = ANY($1)
      GROUP BY p.id`,
     [pageIds],
   );
-  return Object.fromEntries(rows.map((r) => [r.id, { message: Number(r.m), comment: Number(r.c), rev: Number(r.rev) }]));
+  return Object.fromEntries(rows.map((r) => [r.id, { message: Number(r.m), comment: Number(r.c), youtube: Number(r.y), rev: Number(r.rev) }]));
 }
 
-export async function inboxCounts(pageId: string): Promise<{ message: number; comment: number }> {
+export async function inboxCounts(pageId: string, youtube = false): Promise<{ message: number; comment: number; youtube: number }> {
   const c = (await countsByPage([pageId]))[pageId];
-  return { message: c?.message ?? 0, comment: c?.comment ?? 0 };
+  return { message: c?.message ?? 0, comment: c?.comment ?? 0, youtube: youtube ? (c?.youtube ?? 0) : 0 };
 }
 
 /** Each Page's change number: the one small question asked every few seconds while someone is watching. */
@@ -376,6 +386,8 @@ export interface ThreadInput {
   post?: { id: string; message: string | null; permalink: string | null; picture: string | null; createdAt: string | null } | null;
   permalink?: string | null;
   hidden?: boolean;
+  /** Facebook unless said. */
+  source?: ThreadSource;
 }
 
 export interface ItemInput {
@@ -394,8 +406,8 @@ export interface ItemInput {
 export async function upsertThread(t: ThreadInput): Promise<{ id: string; created: boolean }> {
   const r = await one<{ id: string; created: boolean }>(
     `INSERT INTO inbox_threads (page_id, kind, fb_id, person_id, person_name, conversation_id, post_id, post_message, post_permalink, post_picture,
-                                post_created_at, permalink, hidden)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, COALESCE($13, false))
+                                post_created_at, permalink, hidden, source)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, COALESCE($13, false), $14)
      ON CONFLICT (page_id, kind, fb_id) DO UPDATE SET
        person_id = COALESCE(NULLIF(EXCLUDED.person_id, ''), inbox_threads.person_id),
        person_name = COALESCE(NULLIF(EXCLUDED.person_name, ''), inbox_threads.person_name),
@@ -422,6 +434,7 @@ export async function upsertThread(t: ThreadInput): Promise<{ id: string; create
       t.post?.createdAt ?? null,
       t.permalink ?? null,
       t.hidden ?? null,
+      t.source ?? "facebook",
     ],
   );
   return { id: r!.id, created: r!.created };
@@ -434,7 +447,7 @@ export async function upsertThread(t: ThreadInput): Promise<{ id: string; create
 export async function peopleNeedingPictures(pageId: string, kind: ThreadKind, limit: number): Promise<string[]> {
   const rows = await q<{ person_id: string }>(
     `SELECT person_id FROM inbox_threads
-      WHERE page_id = $1 AND kind = $2 AND person_id <> ''
+      WHERE page_id = $1 AND kind = $2 AND person_id <> '' AND source = 'facebook'
       GROUP BY person_id
      HAVING bool_or(person_picture_at IS NULL)
          OR max(person_picture_at) < now() - CASE WHEN bool_or(person_picture IS NOT NULL) THEN interval '2 days' ELSE interval '6 hours' END

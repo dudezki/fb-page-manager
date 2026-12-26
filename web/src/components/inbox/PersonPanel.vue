@@ -180,7 +180,7 @@ const canNote = computed(() => !!props.detail.thread.personId);
       <div v-if="p.comments">
         <dt class="text-cap text-fg-3">Comments</dt>
         <dd class="tnum">
-          {{ p.comments }} on {{ pageName }}'s posts<template v-if="p.hiddenComments"> · {{ p.hiddenComments }} hidden</template>
+          {{ p.comments }} on {{ pageName }}'s {{ detail.thread.source === 'youtube' ? 'videos' : 'posts' }}<template v-if="p.hiddenComments"> · {{ p.hiddenComments }} hidden</template>
         </dd>
       </div>
     </dl>
