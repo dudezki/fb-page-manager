@@ -112,6 +112,7 @@ import { defaultSystemInstruction, getSettings, saveSettings, SettingsSchema } f
 import { StudioError } from "../studio/studio.js";
 import { WardrobeError } from "../studio/wardrobe.js";
 import { youtubeOpen } from "../youtube/access.js";
+import { channelsByPage } from "../youtube/channels.js";
 import { YouTubeError } from "../youtube/google.js";
 import { YouTubeAskSchema } from "./youtubeAsk.js";
 import { saveThumbnailDefault, ThumbnailDesignSchema, thumbnailDefaults } from "../thumbnailDefaults.js";
@@ -381,7 +382,10 @@ export async function apiRoutes(app: FastifyInstance) {
     "/api/pages",
     route(async (req) => {
       const user = requireUser(req);
-      return withAi((await listPages()).filter((p) => canUsePage(user, p.id)));
+      const pages = await withAi((await listPages()).filter((p) => canUsePage(user, p.id)));
+      // The channel is the super admin's, like everything else about YouTube.
+      const channels = user.role === "owner" ? await channelsByPage() : new Map();
+      return pages.map((p) => ({ ...p, youtube: channels.get(p.id) ?? null }));
     }),
   );
 

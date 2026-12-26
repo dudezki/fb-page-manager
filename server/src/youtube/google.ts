@@ -199,3 +199,108 @@ export async function videoState(access: string, id: string): Promise<Processing
 export async function setThumbnail(access: string, id: string, image: Blob) {
   await json(await send(`${UPLOAD}/thumbnails/set?videoId=${encodeURIComponent(id)}&uploadType=media`, { method: "POST", headers: { ...bearer(access), "content-type": image.type }, body: image }));
 }
+
+// ---- Reading the channel's own videos (youtube.readonly) --------------------------------------
+
+export interface ChannelTotals {
+  /** Null when the channel hides its count. */
+  subscribers: number | null;
+  views: number;
+  videos: number;
+  /** The playlist that holds everything the channel uploaded. */
+  uploads: string | null;
+}
+const count = (n: unknown): number | null => (typeof n === "string" && /^\d+$/.test(n) ? Number(n) : null);
+const httpsOnly = (u: string | undefined) => (u?.startsWith("https://") ? u : null);
+
+/** The channel this permission is for, with its totals. Null when the Google account has none. */
+export async function channelWithTotals(access: string): Promise<(Channel & ChannelTotals) | null> {
+  type Reply = {
+    items?: {
+      id: string;
+      snippet?: { title?: string; customUrl?: string; thumbnails?: Record<string, { url?: string }> };
+      statistics?: { subscriberCount?: string; hiddenSubscriberCount?: boolean; viewCount?: string; videoCount?: string };
+      contentDetails?: { relatedPlaylists?: { uploads?: string } };
+    }[];
+  };
+  const c = (await json<Reply>(await send(`${API}/channels?part=snippet,statistics,contentDetails&mine=true`, { headers: bearer(access) }))).items?.[0];
+  if (!c) return null;
+  return {
+    id: c.id,
+    title: c.snippet?.title || "Untitled channel",
+    handle: c.snippet?.customUrl ?? null,
+    picture: httpsOnly(c.snippet?.thumbnails?.medium?.url ?? c.snippet?.thumbnails?.default?.url),
+    subscribers: c.statistics?.hiddenSubscriberCount ? null : count(c.statistics?.subscriberCount),
+    views: count(c.statistics?.viewCount) ?? 0,
+    videos: count(c.statistics?.videoCount) ?? 0,
+    uploads: c.contentDetails?.relatedPlaylists?.uploads || null,
+  };
+}
+
+export const VIDEOS_PER_PAGE = 25;
+/** One page of the channel's uploads, newest first: only their ids. `next` is Google's own page token. */
+export async function uploadsPage(access: string, playlist: string, pageToken?: string): Promise<{ ids: string[]; next: string | null }> {
+  const u = new URLSearchParams({ part: "contentDetails", playlistId: playlist, maxResults: String(VIDEOS_PER_PAGE), ...(pageToken ? { pageToken } : {}) });
+  try {
+    const r = await json<{ nextPageToken?: string; items?: { contentDetails?: { videoId?: string } }[] }>(await send(`${API}/playlistItems?${u}`, { headers: bearer(access) }));
+    return { ids: (r.items ?? []).flatMap((i) => i.contentDetails?.videoId ?? []), next: r.nextPageToken ?? null };
+  } catch (e) {
+    // A channel that never uploaded has no such playlist yet.
+    if (e instanceof GoogleError && e.reason === "playlistNotFound") return { ids: [], next: null };
+    throw e;
+  }
+}
+
+export interface ListedVideo {
+  id: string;
+  title: string;
+  thumbnail: string | null;
+  durationSec: number | null;
+  /** When it was uploaded. */
+  publishedAt: string | null;
+  visibility: "private" | "unlisted" | "public";
+  /** Private until this time, then public. */
+  publishAt: string | null;
+  state: "ready" | "working" | "failed" | "rejected";
+  /** Null where YouTube gives none: likes hidden, comments off, or not processed yet. */
+  views: number | null;
+  likes: number | null;
+  comments: number | null;
+}
+/** "PT1H2M3S" as seconds. */
+export function isoSeconds(d: string | undefined): number | null {
+  const m = /^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/.exec(d ?? "");
+  return m && d !== "P" ? Number(m[1] ?? 0) * 86400 + Number(m[2] ?? 0) * 3600 + Number(m[3] ?? 0) * 60 + Number(m[4] ?? 0) : null;
+}
+/** These videos' details, in the order asked. One that is gone is left out. At most 50 ids. */
+export async function videosById(access: string, ids: string[]): Promise<ListedVideo[]> {
+  if (!ids.length) return [];
+  type Item = {
+    id: string;
+    snippet?: { title?: string; publishedAt?: string; thumbnails?: Record<string, { url?: string }> };
+    status?: { uploadStatus?: string; privacyStatus?: string; publishAt?: string };
+    statistics?: { viewCount?: string; likeCount?: string; commentCount?: string };
+    contentDetails?: { duration?: string };
+  };
+  const u = new URLSearchParams({ part: "snippet,status,statistics,contentDetails", id: ids.slice(0, 50).join(","), maxResults: "50" });
+  const found = new Map(((await json<{ items?: Item[] }>(await send(`${API}/videos?${u}`, { headers: bearer(access) }))).items ?? []).map((v) => [v.id, v]));
+  return ids.flatMap((id) => {
+    const v = found.get(id);
+    const up = v?.status?.uploadStatus;
+    if (!v || up === "deleted") return [];
+    const privacy = v.status?.privacyStatus;
+    return {
+      id,
+      title: v.snippet?.title || "Untitled",
+      thumbnail: httpsOnly(v.snippet?.thumbnails?.medium?.url ?? v.snippet?.thumbnails?.default?.url),
+      durationSec: isoSeconds(v.contentDetails?.duration),
+      publishedAt: v.snippet?.publishedAt ?? null,
+      visibility: privacy === "public" || privacy === "unlisted" ? privacy : "private",
+      publishAt: v.status?.publishAt ?? null,
+      state: up === "failed" ? "failed" : up === "rejected" ? "rejected" : up === "processed" ? "ready" : "working",
+      views: count(v.statistics?.viewCount),
+      likes: count(v.statistics?.likeCount),
+      comments: count(v.statistics?.commentCount),
+    };
+  });
+}

@@ -32,6 +32,15 @@ Settings › a Page › YouTube, super admin only. The text above **Connect YouT
 - A cut-off upload goes on from the last byte YouTube has. If the very end isn't confirmed, the app stops and asks the person to look in YouTube Studio, so a video never goes up twice by itself.
 - Google allows 100 uploads a day for the whole app, counted from midnight Pacific time; a workspace may use 10 (`server/src/youtube/quota.ts`). The rest wait for the next day.
 
+## The channel's videos
+
+Content › Published has a Facebook / YouTube switch on a Page with a channel (`/content/published?on=youtube`). The YouTube side lists every video on the channel, posted from here or not, newest first, 25 at a time: title, length, date, views, likes and comments, and what differs from a public video that plays (private, unlisted, goes public later, still processing, failed). A video that went up from here links to its Facebook post. The docked bar gives the channel's subscribers, videos and views. The Page switcher names the channel.
+
+- `GET /api/pages/:id/youtube/videos?cursor=` (`server/src/youtube/library.ts`), super admin only. It reads with the `youtube.readonly` access the channel already gave: `channels.list` (totals and the uploads playlist), `playlistItems.list` and `videos.list`, one quota unit each, so 3 units a page of the 10,000 a day.
+- Nothing read this way is stored: it is fetched when the list is opened and passed to the browser.
+- Search looks through the videos already loaded and loads older ones on request, a few pages at a time. It doesn't use YouTube's own search, which is limited to 100 calls a day for the whole app.
+- If the stored permission turns out to be for another channel, nothing is listed and the list asks to reconnect.
+
 ## What is stored, and for how long
 | | Kept |
 |---|---|
@@ -62,6 +71,7 @@ If Google doesn't confirm, try step 3 later, or ask the person to remove the acc
 ## Limits
 - Tested against a stand-in Google only (`server/src/youtube/youtube.test.ts`), never the real one.
 - Facebook's copy of a real video was never sent yet: whether Facebook gives a usable file for older videos is unproven.
-- Statistics, and changing or deleting videos on YouTube aren't included.
+- Changing or deleting videos on YouTube isn't included: a row in the channel's list opens the video on YouTube.
+- The channel's list can't tell a Short from a video (YouTube's API has no field for it), so it has no Shorts filter.
 - **Also change it on YouTube** in the two thumbnail drawers of Content › Published sends the same picture to the video's copy, after Facebook took it. It needs a copy that is done; "Put back" and Facebook's own frames change Facebook only. YouTube limits how many thumbnails a channel changes in a day.
 - Thumbnails: JPG or PNG up to 2 MB with a new video, and the channel's phone number must be verified. Videos over 15 minutes need that too.

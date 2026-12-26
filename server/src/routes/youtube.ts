@@ -8,6 +8,7 @@ import { inWorkspace } from "../workspace.js";
 import { youtubeOpen } from "../youtube/access.js";
 import { confirmChannel, disconnectChannel, dropAttempts, finishConnect, getTwin, otherConnectedPages, pendingChannel, saveTwinSettings, startConnect, type ConnectOutcome } from "../youtube/channels.js";
 import { copiesOn, dropFile, facebookCopy, finishFile, laterState, sendLater, startFile, thumbnailOnYouTube, uploadsNow } from "../youtube/later.js";
+import { channelVideos } from "../youtube/library.js";
 import { cancelCopy, getCopy, retryCopy } from "../youtube/plan.js";
 import { releaseCopy, sweepFiles } from "../youtube/upload.js";
 import { errorReply, HttpError, parse } from "./api.js";
@@ -126,6 +127,18 @@ export async function youtubeRoutes(app: FastifyInstance) {
       for (const m of movies) await releaseCopy(m).catch((e: unknown) => req.log.warn(e));
       await sweepFiles().catch((e: unknown) => req.log.warn(e));
       return { ...(await state(user.id, pageId)), toldGoogle };
+    }),
+  );
+
+  /** Every video on the Page's channel, a page at a time, with YouTube's numbers. Reads only; nothing is stored. */
+  app.get(
+    "/api/pages/:id/youtube/videos",
+    route(async (req) => {
+      const { user, pageId } = await pageOf(req);
+      // Not strict: the host adds a field of its own to the query in production.
+      const { cursor } = parse(z.object({ cursor: z.string().regex(/^[A-Za-z0-9_-]{1,200}$/).optional() }), req.query);
+      await throttle(`youtube-videos:${user.id}`, 300, 60);
+      return channelVideos(pageId, cursor);
     }),
   );
 
