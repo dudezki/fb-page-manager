@@ -5,8 +5,8 @@ import { assetsApi, type Asset } from "../../lib/assetsApi";
 import Drawer from "../Drawer.vue";
 import Icon from "../Icon.vue";
 
-/** Picks one photo from the Page's Assets for a reply (Figma 45). */
-const props = defineProps<{ open: boolean; pageId: string; message: boolean }>();
+/** Picks one photo from the Page's Assets, for a reply (Figma 45) or as an artwork's reference photo (Figma 87). */
+const props = withDefaults(defineProps<{ open: boolean; pageId: string; note: string; title?: string; action?: string }>(), { title: "Attach a photo", action: "Attach" });
 const emit = defineEmits<{ close: []; pick: [string] }>();
 
 const assets = ref<Asset[] | null>(null);
@@ -60,7 +60,7 @@ const name = (a: Asset) => a.prompt || (a.source === "upload" ? "Uploaded image"
 </script>
 
 <template>
-  <Drawer :open="open" title="Attach a photo" @close="emit('close')">
+  <Drawer :open="open" :title="title" @close="emit('close')">
     <label class="mb-4 flex items-center gap-2 rounded-md border border-line-strong bg-app px-3 focus-within:border-accent">
       <Icon name="search" :size="16" class="shrink-0 text-fg-3" />
       <span class="sr-only">Search Assets</span>
@@ -96,8 +96,8 @@ const name = (a: Asset) => a.prompt || (a.source === "upload" ? "Uploaded image"
     </template>
 
     <template #footer>
-      <p class="flex min-w-0 flex-1 items-center text-cap text-fg-3">{{ message ? "One photo per reply. Messenger sends it before your text." : "One photo per reply, posted together with your text." }}</p>
-      <button type="button" class="btn btn-primary max-md:min-h-[44px]" :disabled="!picked" @click="picked && emit('pick', picked)">Attach</button>
+      <p class="flex min-w-0 flex-1 items-center text-cap text-fg-3">{{ note }}</p>
+      <button type="button" class="btn btn-primary max-md:min-h-[44px]" :disabled="!picked" @click="picked && emit('pick', picked)">{{ action }}</button>
     </template>
   </Drawer>
 </template>

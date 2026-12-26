@@ -1,15 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { aiImageUrl, api, artworkUrl, type Artwork, type Frame, type PageVideo, type PhotoPostListItem, type ScheduledVideo, type ThumbnailChange, type ThumbnailResults, type VideoKind, type VideoStats } from "../../api";
-import ArtDirectionFields from "../ArtDirectionFields.vue";
+import { aiImageUrl, api, artworkUrl, type Frame, type PageVideo, type PhotoPostListItem, type ScheduledVideo, type ThumbnailChange, type ThumbnailResults, type VideoKind, type VideoStats } from "../../api";
+import ArtworkDrawer, { type ArtworkHost } from "../ArtworkDrawer.vue";
 import Drawer from "../Drawer.vue";
-import GeneratingTiles from "../GeneratingTiles.vue";
-import DraftHoverCard from "../DraftHoverCard.vue";
-import { useDraftHover } from "../../lib/draftHover";
-import { useStopGeneration } from "../../lib/stopGeneration";
-import ModelPicker from "../ModelPicker.vue";
-import StarRating from "../StarRating.vue";
-import { formatCost, modelById, useImageModelChoice } from "../../lib/imageModels";
 import Icon, { type IconName } from "../Icon.vue";
 import SkeletonRegion from "../SkeletonRegion.vue";
 import ThumbnailMaker from "../ThumbnailMaker.vue";
@@ -24,7 +17,7 @@ import { bestKind, hasMark } from "../../lib/thumbnailResults";
 import VideosSkeleton from "../skeletons/VideosSkeleton.vue";
 import { useSkeleton } from "../../composables/useSkeleton";
 import { duration } from "../../format";
-import { blobBase64, canvasJpegBase64, drawCropped, loadImage, type Aspect } from "../../lib/cropImage";
+import { blobBase64, loadImage, type Aspect } from "../../lib/cropImage";
 import { useAppStore } from "../../stores/app";
 import EmptyState from "../EmptyState.vue";
 import NoPage from "../NoPage.vue";
@@ -480,50 +473,31 @@ const compactFmt = new Intl.NumberFormat(undefined, {
 const compact = (n: number) => compactFmt.format(n);
 
 // ---- One open panel at a time ---------------------------------------------------------
-type Mode = "frames" | "artwork"; // "frames": Facebook's own stills, for a video that can't be opened here
-const open = ref<{ id: string; mode: Mode } | null>(null);
+/** "frames": Facebook's own stills, for a video that can't be opened here. The drawers keep their last video while they slide out. */
+const framesFor = ref<PageVideo | null>(null);
+const framesOpen = ref(false);
 const frames = ref<Frame[]>([]);
-const artworks = ref<Artwork[]>([]);
-const chosen = ref<string | null>(null); // frame id or artwork id
-const busy = ref<"loading" | "applying" | "generating" | null>(null);
+const chosen = ref<string | null>(null);
+const busy = ref<"loading" | "applying" | null>(null);
 const panelError = ref<string | null>(null);
 const done = ref<string | null>(null); // video id that just got a new thumbnail
 
-// The drawer keeps showing the last video and mode while it slides out, so content doesn't vanish mid-animation.
-const shown = ref<{ video: PageVideo; mode: Mode } | null>(null);
-
-// Defined before the Page watcher below, which calls close() during setup.
-const gen = useStopGeneration();
-
 function close() {
+  artOpen.value = false;
   if (busy.value === "applying") return;
-  gen.stop(); // closing mid-generation stops it rather than leaving it running
-  open.value = null;
+  framesOpen.value = false;
   busy.value = null;
 }
 
-async function toggle(v: PageVideo, mode: Mode) {
+async function openFrames(v: PageVideo) {
   frames.value = [];
-  artworks.value = [];
   chosen.value = null;
   panelError.value = null;
-  open.value = { id: v.id, mode };
-  shown.value = { video: v, mode };
+  framesFor.value = v;
+  framesOpen.value = true;
   busy.value = "loading";
   try {
-    if (mode === "frames") {
-      frames.value = (await api.videoFrames(page.value!.id, v.id)).frames;
-      chosen.value = null;
-    } else {
-      artTitle.value = "";
-      artNotes.value = "";
-      resetModel();
-      aspect.value = kindAspect(v.kind);
-      void loadRatings();
-      artworks.value = (await api.videoArtwork(page.value!.id, v.id)).artwork;
-      chosen.value = artworks.value[0]?.id ?? null;
-      artTitle.value = artworks.value[0]?.title ?? ""; // carry on with the title of the latest draft
-    }
+    frames.value = (await api.videoFrames(page.value!.id, v.id)).frames;
   } catch (e) {
     panelError.value = e instanceof Error ? e.message : String(e);
   } finally {
@@ -531,31 +505,26 @@ async function toggle(v: PageVideo, mode: Mode) {
   }
 }
 
-// Generating overlay: tiles are cut from the picture being replaced, then ripple away to reveal the new one.
-const tileSrc = ref<string | undefined>();
-const revealing = ref(false);
-let revealTimer: ReturnType<typeof setTimeout> | undefined;
-
-async function generate(v: PageVideo) {
-  tileSrc.value = chosenArtwork.value ? artworkUrl(chosenArtwork.value.id) : (v.thumbnail ?? undefined);
-  revealing.value = false;
-  clearTimeout(revealTimer);
-  busy.value = "generating";
-  panelError.value = null;
-  try {
-    const direction = { title: artTitle.value.trim(), instructions: artNotes.value.trim() };
-    const { artwork } = await api.generateArtwork(page.value!.id, v.id, v.kind, imageModel.value, aspect.value, direction, gen.begin());
-    if (!artTitle.value.trim()) artTitle.value = artwork.title ?? ""; // show the title the AI picked; still editable
-    artworks.value = [artwork, ...artworks.value];
-    chosen.value = artwork.id;
-    revealing.value = true;
-    revealTimer = setTimeout(() => (revealing.value = false), 1100);
-  } catch (e) {
-    if (!gen.handled(e)) panelError.value = e instanceof Error ? e.message : String(e);
-  } finally {
-    busy.value = null;
-  }
+// ---- AI artwork (Figma 87) ----
+const artFor = ref<{ video: PageVideo; pageId: string } | null>(null);
+const artOpen = ref(false);
+async function openArtwork(v: PageVideo) {
+  artFor.value = { video: v, pageId: page.value!.id };
+  await nextTick(); // the drawer has to be there, closed, to slide in
+  artOpen.value = true;
 }
+/** The video a thumbnail drawer is open for; its row stays marked. */
+const drawerId = computed(() => (artOpen.value ? artFor.value?.video.id : framesOpen.value ? framesFor.value?.id : null));
+const artHost = computed<ArtworkHost>(() => {
+  const { video, pageId } = artFor.value!;
+  return {
+    list: () => api.videoArtwork(pageId, video.id),
+    generate: (body, signal) => api.generateArtwork(pageId, video.id, video.kind, body, signal),
+    remove: api.deleteArtwork,
+    src: artworkUrl,
+    use: async (a, jpeg) => updated(video, (await api.useArtwork(a.id, jpeg)).thumbnail),
+  };
+});
 
 function updated(v: PageVideo, thumbnail: string | null) {
   v.thumbnail = thumbnail ?? v.thumbnail;
@@ -565,16 +534,11 @@ function updated(v: PageVideo, thumbnail: string | null) {
 }
 
 async function apply(v: PageVideo) {
-  if (!open.value || !chosen.value) return;
+  if (!framesOpen.value || !chosen.value) return;
   busy.value = "applying";
   panelError.value = null;
   try {
-    let r: { thumbnail: string | null };
-    if (open.value.mode === "frames") r = await api.useFrame(page.value!.id, v.id, chosen.value!);
-    else {
-      const titled = canvasEl.value ? await canvasJpegBase64(canvasEl.value) : undefined;
-      r = await api.useArtwork(chosen.value!, titled);
-    }
+    const r = await api.useFrame(page.value!.id, v.id, chosen.value);
     updated(v, r.thumbnail);
     busy.value = null;
     close();
@@ -641,7 +605,7 @@ async function saveMade(jpeg: Blob, source: "frame" | "upload", worded: boolean)
 }
 function facebookFrames() {
   makerOpen.value = false;
-  if (making.value) void toggle(making.value, "frames");
+  if (making.value) void openFrames(making.value);
 }
 
 watch(
@@ -667,90 +631,6 @@ watch(
   { immediate: true },
 );
 
-const chosenArtwork = computed(() => artworks.value.find((a) => a.id === chosen.value) ?? null);
-
-// ---- AI artwork: the model paints the title in; nothing is drawn on in the browser ----------------
-// What the art generator is told for the next image: the title to paint and extra direction.
-const artTitle = ref("");
-const artNotes = ref("");
-// Default image model (remembered on this device); every time the artwork drawer opens it starts on it.
-// The pick inside the drawer only applies to that session unless "Use as default" is pressed.
-const { imageModel, defaultModel, currentModel, reset: resetModel } = useImageModelChoice();
-// Shape of the next draft (or of the uploaded image). Starts on Facebook's own shape for the video type each time the drawer opens.
-const kindAspect = (k: string): Aspect => (k === "reel" ? "9:16" : "16:9");
-const aspect = ref<Aspect>("16:9");
-const FRAME: Record<Aspect, string> = {
-  "16:9": "aspect-video w-full",
-  "9:16": "mx-auto aspect-[9/16] h-[60vh] max-w-full",
-  "1:1": "mx-auto aspect-square h-[min(60vh,32rem)] max-w-full",
-  "4:5": "mx-auto aspect-[4/5] h-[60vh] max-w-full",
-};
-const ratings = ref<Record<string, { average: number; count: number }>>({});
-const loadRatings = () =>
-  api
-    .modelRatings()
-    .then((r) => (ratings.value = r.ratings))
-    .catch(() => undefined);
-const ratingBusy = ref(false);
-const deleting = ref<string | null>(null);
-async function removeDraft(a: Artwork) {
-  if (!confirm(`Delete this ${modelById(a.model)?.label ?? ""} draft? It can't be brought back.`)) return;
-  deleting.value = a.id;
-  try {
-    await api.deleteArtwork(a.id);
-    const i = artworks.value.findIndex((x) => x.id === a.id);
-    artworks.value = artworks.value.filter((x) => x.id !== a.id);
-    if (chosen.value === a.id) chosen.value = artworks.value[Math.min(i, artworks.value.length - 1)]?.id ?? null;
-  } catch (e) {
-    panelError.value = e instanceof Error ? e.message : String(e);
-  } finally {
-    deleting.value = null;
-  }
-}
-async function rate(a: Artwork, value: number | null) {
-  const before = a.rating;
-  a.rating = value; // optimistic
-  ratingBusy.value = true;
-  try {
-    Object.assign(a, (await api.rateArtwork(a.id, value)).artwork);
-    await loadRatings();
-  } catch (e) {
-    a.rating = before;
-    panelError.value = e instanceof Error ? e.message : String(e);
-  } finally {
-    ratingBusy.value = false;
-  }
-}
-/** "GPT Image 2 · 1,204 in / 6,310 out tokens · $0.196" */
-const usageLine = (a: Artwork) => {
-  const m = modelById(a.model);
-  const parts = [m?.label ?? a.model];
-  if (a.tokensIn != null && a.tokensOut != null) parts.push(`${a.tokensIn.toLocaleString()} in / ${a.tokensOut.toLocaleString()} out tokens`);
-  const c = formatCost(a.costUsd);
-  parts.push(c ? `${c}${a.tokensIn == null ? " per image" : ""}` : "cost not reported");
-  return parts.join(" · ");
-};
-const canvasEl = ref<HTMLCanvasElement | null>(null);
-const images = new Map<string, Promise<HTMLImageElement>>();
-const setCanvas = (el: unknown) => (canvasEl.value = (el as HTMLCanvasElement | null) ?? null);
-// The chosen draft, cropped to its shape.
-watch(
-  [chosenArtwork, canvasEl],
-  async () => {
-    const a = chosenArtwork.value;
-    const canvas = canvasEl.value;
-    const v = listed.value.find((x) => x.id === open.value?.id);
-    if (!a || !canvas || !v) return;
-    if (!images.has(a.id)) images.set(a.id, loadImage(artworkUrl(a.id)));
-    try {
-      drawCropped(canvas, await images.get(a.id)!, a.aspect ?? kindAspect(v.kind));
-    } catch (e) {
-      images.delete(a.id);
-      panelError.value = e instanceof Error ? e.message : String(e);
-    }
-  },
-  { flush: "post" },
-);
 // ---- Layout: one-column list or masonry cards, remembered on this device ---------------------
 type Layout = "list" | "cards";
 const LAYOUTS: { v: Layout; l: string; icon: IconName }[] = [
@@ -782,9 +662,9 @@ watch(layout, (v) => {
 
 type Action = "upload" | "frame" | "artwork";
 function act(v: PageVideo, action: Action) {
-  if (action === "artwork") void toggle(v, "artwork");
+  if (action === "artwork") void openArtwork(v);
   else if (action === "upload") chooseImage(v);
-  else if (v.playable === false) void toggle(v, "frames"); // no file to take a frame from
+  else if (v.playable === false) void openFrames(v); // no file to take a frame from
   else void make(v);
 }
 const ACTIONS: { mode: Action; icon: IconName; short: string; label: string }[] = [
@@ -905,11 +785,6 @@ onBeforeUnmount(() => {
 });
 
 const REEL_NOTE = "Facebook doesn't document whether this changes a Reel's cover. After using one, open the Reel to check.";
-const DRAWER_TITLE: Record<Mode, string> = {
-  frames: "Facebook's frames",
-  artwork: "Generate artwork",
-};
-
 // ---- The edge-to-edge card (Figma 74) ------------------------------------------------------------------
 /** The card whose video is playing with nothing over it: its labels and menu fade with the player's controls. */
 const quietId = ref<string | null>(null);
@@ -937,18 +812,6 @@ const day = (iso: string | null, year = true) =>
         ...(year && { year: "numeric" }),
       })
     : "";
-const draftHover = useDraftHover();
-/** Spoken summary of a draft, matching the hover card: model, rating, cost, date, whether it is used. */
-const draftLabel = (a: Artwork) =>
-  [
-    `${modelById(a.model)?.label ?? "Draft"} draft from ${day(a.createdAt)}`,
-    a.rating ? `rated ${a.rating} of 5` : "not rated",
-    formatCost(a.costUsd),
-    a.appliedAt ? "used" : "",
-  ]
-    .filter(Boolean)
-    .join(", ");
-
 /** Placeholders only while nothing found so far is on the page. */
 const olderSkeleton = useSkeleton(() => looking.value && !items.value.length, 0);
 /** The button in use may go away with its state: the keyboard goes to the one that takes its place, or to the result. */
@@ -1025,7 +888,7 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
         <div
           v-else
           class="group relative flex items-center gap-4 px-4 py-3 transition-colors max-md:items-start max-md:gap-3 max-md:px-0 hoverable:focus-within:bg-raised hoverable:hover:bg-raised"
-          :class="[open?.id === v.id && 'hoverable:bg-raised', planned(v) && 'max-sm:flex-wrap']"
+          :class="[drawerId === v.id && 'hoverable:bg-raised', planned(v) && 'max-sm:flex-wrap']"
         >
           <!-- Thumbnail -->
           <div class="relative grid h-[81px] w-36 shrink-0 max-md:h-[72px] max-md:w-32 place-items-center overflow-hidden rounded-md bg-black">
@@ -1077,7 +940,7 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
           <div
             v-else
             class="flex shrink-0 flex-wrap justify-end gap-1.5 transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100 max-md:hidden hoverable:absolute hoverable:inset-y-0 hoverable:right-0 hoverable:flex-nowrap hoverable:items-center hoverable:bg-[linear-gradient(to_right,transparent,var(--color-raised)_2.5rem)] hoverable:pr-4 hoverable:pl-14 hoverable:opacity-0"
-            :class="open?.id === v.id && 'opacity-100!'"
+            :class="drawerId === v.id && 'opacity-100!'"
           >
             <button type="button" class="btn btn-secondary h-8 text-small" :data-video-focus="v.id" :aria-label="`${pinnedIds.has(v.id) ? 'Unpin' : 'Pin to top:'} ${label(v)}`" @click="togglePin(v)">
               <Icon :name="pinnedIds.has(v.id) ? 'unpin' : 'pin'" /> {{ pinnedIds.has(v.id) ? "Unpin" : "Pin" }}
@@ -1345,181 +1208,54 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
     @other="facebookFrames"
   />
 
-  <Drawer
-    :open="!!open"
-    :locked="busy === 'applying'"
-    :title="shown ? DRAWER_TITLE[shown.mode] : ''"
-    :subtitle="shown ? label(shown.video) : undefined"
-    @close="close"
-  >
-    <template v-if="shown">
-      <p v-if="panelError" role="alert" class="notice notice-bad mb-3">
-        {{ panelError }}
-      </p>
-      <p v-if="tip" class="mb-3 text-small text-fg-2">{{ tip }}</p>
-      <p v-if="shown.video.kind === 'reel'" class="mb-3 text-cap text-fg-3">
-        {{ REEL_NOTE }}
-      </p>
-
-      <!-- Frames -->
-      <template v-if="shown.mode === 'frames'">
-        <SkeletonRegion v-if="busy === 'loading'" label="Loading Facebook's frames…">
-          <div class="grid grid-cols-2 gap-2"><span v-for="i in 6" :key="i" class="bone aspect-video rounded-md" /></div>
-        </SkeletonRegion>
-        <p v-else-if="!frames.length && !panelError" class="text-small text-fg-3">Facebook has no frames for this video yet.</p>
-        <div v-else role="radiogroup" aria-label="Frames" class="grid grid-cols-2 gap-2">
-          <button
-            v-for="f in frames"
-            :key="f.id"
-            role="radio"
-            :aria-checked="chosen === f.id"
-            class="relative overflow-hidden rounded-md border-2 bg-black"
-            :class="chosen === f.id ? 'border-accent' : 'border-transparent hover:border-line-strong'"
-            @click="chosen = f.id"
-          >
-            <img :src="f.uri" alt="Video frame" class="aspect-video w-full object-contain" loading="lazy" />
-            <span v-if="f.isPreferred" class="absolute top-1 left-1 rounded bg-raised/90 px-1.5 text-cap text-fg-2">Current</span>
-          </button>
-        </div>
-      </template>
-
-      <!-- Artwork -->
-      <template v-else>
-        <div class="flex flex-col gap-5">
-          <ModelPicker
-            v-model="imageModel"
-            v-model:default="defaultModel"
-            v-model:aspect="aspect"
-            :kind="shown.video.kind"
-            :ratings="ratings"
-            :disabled="busy === 'generating'"
-            :generate-label="`${artworks.length ? 'Generate another' : 'Generate'} with ${currentModel.label}`"
-            :generating="busy === 'generating'"
-            :can-generate="!busy && !!currentModel.id"
-            @generate="generate(shown!.video)"
-            @stop="gen.stop()"
-          />
-          <ArtDirectionFields v-model:title="artTitle" v-model:instructions="artNotes" />
-          <div class="w-full">
-            <div
-              class="relative grid place-items-center overflow-hidden rounded-md bg-black"
-              :class="FRAME[busy === 'generating' || !chosenArtwork ? aspect : (chosenArtwork.aspect ?? kindAspect(shown.video.kind))]"
-            >
-              <canvas
-                v-if="chosenArtwork"
-                :ref="setCanvas"
-                role="img"
-                :aria-label="chosenArtwork.lettered && chosenArtwork.title ? `Generated artwork titled ${chosenArtwork.title}` : 'Generated artwork'"
-                class="h-auto max-h-full w-auto max-w-full"
-              />
-              <span v-else class="px-6 text-center text-small text-fg-3">
-                AI writes a cinematic art prompt from the title and description, then {{ currentModel.label }} paints it with the title lettered in.
-              </span>
-              <Transition
-                enter-from-class="opacity-0"
-                leave-to-class="opacity-0"
-                enter-active-class="transition-opacity duration-300 motion-reduce:transition-none"
-                leave-active-class="transition-opacity duration-500 motion-reduce:transition-none"
-              >
-                <GeneratingTiles
-                  v-if="busy === 'generating' || revealing"
-                  :vertical="aspect !== '16:9'"
-                  :src="tileSrc"
-                  :revealing="revealing"
-                  :steps="['Reading the movie…', 'Writing the art prompt…', `Painting with ${currentModel.label}…`]"
-                />
-              </Transition>
-              <Transition
-                enter-from-class="opacity-0"
-                leave-to-class="opacity-0"
-                enter-active-class="transition-opacity duration-200 motion-reduce:transition-none"
-                leave-active-class="transition-opacity duration-300 motion-reduce:transition-none"
-              >
-                <div v-if="gen.stoppedNote.value" role="status" class="pointer-events-none absolute inset-x-0 bottom-3 grid place-items-center px-3">
-                  <span class="flex items-center gap-2 rounded-full bg-app/90 px-3 py-1.5 text-small font-medium text-fg">
-                    <span class="size-2 rounded-full bg-fg-3" aria-hidden="true" />
-                    Stopped · nothing saved
-                  </span>
-                </div>
-              </Transition>
-            </div>
-            <p v-if="gen.stoppedNote.value" class="mt-2 text-cap text-fg-3">
-              If the model had already started painting, its provider may still bill that image.
-            </p>
-            <details v-if="chosenArtwork" class="mt-2 text-cap text-fg-3">
-              <summary class="cursor-pointer hover:text-fg">Prompt</summary>
-              <p class="mt-1 leading-relaxed">{{ chosenArtwork.prompt }}</p>
-            </details>
-            <p v-if="chosenArtwork" class="tnum mt-1 text-cap text-fg-3">
-              {{ usageLine(chosenArtwork) }}
-            </p>
-            <div v-if="chosenArtwork" class="mt-2 flex items-center gap-2">
-              <span class="text-small text-fg-2">Rate this draft</span>
-              <StarRating
-                :model-value="chosenArtwork.rating"
-                :label="`Rate this ${modelById(chosenArtwork.model)?.label ?? ''} draft`"
-                :disabled="ratingBusy"
-                @update:model-value="rate(chosenArtwork!, $event)"
-              />
-              <span class="text-cap text-fg-3">Helps compare models</span>
-            </div>
-          </div>
-
-          <div v-if="artworks.length">
-            <p class="label mb-1.5">
-              Your drafts
-              <span class="tnum text-fg-3">({{ artworks.length }})</span>
-            </p>
-            <ul class="flex flex-wrap gap-2">
-              <li v-for="a in artworks" :key="a.id" class="group relative">
-                <button
-                  class="relative block h-16 w-24 overflow-hidden rounded border-2 bg-black"
-                  :class="chosen === a.id ? 'border-accent' : 'border-transparent hover:border-line-strong'"
-                  :aria-pressed="chosen === a.id"
-                  :aria-label="draftLabel(a)"
-                  v-bind="draftHover.bind(a)"
-                  @click="chosen = a.id"
-                >
-                  <img :src="artworkUrl(a.id)" alt="" class="size-full object-cover" loading="lazy" />
-                  <span v-if="a.appliedAt" class="absolute top-0.5 left-0.5 rounded bg-raised/90 px-1 text-[10px] text-fg-2">Used</span>
-                  <span v-if="a.rating" class="tnum absolute bottom-0.5 left-0.5 rounded bg-raised/90 px-1 text-[10px] text-fg-2"
-                    ><span class="text-[#f5b942]">★</span> {{ a.rating }}</span
-                  >
-                </button>
-                <button
-                  type="button"
-                  class="absolute -top-1.5 -right-1.5 grid size-6 place-items-center rounded-full border border-line-strong bg-raised text-fg-2 shadow transition-opacity hover:bg-hover hover:text-fg focus-visible:opacity-100 disabled:opacity-50 sm:opacity-0 sm:group-hover:opacity-100"
-                  :aria-label="`Delete ${modelById(a.model)?.label ?? ''} draft from ${day(a.createdAt)}`"
-                  :disabled="deleting === a.id || !!busy"
-                  @click="removeDraft(a)"
-                >
-                  <Icon name="x" :size="12" />
-                </button>
-              </li>
-            </ul>
-            <DraftHoverCard
-              :artwork="draftHover.artwork.value"
-              :anchor="draftHover.anchor.value"
-              :open="draftHover.open.value"
-              :src="(a: Artwork) => artworkUrl(a.id)"
-            />
-          </div>
-        </div>
-      </template>
-    </template>
-    <template v-if="shown" #footer>
+  <Drawer :open="framesOpen" :locked="busy === 'applying'" title="Facebook's frames" :subtitle="framesFor ? label(framesFor) : undefined" @close="close">
+    <p v-if="panelError" role="alert" class="notice notice-bad mb-3">{{ panelError }}</p>
+    <p v-if="tip" class="mb-3 text-small text-fg-2">{{ tip }}</p>
+    <p v-if="framesFor?.kind === 'reel'" class="mb-3 text-cap text-fg-3">{{ REEL_NOTE }}</p>
+    <SkeletonRegion v-if="busy === 'loading'" label="Loading Facebook's frames…">
+      <div class="grid grid-cols-2 gap-2"><span v-for="i in 6" :key="i" class="bone aspect-video rounded-md" /></div>
+    </SkeletonRegion>
+    <p v-else-if="!frames.length && !panelError" class="text-small text-fg-3">Facebook has no frames for this video yet.</p>
+    <div v-else role="radiogroup" aria-label="Frames" class="grid grid-cols-2 gap-2">
       <button
-        v-if="shown.mode === 'frames' || artworks.length"
-        class="btn btn-primary h-8 text-small"
-        :disabled="!chosen || !!busy"
-        @click="apply(shown.video)"
+        v-for="f in frames"
+        :key="f.id"
+        role="radio"
+        :aria-checked="chosen === f.id"
+        class="relative overflow-hidden rounded-md border-2 bg-black"
+        :class="chosen === f.id ? 'border-accent' : 'border-transparent hover:border-line-strong'"
+        @click="chosen = f.id"
       >
+        <img :src="f.uri" alt="Video frame" class="aspect-video w-full object-contain" loading="lazy" />
+        <span v-if="f.isPreferred" class="absolute top-1 left-1 rounded bg-raised/90 px-1.5 text-cap text-fg-2">Current</span>
+      </button>
+    </div>
+    <template #footer>
+      <button class="btn btn-primary h-8 text-small" :disabled="!chosen || !!busy" @click="framesFor && apply(framesFor)">
         <Icon name="check" />
         {{ busy === "applying" ? "Sending to Facebook…" : "Use on Facebook" }}
       </button>
       <button class="btn btn-ghost h-8 text-small" :disabled="busy === 'applying'" @click="close">Cancel</button>
     </template>
   </Drawer>
+
+  <ArtworkDrawer
+    v-if="artFor"
+    :open="artOpen"
+    :subtitle="label(artFor.video)"
+    :page-id="artFor.pageId"
+    :kind="artFor.video.kind"
+    :host="artHost"
+    :cover="artFor.video.thumbnail"
+    use-label="Use on Facebook"
+    using-label="Sending to Facebook…"
+    @close="artOpen = false"
+  >
+    <template v-if="tip || artFor.video.kind === 'reel'" #intro>
+      <p v-if="tip" class="mb-3 text-small text-fg-2">{{ tip }}</p>
+      <p v-if="artFor.video.kind === 'reel'" class="mb-3 text-cap text-fg-3">{{ REEL_NOTE }}</p>
+    </template>
+  </ArtworkDrawer>
 
   <Drawer v-if="sheetFor" :open="sheetOpen" :title="label(sheetFor)" :subtitle="about(sheetFor)" @close="sheetOpen = false">
     <ul class="-mx-5 -my-2">

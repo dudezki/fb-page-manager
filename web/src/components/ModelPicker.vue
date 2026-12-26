@@ -39,7 +39,6 @@ const props = defineProps<{
 }>();
 const aiReady = useAiReady("pictures", () => props.pageId);
 const emit = defineEmits<{ generate: []; stop: [] }>();
-const gradientId = `${useId()}-g`;
 const ratingOf = (id: string) => props.ratings?.[id];
 
 const id = useId();
@@ -256,50 +255,25 @@ onBeforeUnmount(() => document.removeEventListener("mousedown", onOutside));
         <button
           v-if="generateLabel"
           type="button"
-          class="gen-btn group/gen relative grid w-[52px] shrink-0 place-items-center rounded-r-[calc(var(--radius-md)-1px)] outline-none transition-colors duration-150 disabled:cursor-not-allowed motion-reduce:transition-none"
+          class="gen-btn relative grid w-[52px] shrink-0 place-items-center rounded-r-[calc(var(--radius-md)-1px)] outline-none transition-colors duration-150 disabled:cursor-not-allowed motion-reduce:transition-none"
           :class="
             generating
-              ? 'border-l border-line-strong bg-raised hover:bg-bad-soft focus-visible:bg-bad-soft focus-visible:shadow-[inset_0_0_0_2px_var(--color-bad)]'
+              ? 'border-l border-line-strong bg-bad-soft hover:brightness-125 focus-visible:shadow-[inset_0_0_0_2px_var(--color-bad)]'
               : 'bg-accent text-app hover:brightness-110 focus-visible:shadow-[inset_0_0_0_2px_var(--color-fg)] disabled:opacity-50'
           "
           :disabled="!generating && canGenerate === false"
           :aria-label="generating ? 'Stop generating' : generateLabel"
-          :title="generating ? undefined : generateLabel"
+          :title="generating ? 'Stop generating' : generateLabel"
           @click="generating ? emit('stop') : emit('generate')"
         >
-          <span
-            class="relative grid size-6 place-items-center transition-opacity duration-[120ms] motion-reduce:transition-none"
-            :class="generating && 'group-hover/gen:opacity-0 group-focus-visible/gen:opacity-0 [@media(hover:none)]:opacity-0'"
-            aria-hidden="true"
-          >
-            <svg viewBox="0 0 24 24" class="size-5" :class="generating ? 'ai-twinkle' : 'gen-spark'">
-              <defs>
-                <linearGradient :id="gradientId" x1="0" y1="0" x2="24" y2="24" gradientUnits="userSpaceOnUse">
-                  <stop stop-color="var(--color-ai-1)" />
-                  <stop offset="1" stop-color="var(--color-ai-2)" />
-                </linearGradient>
-              </defs>
-              <path
-                :fill="generating ? `url(#${gradientId})` : 'currentColor'"
-                d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8zM19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"
-              />
-            </svg>
-            <span v-if="generating" class="ai-orbit absolute inset-0"
-              ><span class="absolute top-0 left-1/2 size-1 -translate-x-1/2 rounded-full bg-[var(--color-ai-2)]"
-            /></span>
-          </span>
-          <template v-if="generating">
-            <!-- Stop: shown on hover or keyboard focus while the AI works; always on touch screens, which have no hover. -->
-            <span
-              class="absolute size-3.5 rounded-[3px] bg-bad opacity-0 transition-opacity duration-[120ms] [@media(hover:none)]:opacity-100 group-hover/gen:opacity-100 group-focus-visible/gen:opacity-100 motion-reduce:transition-none"
-              aria-hidden="true"
+          <!-- While the AI works this is Stop, in the danger colour (Figma 87); the result's place shows that it is working. -->
+          <span v-if="generating" class="size-3.5 rounded-[3px] bg-bad" aria-hidden="true" />
+          <svg v-else viewBox="0 0 24 24" class="gen-spark size-5" aria-hidden="true">
+            <path
+              fill="currentColor"
+              d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8zM19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"
             />
-            <span
-              class="pointer-events-none absolute top-full right-0 z-20 mt-1.5 rounded-md bg-bad px-2 py-1 text-[11px] font-medium whitespace-nowrap text-app opacity-0 transition-opacity group-hover/gen:opacity-100 group-focus-visible/gen:opacity-100"
-              aria-hidden="true"
-              >Stop generating</span
-            >
-          </template>
+          </svg>
         </button>
       </div>
 
@@ -394,7 +368,7 @@ onBeforeUnmount(() => document.removeEventListener("mousedown", onOutside));
                 </span>
                 <span class="tnum shrink-0 text-cap text-fg-3">{{ m.price }}</span>
               </span>
-              <span v-if="unusable(m)" class="mt-0.5 block text-cap leading-snug text-fg-3">Can't use reference images, so your character and photos wouldn't be sent.</span>
+              <span v-if="unusable(m)" class="mt-0.5 block text-cap leading-snug text-fg-3">Can't use reference images, so your photos wouldn't be sent.</span>
               <span v-else class="mt-0.5 block text-cap leading-snug text-fg-3">{{ m.description }}</span>
             </span>
             <Icon v-if="m.id === model" name="check" :size="16" class="shrink-0 text-accent" />

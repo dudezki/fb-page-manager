@@ -104,6 +104,7 @@ import {
   MAX_ART_TITLE,
 } from "../facebook/thumbnails.js";
 import { openPageVideo } from "../facebook/videoFile.js";
+import { ArtworkReference, artworkReferences } from "../studio/artworkReference.js";
 import { mailConfigured, MailNotConfigured } from "../mail.js";
 import { passwordProblem, sha256 } from "../security.js";
 import { getPageSettings, PageSettingsFormSchema, PageSettingsSchema, savePageSettings, timezoneFor } from "../pageSettings.js";
@@ -897,13 +898,15 @@ export async function apiRoutes(app: FastifyInstance) {
 
   app.post(
     "/api/batches/:id/artwork",
+    { bodyLimit: 4 * 1024 * 1024 }, // may carry a reference photo as base64; stays under Vercel's 4.5 MB request limit
     route(async (req, reply) => {
       const user = requireUser(req);
       const b = await batchFor(user, parse(IdParam, req.params).id, { edit: true });
-      const body = parse(z.object({ model: ImageModelParam, aspect: z.enum(ASPECTS), ...ArtDirectionFields }).strict(), req.body);
+      const body = parse(z.object({ model: ImageModelParam, aspect: z.enum(ASPECTS), ...ArtDirectionFields, reference: ArtworkReference.optional() }).strict(), req.body);
       if (!b.pageId) throw new HttpError(400, "Choose the Facebook Page for this movie first.");
       const movie = { id: b.id, pageId: b.pageId, title: b.title, description: b.description.trim() || b.caption || "", kind: b.format };
-      return { artwork: await generateMovieArtwork(movie, user.id, await pickModel(body.model), body.aspect, user.role === "owner", stopSignal(req, reply), body) };
+      const refs = await artworkReferences(body.reference, b.pageId, user.role === "owner");
+      return { artwork: await generateMovieArtwork(movie, user.id, await pickModel(body.model), body.aspect, user.role === "owner", stopSignal(req, reply), body, refs) };
     }),
   );
 
@@ -1125,11 +1128,12 @@ export async function apiRoutes(app: FastifyInstance) {
 
   app.post(
     "/api/pages/:id/videos/:videoId/artwork",
+    { bodyLimit: 4 * 1024 * 1024 }, // may carry a reference photo as base64; stays under Vercel's 4.5 MB request limit
     route(async (req, reply) => {
       const user = requireOwner(req);
       await ownedPage(req);
       const p = parse(VideoParams, req.params);
-      const body = parse(z.object({ kind: z.enum(["video", "reel"]), model: ImageModelParam, aspect: z.enum(ASPECTS).optional(), ...ArtDirectionFields }).strict(), req.body);
+      const body = parse(z.object({ kind: z.enum(["video", "reel"]), model: ImageModelParam, aspect: z.enum(ASPECTS).optional(), ...ArtDirectionFields, reference: ArtworkReference.optional() }).strict(), req.body);
       return {
         artwork: await generateArtwork(
           p.id,
@@ -1141,6 +1145,7 @@ export async function apiRoutes(app: FastifyInstance) {
           user.role === "owner",
           stopSignal(req, reply),
           body,
+          await artworkReferences(body.reference, p.id, user.role === "owner"),
         ),
       };
     }),

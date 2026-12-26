@@ -45,7 +45,7 @@ export const LIMITS = {
   /** Images in a character's reference set. Only the first CHARACTER_REFERENCES go with each prompt. */
   set: 8,
 } as const;
-const UPLOAD_MAX_BYTES = 3 * 1024 ** 2;
+export const UPLOAD_MAX_BYTES = 3 * 1024 ** 2;
 
 export const friendly = (e: unknown) => (e instanceof GraphError ? e.friendly : e instanceof Error ? e.message : String(e));
 const stopped = (painting: boolean) => new StudioError(painting ? "Stopped · the model may still bill this image" : "Stopped · nothing saved", 499);
@@ -250,7 +250,7 @@ export async function deleteImage(id: string) {
   );
 }
 
-const isJpeg = (b: Buffer) => b.length > 4 && b[0] === 0xff && b[1] === 0xd8 && b[b.length - 2] === 0xff && b[b.length - 1] === 0xd9;
+export const isJpeg = (b: Buffer) => b.length > 4 && b[0] === 0xff && b[1] === 0xd8 && b[b.length - 2] === 0xff && b[b.length - 1] === 0xd9;
 
 /** Stores an image the owner uploaded (resized to JPEG in the browser). Character uploads go straight into the set. */
 export async function uploadImage(o: { pageId: string; userId: string; purpose: AiImage["purpose"]; characterId: string | null; jpeg: Buffer; postId?: string | null }) {
@@ -285,7 +285,7 @@ export interface PostReferences {
 }
 
 /** Loads images by id, in that order, skipping any whose bytes are gone. */
-async function loadRefs(ids: string[]): Promise<{ id: string; ref: ReferenceImage }[]> {
+export async function loadRefs(ids: string[]): Promise<{ id: string; ref: ReferenceImage }[]> {
   if (!ids.length) return [];
   const rows = await q<{ id: string; image: Buffer }>("SELECT id, image FROM ai_images WHERE id = ANY($1::uuid[]) AND image IS NOT NULL", [ids]);
   return ids.flatMap((id) => {

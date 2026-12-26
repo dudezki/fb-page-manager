@@ -25,7 +25,7 @@ The **platform admin** is the first workspace's super admin (`users.is_platform_
 | Generate the Home AI strategy | ✓ | – |
 | See everyone's uploads, views and AI artwork spend on Home (all Pages, super admin included) | ✓ | – |
 | Upload movies, write descriptions, generate captions | ✓ (no limits) | Assigned Pages only, within daily limits |
-| Movie thumbnails: upload an image or take a frame, add text to it (each person can save a default text setup per Page, for themselves only), generate AI artwork | ✓ (no limits) | Own movies on assigned Pages; AI artwork shares the Page's 20-a-day cap |
+| Movie thumbnails: upload an image or take a frame, add text to it (each person can save a default text setup per Page, for themselves only), generate AI artwork, optionally showing a person from a reference photo | ✓ (no limits); the reference can also be a character or an image from Assets | Own movies on assigned Pages; AI artwork shares the Page's 20-a-day cap; the reference is an uploaded photo only |
 | Characters (Assets › Characters; AI personas per Page): create, draft with AI, build each one's reference set | ✓ | – |
 | Rate an AI caption (1 to 5 stars, averaged per text model) | ✓ | Captions they asked for |
 | Photo and text posts (New post › Photo or Text): generate or upload the photo, or post text only; write it with AI, post now or schedule | ✓ | – |
@@ -78,6 +78,7 @@ Needs Node 22.12+ and a Postgres database (a Neon dev branch works). Copy `.env.
 - Reels are uploaded to Facebook from the function's memory: up to 512 MB (a 90 s 1080p Reel is usually far smaller).
 - Regular videos go in chunks; very large files may not finish within the 300 s function limit.
 - Facebook allows 30 API-published Reels per Page per 24 hours.
+- A reference photo uploaded for thumbnail artwork goes to the image model's provider with that one request. The app doesn't store it; the draft only records how many images went along.
 - Reference images (a character's set; the first 4 go with each prompt) work only with models AI Gateway accepts source images for: GPT Image 2 and Nano Banana 2 (Gemini) in the default list, plus FLUX Kontext Pro and Grok Imagine if added. Other models draw from the written look alone, and the app says so. The list lives in `server/src/facebook/referenceModels.ts`.
 - Photo posts go to the Page's feed at once through `/{page-id}/photos` (JPEG or PNG up to 10 MB).
 - Scheduled photo posts are held by Facebook, not by this app's daily cron: each photo is uploaded with `published=false` and `temporary=true`, then one `/{page-id}/feed` post carries `scheduled_publish_time` and `unpublished_content_type=SCHEDULED`. The window is 11 minutes to 29 days ahead (`server/src/facebook/scheduleWindow.ts`). "Cancel schedule and edit" deletes the post on Facebook and restores the draft. A post moves to Posted when Facebook reports it published; the app asks when Posts, the Calendar or the post is opened and at each Page sync.
