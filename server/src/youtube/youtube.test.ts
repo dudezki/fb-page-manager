@@ -65,6 +65,8 @@ let google: {
   library: { id: string; title?: string; privacy?: string; publishAt?: string; upload?: string; views?: string; likes?: string; comments?: string; duration?: string; size?: [number, number]; description?: string; embeddable?: boolean; owner?: string; tags?: string[]; kids?: boolean }[]; readError: { status: number; reason: string } | null; reads: string[];
   /** The channel's days as YouTube Analytics reports them: [day, views, minutes watched, gained, lost]. `dayAsks` counts the requests. */
   days: [string, number, number, number, number][]; dayAsks: URLSearchParams[]; dayError: { status: number; reason: string } | null;
+  /** What reading the channel with its totals answers instead. */
+  totalsError: { status: number; reason: string } | null;
   /** Comment threads on the channel, newest first (the first comment is the top one), every reply under a comment, and replies sent. */
   threads: { video: string; total?: number; comments: { id: string; by: string; name?: string; text: string; at: string }[] }[]; replies: Record<string, { id: string; by: string; text: string; at: string }[]>; sent: { parentId: string; text: string }[]; commentError: { status: number; reason: string } | null;
   /** Changes and deletions YouTube was asked for, and what it answers instead of doing them. */
@@ -156,6 +158,7 @@ async function standIn(input: unknown, init?: RequestInit): Promise<Response> {
   const by = /^Bearer access (.+)$/.exec(headers.get("authorization") ?? "")?.[1];
   assert.ok(by);
   const channel = google.owners[by] ?? google.channel;
+  if (url.pathname.endsWith("/channels") && google.totalsError) return no(google.totalsError.status, google.totalsError.reason);
   if (url.pathname.endsWith("/channels"))
     return channel
       ? Response.json({ items: [{ id: channel.id, snippet: { title: channel.title, customUrl: "@twin", thumbnails: { default: { url: "https://yt3.test/p.jpg" } } }, statistics: { ...(channel.hidesCount ? { hiddenSubscriberCount: true, subscriberCount: "0" } : { subscriberCount: channel.subscribers ?? "12400" }), viewCount: "1200000", videoCount: String(google.library.length) }, contentDetails: { relatedPlaylists: { uploads: `UU-${channel.id}` } } }] })
@@ -310,7 +313,7 @@ before(async () => {
 beforeEach(async () => {
   files = new Map();
   sessions = [];
-  google = { scope: SCOPES, busy: false, refresh: "refresh-token", channel: { id: "UC1", title: "Twin" }, lost: false, dead: [], owners: {}, revoked: [], exchanged: [], thumbnails: [], thumbnailStatus: 200, onPart: null, loseAnswer: false, library: [], readError: null, reads: [], changes: [], deleted: [], changeError: null, threads: [], replies: {}, sent: [], commentError: null, days: [], dayAsks: [], dayError: null, openError: null, state: { uploadStatus: "processed" } };
+  google = { scope: SCOPES, busy: false, refresh: "refresh-token", channel: { id: "UC1", title: "Twin" }, lost: false, dead: [], owners: {}, revoked: [], exchanged: [], thumbnails: [], thumbnailStatus: 200, onPart: null, loseAnswer: false, library: [], readError: null, reads: [], changes: [], deleted: [], changeError: null, threads: [], replies: {}, sent: [], commentError: null, days: [], dayAsks: [], dayError: null, totalsError: null, openError: null, state: { uploadStatus: "processed" } };
   facebook = { fail: false, posts: [], onFinish: null, file: Buffer.alloc(PART * 2 + 77, 3), owner: PAGE, reads: 0 };
   Object.assign(config.youtube, { on: true, workspaces: [FIRST_WORKSPACE, OTHER_WORKSPACE], fullAccess: false });
   if (TEST_DB) for (const t of ["youtube_channels", "youtube_connect_attempts", "youtube_daily_use", "youtube_files", "batches", "login_attempts"]) await q(`DELETE FROM ${t}`);
@@ -1774,7 +1777,7 @@ test("Home's YouTube band: totals for every channel, the last 28 days for one th
   const stale = () => q("UPDATE youtube_channels SET numbers_at = now() - interval '2 hours'");
 
   // No channel: nothing to show. Not the super admin: no answer.
-  assert.deepEqual((await numbers()).body, { channel: null, reconnect: false, subscribers: null, totalViews: 0, last28: null, canReconnect: false, asOf: null });
+  assert.deepEqual((await numbers()).body, { channel: null, reconnect: false, subscribers: null, totalViews: 0, last28: null, canReconnect: false, daysFailed: false, asOf: null });
   await connect();
   assert.equal((await numbers("helper")).status, 403);
   assert.ok([403, 404].includes((await numbers("stranger")).status));
@@ -1815,12 +1818,25 @@ test("Home's YouTube band: totals for every channel, the last 28 days for one th
   assert.equal(old.status, 200);
   assert.deepEqual(old.body.last28, n);
   assert.equal(google.dayAsks.length, asks + 1);
-  // Nothing kept and YouTube refuses: said in words.
+  assert.equal(old.body.daysFailed, false, "days read earlier stay, so nothing is missing");
+  // Nothing kept and only the days are refused (the Analytics API is off for the app): the totals still show, and nothing is kept.
   await q("UPDATE youtube_channels SET numbers = NULL, numbers_at = NULL");
+  google.dayError = { status: 403, reason: "accessNotConfigured" };
+  const partial = await numbers();
+  assert.equal(partial.status, 200, partial.text);
+  assert.deepEqual([partial.body.last28, partial.body.daysFailed, partial.body.subscribers, typeof partial.body.totalViews, partial.body.canReconnect], [null, true, 12400, "number", false]);
+  assert.equal((await one<{ numbers: unknown }>("SELECT numbers FROM youtube_channels"))!.numbers, null);
+  // Asked again at once, and it works: the 28 days are back.
+  google.dayError = null;
+  const back = await numbers();
+  assert.deepEqual([back.body.daysFailed, back.body.last28], [false, n]);
+  // Nothing kept and YouTube refuses everything: said in words.
+  await q("UPDATE youtube_channels SET numbers = NULL, numbers_at = NULL");
+  google.totalsError = { status: 403, reason: "quotaExceeded" };
   const refused = await numbers();
   assert.equal(refused.status, 503);
   assert.match(refused.body.error, /daily limit/);
-  google.dayError = null;
+  google.totalsError = null;
 
   // A channel YouTube has counted nothing for yet: totals, and no 28 days.
   google.days = [];
