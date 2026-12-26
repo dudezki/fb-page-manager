@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { useAppStore } from "../../stores/app";
+import FacebookIcon from "../FacebookIcon.vue";
 import HomeTabs from "../home/HomeTabs.vue";
 import SkeletonRegion from "../SkeletonRegion.vue";
 import BoneLine from "./BoneLine.vue";
@@ -17,7 +18,8 @@ defineProps<{ overview: boolean }>();
 const store = useAppStore();
 const waiting = computed(() => store.newBatches.length);
 const missingThumbs = computed(() => store.newBatches.filter((b) => !b.thumbPath).length);
-const stats = ["Followers", "Reach, 28 days", "Views, 28 days", "Engagements, 28 days"];
+// The fifth figure only where the Page has earnings (the Page list says so), so phones get its extra row from the start.
+const stats = computed(() => ["Followers", "Reach", "Views", "Engagements", ...(store.selectedPage?.earns ? ["Estimated earnings"] : [])]);
 const bars = [40, 62, 35, 80, 55, 90, 70, 48, 66, 100, 58, 74, 44, 85, 52, 68, 38, 76, 60, 92, 50, 72, 46, 82, 64, 56, 88, 70];
 const lists = [
   { title: "Top videos", note: "Most views, last 60 days" },
@@ -50,11 +52,17 @@ const lists = [
         <span class="size-4 shrink-0" />
       </div>
 
-      <section class="panel mb-6 grid grid-cols-2 divide-line lg:grid-cols-4 lg:divide-x max-lg:gap-y-4 max-md:mb-3 max-md:gap-y-0 max-md:py-1">
-        <div v-for="s in stats" :key="s" class="px-5 py-4 max-md:px-4 max-md:py-3">
-          <p class="text-small text-fg-2">{{ s }}</p>
-          <BoneLine :line="32" class="mt-1 w-24" />
-          <BoneLine :line="16" class="mt-0.5 w-28 max-w-full" />
+      <section class="panel mb-6 overflow-hidden max-md:mb-3">
+        <div class="flex items-center gap-2 border-b border-line px-5 py-2.5 max-md:px-4">
+          <FacebookIcon />
+          <h2 class="flex-1 text-small font-medium">Facebook</h2>
+          <span class="text-cap text-fg-3">Last 28 days</span>
+        </div>
+        <div class="grid grid-cols-2 gap-px bg-line" :class="stats.length > 4 ? 'lg:grid-cols-4 xl:grid-cols-5' : 'lg:grid-cols-4'">
+          <div v-for="(s, i) in stats" :key="s" class="min-w-0 bg-surface px-5 py-4 max-md:px-4 max-md:py-3" :class="i === 4 ? 'max-lg:col-span-2 lg:max-xl:col-span-4' : ''">
+            <BoneLine :line="32" class="w-24" />
+            <p class="mt-1 truncate text-cap text-fg-3">{{ s }}</p>
+          </div>
         </div>
       </section>
 

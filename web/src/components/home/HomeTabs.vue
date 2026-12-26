@@ -3,7 +3,8 @@ import { computed } from "vue";
 import { RouterLink, useRoute } from "vue-router";
 
 /**
- * Home's tabs, for the super admin on tablet and desktop: the dashboard, the Page's content plan and its audience.
+ * Home's tabs, for the super admin on tablet and desktop: the dashboard, what the Page earned, its content plan and
+ * its audience.
  * Each has its own address. What a tab can do (asking the AI for suggestions) goes in the slot, at the row's end.
  * `ideas` and `audience` are the counts beside their tabs, once known.
  */
@@ -11,6 +12,7 @@ const props = defineProps<{ ideas?: number; audience?: number }>();
 const route = useRoute();
 const tabs = computed(() => [
   { name: "home", label: "Overview", count: 0, unit: "" },
+  { name: "earnings", label: "Earnings", count: 0, unit: "" },
   { name: "page-data", label: "Content plan", count: props.ideas ?? 0, unit: props.ideas === 1 ? "idea" : "ideas" },
   { name: "audience", label: "Audience", count: props.audience ?? 0, unit: props.audience === 1 ? "suggestion" : "suggestions" },
 ]);

@@ -158,6 +158,7 @@ const cases = (): Record<string, Case> => ({
   "POST /api/pages/:id/instruction-draft": id("page", () => ({ settings: pageSettings, rules: [], withoutInsights: true })),
   "POST /api/ai/polish": { about: "id", url: () => "", body: (x) => ({ kind: "rules", text: "be kind", pageId: x.page }) },
   "GET /api/pages/:id/dashboard": id("page"),
+  "GET /api/pages/:id/earnings": id("page"),
   "POST /api/pages/:id/strategy": id("page"),
   "GET /api/batches": own_(),
   "POST /api/batches": { about: "id", url: () => "", body: (x) => ({ title: "new", format: "reel", pageId: x.page, durationSec: null, width: null, height: null }) },

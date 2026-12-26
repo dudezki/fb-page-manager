@@ -30,6 +30,7 @@ import { youtubeArtworkMigration } from "./migrations/youtubeArtwork.js";
 import { youtubeScopesMigration } from "./migrations/youtubeScopes.js";
 import { youtubeWordsMigration } from "./migrations/youtubeWords.js";
 import { youtubeSubscribersMigration } from "./migrations/youtubeSubscribers.js";
+import { earningsMigration } from "./migrations/earnings.js";
 
 export const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 5, idleTimeoutMillis: 10_000, connectionTimeoutMillis: 10_000 });
 if (config.isVercel) attachDatabasePool(pool);
@@ -484,6 +485,8 @@ export const migrations: string[] = [
   youtubeSubscribersMigration,
   // Titles, descriptions and tags AI wrote for YouTube. See migrations/youtubeWords.ts.
   youtubeWordsMigration,
+  // What a Page earned from Facebook, day by day. See migrations/earnings.ts.
+  earningsMigration,
 ];
 
 let readyPromise: Promise<void> | null = null;

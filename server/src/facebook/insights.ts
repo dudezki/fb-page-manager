@@ -3,6 +3,7 @@ import { GraphError, graphGet, graphList } from "./graph.js";
 import { settleScheduled } from "../studio/photoPosts.js";
 import { saveVideoViews, settleResults } from "./thumbnailResults.js";
 import { getPage, getPageToken, PAGE_PICTURE_FIELD } from "./pages.js";
+import { syncEarnings } from "./earnings.js";
 
 /**
  * Page metrics that are current after Meta's Nov 2025 and Jun 2026 deprecations (checked Dec 2026).
@@ -235,15 +236,24 @@ async function syncPosts(pageId: string, token: string, problems: string[]) {
   return items.length;
 }
 
-export async function syncPage(pageId: string) {
+/** What one sync can do: the Page's posts and numbers, its earnings, or (by default, and for the daily job) both. */
+export type SyncPart = "page" | "earnings";
+
+export async function syncPage(pageId: string, part?: SyncPart) {
   const page = await getPage(pageId);
   const token = await getPageToken(pageId);
   if (!page || !token) throw new Error("This Page is not connected.");
   const problems: string[] = [];
   try {
+    if (part === "earnings") {
+      // On its own the earnings' trouble is the answer; it never replaces what the last full sync found.
+      await syncEarnings(pageId, token, (line) => problems.push(line));
+      return { posts: 0, problems };
+    }
     await syncPageDaily(pageId, token, problems);
     const posts = await syncPosts(pageId, token, problems);
     await settleScheduled(pageId);
+    if (!part) await syncEarnings(pageId, token, (line) => problems.push(line));
     await q("UPDATE pages SET last_synced_at = now(), sync_error = $2 WHERE id = $1", [pageId, problems.length ? problems.join("\n") : null]);
     return { posts, problems };
   } catch (e) {
