@@ -255,7 +255,15 @@ export interface ListedVideo {
   id: string;
   title: string;
   thumbnail: string | null;
+  /** A sharper picture where YouTube has one, for a card that fills with it. */
+  thumbnailLarge: string | null;
   durationSec: number | null;
+  /** Width over height, where YouTube says. */
+  aspect: number | null;
+  /** A Short, by the rule in `isShort`: YouTube's API doesn't say. */
+  short: boolean;
+  /** It may be played inside another site. */
+  embeddable: boolean;
   /** When it was uploaded. */
   publishedAt: string | null;
   visibility: "private" | "unlisted" | "public";
@@ -272,28 +280,48 @@ export function isoSeconds(d: string | undefined): number | null {
   const m = /^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/.exec(d ?? "");
   return m && d !== "P" ? Number(m[1] ?? 0) * 86400 + Number(m[2] ?? 0) * 3600 + Number(m[3] ?? 0) * 60 + Number(m[4] ?? 0) : null;
 }
+/** YouTube's own limit for a Short: three minutes, square or upright. */
+export const SHORT_MAX_SEC = 180;
+/**
+ * Whether a video is a Short. YouTube's API has no field for it, so this goes by YouTube's own rule: up to three
+ * minutes and square or upright. Where the shape isn't known, only "#shorts" in its title or description counts.
+ */
+export function isShort(v: { durationSec: number | null; aspect: number | null; title: string; description: string }): boolean {
+  if (v.durationSec === null || v.durationSec > SHORT_MAX_SEC) return false;
+  if (v.aspect !== null) return v.aspect <= 1;
+  return /(^|\s)#shorts\b/i.test(`${v.title} ${v.description}`);
+}
 /** These videos' details, in the order asked. One that is gone is left out. At most 50 ids. */
 export async function videosById(access: string, ids: string[]): Promise<ListedVideo[]> {
   if (!ids.length) return [];
   type Item = {
     id: string;
-    snippet?: { title?: string; publishedAt?: string; thumbnails?: Record<string, { url?: string }> };
-    status?: { uploadStatus?: string; privacyStatus?: string; publishAt?: string };
+    snippet?: { title?: string; description?: string; publishedAt?: string; thumbnails?: Record<string, { url?: string }> };
+    status?: { uploadStatus?: string; privacyStatus?: string; publishAt?: string; embeddable?: boolean };
+    player?: { embedWidth?: string | number; embedHeight?: string | number };
     statistics?: { viewCount?: string; likeCount?: string; commentCount?: string };
     contentDetails?: { duration?: string };
   };
-  const u = new URLSearchParams({ part: "snippet,status,statistics,contentDetails", id: ids.slice(0, 50).join(","), maxResults: "50" });
+  const u = new URLSearchParams({ part: "snippet,status,statistics,contentDetails,player", id: ids.slice(0, 50).join(","), maxResults: "50", maxHeight: "720" }); // maxHeight: YouTube then gives the player's size, which has the video's shape
   const found = new Map(((await json<{ items?: Item[] }>(await send(`${API}/videos?${u}`, { headers: bearer(access) }))).items ?? []).map((v) => [v.id, v]));
   return ids.flatMap((id) => {
     const v = found.get(id);
     const up = v?.status?.uploadStatus;
     if (!v || up === "deleted") return [];
     const privacy = v.status?.privacyStatus;
+    const [w, h] = [Number(v.player?.embedWidth), Number(v.player?.embedHeight)];
+    const aspect = w > 0 && h > 0 ? Math.round((w / h) * 1000) / 1000 : null;
+    const title = v.snippet?.title || "Untitled";
+    const durationSec = isoSeconds(v.contentDetails?.duration);
     return {
       id,
-      title: v.snippet?.title || "Untitled",
+      title,
       thumbnail: httpsOnly(v.snippet?.thumbnails?.medium?.url ?? v.snippet?.thumbnails?.default?.url),
-      durationSec: isoSeconds(v.contentDetails?.duration),
+      thumbnailLarge: httpsOnly(v.snippet?.thumbnails?.maxres?.url),
+      durationSec,
+      aspect,
+      short: isShort({ durationSec, aspect, title, description: v.snippet?.description ?? "" }),
+      embeddable: v.status?.embeddable !== false,
       publishedAt: v.snippet?.publishedAt ?? null,
       visibility: privacy === "public" || privacy === "unlisted" ? privacy : "private",
       publishAt: v.status?.publishAt ?? null,

@@ -1,27 +1,35 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useSkeleton } from "../../composables/useSkeleton";
 import { duration, num } from "../../format";
 import { matches, wordsOf } from "../../lib/search";
 import { youtubeApi, type ChannelSummary, type ChannelVideo } from "../../lib/youtubeApi";
 import { useAppStore } from "../../stores/app";
 import EmptyState from "../EmptyState.vue";
-import Icon from "../Icon.vue";
+import Icon, { type IconName } from "../Icon.vue";
 import SkeletonRegion from "../SkeletonRegion.vue";
 import StatusBar from "../StatusBar.vue";
+import YouTubeDialog from "../YouTubeDialog.vue";
+import YouTubeEmbed from "../YouTubeEmbed.vue";
 import YouTubeIcon from "../YouTubeIcon.vue";
+import VideosSkeleton from "../skeletons/VideosSkeleton.vue";
 
 /**
  * Content › Published › YouTube (Figma 89 B): every video on the selected Page's channel, posted from here or not,
- * with YouTube's own numbers. Read from YouTube each time; a row opens the video there. Only what differs from a
- * normal public video is marked. Super admin only: the host shows this where the Page has a channel.
+ * with YouTube's own numbers. Read from YouTube each time. Like the Facebook side it is a list or masonry cards (the
+ * same choice, remembered on this device), filtered to regular videos or Shorts, and a video plays where it is: in
+ * its card, or in a dialog from the list and on phones. Only what differs from a normal public video is marked.
+ * Super admin only: the host shows this where the Page has a channel, and draws the chips and the search box.
  */
-const props = defineProps<{ query: string }>();
+const props = defineProps<{ query: string; type: "all" | "videos" | "shorts" }>();
 const emit = defineEmits<{ clear: [] }>();
 const store = useAppStore();
 const page = computed(() => store.selectedPage);
 
 const videos = ref<ChannelVideo[]>([]);
+/** The one video playing in its card, and the one open in the dialog. */
+const playingId = ref<string | null>(null);
+const dialogFor = ref<ChannelVideo | null>(null);
 const channel = ref<ChannelSummary | null>(null);
 const reconnect = ref(false);
 const next = ref<string | null>(null);
@@ -43,6 +51,8 @@ async function load(more = false) {
     fresh.value = true;
     videos.value = [];
     next.value = null;
+    playingId.value = null;
+    dialogFor.value = null;
   }
   loading.value = true;
   error.value = null;
@@ -68,10 +78,16 @@ async function load(more = false) {
 }
 watch(() => page.value?.id, () => void load(), { immediate: true });
 
-// ---- Search: what is loaded, then further back on request -----------------------------------------------
+// ---- Type and search: what is loaded, then further back on request --------------------------------------
+// YouTube's list can't be asked for one type or for words, so both narrow what is loaded.
 const words = computed(() => wordsOf(props.query));
 const searching = computed(() => words.value.length > 0);
-const shown = computed(() => (searching.value ? videos.value.filter((v) => matches(words.value, v.title)) : videos.value));
+const typed = computed(() => props.type !== "all");
+/** Either narrows the list, so "nothing here" may only mean "not among the newest". */
+const narrowed = computed(() => searching.value || typed.value);
+const ofType = computed(() => (typed.value ? videos.value.filter((v) => v.short === (props.type === "shorts")) : videos.value));
+const shown = computed(() => (searching.value ? ofType.value.filter((v) => matches(words.value, v.title)) : ofType.value));
+const kindName = computed(() => (props.type === "shorts" ? "Shorts" : props.type === "videos" ? "regular videos" : "videos"));
 /** A few pages per press, so one search can't use up the day's reads from YouTube. */
 const PAGES_PER_SEARCH = 4;
 const looking = ref(false);
@@ -80,11 +96,62 @@ async function searchOlder() {
   looking.value = true;
   const mine = run;
   const before = shown.value.length;
-  for (let i = 0; i < PAGES_PER_SEARCH && next.value && mine === run && searching.value && shown.value.length === before && !error.value; i++) await load(true);
+  for (let i = 0; i < PAGES_PER_SEARCH && next.value && mine === run && narrowed.value && shown.value.length === before && !error.value; i++) await load(true);
   looking.value = false;
 }
-// A search with nothing among the loaded ones looks further by itself, once.
-watch([searching, () => fresh.value], () => searching.value && !fresh.value && !shown.value.length && next.value && void searchOlder());
+// A search or type with nothing among the loaded ones looks further by itself, once.
+watch([narrowed, () => props.type, () => fresh.value], () => narrowed.value && !fresh.value && !shown.value.length && next.value && void searchOlder());
+// Another type deals the cards again, which would cut a playing video off.
+watch(() => props.type, () => (playingId.value = null));
+
+// ---- Layout: the same choice as the Facebook side, remembered on this device ----------------------------
+type Layout = "list" | "cards";
+const LAYOUTS: { v: Layout; l: string; icon: IconName }[] = [
+  { v: "list", l: "List", icon: "list" },
+  { v: "cards", l: "Cards", icon: "cards" },
+];
+const layout = ref<Layout>(localStorage.getItem("videosLayout") === "list" ? "list" : "cards");
+watch(layout, (v) => localStorage.setItem("videosLayout", v));
+
+// Masonry, by the Facebook side's rule: cards are dealt across columns in order, so the newest stay along the top
+// and "Load more" adds to the bottom of each column. Phones always get two columns.
+const CARD_MIN_WIDTH = 240;
+const gridEl = ref<HTMLElement | null>(null);
+const cols = ref(3);
+const fitCols = (width: number) => (cols.value = Math.max(width >= 300 ? 2 : 1, Math.min(5, Math.floor(width / CARD_MIN_WIDTH))));
+let gridObserver: ResizeObserver | undefined;
+watch(
+  gridEl,
+  (el) => {
+    gridObserver?.disconnect();
+    if (!el) return;
+    fitCols(el.clientWidth);
+    gridObserver = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width;
+      if (w) fitCols(w);
+    });
+    gridObserver.observe(el);
+  },
+  { flush: "post" },
+);
+onBeforeUnmount(() => gridObserver?.disconnect());
+const columns = computed(() => {
+  const out: ChannelVideo[][] = Array.from({ length: cols.value }, () => []);
+  shown.value.forEach((v, i) => out[i % cols.value]!.push(v));
+  return out;
+});
+
+// ---- Playing: YouTube's own player, one at a time --------------------------------------------------------
+/** YouTube's player only plays what others may watch here: not a private video, one still processing, or one whose owner turned embedding off. */
+const canPlay = (v: ChannelVideo) => v.state === "ready" && v.embeddable && v.visibility !== "private";
+/** A Short is upright; anything else takes its own shape, within what a card can hold. */
+const shapeOf = (v: ChannelVideo) => (v.short ? Math.max(9 / 16, Math.min(1, v.aspect ?? 9 / 16)) : Math.max(1, Math.min(2.4, v.aspect ?? 16 / 9)));
+const phone = matchMedia("(max-width: 767px)");
+/** In its card where the card is big enough for YouTube's player; in the dialog from the list and on phones. */
+function play(v: ChannelVideo) {
+  if (layout.value === "cards" && !phone.matches) playingId.value = v.id;
+  else dialogFor.value = v;
+}
 
 const checked = computed(() => `${videos.value.length.toLocaleString()} ${videos.value.length === 1 ? "video" : "videos"}`);
 const matchCount = computed(() => `${shown.value.length.toLocaleString()} ${shown.value.length === 1 ? "match" : "matches"}`);
@@ -114,10 +181,16 @@ const isScheduled = (v: ChannelVideo) => !!v.publishAt && Date.parse(v.publishAt
 /** YouTube gives no number: likes hidden, comments off, or not live yet. */
 const figure = (n: number | null) => (n === null ? "–" : num(n));
 const NUMBERS = [
-  { key: "views", label: "Views" },
-  { key: "likes", label: "Likes" },
-  { key: "comments", label: "Comments" },
+  { key: "views", label: "Views", icon: "eye" },
+  { key: "likes", label: "Likes", icon: "heart" },
+  { key: "comments", label: "Comments", icon: "comment" },
 ] as const;
+const facebookTo = (v: ChannelVideo) =>
+  v.facebook?.batchId
+    ? { is: "RouterLink", to: { name: "batch", params: { id: v.facebook.batchId } } }
+    : v.facebook?.videoId
+      ? { is: "a", href: `https://www.facebook.com/${encodeURIComponent(v.facebook.videoId)}`, target: "_blank", rel: "noopener noreferrer" }
+      : null;
 const numbersLine = (v: ChannelVideo) =>
   NUMBERS.filter((n) => v[n.key] !== null)
     .map((n) => `${num(v[n.key])} ${v[n.key] === 1 ? n.label.toLowerCase().replace(/s$/, "") : n.label.toLowerCase()}`)
@@ -135,7 +208,27 @@ const COLS = "md:grid md:grid-cols-[88px_minmax(0,1fr)_72px_72px] lg:grid-cols-[
 
 <template>
   <div>
-    <SkeletonRegion v-if="skeleton" label="Loading the channel’s videos">
+    <!-- The host's filter row keeps a place for this at its right end. -->
+    <Teleport defer to="#content-tools">
+      <div role="group" aria-label="Layout" class="flex rounded-md border border-line-strong p-0.5">
+        <button
+          v-for="o in LAYOUTS"
+          :key="o.v"
+          type="button"
+          class="grid h-7 w-8 place-items-center rounded-sm transition-colors"
+          :class="layout === o.v ? 'bg-hover text-fg' : 'text-fg-3 hover:text-fg'"
+          :aria-pressed="layout === o.v"
+          :aria-label="`${o.l} view`"
+          :title="`${o.l} view`"
+          @click="layout = o.v"
+        >
+          <Icon :name="o.icon" />
+        </button>
+      </div>
+    </Teleport>
+
+    <VideosSkeleton v-if="skeleton && layout === 'cards'" layout="cards" :reels="type === 'shorts'" label="Loading the channel’s videos" />
+    <SkeletonRegion v-else-if="skeleton" label="Loading the channel’s videos">
       <div v-for="i in 6" :key="i" class="flex items-center gap-4 border-b border-line py-2.5 max-md:mb-3 max-md:flex-col max-md:items-stretch max-md:gap-0 max-md:overflow-hidden max-md:rounded-xl max-md:border max-md:py-0">
         <span class="bone h-[50px] w-[88px] shrink-0 rounded-md max-md:aspect-video max-md:h-auto max-md:w-full max-md:rounded-none" />
         <span class="flex min-w-0 flex-1 flex-col gap-2 max-md:p-3">
@@ -157,7 +250,7 @@ const COLS = "md:grid md:grid-cols-[88px_minmax(0,1fr)_72px_72px] lg:grid-cols-[
     </div>
 
     <template v-else-if="!fresh">
-      <template v-if="shown.length">
+      <template v-if="shown.length && layout === 'list'">
         <div class="hidden border-b border-line py-2 text-cap text-fg-3" :class="COLS" aria-hidden="true">
           <span />
           <span>Video</span>
@@ -177,7 +270,17 @@ const COLS = "md:grid md:grid-cols-[88px_minmax(0,1fr)_72px_72px] lg:grid-cols-[
           >
             <span class="relative block overflow-hidden bg-raised max-md:aspect-video md:h-[50px] md:w-[88px] md:rounded-md">
               <img v-if="v.thumbnail" :src="v.thumbnail" alt="" loading="lazy" referrerpolicy="no-referrer" class="size-full object-cover" />
-              <span v-else class="grid size-full place-items-center text-fg-3"><Icon name="play" /></span>
+              <span v-else class="grid size-full place-items-center text-fg-3"><Icon name="image" /></span>
+              <button
+                v-if="canPlay(v)"
+                type="button"
+                class="absolute inset-0 z-10 grid place-items-center bg-black/0 text-white transition-colors hover:bg-black/35 focus-visible:bg-black/35"
+                aria-haspopup="dialog"
+                :aria-label="`Play ${v.title}`"
+                @click="play(v)"
+              >
+                <span class="grid size-8 place-items-center rounded-full bg-black/60 max-md:size-[44px]"><Icon name="play" :size="14" /></span>
+              </button>
             </span>
             <div class="min-w-0 max-md:p-3">
               <!-- The row is the link: its whole area opens the video on YouTube. -->
@@ -190,7 +293,7 @@ const COLS = "md:grid md:grid-cols-[88px_minmax(0,1fr)_72px_72px] lg:grid-cols-[
                 >{{ v.title }}</a
               >
               <p class="tnum truncate text-cap text-fg-3 max-md:mt-1 max-md:text-small max-md:whitespace-normal">
-                {{ length(v.durationSec) }}<span v-if="v.publishedAt && !isScheduled(v)" class="xl:hidden"> · {{ day(v.publishedAt) }}</span>
+                <template v-if="v.short && type === 'all'">Short · </template>{{ length(v.durationSec) }}<span v-if="v.publishedAt && !isScheduled(v)" class="xl:hidden"> · {{ day(v.publishedAt) }}</span>
               </p>
               <p v-if="numbersLine(v)" class="tnum mt-1 text-small text-fg-3 md:hidden">{{ numbersLine(v) }}</p>
               <p v-if="mark(v)" class="mt-1 truncate text-cap max-md:text-small max-md:whitespace-normal xl:hidden" :class="mark(v)!.tone">{{ mark(v)!.text }}</p>
@@ -202,9 +305,9 @@ const COLS = "md:grid md:grid-cols-[88px_minmax(0,1fr)_72px_72px] lg:grid-cols-[
             <span class="tnum text-right text-small max-lg:hidden" :class="v.comments === null ? 'text-fg-3' : 'text-fg'">{{ figure(v.comments) }}</span>
             <span class="flex justify-end max-md:absolute max-md:top-2 max-md:right-2">
               <component
-                :is="v.facebook.batchId ? 'RouterLink' : 'a'"
-                v-if="v.facebook && (v.facebook.batchId || v.facebook.videoId)"
-                v-bind="v.facebook.batchId ? { to: { name: 'batch', params: { id: v.facebook.batchId } } } : { href: `https://www.facebook.com/${encodeURIComponent(v.facebook.videoId!)}`, target: '_blank', rel: 'noopener noreferrer' }"
+                :is="facebookTo(v)!.is"
+                v-if="facebookTo(v)"
+                v-bind="facebookTo(v)!"
                 class="relative z-10 inline-flex items-center gap-1.5 rounded-md text-cap text-fg-2 hover:text-fg hover:underline max-md:h-[44px] max-md:border max-md:border-line-strong max-md:bg-app/85 max-md:px-2.5 max-md:text-fg"
                 :aria-label="`${v.title}: also on Facebook. Open that post`"
               >
@@ -219,12 +322,85 @@ const COLS = "md:grid md:grid-cols-[88px_minmax(0,1fr)_72px_72px] lg:grid-cols-[
         </ul>
       </template>
 
-      <EmptyState v-else-if="searching && (next || looking || moreFailed)" graphic="no-match" title="No match so far" :text="`${checked} checked.`">
-        <button type="button" class="btn btn-secondary max-md:h-[44px]" :disabled="looking" @click="searchOlder">{{ looking ? "Searching…" : moreFailed ? "Try again" : "Keep searching" }}</button>
+      <!-- Masonry cards, as on the Facebook side (Figma 74): the picture is the card and its details lie over its foot. -->
+      <div v-else-if="shown.length" ref="gridEl" role="list" class="fade-in flex items-start gap-4 max-md:gap-2.5">
+        <div v-for="(col, ci) in columns" :key="ci" role="presentation" class="flex min-w-0 flex-1 flex-col gap-4 max-md:gap-2.5">
+          <article v-for="v in col" :key="v.id" role="listitem" class="panel relative">
+            <!-- Playing: YouTube's player takes the card, and a strip under it holds what the app adds, clear of YouTube's own controls. -->
+            <div v-if="playingId === v.id" class="overflow-hidden rounded-[9px] bg-black">
+              <div class="relative min-h-[200px] w-full" :style="{ aspectRatio: shapeOf(v) }">
+                <YouTubeEmbed :video-id="v.id" :label="v.title" />
+              </div>
+              <div class="flex h-9 items-center gap-1 bg-raised pr-1 pl-3">
+                <p class="min-w-0 flex-1 truncate text-cap font-medium">{{ v.title }}</p>
+                <button type="button" class="grid size-7 shrink-0 place-items-center rounded-md text-fg-2 hover:bg-hover hover:text-fg" aria-haspopup="dialog" :aria-label="`Play ${v.title} larger`" title="Play larger" @click="((playingId = null), (dialogFor = v))">
+                  <Icon name="maximize" />
+                </button>
+                <button type="button" class="grid size-7 shrink-0 place-items-center rounded-md text-fg-2 hover:bg-hover hover:text-fg" :aria-label="`Stop ${v.title}`" title="Stop" @click="playingId = null">
+                  <Icon name="x" />
+                </button>
+              </div>
+            </div>
+            <div v-else class="relative min-h-[168px] w-full overflow-hidden rounded-[9px] bg-black" :style="{ aspectRatio: shapeOf(v) }">
+              <template v-if="true">
+                <img v-if="v.thumbnail" :src="v.thumbnailLarge ?? v.thumbnail" alt="" loading="lazy" referrerpolicy="no-referrer" class="absolute inset-0 size-full object-cover" />
+                <span v-else class="absolute inset-x-0 top-1/4 flex flex-col items-center gap-1 text-cap text-fg-3"><Icon name="image" /> No thumbnail</span>
+                <component
+                  :is="facebookTo(v)!.is"
+                  v-if="facebookTo(v)"
+                  v-bind="facebookTo(v)!"
+                  class="absolute top-2 left-2 z-10 inline-flex h-8 items-center gap-1.5 rounded-md border border-line-strong bg-app/85 px-2 text-cap text-fg hover:bg-hover max-md:h-7 max-md:px-1.5"
+                  :aria-label="`${v.title}: also on Facebook. Open that post`"
+                >
+                  <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" class="shrink-0">
+                    <circle cx="8" cy="8" r="8" fill="#1877F2" />
+                    <path d="M10.9 10.3l.35-2.3H9.05V6.5c0-.63.3-1.25 1.3-1.25h1V3.3s-.9-.16-1.77-.16c-1.8 0-2.98 1.1-2.98 3.07V8H4.6v2.3h2V16h2.45v-5.7z" fill="#fff" />
+                  </svg>
+                  <span class="max-md:sr-only">Facebook</span>
+                </component>
+                <div class="absolute inset-x-0 bottom-0 bg-linear-to-t from-black/85 via-black/55 via-60% to-transparent px-3 pt-10 pb-2.5 max-md:px-2.5">
+                  <p class="text-body font-medium text-white [overflow-wrap:anywhere]" :class="v.short ? 'line-clamp-2' : 'line-clamp-1'">
+                    <a :href="v.url" target="_blank" rel="noopener noreferrer" class="hover:underline" :aria-label="`${v.title}. Open on YouTube`">{{ v.title }}</a>
+                  </p>
+                  <p class="tnum mt-0.5 truncate text-cap text-fg-2">
+                    <span v-if="mark(v)" class="font-medium" :class="mark(v)!.tone === 'text-fg-3' ? 'text-fg-2' : mark(v)!.tone">{{ mark(v)!.text }}</span
+                    ><template v-if="v.short && type === 'all'"><template v-if="mark(v)"> · </template>Short</template
+                    ><template v-if="v.publishedAt && !isScheduled(v)"><template v-if="mark(v) || (v.short && type === 'all')"> · </template>{{ day(v.publishedAt) }}</template>
+                  </p>
+                  <div class="mt-1.5 flex items-center gap-3">
+                    <button
+                      v-if="canPlay(v)"
+                      type="button"
+                      class="tnum inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-white/15 pr-3 pl-2.5 text-cap font-medium text-white backdrop-blur-sm hover:bg-white/25 max-md:h-[44px] max-md:px-3.5"
+                      :aria-haspopup="phone.matches ? 'dialog' : undefined"
+                      :aria-label="`Play ${v.title}`"
+                      @click="play(v)"
+                    >
+                      <Icon name="play" :size="14" /> {{ length(v.durationSec) }}
+                    </button>
+                    <span v-else class="tnum text-cap text-fg-2">{{ length(v.durationSec) }}</span>
+                    <span class="tnum ml-auto flex min-w-0 items-center gap-2.5 text-cap text-fg-2">
+                      <template v-for="n in NUMBERS" :key="n.key">
+                        <span v-if="v[n.key] !== null" class="inline-flex items-center gap-1" :class="n.key !== 'views' && 'max-md:hidden'" :title="`${v[n.key]!.toLocaleString()} ${n.label.toLowerCase()}`">
+                          <Icon :name="n.icon" :size="14" class="text-fg-3" />{{ num(v[n.key]) }}<span class="sr-only"> {{ n.label.toLowerCase() }}</span>
+                        </span>
+                      </template>
+                    </span>
+                  </div>
+                </div>
+              </template>
+            </div>
+          </article>
+        </div>
+      </div>
+
+      <EmptyState v-else-if="narrowed && (next || looking || moreFailed)" graphic="no-match" :title="searching ? 'No match so far' : `No ${kindName} so far`" :text="`${checked} checked.`">
+        <button type="button" class="btn btn-secondary max-md:h-[44px]" :disabled="looking" @click="searchOlder">{{ looking ? "Looking…" : moreFailed ? "Try again" : "Keep looking" }}</button>
       </EmptyState>
-      <EmptyState v-else-if="searching" graphic="no-match" :title="`No videos match “${query.trim()}”`" :text="`All ${checked} on this channel were checked.`">
+      <EmptyState v-else-if="searching" graphic="no-match" :title="`No ${kindName} match “${query.trim()}”`" :text="`All ${checked} on this channel were checked.`">
         <button type="button" class="btn btn-secondary max-md:h-[44px]" @click="emit('clear')">Clear search</button>
       </EmptyState>
+      <EmptyState v-else-if="typed" graphic="no-match" :title="`No ${kindName} on this channel`" />
       <EmptyState v-else graphic="movies" title="No videos on this channel yet" text="Videos you also post to YouTube will appear here." />
 
       <p v-if="moreFailed && shown.length" role="alert" class="mt-3 text-center text-small text-bad">{{ error }}</p>
@@ -235,12 +411,13 @@ const COLS = "md:grid md:grid-cols-[88px_minmax(0,1fr)_72px_72px] lg:grid-cols-[
       <!-- Counts live here only -->
       <StatusBar v-if="channel">
         <span class="flex min-w-0 items-center gap-2"><YouTubeIcon /><span class="tnum truncate">{{ totals }}</span></span>
-        <span v-if="searching && (shown.length || looking)" class="tnum ml-auto flex items-center gap-3" role="status">
-          {{ looking ? `Searching older videos · ${checked} checked` : `${matchCount} in ${next ? `the newest ${checked}` : `all ${checked}`}` }}
-          <button v-if="next && shown.length && !looking" type="button" class="font-medium text-accent hover:underline max-md:min-h-[44px]" @click="searchOlder">Search older</button>
+        <span v-if="narrowed && (shown.length || looking)" class="tnum ml-auto flex items-center gap-3" role="status">
+          {{ looking ? `Looking through older videos · ${checked} checked` : `${searching ? matchCount : `${shown.length.toLocaleString()} ${kindName}`} in ${next ? `the newest ${checked}` : `all ${checked}`}` }}
+          <button v-if="next && shown.length && !looking" type="button" class="font-medium text-accent hover:underline max-md:min-h-[44px]" @click="searchOlder">Look further</button>
         </span>
-        <span v-else-if="videos.length && !searching" class="tnum ml-auto max-md:hidden">{{ next ? `Newest ${videos.length.toLocaleString()}` : `All ${videos.length.toLocaleString()}` }} shown</span>
+        <span v-else-if="videos.length && !narrowed" class="tnum ml-auto max-md:hidden">{{ next ? `Newest ${videos.length.toLocaleString()}` : `All ${videos.length.toLocaleString()}` }} shown</span>
       </StatusBar>
     </template>
+    <YouTubeDialog v-if="dialogFor" :key="dialogFor.id" :video-id="dialogFor.id" :label="dialogFor.title" :aspect="shapeOf(dialogFor)" :url="dialogFor.url" @close="dialogFor = null" />
   </div>
 </template>

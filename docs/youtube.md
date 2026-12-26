@@ -40,6 +40,9 @@ Content › Published has a Facebook / YouTube switch on a Page with a channel (
 - Nothing read this way is stored: it is fetched when the list is opened and passed to the browser.
 - Search looks through the videos already loaded and loads older ones on request, a few pages at a time. It doesn't use YouTube's own search, which is limited to 100 calls a day for the whole app.
 - If the stored permission turns out to be for another channel, nothing is listed and the list asks to reconnect.
+- **Regular videos and Shorts.** YouTube's API has no field that marks a Short, so `isShort` in `server/src/youtube/google.ts` goes by YouTube's own rule: up to three minutes and square or upright. The shape comes from the size YouTube gives its player (`part=player` with `maxHeight`, no extra quota). Where YouTube gives no size, only `#shorts` in the title or description counts. The filter narrows the videos already loaded and looks further back on request, like search.
+- **List or cards.** The same choice as the Facebook side (`videosLayout` in the browser's storage); cards are the same masonry grid, Shorts upright.
+- **Playing.** A video plays in YouTube's own player (`web/src/components/YouTubeEmbed.vue`, `https://www.youtube-nocookie.com/embed/…`), in its card on a wide screen, or in a dialog from the list, on phones and with "Play larger". `vercel.json` allows that one address in `frame-src`. YouTube sets no cookies until the video plays and gets the site's origin, not the page's address. Private videos, videos still processing and videos with embedding turned off have no Play button, because YouTube's player wouldn't show them. A play here counts as a view on YouTube, like any embedded play.
 
 ## What is stored, and for how long
 | | Kept |

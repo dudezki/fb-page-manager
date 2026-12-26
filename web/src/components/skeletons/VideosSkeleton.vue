@@ -4,7 +4,7 @@ import SkeletonRegion from "../SkeletonRegion.vue";
 import BoneLine from "./BoneLine.vue";
 
 /** Mirrors the Published pane of Content: the masonry grid (same column count rule) or the list. */
-const props = defineProps<{ layout: "cards" | "list"; reels?: boolean }>();
+const props = defineProps<{ layout: "cards" | "list"; reels?: boolean; label?: string }>();
 const el = ref<HTMLElement | null>(null);
 const cols = ref(3);
 let ro: ResizeObserver | undefined;
@@ -23,7 +23,7 @@ const shapes = (c: number) => (props.reels ? ["aspect-[9/16]", "aspect-[9/16]"] 
 </script>
 
 <template>
-  <SkeletonRegion :label="reels ? 'Loading Reels from Facebook…' : 'Loading videos from Facebook…'">
+  <SkeletonRegion :label="label ?? (reels ? 'Loading Reels from Facebook…' : 'Loading videos from Facebook…')">
     <div v-if="layout === 'list'" class="divide-y divide-line border-y border-line">
       <div v-for="i in 6" :key="i" class="flex items-center gap-4 px-4 py-3 max-md:items-start max-md:gap-3 max-md:px-0">
         <span class="bone h-[81px] w-36 shrink-0 max-md:h-[72px] max-md:w-32 rounded-md" />

@@ -60,7 +60,7 @@ let google: {
   /** The part arrives, but its answer is lost. */
   loseAnswer: boolean;
   /** What is on the channel, newest first, and what a read answers instead. */
-  library: { id: string; title?: string; privacy?: string; publishAt?: string; upload?: string; views?: string; likes?: string; comments?: string; duration?: string }[]; readError: { status: number; reason: string } | null; reads: string[];
+  library: { id: string; title?: string; privacy?: string; publishAt?: string; upload?: string; views?: string; likes?: string; comments?: string; duration?: string; size?: [number, number]; description?: string; embeddable?: boolean }[]; readError: { status: number; reason: string } | null; reads: string[];
   openError: { status: number; reason: string } | null; state: { uploadStatus: string; failureReason?: string; rejectionReason?: string };
 };
 let facebook: { fail: boolean; posts: string[]; onFinish: (() => void) | null; /** The file Facebook gives for a published video; null for none. */ file: Buffer | null; owner: string; reads: number };
@@ -145,13 +145,15 @@ async function standIn(input: unknown, init?: RequestInit): Promise<Response> {
     return Response.json({ items: google.library.slice(from, from + size).map((v) => ({ contentDetails: { videoId: v.id } })), ...(from + size < google.library.length ? { nextPageToken: `p${from + size}` } : {}) });
   }
   if (url.pathname === "/youtube/v3/videos" && url.searchParams.get("part")!.includes("snippet")) {
+    assert.ok(url.searchParams.get("part")!.includes("player") && url.searchParams.get("maxHeight"), "the shape is asked for");
     const ids = url.searchParams.get("id")!.split(",");
     return Response.json({
       // In YouTube's order, not the one asked for.
       items: google.library.filter((v) => ids.includes(v.id)).reverse().map((v) => ({
         id: v.id,
-        snippet: { title: v.title ?? `Video ${v.id}`, publishedAt: "2026-12-20T10:00:00Z", thumbnails: { medium: { url: `https://i.ytimg.test/${v.id}.jpg` } } },
-        status: { uploadStatus: v.upload ?? "processed", privacyStatus: v.privacy ?? "public", ...(v.publishAt ? { publishAt: v.publishAt } : {}) },
+        snippet: { title: v.title ?? `Video ${v.id}`, description: v.description ?? "", publishedAt: "2026-12-20T10:00:00Z", thumbnails: { medium: { url: `https://i.ytimg.test/${v.id}.jpg` }, ...(v.size ? { maxres: { url: `https://i.ytimg.test/${v.id}-big.jpg` } } : {}) } },
+        status: { uploadStatus: v.upload ?? "processed", privacyStatus: v.privacy ?? "public", ...(v.publishAt ? { publishAt: v.publishAt } : {}), ...(v.embeddable === false ? { embeddable: false } : {}) },
+        ...(v.size ? { player: { embedWidth: String(v.size[0]), embedHeight: String(v.size[1]) } } : {}),
         statistics: { ...(v.views ? { viewCount: v.views } : {}), ...(v.likes ? { likeCount: v.likes } : {}), ...(v.comments ? { commentCount: v.comments } : {}) },
         contentDetails: { duration: v.duration ?? "PT41S" },
       })),
@@ -1218,4 +1220,23 @@ test("the list is for the super admin of the Page's workspace, and says what is 
   Object.assign(config.youtube, { workspaces: [OTHER_WORKSPACE] });
   assert.equal((await call("owner", "GET", at)).body.channel, null);
   assert.equal((await call("owner", "GET", "/api/pages")).body.find((p: { id: string }) => p.id === PAGE).youtube, null);
+});
+
+test("a Short is told by YouTube's own rule: up to three minutes and square or upright", { skip }, async () => {
+  await connect();
+  google.library = [
+    { id: "upright", duration: "PT17S", size: [405, 720] },
+    { id: "square", duration: "PT3M", size: [720, 720] },
+    { id: "wide", duration: "PT17S", size: [1280, 720], title: "Trailer #shorts" },
+    { id: "long", duration: "PT3M1S", size: [405, 720] },
+    { id: "tagged", duration: "PT9S", title: "Good morning #shorts" },
+    { id: "described", duration: "PT9S", description: "more\n#Shorts" },
+    { id: "unknown", duration: "PT9S", title: "No shape, no tag", embeddable: false },
+    { id: "nolength", upload: "uploaded", duration: "", size: [405, 720] },
+  ];
+  const { videos } = (await call("owner", "GET", `/api/pages/${PAGE}/youtube/videos`)).body;
+  assert.deepEqual(Object.fromEntries(videos.map((v: { id: string; short: boolean }) => [v.id, v.short])), { upright: true, square: true, wide: false, long: false, tagged: true, described: true, unknown: false, nolength: false });
+  const [upright, , wide, , , , unknown] = videos;
+  assert.deepEqual([upright.aspect, upright.thumbnailLarge, wide.aspect, unknown.aspect, unknown.thumbnailLarge], [0.563, "https://i.ytimg.test/upright-big.jpg", 1.778, null, null]);
+  assert.deepEqual([upright.embeddable, unknown.embeddable], [true, false]);
 });

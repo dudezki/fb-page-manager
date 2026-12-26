@@ -85,7 +85,15 @@ export interface ChannelVideo {
   id: string;
   title: string;
   thumbnail: string | null;
+  /** A sharper picture where YouTube has one. */
+  thumbnailLarge: string | null;
   durationSec: number | null;
+  /** Width over height, where YouTube says. */
+  aspect: number | null;
+  /** Up to three minutes and square or upright: YouTube's own rule, since its API doesn't say. */
+  short: boolean;
+  /** It may be played inside another site. */
+  embeddable: boolean;
   publishedAt: string | null;
   visibility: Visibility;
   /** Private until this time, then public. */

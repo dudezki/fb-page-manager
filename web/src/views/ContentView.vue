@@ -111,7 +111,13 @@ const foundMovies = computed(() => store.pageBatches.filter((b) => matches(words
 
 // ---- Type filter, kept in the address ----------------------------------------------------------------
 const FILTERS = computed(() =>
-  fromFacebook.value
+  onYouTube.value
+    ? [
+        { key: "all", label: "All" },
+        { key: "videos", label: "Regular videos" },
+        { key: "shorts", label: "Shorts" },
+      ]
+    : fromFacebook.value
     ? [
         { key: "all", label: "All" },
         { key: "videos", label: "Videos" },
@@ -127,7 +133,6 @@ const FILTERS = computed(() =>
 );
 const type = computed(() => {
   if (!store.isOwner) return "movies";
-  if (onYouTube.value) return "all"; // the channel's list has no types
   const q = route.query.type;
   return typeof q === "string" && FILTERS.value.some((f) => f.key === q) ? q : "all";
 });
@@ -168,7 +173,7 @@ const tabTo = (t: (typeof TABS)[number]): RouteLocationRaw => ({
   // Movies and Photos mean the same on To do and Scheduled; Published has its own filters.
   query: { ...(t.status !== "published" && status.value !== "published" && type.value !== "all" && store.isOwner ? { type: type.value } : {}), ...searchQuery.value },
 });
-const filterTo = (key: string): RouteLocationRaw => ({ name: route.name as string, query: { ...(key === "all" ? {} : { type: key }), ...searchQuery.value } });
+const filterTo = (key: string): RouteLocationRaw => ({ name: route.name as string, query: { ...(onYouTube.value ? { on: "youtube" } : {}), ...(key === "all" ? {} : { type: key }), ...searchQuery.value } });
 
 // ---- Header -----------------------------------------------------------------------------------------
 /** New movies the super admin would miss here: they wait on other Pages. */
@@ -241,10 +246,10 @@ const removed = (id: string) => (posts.value = posts.value.filter((p) => p.id !=
       ref="chips"
       aria-label="Content by type"
       class="-my-1 flex min-w-0 flex-1 gap-2 overflow-x-auto py-1 [scrollbar-width:none] max-md:-mx-4 max-md:px-4"
-      :class="{ 'max-md:basis-full': channel, 'max-md:hidden': onYouTube }"
+      :class="{ 'max-md:basis-full': channel }"
     >
       <RouterLink
-        v-for="f in onYouTube ? [] : FILTERS"
+        v-for="f in FILTERS"
         :key="f.key"
         :to="filterTo(f.key)"
         :aria-current="type === f.key ? 'true' : undefined"
@@ -279,7 +284,7 @@ const removed = (id: string) => (posts.value = posts.value.filter((p) => p.id !=
 
   <!-- Movies can be uploaded before a Page is connected, so their list still shows. -->
   <NoPage v-if="!page && store.isOwner && (fromFacebook || type === 'photos')" />
-  <YouTubeVideosPane v-else-if="onYouTube" :query="search" @clear="clearSearch" />
+  <YouTubeVideosPane v-else-if="onYouTube" :type="type === 'videos' || type === 'shorts' ? type : 'all'" :query="search" @clear="clearSearch" />
   <PhotosPane v-else-if="type === 'photos' && !bare" :key="`photos-${status}`" :status="status" :posts="foundPosts" :loaded="postsLoaded" :query="search.trim()" @clear="clearSearch" @deleted="removed" @error="error = $event" />
   <ThumbnailResultsPane v-else-if="type === 'thumbnails'" />
   <PublishedPane v-else-if="fromFacebook" :type="type as 'all' | 'videos' | 'reels'" :posts="posts" :posts-loaded="postsLoaded" :query="search" @nothing="nothingPublished = $event" @clear="clearSearch" />
