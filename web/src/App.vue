@@ -5,16 +5,15 @@ import { api } from "./api";
 import Avatar from "./components/Avatar.vue";
 import PageAvatar from "./components/PageAvatar.vue";
 import PageRow from "./components/PageRow.vue";
-import PageStats from "./components/PageStats.vue";
+import PageLinks from "./components/PageLinks.vue";
 import BudgetBanner from "./components/BudgetBanner.vue";
 import Drawer from "./components/Drawer.vue";
 import Icon, { type IconName } from "./components/Icon.vue";
 import NewPostMenu from "./components/NewPostMenu.vue";
-import InboxCounts from "./components/InboxCounts.vue";
+import CountBadge from "./components/CountBadge.vue";
 import SkeletonRegion from "./components/SkeletonRegion.vue";
 import UploadRing from "./components/UploadRing.vue";
 import YouTubeRing from "./components/YouTubeRing.vue";
-import YouTubeIcon from "./components/YouTubeIcon.vue";
 import FloatingPlayer from "./components/FloatingPlayer.vue";
 import { useSkeleton } from "./composables/useSkeleton";
 import { useAppStore } from "./stores/app";
@@ -46,7 +45,7 @@ watch(() => store.isOwner, (yes) => (yes ? void youtube.check() : youtube.reset(
 /** The app around the screen; not there on the sign-in screens, nor while saying yes to an AI app. */
 const signedIn = computed(() => !route.meta.public && !route.meta.bare && !!store.me);
 const nav = computed(() => {
-  const items: { to: string; label: string; icon: IconName }[] = [
+  const items: { to: string; label: string; icon: IconName; gap?: boolean }[] = [
     { to: "/", label: "Home", icon: "home" },
     { to: "/content", label: "Content", icon: "film" },
   ];
@@ -54,7 +53,8 @@ const nav = computed(() => {
   items.push({ to: "/calendar", label: "Calendar", icon: "calendar" }, { to: "/inbox", label: "Inbox", icon: "inbox" });
   if (store.isOwner)
     items.push(
-      { to: "/automation", label: "Automation", icon: "bolt" },
+      // The daily pages above, the setup pages below a small gap (Figma 98).
+      { to: "/automation", label: "Automation", icon: "bolt", gap: true },
       { to: "/assets", label: "Assets", icon: "image" },
       { to: "/settings", label: "Settings", icon: "settings" },
     );
@@ -162,8 +162,21 @@ async function signOut() {
   await router.push({ name: "login" });
 }
 
-/** The selected Page's YouTube channel, for the super admin. */
-const channel = computed(() => store.selectedPage?.youtube ?? null);
+/** What waits on the selected Page, as one count on Inbox. The split is its tooltip and what a screen reader hears (Figma 98 D). */
+const counts = computed(() => live.of(store.selectedPage?.id));
+const many = (n: number, one: string, more: string) => `${n} ${n === 1 ? one : more}`;
+const split = computed(() => `${many(counts.value.comment, "comment", "comments")} · ${many(counts.value.message, "message", "messages")}${live.staleSince ? ` · counts from ${live.staleSince}` : ""}`);
+const waitingWords = computed(() => `${many(counts.value.comment, "comment", "comments")} to answer, ${many(counts.value.message, "chat", "chats")} waiting`);
+
+/** The one thing the selected Page needs from its owner, as the Page row's second line. Channels and accounts are the super admin's. */
+const reconnect = computed(() => {
+  const p = store.selectedPage;
+  if (!p) return null;
+  if (p.needsReconnect) return { what: "Facebook", hash: "" };
+  if (store.isOwner && p.youtube?.needsReconnect) return { what: "YouTube", hash: "#youtube" };
+  if (store.isOwner && p.instagram?.needsReconnect) return { what: "Instagram", hash: "#instagram" };
+  return null;
+});
 
 // Page menu: opens on the selected Page, arrows move, Esc or a click outside closes.
 const pickerRoot = ref<HTMLElement>();
@@ -207,10 +220,10 @@ function choose(id: string) {
 <template>
   <SkeletonRegion v-if="booting && bootSkeleton && bootsIntoApp" label="Loading Page Manager…">
     <div class="flex min-h-dvh">
-      <div class="w-[240px] shrink-0 space-y-3 border-r border-line bg-sidebar px-3 py-4 max-md:hidden">
-        <span class="bone h-[54px] rounded-md" />
+      <div class="w-16 shrink-0 space-y-3 border-r border-line bg-sidebar px-3 py-4 wide:w-[240px] max-md:hidden">
+        <span class="bone h-12 rounded-md" />
         <span class="bone h-9 rounded-md" />
-        <span v-for="i in 5" :key="i" class="bone h-4 w-28" />
+        <span v-for="i in 5" :key="i" class="bone h-4 w-28 rail:w-10" />
       </div>
       <div class="flex-1 px-8 py-7">
         <span class="bone h-6 w-64" />
@@ -221,130 +234,132 @@ function choose(id: string) {
   </SkeletonRegion>
   <RouterView v-else-if="!signedIn" />
   <div v-else class="flex min-h-dvh">
-    <aside class="sticky top-0 flex h-dvh w-[240px] shrink-0 flex-col border-r border-line bg-sidebar px-3 py-4 max-md:hidden" :class="{ 'z-40': pickerOpen }">
-      <!-- The Page and what waits on it, in one outline. A background only under the mouse or while the menu is open (Figma 49). -->
-      <div class="rounded-md border border-line">
-        <div ref="pickerRoot" class="relative">
-          <button
-            ref="pickerButton"
-            class="flex w-full items-center gap-2.5 px-2 py-2 text-left transition-colors hover:bg-hover"
-            :class="[store.selectedPage?.connected ? 'rounded-t-[5px]' : 'rounded-[5px]', { 'bg-hover': pickerOpen }]"
-            :aria-expanded="pickerOpen"
-            aria-haspopup="menu"
-            :aria-label="`Page: ${pageLabel}. Switch Page${elsewhere ? '. Another Page has something waiting' : ''}`"
-            @click="pickerOpen ? closePicker() : openPicker()"
-            @keydown.down.prevent="openPicker()"
+    <!-- 240px with names; a 64px rail of icons on narrow windows, each name a tooltip (Figma 98). Above the page, so its menu and tooltips are never under it. -->
+    <aside
+      class="sticky top-0 flex h-dvh w-16 shrink-0 flex-col border-r border-line bg-sidebar px-3 py-4 wide:w-[240px] max-md:hidden"
+      :class="pickerOpen ? 'z-40' : 'z-30'"
+    >
+      <!-- The Page: its picture, its name and the arrows. A second line only when it needs its owner (Figma 98 C). -->
+      <div ref="pickerRoot" class="relative">
+        <button
+          ref="pickerButton"
+          class="relative flex h-12 w-full items-center gap-2.5 rounded-md px-2 text-left transition-colors hover:bg-hover rail:justify-center rail:px-0"
+          :class="{ 'bg-hover': pickerOpen }"
+          :aria-expanded="pickerOpen"
+          aria-haspopup="menu"
+          :aria-label="`Page: ${pageLabel}${reconnect ? `. Reconnect ${reconnect.what}` : ''}. Switch Page${elsewhere ? '. Another Page has something waiting' : ''}`"
+          @click="pickerOpen ? closePicker() : openPicker()"
+          @keydown.down.prevent="openPicker()"
+        >
+          <PageAvatar v-if="store.selectedPage" :page="store.selectedPage" :size="32" />
+          <span v-else-if="!store.batchesLoaded" class="bone size-8 shrink-0 rounded-full" aria-hidden="true" />
+          <span v-else class="grid size-8 shrink-0 place-items-center rounded-full bg-accent-soft text-accent"><Icon name="play" :size="14" /></span>
+          <span class="min-w-0 flex-1 rail:hidden">
+            <span v-if="!store.selectedPage && !store.batchesLoaded" class="bone h-3 w-28" aria-hidden="true" />
+            <span v-else class="block truncate text-small font-medium text-fg">{{ pageLabel }}</span>
+            <span v-if="reconnect" class="block truncate text-cap text-warn">Reconnect {{ reconnect.what }}</span>
+          </span>
+          <!-- Another Page has something waiting: beside the arrows that open it -->
+          <span v-if="elsewhere" aria-hidden="true" class="size-2 shrink-0 rounded-full bg-alert rail:absolute rail:top-1.5 rail:right-0.5" />
+          <Icon name="chevrons-up-down" class="text-fg-3 rail:hidden" />
+        </button>
+        <!-- Wider than the sidebar, over the page: each Page's name and audience, and what waits in two fixed columns (Figma 91). -->
+        <div
+          v-if="pickerOpen"
+          role="menu"
+          aria-label="Switch Page"
+          class="absolute top-full left-0 z-20 mt-1.5 w-[440px] max-w-[calc(100vw-1.5rem)] rounded-lg border border-line-strong bg-raised p-1.5 shadow-[0_12px_32px_-8px_rgb(0_0_0/0.6)]"
+          @keydown="onMenuKey"
+        >
+          <!-- What the row's second line asks for, as the menu's first line -->
+          <RouterLink
+            v-if="reconnect && store.isOwner"
+            :to="{ name: 'settings-page', params: { pageId: store.selectedPage!.id }, hash: reconnect.hash }"
+            role="menuitem"
+            tabindex="-1"
+            class="mb-1 flex items-center gap-2.5 rounded-md px-2 py-2 text-small text-warn outline-offset-[-2px] hover:bg-hover focus-visible:bg-hover"
+            @click="closePicker(false)"
           >
-            <PageAvatar v-if="store.selectedPage" :page="store.selectedPage" :size="36" />
-            <span v-else-if="!store.batchesLoaded" class="bone size-9 shrink-0 rounded-full" aria-hidden="true" />
-            <span v-else class="grid size-9 shrink-0 place-items-center rounded-full bg-accent-soft text-accent"><Icon name="play" :size="14" /></span>
-            <span class="min-w-0 flex-1">
-              <span v-if="!store.selectedPage && !store.batchesLoaded" class="bone h-3 w-28" aria-hidden="true" />
-              <span v-else class="block truncate text-small font-medium text-fg">{{ pageLabel }}</span>
-              <PageStats v-if="store.selectedPage" :page="store.selectedPage" marks-only class="mt-0.5" />
-            </span>
-            <!-- Another Page has something waiting: beside the arrows that open it -->
-            <span v-if="elsewhere" aria-hidden="true" class="size-2 shrink-0 rounded-full bg-alert" />
-            <Icon name="chevrons-up-down" class="text-fg-3" />
-          </button>
-          <!-- Wider than the sidebar, over the page: each Page's name and audience, and what waits in two fixed columns (Figma 91). -->
-          <div
-            v-if="pickerOpen"
-            role="menu"
-            aria-label="Switch Page"
-            class="absolute top-full left-0 z-20 mt-1.5 w-[440px] max-w-[calc(100vw-1.5rem)] rounded-lg border border-line-strong bg-raised p-1.5 shadow-[0_12px_32px_-8px_rgb(0_0_0/0.6)]"
-            @keydown="onMenuKey"
-          >
-            <div class="flex items-center gap-2.5 px-2 pt-1 pb-0.5 text-cap text-fg-3" aria-hidden="true">
-              <span class="min-w-0 flex-1 font-medium">Switch Page</span>
-              <span v-if="store.pages.length" class="flex shrink-0"><span class="w-[76px] text-center">Comments</span><span class="w-[76px] text-center">Messages</span></span>
-            </div>
-            <!-- More than eight Pages scroll under the headings. Half of the next row shows, and no scrollbar shifts the columns. -->
-            <div class="max-h-[440px] space-y-0.5 overflow-y-auto [scrollbar-width:none]">
-              <button
-                v-for="p in store.pages"
-                :key="p.id"
-                role="menuitemradio"
-                :aria-checked="p.id === store.selectedPage?.id"
-                tabindex="-1"
-                class="flex w-full items-center gap-2.5 rounded-md px-2 py-[7px] text-left outline-offset-[-2px]"
-                :class="p.id === store.selectedPage?.id ? 'bg-accent-soft' : 'hover:bg-hover focus-visible:bg-hover'"
-                @click="choose(p.id)"
-              >
-                <PageRow :page="p" ring="ring-raised" />
-              </button>
-            </div>
-            <p v-if="!store.pages.length" class="px-2 py-1.5 text-small text-fg-3">{{ pageLabel }}</p>
-            <template v-if="store.isOwner">
-              <div class="mx-1 my-1 h-px bg-line" role="separator"></div>
-              <RouterLink
-                to="/settings"
-                role="menuitem"
-                tabindex="-1"
-                class="flex items-center gap-2.5 rounded-md px-2 py-2 text-small text-fg-2 outline-offset-[-2px] hover:bg-hover hover:text-fg focus-visible:bg-hover"
-                @click="closePicker(false)"
-              >
-                <span class="grid w-8 place-items-center"><Icon name="link" /></span> Connect a Page
-              </RouterLink>
-            </template>
+            <span class="grid w-8 place-items-center"><Icon name="refresh" /></span> Reconnect {{ reconnect.what }}
+          </RouterLink>
+          <div class="flex items-center gap-2.5 px-2 pt-1 pb-0.5 text-cap text-fg-3" aria-hidden="true">
+            <span class="min-w-0 flex-1 font-medium">Switch Page</span>
+            <span v-if="store.pages.length" class="flex shrink-0"><span class="w-[76px] text-center">Comments</span><span class="w-[76px] text-center">Messages</span></span>
           </div>
+          <!-- More than eight Pages scroll under the headings. Half of the next row shows, and no scrollbar shifts the columns. -->
+          <div class="max-h-[440px] space-y-0.5 overflow-y-auto [scrollbar-width:none]">
+            <button
+              v-for="p in store.pages"
+              :key="p.id"
+              role="menuitemradio"
+              :aria-checked="p.id === store.selectedPage?.id"
+              tabindex="-1"
+              class="flex w-full items-center gap-2.5 rounded-md px-2 py-[7px] text-left outline-offset-[-2px]"
+              :class="p.id === store.selectedPage?.id ? 'bg-accent-soft' : 'hover:bg-hover focus-visible:bg-hover'"
+              @click="choose(p.id)"
+            >
+              <PageRow :page="p" ring="ring-raised" />
+            </button>
+          </div>
+          <p v-if="!store.pages.length" class="px-2 py-1.5 text-small text-fg-3">{{ pageLabel }}</p>
+          <div v-if="store.selectedPage || store.isOwner" class="mx-1 my-1 h-px bg-line" role="separator"></div>
+          <PageLinks v-if="store.selectedPage" :page="store.selectedPage" menu @opened="closePicker(false)" />
+          <RouterLink
+            v-if="store.isOwner"
+            to="/settings"
+            role="menuitem"
+            tabindex="-1"
+            class="flex items-center gap-2.5 rounded-md px-2 py-2 text-small text-fg-2 outline-offset-[-2px] hover:bg-hover hover:text-fg focus-visible:bg-hover"
+            @click="closePicker(false)"
+          >
+            <span class="grid w-8 place-items-center"><Icon name="link" /></span> Connect a Page
+          </RouterLink>
         </div>
-
-        <InboxCounts v-if="store.selectedPage?.connected" :page-id="store.selectedPage.id" class="border-t border-line" />
-        <!-- The Page's YouTube channel (Figma 89 A): only where it has one. -->
-        <RouterLink
-          v-if="channel?.needsReconnect"
-          :to="{ name: 'settings-page', params: { pageId: store.selectedPage!.id }, hash: '#youtube' }"
-          class="flex items-center gap-2 rounded-b-[5px] border-t border-line px-2.5 py-2 text-cap text-warn hover:bg-hover"
-        >
-          <YouTubeIcon /><span class="min-w-0 flex-1 truncate">Reconnect YouTube</span><span aria-hidden="true" class="size-2 shrink-0 rounded-full bg-warn" />
-        </RouterLink>
-        <a
-          v-else-if="channel"
-          :href="`https://www.youtube.com/channel/${encodeURIComponent(channel.id)}`"
-          target="_blank"
-          rel="noopener noreferrer"
-          class="flex items-center gap-2 rounded-b-[5px] border-t border-line px-2.5 py-2 text-cap text-fg-2 hover:bg-hover hover:text-fg"
-          :aria-label="`YouTube channel ${channel.handle ?? channel.title}. Open on YouTube`"
-        >
-          <YouTubeIcon /><span class="min-w-0 flex-1 truncate">{{ channel.handle ?? channel.title }}</span><Icon name="arrow-up-right" :size="14" class="shrink-0 text-fg-3" />
-        </a>
       </div>
-      <p v-if="live.staleSince && store.selectedPage?.connected" role="status" class="tnum mt-1 flex items-center gap-1.5 px-2 text-cap text-fg-3">
-        <Icon name="refresh" :size="14" /> Reconnecting. Counts from {{ live.staleSince }}
-      </p>
 
-      <NewPostMenu class="btn btn-primary mt-4 mb-4 w-full justify-center"><Icon name="plus" /> New post</NewPostMenu>
+      <NewPostMenu class="btn btn-primary mt-3 mb-4 w-full justify-center rail:px-0" title="New post"><Icon name="plus" /> <span class="rail:sr-only">New post</span></NewPostMenu>
 
       <nav aria-label="Main" class="flex flex-col gap-0.5">
+        <!-- The current page: a blue, semibold name with no box. The box is only under the mouse. -->
         <RouterLink
           v-for="item in nav"
           :key="item.to"
           :to="item.to"
-          class="flex h-9 items-center gap-2.5 rounded-md px-2.5 text-body text-fg-2 hover:bg-hover hover:text-fg"
+          class="group relative flex h-9 items-center gap-2.5 rounded-md px-2.5 text-body hover:bg-hover rail:justify-center rail:px-0"
           active-class=""
           exact-active-class=""
-          :class="{ '!bg-raised !text-fg': isActive(item.to) }"
+          :class="[isActive(item.to) ? 'font-semibold text-accent' : 'text-fg-2 hover:text-fg', { 'mt-3': item.gap }]"
+          :aria-current="isActive(item.to) ? 'page' : undefined"
         >
           <Icon :name="item.icon" :size="18" />
-          <span class="flex-1">{{ item.label }}</span>
+          <span class="min-w-0 flex-1 truncate rail:sr-only">{{ item.label }}</span>
           <span
             v-if="store.isOwner && item.to === '/content' && store.newBatches.length"
-            class="count"
+            class="count rail:absolute rail:-top-1 rail:left-5"
             :aria-label="`${store.newBatches.length} new`"
             >{{ store.newBatches.length }}</span
           >
+          <CountBadge v-if="item.to === '/inbox' && waiting" :n="waiting" :label="waitingWords" class="rail:absolute rail:-top-1 rail:left-5" />
+          <!-- On the rail: the page's name. On Inbox, at any width: how the count splits. -->
+          <span
+            aria-hidden="true"
+            class="pointer-events-none absolute z-10 rounded-sm border border-line-strong bg-raised px-2 py-1 text-cap font-medium whitespace-nowrap text-fg opacity-0 transition-opacity group-focus-visible:opacity-100 motion-reduce:transition-none hoverable:group-hover:opacity-100 rail:top-1/2 rail:left-full rail:ml-2 rail:-translate-y-1/2 wide:top-full wide:left-2.5 wide:mt-1"
+            :class="{ 'wide:hidden': !(item.to === '/inbox' && waiting) }"
+          >
+            <span class="wide:hidden">{{ item.label }}</span>
+            <template v-if="item.to === '/inbox' && waiting"><span class="wide:hidden"> · </span><span class="tnum">{{ split }}</span></template>
+          </span>
         </RouterLink>
       </nav>
 
       <!-- Account -->
       <div class="mt-auto border-t border-line pt-3">
-        <p v-if="!store.isOwner && store.me" class="tnum mb-2 px-1.5 text-cap text-fg-3">
+        <p v-if="!store.isOwner && store.me" class="tnum mb-2 px-1.5 text-cap text-fg-3 rail:hidden">
           Today: {{ store.me.usage.uploads }}/{{ store.me.user.uploadsPerDay }} uploads · {{ store.me.usage.ai }}/{{ store.me.user.aiPerDay }} AI
         </p>
-        <div class="flex items-center gap-2.5 pl-1.5">
+        <div class="flex items-center gap-2.5 pl-1.5 rail:flex-col rail:gap-1 rail:pl-0">
           <Avatar :name="accountName" :size="32" />
-          <span class="min-w-0 flex-1">
+          <span class="min-w-0 flex-1 rail:sr-only">
             <span class="block truncate text-small font-medium text-fg">{{ accountName }}</span>
             <span class="block text-cap text-fg-3">{{ store.isOwner ? "Super admin" : "Contributor" }}</span>
           </span>
@@ -358,7 +373,7 @@ function choose(id: string) {
             </button>
             <span
               aria-hidden="true"
-              class="pointer-events-none absolute bottom-full left-1/2 mb-1.5 -translate-x-1/2 rounded-sm border border-line-strong bg-raised px-2 py-1 text-cap font-medium whitespace-nowrap text-fg opacity-0 transition-opacity group-focus-within:opacity-100 hoverable:group-hover:opacity-100"
+              class="pointer-events-none absolute bottom-full left-1/2 mb-1.5 -translate-x-1/2 rounded-sm border border-line-strong bg-raised px-2 py-1 text-cap font-medium whitespace-nowrap text-fg opacity-0 transition-opacity group-focus-within:opacity-100 hoverable:group-hover:opacity-100 rail:left-0 rail:translate-x-0"
               >Sign out</span
             >
           </span>
@@ -377,14 +392,14 @@ function choose(id: string) {
             type="button"
             class="-ml-1.5 flex h-[44px] min-w-0 items-center gap-2 rounded-full pr-3 pl-1.5 text-left transition-colors hover:bg-hover active:bg-hover"
             aria-haspopup="dialog"
-            :aria-label="`Page: ${pageLabel}. Switch Page or sign out${elsewhere ? '. Another Page has something waiting' : ''}`"
+            :aria-label="`Page: ${pageLabel}${reconnect ? `. Reconnect ${reconnect.what}` : ''}. Switch Page or sign out${elsewhere ? '. Another Page has something waiting' : ''}`"
             @click="sheetOpen = true"
           >
             <PageAvatar v-if="store.selectedPage" :page="store.selectedPage" :size="32" />
             <span v-else class="grid size-8 shrink-0 place-items-center rounded-full bg-accent-soft text-accent"><Icon name="play" :size="14" /></span>
             <span class="min-w-0">
               <span class="block truncate text-small font-semibold text-fg">{{ pageLabel }}</span>
-              <PageStats v-if="store.selectedPage" :page="store.selectedPage" marks-only />
+              <span v-if="reconnect" class="block truncate text-cap text-warn">Reconnect {{ reconnect.what }}</span>
             </span>
             <!-- Another Page has something waiting: beside the arrows that open it -->
             <span v-if="elsewhere" aria-hidden="true" class="size-2 shrink-0 rounded-full bg-alert" />
@@ -392,7 +407,6 @@ function choose(id: string) {
           </button>
           <span class="flex-1" />
           <YouTubeRing bar />
-          <InboxCounts v-if="store.selectedPage?.connected" :page-id="store.selectedPage.id" compact />
           <button
             type="button"
             class="grid size-[44px] shrink-0 place-items-center rounded-full"
@@ -436,6 +450,8 @@ function choose(id: string) {
                 :aria-label="`${store.newBatches.length} new`"
                 >{{ store.newBatches.length }}</span
               >
+              <!-- Comments and messages waiting, where they are answered (Figma 98 E) -->
+              <CountBadge v-if="t.to === '/inbox' && waiting" :n="waiting" :label="waitingWords" class="absolute -top-1 right-0.5" />
             </span>
             {{ t.label }}
           </RouterLink>
@@ -466,6 +482,7 @@ function choose(id: string) {
           </button>
           <p v-if="!store.pages.length" class="rounded-xl bg-surface px-3 py-3 text-small text-fg-3">{{ pageLabel }}</p>
         </div>
+        <PageLinks v-if="store.selectedPage" :page="store.selectedPage" class="mt-1 px-1" />
         <div class="my-4 h-px bg-line" role="separator"></div>
         <div class="flex items-center gap-3">
           <Avatar :name="accountName" :size="36" />
