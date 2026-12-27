@@ -35,6 +35,7 @@ import { inPageWorkspace, openContext } from "./workspace.js";
 import { instagramRoutes } from "./routes/instagram.js";
 import { accountUpkeep } from "./instagram/account.js";
 import { youtubeRoutes } from "./routes/youtube.js";
+import { instagramCommentsRound } from "./instagram/comments.js";
 import { youtubeCommentsRound } from "./youtube/comments.js";
 import { channelUpkeep } from "./youtube/channels.js";
 import { runUploads } from "./youtube/upload.js";
@@ -168,10 +169,19 @@ export async function buildApp(onRoute?: (r: { method: string; url: string }) =>
     return { channels, comments, ...(await runUploads()) };
   });
 
-  /** Posts approved Reels to Instagram in rounds, each at its time. Every 5 minutes (vercel.json). */
+  /** Posts approved Reels to Instagram in rounds, each at its time, and reads its comments. Every 5 minutes (vercel.json). */
   app.get("/api/cron/instagram", async (req, reply) => {
     if (!config.cronSecret || !sameSecret(req.headers.authorization, `Bearer ${config.cronSecret}`)) return reply.code(401).send({ error: "Unauthorized." });
-    return await runPosts();
+    // Beside the posting, which may take the whole run: neither holds up the other.
+    const comments = instagramCommentsRound().catch((e: unknown) => {
+      console.warn("Instagram comments round failed:", e instanceof Error ? e.message : e);
+      return null;
+    });
+    try {
+      return { ...(await runPosts()), comments: await comments };
+    } finally {
+      await comments;
+    }
   });
 
   /** Reads each Page's videos and posts on Facebook, YouTube and Instagram into one list, a Page about once an hour. Every 15 minutes (vercel.json); does nothing unless CONTENT_SYNC is on. */

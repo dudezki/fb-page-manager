@@ -8,8 +8,8 @@ export interface InboxThread {
   id: string;
   pageId: string;
   kind: ThreadKind;
-  /** Where it came from. YouTube: a comment on the Page's channel, shown to the super admin only. */
-  source: "facebook" | "youtube";
+  /** Where it came from. YouTube and Instagram: a comment on the Page's channel or account, shown to the super admin only. */
+  source: "facebook" | "youtube" | "instagram";
   fbId: string;
   personId: string;
   personName: string;
@@ -32,6 +32,9 @@ export interface InboxThread {
   handoverReason: string | null;
   tags: string[];
 }
+export const SOURCE_NAMES = { facebook: "Facebook", youtube: "YouTube", instagram: "Instagram" } as const;
+/** Who a thread is with. Not every source says who wrote. */
+export const personOf = (t: InboxThread) => t.personName || (t.kind === "message" ? "Messenger user" : `${SOURCE_NAMES[t.source]} user`);
 /** Waiting for a person: handed over, or unread and not being answered by the assistant. The server counts the same way. */
 export const isWaiting = (t: InboxThread) => !!t.handedOverAt || (t.unread && t.handler !== "assistant");
 
@@ -85,13 +88,24 @@ export interface YouTubeInbox {
   syncedAt: string | null;
   error: string | null;
 }
+export interface InstagramInbox {
+  /** The username replies go out as. */
+  account: string;
+  reconnect: boolean;
+  /** The Page's token may read comments. */
+  canRead: boolean;
+  syncedAt: string | null;
+  error: string | null;
+}
 export interface InboxList {
   kind: ThreadKind;
   threads: InboxThread[];
-  counts: { message: number; comment: number; youtube: number };
+  counts: { message: number; comment: number; youtube: number; instagram: number };
   connected: boolean;
   /** The Page's YouTube channel, for the super admin on Comments; null without one. */
   youtube: YouTubeInbox | null;
+  /** The same for its Instagram account. */
+  instagram: InstagramInbox | null;
   sync: { syncedAt: string | null; error: string | null; permissionMissing: boolean; permissions: string[] };
 }
 
@@ -164,7 +178,7 @@ export interface ThreadDetail {
   agentWindowMs: number | null;
 }
 
-export const INBOX_LIMITS = { message: 2000, comment: 8000, notes: 2000, instruction: 400, savedName: 60, savedText: 2000, savedCount: 50 } as const;
+export const INBOX_LIMITS = { message: 2000, comment: 8000, instagram: 2200, notes: 2000, instruction: 400, savedName: 60, savedText: 2000, savedCount: 50 } as const;
 
 const enc = encodeURIComponent;
 
@@ -180,6 +194,8 @@ export interface PageCounts {
   comment: number;
   /** The same on the Page's YouTube channel; 0 for anyone but the super admin. */
   youtube: number;
+  /** The same on its Instagram account. */
+  instagram: number;
   /** Goes up with every change to that Page's Inbox. */
   rev: number;
 }

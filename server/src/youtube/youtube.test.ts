@@ -1703,7 +1703,7 @@ test("YouTube comments come into the Page's Inbox for the super admin, and a per
   assert.deepEqual([fresh!.needsReply, done!.needsReply], [true, false]);
   assert.deepEqual([fresh!.personName, fresh!.personPicture, fresh!.post.message, fresh!.snippet], ["@mara.films", "https://yt3.test/UC-mara.jpg", "The Last Boat", "This ending! Is there a part two?"]);
   assert.equal(fresh!.permalink, "https://www.youtube.com/watch?v=vid-12345&lc=c-new");
-  assert.deepEqual(first.body.counts, { message: 0, comment: 0, youtube: 2 });
+  assert.deepEqual(first.body.counts, { message: 0, comment: 0, youtube: 2, instagram: 0 });
   // A thread the list cut short is read in full.
   assert.equal((await call("owner", "GET", `/api/inbox/threads/${long!.id}`)).body.items.length, 3);
   // Read again within a minute: nothing is asked of YouTube.

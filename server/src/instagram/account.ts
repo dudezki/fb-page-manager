@@ -1,6 +1,7 @@
-import { q, one } from "../db.js";
+import { q, one, tx } from "../db.js";
 import { graphGet, GraphError } from "../facebook/graph.js";
 import { getPageToken } from "../facebook/pages.js";
+import { dropInstagramComments } from "../inbox/store.js";
 import { currentWorkspace, inWorkspace } from "../workspace.js";
 import { InstagramError, instagramOpen, mustBeOpen } from "./access.js";
 
@@ -115,6 +116,7 @@ export async function link(userId: string, pageId: string, igId: string): Promis
   const found = await lookUp(pageId);
   if (found.outcome !== "found" || found.account.id !== igId) throw new LinkError("This Page's Instagram account changed. Check again.");
   const a = found.account;
+  const before = await one<{ ig_id: string }>("SELECT ig_id FROM instagram_accounts WHERE page_id = $1", [pageId]);
   const taken = await one("SELECT 1 FROM instagram_accounts WHERE ig_id = $1 AND page_id <> $2", [a.id, pageId]);
   if (taken) throw new LinkError("This Instagram account is already connected to another Page. Disconnect it there first.");
   await q(
@@ -125,9 +127,13 @@ export async function link(userId: string, pageId: string, igId: string): Promis
        -- The answers were about the account they were given for.
        ai_generated = CASE WHEN instagram_accounts.ig_id = EXCLUDED.ig_id THEN instagram_accounts.ai_generated END,
        auto_sync = instagram_accounts.auto_sync AND instagram_accounts.ig_id = EXCLUDED.ig_id,
-       auto_consent = CASE WHEN instagram_accounts.ig_id = EXCLUDED.ig_id THEN instagram_accounts.auto_consent END`,
+       auto_consent = CASE WHEN instagram_accounts.ig_id = EXCLUDED.ig_id THEN instagram_accounts.auto_consent END,
+       comments_started_at = 'epoch', comments_error = NULL, comments_allowed = NULL, comments_seen = '{}',
+       comments_synced_at = CASE WHEN instagram_accounts.ig_id = EXCLUDED.ig_id THEN instagram_accounts.comments_synced_at END`,
     [currentWorkspace(), pageId, a.id, a.username, a.name, a.pictureUrl, a.followers, a.posts?.used ?? null, a.posts?.limit ?? null, userId],
   );
+  // Another account's comments go with it.
+  if (before && before.ig_id !== a.id) await dropInstagramComments([pageId]);
 }
 
 /** The answer about AI, and automatic sync. It only fills in the next movies; each post still needs its own yes. */
@@ -142,9 +148,12 @@ export async function saveSettings(userId: string, pageId: string, igId: string,
   if (!saved.length) throw new InstagramError("This account isn't connected any more. Reload the page.", 409);
 }
 
-/** Deletes everything stored about the Page's account. Nothing changes on Instagram. */
+/** Deletes everything stored about the Page's account, its comments in the Inbox included. Nothing changes on Instagram. */
 export async function unlink(pageId: string): Promise<void> {
-  await q("DELETE FROM instagram_accounts WHERE page_id = $1 AND workspace_id = $2", [pageId, currentWorkspace()]);
+  await tx(async (c) => {
+    const r = await c.query("DELETE FROM instagram_accounts WHERE page_id = $1 AND workspace_id = $2", [pageId, currentWorkspace()]);
+    if (r.rowCount) await dropInstagramComments([pageId], (sql, values) => c.query(sql, values));
+  });
 }
 
 const NOT_LINKED = "The Page no longer has this Instagram account linked on Facebook.";
@@ -181,7 +190,8 @@ export const KEEP_LOST_DAYS = 29;
  * reached for KEEP_LOST_DAYS. Deleting never waits for the switch; refreshing does.
  */
 export async function accountUpkeep(limit = 20) {
-  const dropped = (await q("DELETE FROM instagram_accounts WHERE lost_at < now() - make_interval(days => $1) RETURNING id", [KEEP_LOST_DAYS])).length;
+  const gone = await q<{ page_id: string }>("DELETE FROM instagram_accounts WHERE lost_at < now() - make_interval(days => $1) RETURNING page_id", [KEEP_LOST_DAYS]);
+  if (gone.length) await dropInstagramComments(gone.map((r) => r.page_id));
   const due = await q<{ page_id: string; workspace_id: string }>(
     "SELECT a.page_id, a.workspace_id FROM instagram_accounts a JOIN pages p ON p.id = a.page_id WHERE p.token_enc IS NOT NULL AND a.tried_at < now() - interval '20 hours' ORDER BY a.tried_at LIMIT $1",
     [limit],
@@ -194,5 +204,5 @@ export async function accountUpkeep(limit = 20) {
       checked++;
     });
   }
-  return { checked, dropped };
+  return { checked, dropped: gone.length };
 }

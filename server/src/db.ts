@@ -38,6 +38,7 @@ import { instagramMigration } from "./migrations/instagram.js";
 import { instagramPostsMigration } from "./migrations/instagramPosts.js";
 import { instagramLaterMigration } from "./migrations/instagramLater.js";
 import { instagramCaptionsMigration } from "./migrations/instagramCaptions.js";
+import { instagramCommentsMigration } from "./migrations/instagramComments.js";
 import { youtubeNotesMigration } from "./migrations/youtubeNotes.js";
 import { contentItemsMigration } from "./migrations/contentItems.js";
 
@@ -512,6 +513,8 @@ export const migrations: string[] = [
   instagramLaterMigration,
   // Captions AI wrote for Instagram. See migrations/instagramCaptions.ts.
   instagramCaptionsMigration,
+  // Instagram comments in the Inbox. See migrations/instagramComments.ts.
+  instagramCommentsMigration,
   // One list, stage 1: each piece of content once, and its copies on each platform. See migrations/contentItems.ts.
   contentItemsMigration,
 ];

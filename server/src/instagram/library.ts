@@ -3,6 +3,7 @@ import { q } from "../db.js";
 import { graphDelete, graphGet, graphPost, GraphError, inspectToken } from "../facebook/graph.js";
 import { getPageToken } from "../facebook/pages.js";
 import { playLink } from "../facebook/playLink.js";
+import { dropInstagramNotes } from "../inbox/store.js";
 import { InstagramError, instagramOpen } from "./access.js";
 import { getAccount, type LinkedAccount } from "./account.js";
 
@@ -57,7 +58,7 @@ const PERMISSIONS = { numbers: "instagram_manage_insights", comments: "instagram
 const NONE: Rights = { numbers: false, comments: false, remove: false };
 
 /** What the token may do. When Facebook won't say, everything is offered, and a refusal names what is missing. */
-async function rightsOf(token: string): Promise<Rights> {
+export async function rightsOf(token: string): Promise<Rights> {
   const scopes = (await inspectToken(token).catch(() => null))?.scopes;
   const has = (p: string) => !scopes || scopes.includes(p);
   return { numbers: has(PERMISSIONS.numbers), comments: has(PERMISSIONS.comments), remove: has(PERMISSIONS.remove) };
@@ -70,7 +71,7 @@ export async function missingPermissions(pageId: string): Promise<string[]> {
   return (Object.keys(PERMISSIONS) as (keyof Rights)[]).filter((k) => !rights[k]).map((k) => PERMISSIONS[k]);
 }
 
-interface GraphMedia {
+export interface GraphMedia {
   id: string;
   caption?: string;
   media_type?: "IMAGE" | "VIDEO" | "CAROUSEL_ALBUM";
@@ -95,6 +96,9 @@ const whole = (n: unknown) => (typeof n === "number" && Number.isFinite(n) && n 
 const web = (u: unknown) => (typeof u === "string" && u.startsWith("https://") ? u : null);
 const picture = (m: { media_type?: string; media_url?: string; thumbnail_url?: string } | undefined) => web(m?.thumbnail_url) ?? (m?.media_type === "IMAGE" ? web(m.media_url) : null);
 
+/** The picture that stands for a post; an album's is its first one's. */
+export const mediaPicture = (m: GraphMedia) => (m.media_type === "CAROUSEL_ALBUM" ? (picture(m.children?.data?.[0]) ?? picture(m)) : picture(m));
+
 function toPost(m: GraphMedia, twin: Twin | undefined): AccountPost {
   const album = m.media_type === "CAROUSEL_ALBUM";
   const parts = m.children?.data ?? [];
@@ -104,7 +108,7 @@ function toPost(m: GraphMedia, twin: Twin | undefined): AccountPost {
     caption: m.caption ?? "",
     items: album ? Math.max(1, parts.length) : 1,
     createdAt: m.timestamp && !Number.isNaN(Date.parse(m.timestamp)) ? new Date(m.timestamp).toISOString() : null,
-    thumbnail: album ? (picture(parts[0]) ?? picture(m)) : picture(m),
+    thumbnail: mediaPicture(m),
     playable: m.media_type === "VIDEO" && !!playLink(m.media_url),
     url: web(m.permalink),
     views: null,
@@ -273,4 +277,7 @@ export async function deletePost(pageId: string, postId: string): Promise<void> 
     return inWords(e, "delete", PERMISSIONS.remove);
   }
   await q("DELETE FROM instagram_posts i USING instagram_accounts a WHERE a.id = i.account_ref AND i.workspace_id = $1 AND a.page_id = $2 AND i.media_id = $3", [currentWorkspace(), pageId, media.id]);
+  // Its comments went with it.
+  await q("DELETE FROM inbox_threads WHERE page_id = $1 AND source = 'instagram' AND post_id = $2", [pageId, media.id]);
+  await dropInstagramNotes([pageId]);
 }

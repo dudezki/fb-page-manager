@@ -92,7 +92,7 @@ Listing needs only what linking needs. The rest takes one permission each, grant
 | Permission | For |
 |---|---|
 | `instagram_manage_insights` | Views, reach, saves, average watch time |
-| `instagram_manage_comments` | Turning comments on or off |
+| `instagram_manage_comments` | Turning comments on or off; reading, answering and hiding them in the Inbox |
 | `instagram_manage_contents` | Deleting posts |
 
 Facebook is asked which of them the token has (`debug_token`). What is missing isn't offered, and Settings › a Page › Instagram names it with **Check again**. When Facebook won't say, everything is offered and a refusal names the missing one.
@@ -100,6 +100,18 @@ Facebook is asked which of them the token has (`debug_token`). What is missing i
 What Instagram doesn't give shows as a dash or is left out: views of some older posts, likes when they are hidden, and the length, which is known only for movies posted from here. Some Reels with licensed music come without a file and open on Instagram instead. Views are one request a post, 8 at a time. Instagram can't be searched or filtered by type, so both narrow the posts loaded so far, with **Look further** for older ones.
 
 Routes, super admin only, under `/api/pages/:id/instagram/posts`: `GET` (`?cursor=`), `GET /:postId`, `GET /:postId/play`, `PUT /:postId/comments`, `DELETE /:postId`.
+
+## Comments in the Inbox
+Inbox › Comments, for the super admin of a Page with a linked account: Instagram's comments sit in the same list as Facebook's and YouTube's, each with its mark, and one dropdown picks the source. They can be read, answered as the account, hidden and unhidden. Contributors see neither the comments nor their count. Nothing is answered by itself: automation and the assistant leave Instagram alone, and a person sends every reply.
+
+`/api/cron/instagram` asks Instagram every 5 minutes, and so do opening and refreshing Comments (`server/src/instagram/comments.ts`). It lists the 50 newest posts and reads only those whose comment count moved or that were last read over an hour ago, 200 comments a post at most. A comment deleted on Instagram goes from the Inbox when its post is next read.
+
+- Instagram takes no reply to a hidden comment, so the reply box gives way to **Unhide**. A reply to a reply lands under the first comment.
+- Instagram gives apps no way to like a comment or to answer with a picture. Deleting a comment is possible there but isn't offered here.
+- Replies are held to 2,200 characters, the caption limit; Instagram doesn't document one for comments.
+- Comments by people Instagram has restricted aren't returned. A comment without a username shows as "Instagram user".
+
+The routes are the Inbox's own (`server/src/routes/inbox.ts`).
 
 ## What is stored, and for how long
 | | Kept |
@@ -113,6 +125,8 @@ Routes, super admin only, under `/api/pages/:id/instagram/posts`: `GET` (`?curso
 | Who agreed to automatic sync, and when | Until it is turned off, or the account is disconnected |
 | The account's id, username, name, picture link, follower count, today's post count and limit, who linked it and when (`instagram_accounts`) | Until disconnected, or the Page is removed |
 | The same, for an account that can no longer be reached | 29 days after it was lost, then deleted by the daily job |
+| Comments on the account's posts, with usernames, and the replies to them | 30 days after the last activity, or until the comment or its post is deleted or the account is disconnected |
+| Notes on the people who comment there | Until the account is disconnected, or a different one is connected |
 
 No token or other secret is stored for Instagram. **Disconnect** deletes the row at once and changes nothing on Instagram or Facebook. Removing the Page's token doesn't delete the row; the account shows **Reconnect** until the Page has a token again.
 
@@ -124,4 +138,5 @@ The daily job (`/api/cron/sync`) reads each linked account again, at most 20 a r
 - The picture link is Instagram's own and expires; it is fetched again with each check.
 - The account's posts are tested against a stand-in only (`server/src/instagram/library.test.ts`). Not confirmed with the real Instagram: listing, numbers, turning comments on or off and deleting with the Page's token, that the average watch time comes in milliseconds, and that its pictures and videos load under the site's rules (`media-src` in `vercel.json` allows `*.cdninstagram.com`).
 - Posting at a chosen time is tested against a stand-in only; no scheduled post has gone to the real Instagram yet.
-- Posting photos, and Instagram's comments and messages, are later stages (`docs/instagram-plan.md` is kept outside the repository).
+- Comments are tested against a stand-in only (`server/src/instagram/comments.test.ts`). Not confirmed with the real Instagram: that usernames of people outside the app come through, and that replying and hiding work with the Page's token.
+- Posting photos and Instagram's messages are not built. Messages would need Meta's App Review to reach people without a role on the app (`docs/instagram-plan.md` is kept outside the repository).
