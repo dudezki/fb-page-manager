@@ -200,6 +200,8 @@ export const instagramApi = {
   /** A new version. It replaces the kept one only after keepCaption. Nothing is posted. */
   writeCaption: ({ pageId, ...which }: CaptionFor, body: { title: string; text: string; change?: string; current?: string }, signal: AbortSignal) => request<{ caption: SavedCaption }>("POST", page(pageId, "/caption"), { ...which, ...body }, signal),
   keepCaption: ({ pageId, ...which }: CaptionFor) => request<{ ok: true }>("POST", page(pageId, "/caption/keep"), which),
+  /** Back to the movie's own caption: nothing is kept for the video any more. */
+  dropCaption: ({ pageId, ...which }: CaptionFor) => request<{ ok: true }>("DELETE", page(pageId, `/caption?${new URLSearchParams(which)}`)),
   /** Every Page's Reels on their way, for the progress ring. */
   uploads: () => request<{ uploads: Sending[] }>("GET", "/api/instagram/uploads"),
   copy: (batchId: string) => request<{ copy: InstagramCopy | null }>("GET", movie(batchId)),

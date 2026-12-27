@@ -21,12 +21,16 @@ import StatusBadge from "../components/StatusBadge.vue";
 import { bytes, duration, toLocalInput, when } from "../format";
 import { useAppStore } from "../stores/app";
 import { useUploadsStore } from "../stores/uploads";
-import InstagramCopyPanel from "../components/InstagramCopyPanel.vue";
-import YouTubeCopyPanel from "../components/YouTubeCopyPanel.vue";
+import ChipsField from "../components/ChipsField.vue";
+import InstagramIcon from "../components/InstagramIcon.vue";
+import PostTo from "../components/PostTo.vue";
+import WordsPlatforms from "../components/WordsPlatforms.vue";
+import YouTubeIcon from "../components/YouTubeIcon.vue";
 import YouTubeNotice from "../components/YouTubeNotice.vue";
 import { useInstagramCopy } from "../composables/useInstagramCopy";
 import { useYouTubeCopy } from "../composables/useYouTubeCopy";
-import { visibilityName } from "../lib/youtubeApi";
+import { captionProblem } from "../lib/instagramApi";
+import { cleanHashtag, TITLE_MAX, visibilityName } from "../lib/youtubeApi";
 import AiKeyNotice from "../components/AiKeyNotice.vue";
 import { useAiReady } from "../lib/aiReady";
 import { uploadFile } from "../upload";
@@ -286,6 +290,37 @@ const instagram = useInstagramCopy(
   () => form.value.pageId,
 );
 const { ask: instagramAsk, problem: instagramProblem } = instagram;
+// One set of words for every place the movie goes (Figma 107). A place is named at a field only where the words don't fit it.
+const TITLE_LIMIT = 200;
+const HASHTAGS_LIMIT = 12;
+const youtubeOn = computed(() => youtube.on.value && !!youtubeTwin.value && !youtubeTwin.value.needsReconnect);
+/** YouTube and Instagram take the movie's own words, unless they were given their own. */
+const youtubeFollows = computed(() => youtubeOn.value && !youtube.words.own.value);
+const instagramFollows = computed(() => instagram.active.value && !instagram.ownWords.value);
+const titleLength = computed(() => [...form.value.title.trim()].length);
+const titleLimit = computed(() => (youtubeFollows.value ? TITLE_MAX : TITLE_LIMIT));
+/** Titles AI wrote, to swap in for every place. */
+const otherTitles = computed(() => (youtubeFollows.value ? youtube.words.titles.value.filter((t) => t !== form.value.title.trim()) : []));
+function useTitle(t: string) {
+  youtube.words.swapTitle(t, form.value.title);
+  form.value.title = t;
+  void save();
+}
+const captionForYouTube = computed(() => youtubeFollows.value && youtube.words.tooLong.value.description);
+const captionForInstagram = computed(() => (instagramFollows.value ? captionProblem([form.value.caption.trim(), hashtags.value.join(" ")].filter(Boolean).join("\n\n")) : null));
+const hashtagList = computed({
+  get: () => hashtags.value,
+  set: (list: string[]) => {
+    form.value.hashtagText = list.join(" ");
+    void save();
+  },
+});
+/** YouTube gets a title of its own: the one AI wrote for it when there is one, else this one to shorten there. */
+async function shortenForYouTube() {
+  youtube.words.setOwn(true);
+  await nextTick();
+  document.querySelector<HTMLElement>("[data-youtube-title]")?.focus();
+}
 /** Every place the video goes, for the dialog's title and button. */
 const places = computed(() => {
   const all = ["Facebook", youtubeAsk.value && "YouTube", instagramAsk.value && "Instagram"].filter((p): p is string => !!p);
@@ -500,10 +535,15 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
       <form class="min-w-0 space-y-5" @submit.prevent>
         <fieldset class="panel min-w-0 space-y-5 p-5">
           <div class="grid gap-4 sm:grid-cols-[minmax(0,1fr)_auto]">
-            <div>
-              <label for="title" class="label">Title</label>
-              <input id="title" v-model="form.title" class="field" maxlength="200" @blur="save" />
-              <p class="mt-1 text-cap text-fg-3">Edit freely.</p>
+            <div class="min-w-0">
+              <label for="page" class="label">Facebook Page</label>
+              <select id="page" v-model="form.pageId" class="field">
+                <option :value="null" disabled>Choose a Page</option>
+                <option v-for="p in store.pages" :key="p.id" :value="p.id">{{ p.name }}</option>
+              </select>
+              <p v-if="!store.pages.length" class="mt-1 text-cap text-warn">
+                No Page connected. <RouterLink to="/settings" class="underline">Connect one in Settings</RouterLink> to publish.
+              </p>
             </div>
             <div>
               <span class="label" id="fmt-l">Post as</span>
@@ -532,17 +572,6 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
           </div>
 
           <div>
-            <label for="page" class="label">Facebook Page</label>
-            <select id="page" v-model="form.pageId" class="field">
-              <option :value="null" disabled>Choose a Page</option>
-              <option v-for="p in store.pages" :key="p.id" :value="p.id">{{ p.name }}</option>
-            </select>
-            <p v-if="!store.pages.length" class="mt-1 text-cap text-warn">
-              No Page connected. <RouterLink to="/settings" class="underline">Connect one in Settings</RouterLink> to publish.
-            </p>
-          </div>
-
-          <div>
             <label for="desc" class="label">Your description</label>
             <textarea
               id="desc"
@@ -566,7 +595,29 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
           </div>
         </fieldset>
 
-        <fieldset class="panel min-w-0 space-y-4 p-5">
+        <fieldset class="panel min-w-0 space-y-4 p-5" aria-labelledby="words-h">
+          <div>
+            <h2 id="words-h" class="text-section font-semibold">Words</h2>
+            <p v-if="youtubeOn || instagram.active.value" class="text-cap text-fg-3">Written once for every place it is posted</p>
+          </div>
+          <PostTo v-if="store.isOwner && form.pageId" :youtube="youtube" :instagram="instagram" :page-id="form.pageId" />
+
+          <div class="min-w-0">
+            <div class="mb-1.5 flex items-baseline justify-between gap-3">
+              <label for="title" class="label mb-0">Title</label>
+              <span class="tnum text-cap" :class="titleLength > titleLimit ? 'text-bad' : 'text-fg-3'">{{ titleLength }} / {{ titleLimit }}</span>
+            </div>
+            <input id="title" v-model="form.title" class="field" :class="{ '[border-color:var(--color-bad)]': titleLength > titleLimit }" :maxlength="TITLE_LIMIT" :aria-describedby="titleLength > titleLimit ? 'title-fit' : undefined" @blur="save" />
+            <p v-if="youtubeFollows && titleLength > TITLE_MAX" id="title-fit" class="mt-1.5 flex min-w-0 flex-wrap items-center gap-x-2 text-cap">
+              <YouTubeIcon :width="14" /><span class="text-bad">Too long for YouTube</span>
+              <button type="button" class="ml-auto font-medium text-accent hover:underline max-md:min-h-[44px]" @click="shortenForYouTube">Shorten for YouTube</button>
+            </p>
+            <div v-if="otherTitles.length" class="mt-1.5 grid grid-cols-[minmax(0,1fr)] gap-1">
+              <p id="title-or" class="text-cap text-fg-3">Or use</p>
+              <button v-for="t in otherTitles" :key="t" type="button" class="min-h-7 rounded-md bg-hover px-2 py-1 text-left text-small wrap-anywhere hover:text-accent max-md:min-h-[44px]" aria-describedby="title-or" @click="useTitle(t)">{{ t }}</button>
+            </div>
+          </div>
+
           <div class="flex flex-wrap items-center gap-2">
             <label for="caption" class="label mb-0 flex-1">Caption</label>
             <CaptionTools :target="captionEl" :disabled="!!generating" />
@@ -612,13 +663,29 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
             <template v-if="batch.captionProvider"> · draft {{ batch.captionDraft }} by {{ batch.captionProvider }}</template>
           </p>
           <CaptionRating v-if="captionRequest?.batchId === batch.id && !generating" :request="captionRequest" class="-mt-2" />
+          <p v-if="captionForYouTube" class="-mt-2 flex min-w-0 flex-wrap items-center gap-x-2 text-cap">
+            <YouTubeIcon :width="14" /><span class="text-bad">Too long for YouTube</span>
+            <button type="button" class="ml-auto font-medium text-accent hover:underline max-md:min-h-[44px]" @click="youtube.words.setOwn(true)">Own words</button>
+          </p>
+          <p v-if="captionForInstagram" class="-mt-2 flex min-w-0 flex-wrap items-center gap-x-2 text-cap">
+            <InstagramIcon :size="13" /><span class="min-w-0 text-bad">{{ captionForInstagram }}</span>
+            <button type="button" class="ml-auto font-medium text-accent hover:underline max-md:min-h-[44px]" @click="instagram.setOwn(true)">Own words</button>
+          </p>
 
           <div>
-            <label for="tags" class="label">Hashtags</label>
-            <input id="tags" v-model="form.hashtagText" class="field font-mono text-small" placeholder="#AIFilm #FantasyShort" @blur="save" />
+            <ChipsField
+              v-model="hashtagList"
+              label="Hashtags"
+              noun="hashtag"
+              :hint="youtubeFollows ? 'Added under the caption everywhere. YouTube shows up to three.' : youtubeOn || instagram.active.value ? 'Added under the caption.' : undefined"
+              :clean="cleanHashtag"
+              :split="/[\s,]+/"
+              :max="HASHTAGS_LIMIT"
+            />
             <p v-if="badTags.length" class="mt-1 text-cap text-bad">Hashtags can't contain spaces or punctuation: {{ badTags.join(", ") }}</p>
           </div>
           <AiLabelSwitch v-model="aiLabel" what="video" />
+          <WordsPlatforms v-if="store.isOwner && form.pageId" :youtube="youtube" :instagram="instagram" />
 
           <div v-if="batch.checks.length">
             <p class="label">Checks</p>
@@ -757,8 +824,6 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
           </template>
         </section>
 
-        <YouTubeCopyPanel v-if="store.isOwner && form.pageId" :copy="youtube" :page-id="form.pageId" />
-        <InstagramCopyPanel v-if="store.isOwner && form.pageId" :copy="instagram" :page-id="form.pageId" />
 
         <p v-if="!store.isOwner" class="rounded-md bg-raised px-3 py-2 text-small text-fg-2">
           When the caption is ready, save it. The Page owner reviews it and schedules the post.

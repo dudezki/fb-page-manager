@@ -29,18 +29,13 @@ const store = useAppStore();
         <section class="panel space-y-5 p-5">
           <div class="grid gap-4 sm:grid-cols-[minmax(0,1fr)_auto]">
             <div>
-              <p class="label">Title</p>
-              <span class="bone h-[38px] rounded-md" />
-              <BoneLine :line="16" class="mt-1 w-20" />
+              <p class="label">Facebook Page</p>
+              <span class="bone h-[38px] rounded-md max-md:h-[40.5px]" />
             </div>
             <div>
               <p class="label">Post as</p>
               <span class="bone h-[38px] rounded-md max-md:h-12 sm:w-[110px]" />
             </div>
-          </div>
-          <div>
-            <p class="label">Facebook Page</p>
-            <span class="bone h-[38px] rounded-md max-md:h-[40.5px]" />
           </div>
           <div>
             <p class="label">Your description</p>
@@ -53,6 +48,11 @@ const store = useAppStore();
           </div>
         </section>
         <section class="panel space-y-4 p-5">
+          <h2 class="text-section font-semibold">Words</h2>
+          <div>
+            <div class="mb-1.5 flex items-baseline justify-between gap-3"><p class="label mb-0">Title</p><BoneLine :line="16" class="w-14" /></div>
+            <span class="bone h-[38px] rounded-md" />
+          </div>
           <!-- Phones: the caption tools wrap onto two rows of 44px buttons. -->
           <div class="flex min-h-[32px] items-center gap-2 max-md:min-h-[95px] max-md:items-start">
             <p class="label mb-0 flex-1 max-md:mt-[12px]">Caption</p>

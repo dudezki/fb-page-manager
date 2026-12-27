@@ -838,6 +838,14 @@ test("AI writes an Instagram caption only when asked, inside Instagram's limits,
   ai.answer = { caption: "#only #tags", hashtags: [] };
   assert.equal((await write()).status, 502, "an empty answer is not kept");
 
+  // "Use the shared caption": nothing is kept for the movie any more.
+  assert.equal((await call("helper", "DELETE", at(`?movie=${id}`))).status, 403);
+  assert.equal((await call("stranger", "DELETE", at(`?movie=${id}`))).status, 404);
+  assert.deepEqual(await kept(), first.body.caption, "a refusal changes nothing");
+  assert.equal((await call("owner", "DELETE", at(`?movie=${id}&path=x`))).status, 200);
+  assert.equal(await kept(), null);
+  assert.equal((await call("owner", "DELETE", at(`?movie=${id}`))).status, 200, "nothing to drop is no error");
+
   // A video that is on Facebook only by its own id, and a workspace where Instagram is off.
   ai.answer = { caption: "Hello", hashtags: [] };
   assert.equal((await write({ movie: undefined, video: "4001" })).body.caption.caption, "Hello");

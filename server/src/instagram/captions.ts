@@ -98,3 +98,9 @@ export async function keepCaption(f: CaptionFor): Promise<void> {
   const r = await q(`UPDATE instagram_captions SET words = next, next = NULL, updated_at = now() WHERE page_id = $1 AND ${s.column} = $2 AND workspace_id = $3 AND next IS NOT NULL RETURNING id`, [f.pageId, s.id, currentWorkspace()]);
   if (!r.length) throw new InstagramError("There is no new version to keep.", 409);
 }
+
+/** "Use the shared caption": the video goes up with the movie's own caption again, so nothing is kept for it. */
+export async function dropCaption(f: CaptionFor): Promise<void> {
+  const s = await subject(f);
+  await q(`DELETE FROM instagram_captions WHERE page_id = $1 AND ${s.column} = $2 AND workspace_id = $3`, [f.pageId, s.id, currentWorkspace()]);
+}

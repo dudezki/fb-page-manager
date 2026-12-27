@@ -12,7 +12,7 @@ import { channelNumbers } from "../youtube/analytics.js";
 import { rewriteChannelVideoWords, changeChannelVideo, channelVideoDetails, channelVideos, deleteChannelVideo, setChannelThumbnail } from "../youtube/library.js";
 import { cancelCopy, getCopy, retryCopy } from "../youtube/plan.js";
 import { releaseCopy, sweepFiles } from "../youtube/upload.js";
-import { keepWords, savedWords, writeWords } from "../youtube/words.js";
+import { followWords, keepWords, savedWords, writeWords } from "../youtube/words.js";
 import { errorReply, HttpError, parse, stopSignal } from "./api.js";
 import { ChannelId, Visibility, YouTubeAskSchema } from "./youtubeAsk.js";
 
@@ -249,6 +249,7 @@ export async function youtubeRoutes(app: FastifyInstance) {
             text: z.string().max(20_000),
             change: z.string().trim().max(500).optional(),
             current: z.object({ title: z.string().max(1000), description: z.string().max(20_000), hashtags: z.array(z.string().max(200)).max(60), tags: z.array(z.string().max(200)).max(100) }).strict().optional(),
+            follows: z.boolean().optional(),
           })
           .strict(),
         req.body,
@@ -263,6 +264,16 @@ export async function youtubeRoutes(app: FastifyInstance) {
     route(async (req) => {
       requireOwner(req);
       await keepWords(await wordsFor(req, parse(z.object(Which).strict(), req.body)));
+      return { ok: true };
+    }),
+  );
+  /** "Own words" and "Use the shared words" on a movie's page: which of the two the kept words are. */
+  app.put(
+    `${WORDS}/follows`,
+    route(async (req) => {
+      requireOwner(req);
+      const { follows, ...which } = parse(z.object({ ...Which, follows: z.boolean() }).strict(), req.body);
+      await followWords(await wordsFor(req, which), follows);
       return { ok: true };
     }),
   );

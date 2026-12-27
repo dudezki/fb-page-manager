@@ -3,8 +3,8 @@ import { youtubeApi, type Twin, type YouTubeAsk, type YouTubeChoices } from "../
 import { useYouTubeWords } from "./useYouTubeWords";
 
 /**
- * "Also post to YouTube" for the movie being prepared. AI writes its title, description and tags once it is switched on
- * (useYouTubeWords.ts). Starts switched on only with automatic sync, which they turned on in Settings; nothing goes up until they confirm the post. What the person
+ * YouTube in "Post to" for the movie being prepared (Figma 107). It goes up with the movie's own title, caption and
+ * hashtags unless the person gives YouTube its own; AI writes the tags once it is switched on (useYouTubeWords.ts). Starts switched on only with automatic sync, which they turned on in Settings; nothing goes up until they confirm the post. What the person
  * chose belongs to that movie alone: it never carries over to the next one, and comes back when Facebook refuses the post.
  */
 export function useYouTubeCopy(pageId: () => string | null, movie: () => { id: string; failed: boolean; title: string; text: string; /** The Page the movie is saved for. */ savedFor: string | null; readable: boolean; settled: boolean }) {
@@ -53,6 +53,7 @@ export function useYouTubeCopy(pageId: () => string | null, movie: () => { id: s
   const words = useYouTubeWords(
     () => (on.value && twin.value && movie().savedFor === pageId() ? { pageId: pageId()!, movie: movie().id } : null),
     movie,
+    { shared: true },
   );
   const problem = computed(() => {
     if (loading.value) return "Checking this Page's YouTube channel…";

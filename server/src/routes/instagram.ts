@@ -13,7 +13,7 @@ import { changeCopy, plannedPosts } from "../instagram/schedule.js";
 import { suggestSlots } from "../analytics/stats.js";
 import { timezoneFor } from "../pageSettings.js";
 import { releaseCopy, sweepFiles } from "../instagram/post.js";
-import { keepCaption, savedCaption, writeCaption } from "../instagram/captions.js";
+import { dropCaption, keepCaption, savedCaption, writeCaption } from "../instagram/captions.js";
 import { errorReply, HttpError, parse, stopSignal } from "./api.js";
 import { InstagramAskSchema } from "./instagramAsk.js";
 
@@ -201,6 +201,15 @@ export async function instagramRoutes(app: FastifyInstance) {
     route(async (req) => {
       requireOwner(req);
       await keepCaption(await captionFor(req, parse(z.object(Which).strict(), req.body)));
+      return { ok: true };
+    }),
+  );
+  app.delete(
+    CAPTION,
+    // Not strict: the host adds a field of its own to the query in production.
+    route(async (req) => {
+      requireOwner(req);
+      await dropCaption(await captionFor(req, parse(z.object(Which), req.query)));
       return { ok: true };
     }),
   );

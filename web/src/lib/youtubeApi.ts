@@ -65,11 +65,15 @@ export interface SavedWords {
   model: string;
   costUsd: number | null;
   prompt: string;
+  /** The video uses the movie's own title, caption and hashtags: of these words only the tags and other titles count. */
+  follows?: true;
 }
 export interface WordsRequest {
   title: string;
   text: string;
   change?: string;
+  /** Written for a video that keeps the movie's own words; kept at once. */
+  follows?: boolean;
   /** What is in the fields. The answer then waits for keepWords instead of replacing what was kept. */
   current?: Pick<SavedWords, "title" | "description" | "hashtags" | "tags">;
 }
@@ -225,6 +229,8 @@ export const youtubeApi = {
   words: ({ pageId, ...which }: WordsFor) => request<{ words: SavedWords | null }>("GET", page(pageId, `/words?${new URLSearchParams(which)}`)),
   writeWords: ({ pageId, ...which }: WordsFor, body: WordsRequest, signal: AbortSignal) => request<{ words: SavedWords }>("POST", page(pageId, "/words"), { ...which, ...body }, signal),
   keepWords: ({ pageId, ...which }: WordsFor) => request<{ ok: true }>("POST", page(pageId, "/words/keep"), which),
+  /** Whether the video uses the movie's own words on YouTube, or the ones kept for it. */
+  followWords: ({ pageId, ...which }: WordsFor, follows: boolean) => request<{ ok: true }>("PUT", page(pageId, "/words/follows"), { ...which, follows }),
   copies: (pageId: string) => request<{ canSend: boolean; reconnect: boolean; copies: Record<string, CopyMark> }>("GET", page(pageId, "/copies")),
   later: (v: Posted) => request<LaterState>("GET", video(v)),
   facebookFile: (v: Posted) => request<{ file: { bytes: number } | null }>("GET", video(v, "/facebook-file")),

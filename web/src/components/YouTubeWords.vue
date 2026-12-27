@@ -9,12 +9,17 @@ import AiStatus from "./AiStatus.vue";
 import ChipsField from "./ChipsField.vue";
 import Icon from "./Icon.vue";
 
-/** A video's text for YouTube, written by AI and changed by the person (Figma 92): one line for how that stands, then the fields. */
+/**
+ * A video's text for YouTube, written by AI and changed by the person (Figma 92): one line for how that stands, then the fields.
+ * On a movie's page the video may keep the movie's own words (Figma 107): then only the tags are here.
+ */
 const props = defineProps<{ words: ReturnType<typeof useYouTubeWords>; /** The caption can't be changed here: the video is posted. */ posted?: boolean; disabled?: boolean }>();
 const w = reactive(props.words);
 const id = useId();
 const narrow = window.matchMedia("(max-width: 767px)").matches;
 const STEPS = ["Reading your caption…", "Writing titles…", "Writing the description…", "Picking hashtags and tags…"];
+/** The movie's own title, caption and hashtags go to YouTube. */
+const follows = computed(() => !w.own);
 
 const busy = computed(() => w.state === "writing" || w.state === "loading");
 /** Nothing to read and nothing typed: the fields wait for a caption. */
@@ -27,7 +32,8 @@ const line = computed((): { text: string; icon: "sparkles" | "check" | "alert"; 
   const quiet = { icon: "sparkles", tone: "text-fg-2" } as const;
   switch (w.state) {
     case "ready":
-      if (w.outdated) return { ...quiet, text: "Caption changed since" };
+      if (w.outdated) return { ...quiet, text: "Caption changed since", ...(follows.value && { action: "Write again" }) };
+      if (follows.value) return { text: "Tags written by AI", icon: "check", tone: "text-ok" };
       return { text: w.saved?.from.text.trim() ? "Written from your caption" : "Written by AI", icon: "check", tone: "text-ok" };
     case "review":
       return { text: "New version ready", icon: "check", tone: "text-ok" };
@@ -41,7 +47,7 @@ const line = computed((): { text: string; icon: "sparkles" | "check" | "alert"; 
       return { ...quiet, text: "AI isn't set up", action: "Set it up", to: { name: "settings", hash: "#ai-keys" } };
     default:
       if (!w.readable) return { ...quiet, text: props.posted ? "This video has no caption to read" : "Write a caption or description first" };
-      return { ...quiet, text: "Not written by AI yet", action: "Write" };
+      return { ...quiet, text: follows.value ? "No tags by AI yet" : "Not written by AI yet", action: "Write" };
   }
 });
 /** Asking for a change needs a first version, or words to go by when there is no caption. */
@@ -84,7 +90,7 @@ watch(
   <div ref="root" class="grid grid-cols-[minmax(0,1fr)] gap-3">
     <div class="flex min-h-6 min-w-0 flex-wrap items-center gap-x-3 text-small font-medium">
       <template v-if="w.state === 'writing'">
-        <AiStatus state="working" :steps="STEPS" :started-at="w.startedAt" class="flex-1 [&>.font-mono]:ml-auto" />
+        <AiStatus state="working" :steps="follows ? ['Reading your caption…', 'Picking tags…'] : STEPS" :started-at="w.startedAt" class="flex-1 [&>.font-mono]:ml-auto" />
         <button ref="stopButton" type="button" class="shrink-0 text-bad hover:underline max-md:min-h-[44px] max-md:min-w-[44px]" @click="w.stop()">Stop</button>
       </template>
       <span v-else-if="w.state === 'loading'" class="bone h-4 w-40" aria-hidden="true" />
@@ -98,8 +104,8 @@ watch(
       </template>
     </div>
 
-    <div v-if="canAsk && !busy" class="grid gap-1.5">
-      <form class="flex min-w-0 overflow-hidden rounded-md border border-line-strong focus-within:border-accent" @submit.prevent="w.write()">
+    <div v-if="canAsk && !busy && (!follows || w.saved)" class="grid gap-1.5">
+      <form v-if="!follows" class="flex min-w-0 overflow-hidden rounded-md border border-line-strong focus-within:border-accent" @submit.prevent="w.write()">
         <input
           ref="ask"
           v-model="w.change"
@@ -125,14 +131,15 @@ watch(
     </div>
 
     <template v-if="busy">
-      <div v-for="f in [{ label: 'YouTube title', rows: ['72%'] }, { label: 'YouTube description', rows: ['95%', '86%', '54%'] }, { label: 'Hashtags', rows: ['62%'] }, { label: 'Tags', rows: ['90%', '66%'] }]" :key="f.label" aria-hidden="true">
+      <div v-for="f in [{ label: 'YouTube title', rows: ['72%'] }, { label: 'YouTube description', rows: ['95%', '86%', '54%'] }, { label: 'Hashtags', rows: ['62%'] }, { label: 'Tags', rows: ['90%', '66%'] }].slice(follows ? 3 : 0)" :key="f.label" aria-hidden="true">
         <span class="label">{{ f.label }}</span>
         <div class="grid gap-2.5 rounded-md border border-line-strong bg-app px-2.5 py-3">
           <span v-for="r in f.rows" :key="r" class="ai-ghost h-2" :style="{ width: r }" />
         </div>
       </div>
     </template>
-    <template v-else-if="!empty || posted || w.touched">
+    <ChipsField v-else-if="follows" v-model="w.tags" label="Tags" noun="tag" hint="Hidden from viewers. Mostly help misspelled searches." :count="`${tagsLength(w.tags)} / ${TAGS_MAX}`" :bad="tagsLength(w.tags) > TAGS_MAX" :clean="cleanTag" :split="/[,\n]+/" :max="100" :disabled="disabled" />
+    <template v-else-if="!empty || posted || w.touched || w.own">
       <div class="min-w-0">
         <div class="mb-1.5 flex items-baseline justify-between gap-3">
           <label :for="`${id}-title`" class="label mb-0">YouTube title</label>
@@ -141,7 +148,7 @@ watch(
         <p v-if="w.next" class="field ai-reveal wrap-anywhere [border-color:var(--color-accent)]" tabindex="0" role="region" aria-label="New YouTube title, with changes marked">
           <template v-for="(r, i) in rewriteDiff(w.title, w.next.title)" :key="i"><del v-if="r.removed" class="text-fg-3">{{ r.text }}</del><ins v-else-if="r.added" class="text-accent no-underline">{{ r.text }}</ins><template v-else>{{ r.text }}</template></template>
         </p>
-        <textarea v-else :id="`${id}-title`" :value="w.title" rows="2" class="field block resize-none field-sizing-content" autocomplete="off" :maxlength="TITLE_MAX * 2" :disabled="disabled" @input="setTitle" @keydown.enter.prevent />
+        <textarea v-else :id="`${id}-title`" data-youtube-title :value="w.title" rows="2" class="field block resize-none field-sizing-content" autocomplete="off" :maxlength="TITLE_MAX * 2" :disabled="disabled" @input="setTitle" @keydown.enter.prevent />
         <div v-if="w.saved?.others.length && !w.next" class="mt-1.5 grid grid-cols-[minmax(0,1fr)] gap-1">
           <p :id="`${id}-or`" class="text-cap text-fg-3">Or use</p>
           <button v-for="(t, i) in w.saved.others" :key="t" type="button" class="min-h-7 rounded-md bg-hover px-2 py-1 text-left text-small wrap-anywhere hover:text-accent max-md:min-h-[44px]" :aria-describedby="`${id}-or`" :disabled="disabled" @click="useTitle(i)">{{ t }}</button>
