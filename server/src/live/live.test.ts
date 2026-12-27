@@ -18,7 +18,7 @@ process.env.TOKEN_ENCRYPTION_KEY = Buffer.alloc(32, 1).toString("base64");
 
 const hub = await import("./hub.js");
 const person = (role: User["role"], pageIds: string[]) => ({ id: "u", role, pageIds }) as User;
-const n = (message: number, comment: number, youtube = 0, rev = 1) => ({ message, comment, youtube, rev });
+const n = (message: number, comment: number, youtube = 0, rev = 1, instagram = 0) => ({ message, comment, youtube, instagram, rev });
 
 test("everyone hears only about their own Pages: a contributor the assigned ones, an owner their workspace's", () => {
   const got: Record<string, LiveMessage[]> = { owner: [], a: [], none: [], elsewhere: [] };

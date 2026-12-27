@@ -38,6 +38,7 @@ import { instagramMigration } from "./migrations/instagram.js";
 import { instagramPostsMigration } from "./migrations/instagramPosts.js";
 import { instagramLaterMigration } from "./migrations/instagramLater.js";
 import { instagramCaptionsMigration } from "./migrations/instagramCaptions.js";
+import { instagramCommentsMigration } from "./migrations/instagramComments.js";
 import { youtubeNotesMigration } from "./migrations/youtubeNotes.js";
 
 export const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 5, idleTimeoutMillis: 10_000, connectionTimeoutMillis: 10_000 });
@@ -511,6 +512,8 @@ export const migrations: string[] = [
   instagramLaterMigration,
   // Captions AI wrote for Instagram. See migrations/instagramCaptions.ts.
   instagramCaptionsMigration,
+  // Instagram comments in the Inbox. See migrations/instagramComments.ts.
+  instagramCommentsMigration,
 ];
 
 let readyPromise: Promise<void> | null = null;

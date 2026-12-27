@@ -16,6 +16,7 @@ import {
   applyEvents,
   clearDraft,
   countsByPage,
+  facebookCounts,
   getDraft,
   getItem,
   getNotes,
@@ -35,9 +36,10 @@ import {
 } from "../inbox/store.js";
 import { timezoneFor } from "../pageSettings.js";
 import { replyOnYouTube, syncYouTubeComments, YOUTUBE_REPLY_MAX, youtubeInbox } from "../youtube/comments.js";
+import { hideOnInstagram, instagramInbox, replyOnInstagram, syncInstagramComments } from "../instagram/comments.js";
 import { friendlyError, InboxError, isPermissionError, NEEDED_PERMISSIONS, safetySync, syncInbox } from "../inbox/sync.js";
 import { checkReadable, theirWriting, translateDraft, translateMessage } from "../inbox/translate.js";
-import { agentWindowLeftMs, fillReply, LIMITS, windowLeftMs } from "../inbox/text.js";
+import { agentWindowLeftMs, fillReply, LIMITS, replyMax, windowLeftMs } from "../inbox/text.js";
 import { parseWebhook, verifyChallenge, verifySignature } from "../inbox/webhook.js";
 import { setAppSecret, webhookSecrets, webhookSetup } from "../inbox/webhookConfig.js";
 import type { User } from "../auth.js";
@@ -77,8 +79,8 @@ export async function inboxRoutes(app: FastifyInstance) {
   const threadFor = async (req: FastifyRequest): Promise<{ user: User; thread: Thread }> => {
     const user = requireUser(req);
     const thread = await getThread(parse(Uuid, req.params).id);
-    // YouTube is the super admin's (role table in DEPLOY.md): its comments look missing to everyone else.
-    if (!thread || !canUsePage(user, thread.pageId) || (thread.source === "youtube" && !sees(user))) throw new HttpError(404, "Conversation not found.");
+    // YouTube and Instagram are the super admin's (role table in DEPLOY.md): their comments look missing to everyone else.
+    if (!thread || !canUsePage(user, thread.pageId) || (thread.source !== "facebook" && !sees(user))) throw new HttpError(404, "Conversation not found.");
     return { user, thread };
   };
   /** A message or comment on a Page the person may use. */
@@ -86,7 +88,7 @@ export async function inboxRoutes(app: FastifyInstance) {
     const user = requireUser(req);
     const item = await getItem(parse(Uuid, req.params).id);
     const thread = item ? await getThread(item.threadId) : null;
-    if (!item || !thread || !canUsePage(user, thread.pageId) || (thread.source === "youtube" && !sees(user))) throw new HttpError(404, missing);
+    if (!item || !thread || !canUsePage(user, thread.pageId) || (thread.source !== "facebook" && !sees(user))) throw new HttpError(404, missing);
     return { user, item, thread };
   };
   const itemFor = async (req: FastifyRequest) => {
@@ -97,17 +99,21 @@ export async function inboxRoutes(app: FastifyInstance) {
     return { user, item, thread };
   };
 
-  /** YouTube's comments are shown to the super admin only. */
+  /** YouTube's and Instagram's comments are shown to the super admin only. */
   const sees = (user: User) => user.role === "owner";
   const listing = async (user: User, pageId: string, connected: boolean, kind: ThreadKind) => {
-    const youtube = kind === "comment" && sees(user) ? await youtubeInbox(pageId) : null;
-    const [threads, counts, sync] = await Promise.all([listThreads(pageId, kind, 200, !!youtube), inboxCounts(pageId, sees(user)), syncState(pageId, kind)]);
-    return { kind, threads, counts, connected, sync: { ...sync, permissions: NEEDED_PERMISSIONS[kind] }, youtube };
+    const [youtube, instagram] = kind === "comment" && sees(user) ? await Promise.all([youtubeInbox(pageId), instagramInbox(pageId)]) : [null, null];
+    const [threads, counts, sync] = await Promise.all([listThreads(pageId, kind, 200, [...(youtube ? ["youtube" as const] : []), ...(instagram ? ["instagram" as const] : [])]), inboxCounts(pageId, sees(user)), syncState(pageId, kind)]);
+    return { kind, threads, counts, connected, sync: { ...sync, permissions: NEEDED_PERMISSIONS[kind] }, youtube, instagram };
   };
-  /** The channel's comments, read again when that is due. YouTube's problems are kept in what the list says. */
-  const tryYouTube = async (req: FastifyRequest, user: User, pageId: string, kind: ThreadKind, force: boolean) => {
+  /** The channel's and the account's comments, read again when that is due. Their problems are kept in what the list says. */
+  const tryOthers = async (req: FastifyRequest, user: User, pageId: string, kind: ThreadKind, force: boolean) => {
     if (kind !== "comment" || !sees(user)) return;
-    await syncYouTubeComments(pageId, { minSeconds: force ? 10 : 60 }).catch((e: unknown) => req.log.error(e));
+    const minSeconds = force ? 10 : 60;
+    await Promise.all([
+      syncYouTubeComments(pageId, { minSeconds }).catch((e: unknown) => req.log.error(e)),
+      syncInstagramComments(pageId, { minSeconds, ...(force ? { reread: 120 } : {}) }).catch((e: unknown) => req.log.error(e)),
+    ]);
   };
 
   /** Runs a sync, logging (not failing the request) when our own side breaks; Facebook problems are in the sync state. */
@@ -143,7 +149,7 @@ export async function inboxRoutes(app: FastifyInstance) {
       const user = requireUser(req);
       const { page } = parse(z.object({ page: z.string().max(64).optional() }), req.query);
       const all = await countsByPage(user.pageIds);
-      const pages = sees(user) ? all : Object.fromEntries(Object.entries(all).map(([id, c]) => [id, { ...c, youtube: 0 }]));
+      const pages = sees(user) ? all : Object.fromEntries(Object.entries(all).map(([id, c]) => [id, facebookCounts(c)]));
       // Not awaited: the counts answer at once, and whatever the sync finds is in the next ones.
       const work = safetySync(Object.keys(pages), page && pages[page] ? [page] : []).catch((e) => req.log.error(e));
       if (config.isVercel) waitUntil(work);
@@ -158,7 +164,7 @@ export async function inboxRoutes(app: FastifyInstance) {
       const { user, page } = await pageFor(req);
       // sync=0: what is stored, without waiting for Facebook (a live update already said something changed).
       const { kind, sync } = parse(z.object({ kind: Kind.default("message"), sync: z.enum(["0", "1"]).default("1") }), req.query);
-      if (sync === "1") await Promise.all([page.connected ? trySync(req, page.id, kind, false) : null, tryYouTube(req, user, page.id, kind, false)]); // each skips itself when synced in the last minute
+      if (sync === "1") await Promise.all([page.connected ? trySync(req, page.id, kind, false) : null, tryOthers(req, user, page.id, kind, false)]); // each skips itself when synced in the last minute
       return listing(user, page.id, page.connected, kind);
     }),
   );
@@ -168,7 +174,7 @@ export async function inboxRoutes(app: FastifyInstance) {
     route(async (req) => {
       const { user, page } = await pageFor(req);
       const { kind } = parse(z.object({ kind: Kind }).strict(), req.body);
-      await Promise.all([page.connected ? trySync(req, page.id, kind, true) : null, tryYouTube(req, user, page.id, kind, true)]);
+      await Promise.all([page.connected ? trySync(req, page.id, kind, true) : null, tryOthers(req, user, page.id, kind, true)]);
       return listing(user, page.id, page.connected, kind);
     }),
   );
@@ -249,7 +255,7 @@ export async function inboxRoutes(app: FastifyInstance) {
     "/api/inbox/threads/:id/draft/translate",
     route(async (req, reply) => {
       const { user, thread } = await threadFor(req);
-      const { text } = parse(z.object({ text: z.string().trim().min(1, "Write a reply first.").max(thread.kind === "message" ? LIMITS.message : LIMITS.comment) }).strict(), req.body);
+      const { text } = parse(z.object({ text: z.string().trim().min(1, "Write a reply first.").max(replyMax(thread)) }).strict(), req.body);
       const theirs = await theirWriting(thread, text);
       await consume(user, "ai");
       return translateDraft(thread, user.id, text, theirs, stopSignal(req, reply));
@@ -272,8 +278,8 @@ export async function inboxRoutes(app: FastifyInstance) {
     "/api/inbox/threads/:id/insight",
     route(async (req, reply) => {
       const { user, thread } = await threadFor(req);
-      // YouTube's rules don't allow making new data about people from its data (docs/youtube.md).
-      if (thread.source === "youtube") throw new HttpError(400, "The AI doesn't read YouTube commenters. You can still write notes yourself.");
+      // YouTube's rules don't allow making new data about people from its data (docs/youtube.md). Instagram's people are treated the same.
+      if (thread.source !== "facebook") throw new HttpError(400, thread.source === "instagram" ? "The AI doesn't read Instagram commenters. You can still write notes yourself." : "The AI doesn't read YouTube commenters. You can still write notes yourself.");
       const input = await insightInput(thread); // refuses a short or unchanged chat before anything is spent
       await consume(user, "ai");
       return readInsight(thread, input, stopSignal(req, reply));
@@ -308,7 +314,7 @@ export async function inboxRoutes(app: FastifyInstance) {
     "/api/inbox/threads/:id/send",
     route(async (req) => {
       const { user, thread } = await threadFor(req);
-      const max = thread.source === "youtube" ? YOUTUBE_REPLY_MAX : thread.kind === "message" ? LIMITS.message : LIMITS.comment;
+      const max = thread.source === "youtube" ? YOUTUBE_REPLY_MAX : replyMax(thread);
       const { text, imageId } = parse(
         z.object({ text: z.string().trim().max(max), imageId: z.uuid().optional() }).strict().refine((b) => b.text || b.imageId, "Write a reply first."),
         req.body,
@@ -318,6 +324,11 @@ export async function inboxRoutes(app: FastifyInstance) {
       if (thread.source === "youtube") {
         if (imageId) throw new HttpError(400, "A YouTube reply is text only.");
         await replyOnYouTube(thread, text, user);
+        return { ...(await threadDetail((await getThread(thread.id))!)), warning: null };
+      }
+      if (thread.source === "instagram") {
+        if (imageId) throw new HttpError(400, "An Instagram reply is text only.");
+        await replyOnInstagram(thread, text, user);
         return { ...(await threadDetail((await getThread(thread.id))!)), warning: null };
       }
       const photo = imageId ? await replyPhoto(imageId, thread.pageId) : undefined;
@@ -334,7 +345,7 @@ export async function inboxRoutes(app: FastifyInstance) {
     route(async (req) => {
       const { item, thread } = await itemFor(req);
       const { hidden } = parse(z.object({ hidden: z.boolean() }).strict(), req.body);
-      await setCommentHidden(thread.pageId, item, hidden);
+      await (thread.source === "instagram" ? hideOnInstagram : setCommentHidden)(thread.pageId, item, hidden);
       return threadDetail((await getThread(thread.id))!);
     }),
   );
@@ -343,6 +354,7 @@ export async function inboxRoutes(app: FastifyInstance) {
     "/api/inbox/items/:id/like",
     route(async (req) => {
       const { item, thread } = await itemFor(req);
+      if (thread.source === "instagram") throw new HttpError(400, "Instagram doesn't let apps like a comment.");
       if (!item.liked) await likeComment(thread.pageId, item);
       return threadDetail(thread);
     }),

@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useAiJob } from "../../composables/useAiJob";
 import { usd } from "../../format";
-import { ApiError, INBOX_LIMITS, inboxApi, type Insight, type ThreadDetail } from "../../lib/inboxApi";
+import { ApiError, INBOX_LIMITS, inboxApi, personOf, type Insight, type ThreadDetail } from "../../lib/inboxApi";
 import AiStatus from "../AiStatus.vue";
 import Avatar from "../Avatar.vue";
 import Icon from "../Icon.vue";
@@ -70,8 +70,8 @@ const job = useAiJob();
 const reading = computed(() => job.state.value === "working");
 const insight = ref(props.detail.insight);
 const style = ref(props.detail.chatStyle);
-/** The AI never describes YouTube commenters or suggests notes on them: YouTube's rules. The team can still write notes. */
-const aiReads = computed(() => props.detail.thread.source !== "youtube");
+/** The AI never describes YouTube's or Instagram's commenters or suggests notes on them: YouTube's rules, kept for both. The team can still write notes. */
+const aiReads = computed(() => props.detail.thread.source === "facebook");
 const enough = computed(() => !!style.value.reading || style.value.have >= style.value.needed);
 const found = ref<Insight | null>(null);
 const note = ref<string | null>(null);
@@ -163,7 +163,7 @@ function undo() {
 }
 
 const p = computed(() => props.detail.person);
-const name = computed(() => props.detail.thread.personName || "This person");
+const name = computed(() => (props.detail.thread.source === "instagram" ? personOf(props.detail.thread) : props.detail.thread.personName || "This person"));
 const canNote = computed(() => !!props.detail.thread.personId);
 </script>
 

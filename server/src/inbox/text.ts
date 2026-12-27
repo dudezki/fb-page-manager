@@ -2,6 +2,10 @@
 
 /** Messenger accepts up to 2000 characters per text message; comments allow more, but replies stay short. */
 export const LIMITS = { message: 2000, comment: 8000, notes: 2000, instruction: 400 } as const;
+/** Instagram's own limit isn't in Meta's documentation; this is the one its app is known to hold comments to. */
+export const INSTAGRAM_REPLY_MAX = 2200;
+/** The longest reply a thread takes. */
+export const replyMax = (t: { kind: string; source: string }) => (t.kind === "message" ? LIMITS.message : t.source === "instagram" ? INSTAGRAM_REPLY_MAX : LIMITS.comment);
 
 /** Meta's standard messaging window: a Page may answer within 24 hours of the person's last message. */
 export const REPLY_WINDOW_MS = 24 * 60 * 60 * 1000;

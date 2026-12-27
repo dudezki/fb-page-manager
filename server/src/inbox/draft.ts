@@ -8,7 +8,7 @@ import { listSavedReplies } from "./savedReplies.js";
 import { styleForDraft } from "./chatStyle.js";
 import { getChatStyle, getNotes, listItems, saveDraft, type Thread } from "./store.js";
 import { friendlyError, InboxError } from "./sync.js";
-import { fillReply, LIMITS } from "./text.js";
+import { fillReply, replyMax } from "./text.js";
 
 /** AI reply drafts. The draft is saved for the person to edit; it is never sent from here. */
 
@@ -33,7 +33,7 @@ export async function draftReply(thread: Thread, userId: string, o: { instructio
   if (!items.some((i) => !i.fromPage)) throw new InboxError("There's nothing to reply to in this thread yet.", 409);
   const provider = await getProvider("Inbox reply", settings, thread.pageId);
   const { system, prompt } = buildDraftPrompt({ pageName: page?.name ?? "", settings, thread, items, notes, style, savedReplies, ...o });
-  const max = thread.kind === "message" ? LIMITS.message : LIMITS.comment;
+  const max = replyMax(thread);
   let text: string;
   try {
     let r = await provider.generateJson({ system, prompt, schema: DraftReply, effort: "low", signal: stop });

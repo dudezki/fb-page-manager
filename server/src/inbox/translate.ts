@@ -3,7 +3,7 @@ import { AiError, getProvider } from "../ai/providers.js";
 import { getPageSettings } from "../pageSettings.js";
 import { listItems, saveDraft, type Item, type Thread } from "./store.js";
 import { friendlyError, InboxError } from "./sync.js";
-import { LIMITS } from "./text.js";
+import { LIMITS, replyMax } from "./text.js";
 import { buildReadPrompt, buildWritePrompt, hasWords, isTheirWords, READING_LANGUAGE } from "./translatePrompt.js";
 
 /**
@@ -65,7 +65,7 @@ export async function theirWriting(thread: Thread, draft: string): Promise<strin
 
 export async function translateDraft(thread: Thread, userId: string, draft: string, theirs: string[], stop?: AbortSignal) {
   const r = await ask(thread, buildWritePrompt(draft, theirs), stop);
-  const max = thread.kind === "message" ? LIMITS.message : LIMITS.comment;
+  const max = replyMax(thread);
   if (r.text.length > max) throw new InboxError(`The translation is ${r.text.length.toLocaleString("en-US")} characters and the limit is ${max.toLocaleString("en-US")}. Shorten the reply and try again.`, 422);
   if (r.text === draft.trim()) return { ...r, draft: null };
   return { ...r, draft: await saveDraft(thread.id, r.text, userId, r.provider) };

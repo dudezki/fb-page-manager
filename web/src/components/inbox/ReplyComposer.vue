@@ -39,7 +39,7 @@ const uid = useId();
 const app = useAppStore();
 const thread = computed(() => props.detail.thread);
 const isMessage = computed(() => thread.value.kind === "message");
-const max = computed(() => (isMessage.value ? INBOX_LIMITS.message : INBOX_LIMITS.comment));
+const max = computed(() => (isMessage.value ? INBOX_LIMITS.message : thread.value.source === "instagram" ? INBOX_LIMITS.instagram : INBOX_LIMITS.comment));
 const first = computed(() => (thread.value.personName || "them").split(/\s+/)[0]!);
 const copyMode = computed(() => props.mode === "closed" || (props.mode === "agent" && !HUMAN_AGENT_APPROVED));
 
@@ -59,7 +59,7 @@ const copied = ref(false);
 
 // ---- One photo from Assets (Figma 45) ----------------------------------------------------------
 /** Assets belongs to the super admin. Facebook takes a photo only in the first 24 hours of a chat. */
-const canAttach = computed(() => app.isOwner && !copyMode.value && thread.value.source !== "youtube"); // a YouTube reply is text only
+const canAttach = computed(() => app.isOwner && !copyMode.value && thread.value.source === "facebook"); // a reply on YouTube or Instagram is text only
 const photo = ref<string | null>(attached.get(props.detail.thread.id) ?? null);
 const photoOpen = ref(false);
 function setPhoto(id: string | null) {
@@ -668,7 +668,7 @@ function onBoxKey(e: KeyboardEvent) {
           class="relative block max-h-[40vh] min-h-14 w-full resize-none bg-transparent px-3 pt-2.5 pb-1.5 text-[14px] leading-5 outline-none placeholder:text-fg-3 max-md:text-[16px]"
           :maxlength="max"
           :disabled="working"
-          :placeholder="isMessage ? `Reply to ${thread.personName || 'them'}…` : thread.source === 'youtube' ? `Reply as ${pageName}…` : 'Write a public reply…'"
+          :placeholder="isMessage ? `Reply to ${thread.personName || 'them'}…` : thread.source !== 'facebook' ? `Reply as ${pageName}…` : 'Write a public reply…'"
           :aria-describedby="gaps.length ? `${uid}-gap` : undefined"
           @input="onInput"
           @scroll="syncScroll"
