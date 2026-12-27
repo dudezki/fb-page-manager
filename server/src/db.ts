@@ -33,6 +33,7 @@ import { youtubeCommentsMigration } from "./migrations/youtubeComments.js";
 import { youtubeNumbersMigration } from "./migrations/youtubeNumbers.js";
 import { youtubeSubscribersMigration } from "./migrations/youtubeSubscribers.js";
 import { earningsMigration } from "./migrations/earnings.js";
+import { earningsUnitMigration } from "./migrations/earningsUnit.js";
 import { instagramMigration } from "./migrations/instagram.js";
 import { instagramPostsMigration } from "./migrations/instagramPosts.js";
 import { youtubeNotesMigration } from "./migrations/youtubeNotes.js";
@@ -502,6 +503,8 @@ export const migrations: string[] = [
   instagramPostsMigration,
   // Clears notes left behind by YouTube comments that are gone. See migrations/youtubeNotes.ts.
   youtubeNotesMigration,
+  // Earnings were stored 100 times too high. See migrations/earningsUnit.ts.
+  earningsUnitMigration,
 ];
 
 let readyPromise: Promise<void> | null = null;

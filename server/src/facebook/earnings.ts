@@ -10,8 +10,15 @@ import { GraphError, graphGet } from "./graph.js";
  * still read tolerantly (`readAmount`), and a refusal is told apart from "not monetized" by Facebook's own words.
  * The split is Facebook's `earning_source` breakdown, whose amounts come as bare numbers in a unit it does not
  * name: they are scaled by what the same days' totals say, and left out when the two cannot be reconciled.
+ *
+ * The unit: a `microAmount` is a millionth of a CENT, not of a dollar. Read as millionths of a dollar (until
+ * 2026-12-27) every figure was 100 times too high: the app showed about $107 for November 2026 where Facebook's own
+ * Creator Dashboard showed $1.42 for Content Monetization, and the split's bare numbers, which are dollars, added up
+ * to exactly 0.01 of the totals. Facebook's dashboard still runs some 30% above this metric (it seems to drop each
+ * day's fraction of a cent), so `earnings_other` logs how `monetization_approximate_earnings` compares.
  */
 export const EARNINGS_METRIC = "content_monetization_earnings";
+const OTHER_METRIC = "monetization_approximate_earnings";
 export type EarningsState = "ok" | "none" | "denied";
 
 const DAYS = 90;
@@ -23,6 +30,8 @@ const SOURCE_KEYS = ["earning_source", "content_type", "monetization_tool"];
 const MICRO_KEYS = ["microAmount", "micro_amount", "amount_micros", "microamount"];
 const PLAIN_KEYS = ["amount", "value", "total"];
 const CURRENCY_KEYS = ["currency", "currency_code"];
+/** How many of Facebook's "micro" amounts make one whole unit of the currency: a million to the cent. */
+export const MICRO = 1e8;
 
 export interface Amount {
   amount: number;
@@ -30,12 +39,12 @@ export interface Amount {
 }
 
 /**
- * One amount out of Facebook's answer: a bare number, or an object holding the number and its currency. Millionths
- * ("micro" in the key or the unit) become whole units. Null for anything that holds no number.
+ * One amount out of Facebook's answer: a bare number, or an object holding the number and its currency. Micro
+ * amounts ("micro" in the key or the unit) become whole units, see `MICRO`. Null for anything that holds no number.
  */
 export function readAmount(value: unknown, unit?: string | null): Amount | null {
   const micro = /micro/i.test(unit ?? "");
-  if (typeof value === "number") return Number.isFinite(value) ? { amount: micro ? value / 1e6 : value, currency: null } : null;
+  if (typeof value === "number") return Number.isFinite(value) ? { amount: micro ? value / MICRO : value, currency: null } : null;
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const o = value as Record<string, unknown>;
   const currencyKey = CURRENCY_KEYS.find((k) => typeof o[k] === "string" && /^[A-Za-z]{3}$/.test(o[k] as string));
@@ -43,11 +52,11 @@ export function readAmount(value: unknown, unit?: string | null): Amount | null 
   const num = (k: string) => (typeof o[k] === "number" ? (o[k] as number) : typeof o[k] === "string" && o[k] !== "" && Number.isFinite(Number(o[k])) ? Number(o[k]) : null);
   for (const k of MICRO_KEYS) {
     const n = num(k);
-    if (n !== null) return { amount: n / 1e6, currency };
+    if (n !== null) return { amount: n / MICRO, currency };
   }
   for (const k of PLAIN_KEYS) {
     const n = num(k);
-    if (n !== null) return { amount: micro || /micro/i.test(String(o.unit ?? "")) ? n / 1e6 : n, currency };
+    if (n !== null) return { amount: micro || /micro/i.test(String(o.unit ?? "")) ? n / MICRO : n, currency };
   }
   return null;
 }
@@ -100,17 +109,15 @@ type Problem = (line: string) => void;
 const fatal = (e: unknown) => e instanceof GraphError && (e.isTokenProblem || e.isRateLimit);
 
 /**
- * What the parts must be multiplied by to be in the totals' unit: 1 when they already add up to them, a millionth
- * when they are in millionths, 100 when they are in hundreds (what Facebook sent on 2026-12-26: the split summed to
- * exactly 0.01 of totals the owner had checked against Facebook's own figure). Null when they are none of these (or
- * there is nothing to compare), and then nothing is kept.
+ * What the parts must be multiplied by to be in the totals' unit: 1 when they already add up to them (what Facebook
+ * sends: dollars), or what turns micro amounts into whole units. Null when they are neither (or there is nothing to
+ * compare), and then nothing is kept.
  */
 export function partsScale(parts: number, total: number): number | null {
   if (!(parts > 0) || !(total > 0)) return null;
   const near = (r: number) => r > 0.9 && r < 1.1;
   if (near(parts / total)) return 1;
-  if (near(parts / 1e6 / total)) return 1e-6;
-  if (near((parts * 100) / total)) return 100;
+  if (near(parts / MICRO / total)) return 1 / MICRO;
   return null;
 }
 
@@ -217,6 +224,33 @@ async function syncPostEarnings(pageId: string, token: string) {
 }
 
 /**
+ * Facebook's dashboard shows more than `content_monetization_earnings` adds up to. Its other metric is read for the
+ * same days and only compared: the log line carries how the two relate, never an amount, and nothing is stored.
+ */
+async function compareOther(pageId: string, token: string, totals: EarningRow[], until: number) {
+  try {
+    const other: EarningRow[] = [];
+    for (let from = until - DAYS * DAY; from < until; from += 30 * DAY) {
+      const to = Math.min(from + 30 * DAY, until);
+      const res = await graphGet<{ data?: Series[] }>(`${pageId}/insights`, token, { metric: OTHER_METRIC, period: "day", since: ymd(new Date(from)), until: ymd(new Date(to)) });
+      other.push(...readSeries(res.data ?? []).filter((r) => r.source === "total"));
+    }
+    const mine = new Map(totals.map((r) => [r.day, r.amount]));
+    const shared = other.filter((r) => mine.has(r.day));
+    const sum = (rows: EarningRow[], last: number) => rows.filter((r) => Date.parse(r.day) >= until - (last + 1) * DAY).reduce((n, r) => n + r.amount, 0);
+    const ratio = (last: number) => {
+      const a = sum(shared, last);
+      const b = sum(totals.filter((r) => shared.some((o) => o.day === r.day)), last);
+      return b > 0 ? Number((a / b).toPrecision(3)) : null;
+    };
+    console.info(JSON.stringify({ event: "earnings_other", page: pageId, ok: true, days: shared.length, ratio90: ratio(DAYS), ratio28: ratio(28), whole: shared.every((r) => Number.isInteger(r.amount)) }));
+  } catch (e) {
+    if (fatal(e) || !(e instanceof GraphError)) throw e;
+    console.info(JSON.stringify({ event: "earnings_other", page: pageId, ok: false, code: e.code, message: e.message.slice(0, 200) }));
+  }
+}
+
+/**
  * Reads the last 90 days of the Page's estimated earnings and stores them. Never throws for want of earnings: a Page
  * outside Content Monetization ends as `none`, a refusal as `denied`. A token or rate problem is the caller's to handle.
  */
@@ -256,6 +290,7 @@ export async function syncEarnings(pageId: string, token: string, problem: Probl
     const days = totals.map((r) => r.day).sort();
     console.info(JSON.stringify({ event: "earnings_days", page: pageId, days: days.length, first: days[0] ?? null, last: days.at(-1) ?? null }));
     await syncSources(pageId, token, totals, until);
+    await compareOther(pageId, token, totals, until);
     await syncPostEarnings(pageId, token);
   }
   return state;
