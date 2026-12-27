@@ -1,9 +1,10 @@
 import { request, type PhotoPost } from "../api";
+import { instagramApi, type PlannedVideo } from "./instagramApi";
 
-/** A movie or photo post on the calendar, at the time it went out or will. */
+/** A movie, a photo post, or a video already on Facebook that goes to Instagram, at the time it went out or will. */
 export interface CalendarItem {
   id: string;
-  kind: "movie" | "photo";
+  kind: "movie" | "photo" | "instagram";
   title: string;
   at: string;
   state: "scheduled" | "sending" | "posted" | "failed";
@@ -15,6 +16,8 @@ export interface CalendarItem {
   /** How many photos the post holds; 0 for a movie. */
   photos: number;
   permalink: string | null;
+  /** For Instagram alone: the video on Facebook. */
+  video?: PlannedVideo;
 }
 
 export const calendarApi = {
@@ -26,5 +29,9 @@ export const calendarApi = {
       undefined,
       signal,
     ),
-  move: (id: string, scheduledFor: string) => request<{ post: PhotoPost }>("POST", `/api/photo-posts/${encodeURIComponent(id)}/reschedule`, { scheduledFor }),
+  /** Gives it another time, and answers with the time it now has. */
+  move: async (pageId: string, i: CalendarItem, to: string): Promise<string> =>
+    i.video
+      ? ((await instagramApi.change({ pageId, videoId: i.video.videoId }, { publishAt: to })).copy?.publishAt ?? to)
+      : ((await request<{ post: PhotoPost }>("POST", `/api/photo-posts/${encodeURIComponent(i.id)}/reschedule`, { scheduledFor: to })).post.scheduledFor ?? to),
 };

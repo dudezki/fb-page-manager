@@ -7,10 +7,10 @@ import { GraphError, graphGet, graphPost, rawPost } from "../facebook/graph.js";
 import { getPageToken } from "../facebook/pages.js";
 import { releaseVideo } from "../facebook/publish.js";
 import { chosenThumbnail, THUMBNAILS, type RemoteThumbnail } from "../facebook/sharpThumbnail.js";
-import { ThumbError } from "../facebook/thumbnails.js";
+import { NO_FILE, ThumbError } from "../facebook/thumbnails.js";
 import { facebookFile, readFacebook } from "../youtube/facebookFile.js";
 import { inWorkspace } from "../workspace.js";
-import { MAX_BYTES } from "./plan.js";
+import { MAX_BYTES, NO_FACEBOOK_FILE, NOT_ON_FACEBOOK } from "./plan.js";
 
 /**
  * Posts approved Reels to Instagram, a round at a time, from the 5-minute cron job. A copy starts only once Facebook has
@@ -129,18 +129,18 @@ async function cover(r: Row, b: Batch | null, token: string): Promise<{ url: str
 }
 
 /** Today's posts, as Instagram counts them. Not knowing never stops a post: Instagram refuses it itself when it is over. */
-async function limitUsed(r: Row, token: string): Promise<number | null> {
+async function limitReached(r: Row, token: string): Promise<boolean> {
   try {
     const d = (await graphGet<{ data?: { quota_usage?: number; config?: { quota_total?: number } }[] }>(`${r.ig_id}/content_publishing_limit`, token, { fields: "quota_usage,config" })).data?.[0];
     const used = d?.quota_usage;
     const limit = d?.config?.quota_total;
-    return typeof used === "number" && typeof limit === "number" && used >= limit ? limit : null;
+    return typeof used === "number" && typeof limit === "number" && used >= limit;
   } catch {
-    return null;
+    return false;
   }
 }
-const waitForLimit = (r: Row, limit: number | null) =>
-  save(r, `status = 'waiting', container_id = NULL, ${LATER("60")}, note = $3, ${RELEASE}`, [`Today's ${limit === null ? "" : `${limit} `}Instagram posts are used. Page Manager tries again every hour.`]);
+const waitForLimit = (r: Row) =>
+  save(r, `status = 'waiting', container_id = NULL, ${LATER("60")}, note = $3, ${RELEASE}`, ["Waiting: Instagram's limit for today is reached. It goes up when there is room."]);
 
 const GONE = "The stored video is gone.";
 /** Where the stored file is, for a copy that has one. */
@@ -153,7 +153,7 @@ async function look(r: Row, b: Batch | null): Promise<number> {
     try {
       bytes = (await facebookFile(r.page, r.fb_video_id!)).bytes;
     } catch (e) {
-      if (e instanceof ThumbError && e.status === 404) throw new Ends("Facebook doesn't offer this video's file. Send the original instead.", true);
+      if (e instanceof ThumbError && e.status === 404) throw new Ends(e.message === NO_FILE ? NO_FACEBOOK_FILE : NOT_ON_FACEBOOK, true);
       throw e;
     }
   } else {
@@ -171,8 +171,7 @@ async function look(r: Row, b: Batch | null): Promise<number> {
 async function open(r: Row, b: Batch | null): Promise<void> {
   await look(r, b);
   const token = await tokenFor(r);
-  const full = await limitUsed(r, token);
-  if (full !== null) return waitForLimit(r, full);
+  if (await limitReached(r, token)) return waitForLimit(r);
   const { url, note } = await cover(r, b, token);
   const made = await graphPost<{ id?: string }>(`${r.ig_id}/media`, token, {
     media_type: "REELS",
@@ -239,7 +238,7 @@ async function followUp(r: Row): Promise<void> {
     if (e instanceof GraphError && e.code !== null && e.httpStatus >= 400 && e.httpStatus < 500) {
       await save(r, "publishing = false");
       r.publishing = false;
-      if (e.subcode === 2207042) return waitForLimit(r, null);
+      if (e.subcode === 2207042) return waitForLimit(r);
       if (e.subcode === 2207027) return save(r, `${LATER("1")}, ${RELEASE}`);
     }
     throw e;
@@ -278,7 +277,10 @@ async function step(r: Row, deadline: number) {
 }
 
 /** Decides what a problem means for the copy: wait, try again later, or end. */
-async function settle(r: Row, e: unknown): Promise<void> {
+async function settle(r: Row, problem: unknown): Promise<void> {
+  // Facebook refused the token while its own copy was read: as good as Instagram refusing it.
+  const why = problem instanceof ThumbError ? problem.cause : null;
+  const e = why instanceof GraphError && (why.isTokenProblem || why.isPermission) ? why : problem;
   if (e instanceof Ends) return save(r, `status = $3, error = $4, note = NULL, ${RELEASE}`, [e.final ? "refused" : "failed", e.message]);
   if (e instanceof GraphError) {
     console.warn(JSON.stringify({ event: "instagram_post_problem", batch: r.batch_id ?? r.fb_video_id, at: r.status, status: e.httpStatus, code: e.code, subcode: e.subcode }));
@@ -287,11 +289,11 @@ async function settle(r: Row, e: unknown): Promise<void> {
       await q("UPDATE instagram_accounts SET lost_at = COALESCE(lost_at, now()), lost_reason = $2 WHERE page_id = $1", [r.page, e.isTokenProblem ? "Facebook refused the Page's token." : "The Page's token can no longer post to Instagram."]);
       return save(r, `note = NULL, ${RELEASE}`);
     }
-    if (e.subcode === 2207042) return waitForLimit(r, null);
-    const why = reasonIn(`${e.subcode ?? ""} ${e.message}`);
+    if (e.subcode === 2207042) return waitForLimit(r);
+    const reason = reasonIn(`${e.subcode ?? ""} ${e.message}`);
     // Instagram said no to this very request, and nothing may be published: the person decides what happens next.
     if (!r.publishing && !e.isRateLimit && e.code !== null && e.httpStatus >= 400 && e.httpStatus < 500 && e.code > 2)
-      return save(r, `status = $3, error = $4, container_id = NULL, note = NULL, ${RELEASE}`, [why?.final ? "refused" : "failed", why?.say ?? `Instagram refused it: ${e.message}`]);
+      return save(r, `status = $3, error = $4, container_id = NULL, note = NULL, ${RELEASE}`, [reason?.final ? "refused" : "failed", reason?.say ?? `Instagram refused it: ${e.message}`]);
   } else console.warn(`Instagram copy of ${r.batch_id ?? r.fb_video_id}:`, e instanceof Error ? e.message : e);
   // Once Instagram was asked to publish, it is only asked how it stands, so that never turns into "try again".
   if (r.publishing || r.media_id) return save(r, `attempts = attempts + 1, next_try_at = now() + LEAST(30, 1 + attempts) * interval '1 minute', ${RELEASE}`);

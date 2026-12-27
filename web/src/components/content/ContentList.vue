@@ -5,6 +5,7 @@ import { aiImageUrl, api, mediaUrl, type Batch, type PhotoPostListItem } from ".
 import type { EmptyGraphicName } from "../EmptyGraphic.vue";
 import EmptyState from "../EmptyState.vue";
 import Icon from "../Icon.vue";
+import InstagramIcon from "../InstagramIcon.vue";
 import NoPage from "../NoPage.vue";
 import ModelLogo from "../ModelLogo.vue";
 import MatchLine from "./MatchLine.vue";
@@ -13,6 +14,7 @@ import UploadsSkeleton from "../skeletons/UploadsSkeleton.vue";
 import { useSkeleton } from "../../composables/useSkeleton";
 import { ago, bytes, duration, usd, when } from "../../format";
 import { batchIn, postIn, type ContentStatus, type ContentType } from "../../lib/content";
+import { plannedPage, type PlannedPost } from "../../lib/instagramApi";
 import { modelById } from "../../lib/imageModels";
 import { excerpt, matches, movieText, postText, wordsOf } from "../../lib/search";
 import { useAppStore } from "../../stores/app";
@@ -22,14 +24,14 @@ import { useAppStore } from "../../stores/app";
  * its photo posts. The page draws the heading, tabs and filters and loads the photo posts; movies come from the store.
  * Desktop is one line per item and the row is the link; phones get stacked cards.
  */
-const props = defineProps<{ status: ContentStatus; type: ContentType; posts: PhotoPostListItem[]; postsLoaded: boolean; /** What the page is searched for. The posts are already narrowed to it. */ query: string }>();
+const props = defineProps<{ status: ContentStatus; type: ContentType; posts: PhotoPostListItem[]; /** Videos waiting for their time on Instagram, narrowed like the posts. */ instagram: PlannedPost[]; postsLoaded: boolean; /** What the page is searched for. The posts are already narrowed to it. */ query: string }>();
 const emit = defineEmits<{ deleted: [id: string]; error: [message: string]; clear: [] }>();
 
 const store = useAppStore();
 const loading = computed(() => !store.batchesLoaded || (props.type === "all" && store.isOwner && !props.postsLoaded));
 const skeleton = useSkeleton(loading);
 
-type Row = { id: string; at: string } & ({ kind: "movie"; b: Batch } | { kind: "photo"; p: PhotoPostListItem });
+type Row = { id: string; at: string } & ({ kind: "movie"; b: Batch } | { kind: "photo"; p: PhotoPostListItem } | { kind: "instagram"; g: PlannedPost });
 
 /** When a movie went live. Facebook's own time isn't stored: the scheduled time, else when it was handed over. */
 const liveAt = (b: Batch) => b.scheduledFor ?? b.submittedAt ?? b.updatedAt;
@@ -48,7 +50,8 @@ const rows = computed<Row[]>(() => {
           .filter(postIn(s))
           .map((p): Row => ({ kind: "photo", id: p.id, p, at: s === "todo" ? p.updatedAt : s === "scheduled" ? (p.scheduledFor ?? "") : (p.postedAt ?? p.updatedAt) }));
   // ISO times sort as text. Scheduled: soonest first; otherwise newest first.
-  return [...movies, ...photos].sort((a, b) => (s === "scheduled" ? a.at.localeCompare(b.at) : b.at.localeCompare(a.at)));
+  const reels = props.instagram.map((g): Row => ({ kind: "instagram", id: g.id, g, at: g.publishAt }));
+  return [...movies, ...photos, ...reels].sort((a, b) => (s === "scheduled" ? a.at.localeCompare(b.at) : b.at.localeCompare(a.at)));
 });
 
 /** The time column's heading names what the time is; To do mixes uploads and edits. */
@@ -75,6 +78,11 @@ function phoneNote(b: Batch): { text: string; cls: string; alert?: boolean } {
   if (props.status === "scheduled" || b.status === "scheduled") return { text: when(b.scheduledFor), cls: "text-fg-2" };
   return { text: `${b.pageId ? "" : "No Page yet · "}${ago(b.createdAt)}`, cls: "text-fg-3" };
 }
+
+// ---- Videos on Facebook that go to Instagram ---------------------------------------------------------------------
+const reelType = (g: PlannedPost) => `Reel${g.video.durationSec !== null ? ` · ${duration(g.video.durationSec)}` : ""}`;
+/** What keeps it from going up at its time, in the mark's place. */
+const HELD = { reconnect: "Reconnect the Page", off: "Switched off", limit: "Daily limit reached" } as const;
 
 // ---- Photos ----------------------------------------------------------------------------------------------------
 /** The post's one line: the caption, else what the photo shows, else that it's empty. */
@@ -118,7 +126,7 @@ const empty = computed<Empty>(() => {
       to: { name: s === "scheduled" ? "content-scheduled" : "batches" },
     };
   }
-  const total = (x: ContentStatus) => store.pageBatches.filter(batchIn(x)).length + (store.isOwner ? props.posts.filter(postIn(x)).length : 0);
+  const total = (x: ContentStatus) => store.pageBatches.filter(batchIn(x)).length + (store.isOwner ? props.posts.filter(postIn(x)).length : 0) + (x === "scheduled" ? props.instagram.length : 0);
   if (s === "scheduled") {
     const what = store.isOwner ? "Give a movie or photo post a time and it waits here until it goes live." : "Movies wait here once they have a time, until they go live.";
     return { graphic: "calendar", title: "Nothing scheduled", text: what, action: "Open calendar", to: { name: "calendar" } };
@@ -190,6 +198,22 @@ const empty = computed<Empty>(() => {
               <span />
             </template>
 
+            <template v-else-if="r.kind === 'instagram'">
+              <div class="flex min-w-0 items-center gap-3">
+                <img v-if="r.g.video.thumbnail" :src="r.g.video.thumbnail" alt="" class="h-12 shrink-0 rounded-sm bg-black object-cover" :class="r.g.video.format === 'video' ? 'w-[85px]' : 'w-[27px]'" loading="lazy" />
+                <span v-else class="grid h-12 shrink-0 place-items-center rounded-sm bg-raised text-fg-3" :class="r.g.video.format === 'video' ? 'w-[85px]' : 'w-[27px]'"><Icon name="film" /></span>
+                <div class="min-w-0 flex-1">
+                  <RouterLink :to="plannedPage(r.g.video)" class="block truncate text-body font-medium text-fg after:absolute after:inset-0" :title="r.g.video.title">{{ r.g.video.title }}</RouterLink>
+                  <p class="truncate text-cap text-fg-3">Already on Facebook</p>
+                </div>
+              </div>
+              <span class="tnum truncate text-small text-fg-2">{{ reelType(r.g) }}</span>
+              <span class="flex min-w-0 items-center gap-2 text-small"><InstagramIcon /><span class="truncate" :class="r.g.problem ? 'text-warn' : 'text-fg-2'"><span v-if="r.g.problem" class="sr-only">Instagram: </span>{{ r.g.problem ? HELD[r.g.problem] : "Instagram" }}</span></span>
+              <span class="tnum truncate text-small text-fg-2">{{ time(r) }}</span>
+              <span><StatusBadge status="scheduled" /></span>
+              <span />
+            </template>
+
             <template v-else>
               <div class="flex min-w-0 items-center gap-3">
                 <img v-if="r.p.imageId" :src="aiImageUrl(r.p.imageId)" alt="" loading="lazy" class="size-10 shrink-0 rounded bg-black object-cover" />
@@ -242,6 +266,18 @@ const empty = computed<Empty>(() => {
             <span class="tnum flex items-start gap-1.5 text-cap" :class="phoneNote(r.b).cls">
               <Icon v-if="phoneNote(r.b).alert" name="alert" :size="14" class="mt-px" /> {{ phoneNote(r.b).text }}
             </span>
+          </span>
+          <Icon name="chevron-right" :size="18" class="shrink-0 text-fg-3" />
+        </RouterLink>
+
+        <RouterLink v-else-if="r.kind === 'instagram'" :to="plannedPage(r.g.video)" class="panel flex items-center gap-3 p-3 active:bg-raised">
+          <img v-if="r.g.video.thumbnail" :src="r.g.video.thumbnail" alt="" class="shrink-0 rounded-lg bg-black object-cover" :class="r.g.video.format === 'video' ? 'h-[54px] w-24' : 'h-24 w-[54px]'" loading="lazy" />
+          <span v-else class="grid shrink-0 place-items-center rounded-lg bg-raised text-fg-3" :class="r.g.video.format === 'video' ? 'h-[54px] w-24' : 'h-24 w-[54px]'"><Icon name="film" :size="20" /></span>
+          <span class="min-w-0 flex-1 space-y-1">
+            <StatusBadge status="scheduled" />
+            <span class="line-clamp-2 block text-body font-semibold text-fg wrap-anywhere">{{ r.g.video.title }}</span>
+            <span class="tnum flex items-center gap-1.5 text-cap text-fg-3"><InstagramIcon /> <span class="sr-only">Instagram, </span>{{ reelType(r.g) }}</span>
+            <span class="tnum block text-cap" :class="r.g.problem ? 'text-warn' : 'text-fg-2'">{{ r.g.problem ? `${HELD[r.g.problem]} · ` : "" }}{{ when(r.g.publishAt) }}</span>
           </span>
           <Icon name="chevron-right" :size="18" class="shrink-0 text-fg-3" />
         </RouterLink>

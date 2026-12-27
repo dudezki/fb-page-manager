@@ -65,7 +65,7 @@ const caption = computed(() => {
           <img :key="item.id" :src="item.images[0]" alt="" class="max-h-[min(400px,60vh)] w-auto max-w-[318px]" @load="place" />
         </div>
         <div class="p-3" :class="{ 'w-0 min-w-full': item.images.length }">
-          <p v-if="item.kind === 'movie'" class="truncate text-small font-semibold text-fg">{{ item.title }}</p>
+          <p v-if="item.kind !== 'photo'" class="truncate text-small font-semibold text-fg">{{ item.title }}</p>
           <p v-if="caption" class="line-clamp-3 text-small wrap-anywhere text-fg">{{ caption }}</p>
           <p class="tnum mt-1.5 text-cap" :class="item.state === 'failed' ? 'text-bad' : 'text-fg-3'">{{ meta }}{{ item.photos > 1 ? ` · ${item.photos} photos` : "" }}</p>
         </div>

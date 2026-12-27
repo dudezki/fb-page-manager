@@ -9,6 +9,9 @@ import { getAccount, link, LinkError, lookUp, refresh, saveSettings, unlink } fr
 import { cancelCopy, getCopy, retryCopy, waitingPosts } from "../instagram/plan.js";
 import { copiesOn, dropFile, facebookCopy, finishFile, laterState, sendLater, startFile, uploadsNow } from "../instagram/later.js";
 import { accountPosts, deletePost, missingPermissions, playPost, postDetails, setComments } from "../instagram/library.js";
+import { changeCopy, plannedPosts } from "../instagram/schedule.js";
+import { suggestSlots } from "../analytics/stats.js";
+import { timezoneFor } from "../pageSettings.js";
 import { releaseCopy, sweepFiles } from "../instagram/post.js";
 import { keepCaption, savedCaption, writeCaption } from "../instagram/captions.js";
 import { errorReply, HttpError, parse, stopSignal } from "./api.js";
@@ -220,7 +223,21 @@ export async function instagramRoutes(app: FastifyInstance) {
       return { canSend: instagramOpen() && !!account && !account.needsReconnect, copies };
     }),
   );
+  /** Videos that wait for their time on Instagram, for Content › Scheduled. */
+  app.get(
+    "/api/pages/:id/instagram/scheduled",
+    route(async (req) => ({ posts: await plannedPosts((await pageOf(req)).pageId) })),
+  );
+  // The Page's best times on Facebook: there is no history on Instagram to learn from yet, and the screen says so.
+  app.get(
+    "/api/pages/:id/instagram/times",
+    route(async (req) => {
+      const { pageId } = await pageOf(req);
+      return suggestSlots(pageId, await timezoneFor(pageId));
+    }),
+  );
   const VIDEO = "/api/pages/:id/videos/:videoId/instagram";
+  const At = z.iso.datetime({ offset: true });
   app.get(
     VIDEO,
     route(async (req) => laterState(await videoOf(req))),
@@ -233,8 +250,17 @@ export async function instagramRoutes(app: FastifyInstance) {
     VIDEO,
     route(async (req) => {
       const v = await videoOf(req);
-      const { source, file, ...ask } = parse(InstagramAskSchema.extend({ source: z.enum(["stored", "facebook", "upload"]), file: z.string().max(400).optional() }), req.body);
-      await sendLater(v, ask, source, file);
+      const { source, file, publishAt, ...ask } = parse(InstagramAskSchema.extend({ source: z.enum(["stored", "facebook", "upload"]), file: z.string().max(400).optional(), publishAt: At.optional() }), req.body);
+      await sendLater(v, ask, source, file, publishAt);
+      return laterState(v);
+    }),
+  );
+  // Until its time comes: its words, its time, or `publishAt: null` to send it now.
+  app.put(
+    VIDEO,
+    route(async (req) => {
+      const v = await videoOf(req);
+      await changeCopy(v, parse(InstagramAskSchema.omit({ accountId: true }).partial().extend({ publishAt: At.nullable().optional() }).strict(), req.body));
       return laterState(v);
     }),
   );

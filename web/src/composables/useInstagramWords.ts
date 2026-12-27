@@ -16,7 +16,7 @@ export function useInstagramWords(
   target: () => CaptionFor | null,
   /** `text` is the Facebook caption; `readable`: that or a description is there to write from. */
   source: () => { title: string; text: string; readable: boolean },
-  form: { get: () => string; set: (caption: string) => void; /** Still the Facebook caption: nobody changed it. */ follows: () => boolean },
+  form: { get: () => string; set: (caption: string) => void; /** Still the Facebook caption: nobody changed it. */ follows: () => boolean; /** The caption was already decided, so a kept version never replaces it by itself. */ settled?: () => boolean },
 ) {
   const store = useAppStore();
   const aiReady = useAiReady("text", () => target()?.pageId ?? null);
@@ -53,7 +53,7 @@ export function useInstagramWords(
     const kept = await instagramApi.caption(t).then((r) => r.caption, () => null);
     if (key.value !== at) return;
     saved.value = kept;
-    if (kept && form.follows()) form.set(kept.caption);
+    if (kept && form.follows() && !form.settled?.()) form.set(kept.caption);
     now.value = kept ? "ready" : "none";
   }
 

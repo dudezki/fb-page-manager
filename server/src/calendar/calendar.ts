@@ -1,9 +1,13 @@
 import { q } from "../db.js";
+import type { PlannedVideo } from "../instagram/schedule.js";
 
-/** One thing on the calendar: a movie or a photo post made in this app, at the time it went out or will. */
+/**
+ * One thing on the calendar, at the time it went out or will: a movie or a photo post made in this app, or a video already
+ * on Facebook that was given a time on Instagram (instagram/schedule.ts).
+ */
 export interface CalendarItem {
   id: string;
-  kind: "movie" | "photo";
+  kind: "movie" | "photo" | "instagram";
   title: string;
   at: string;
   /** failed: a movie Facebook didn't take. (A photo post that fails goes back to being a draft, so it isn't here.) */
@@ -16,6 +20,8 @@ export interface CalendarItem {
   /** How many photos the post holds; 0 for a movie. */
   photos: number;
   permalink: string | null;
+  /** For Instagram alone: the video on Facebook. */
+  video?: PlannedVideo;
 }
 
 /** Photos shown of one post; the last one carries "+N" when there are more. */

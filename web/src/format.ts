@@ -41,6 +41,9 @@ export function when(iso: string | null) {
   return new Date(iso).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 }
 
+/** The same without the weekday, for a button. */
+export const whenShort = (iso: string) => new Date(iso).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+
 export function ago(iso: string | null) {
   if (!iso) return "never";
   const s = (Date.now() - Date.parse(iso)) / 1000;
