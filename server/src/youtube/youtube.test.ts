@@ -41,6 +41,7 @@ const { FIRST_WORKSPACE } = await import("../migrations/workspaces.js");
 const { inWorkspace } = await import("../workspace.js");
 const { publish, releasePostedVideos } = await import("../facebook/publish.js");
 const { removeChannel } = await import("./remove.js");
+const { youtubeNotesMigration } = await import("../migrations/youtubeNotes.js");
 const CONFIGURED = config.youtube.workspaces;
 const { APP_UPLOADS_PER_DAY, WORKSPACE_UPLOADS_PER_DAY } = await import("./quota.js");
 
@@ -1768,6 +1769,64 @@ test("YouTube comments come into the Page's Inbox for the super admin, and a per
   assert.equal((await call("owner", "DELETE", `/api/pages/${PAGE}/youtube`)).status, 200);
   assert.deepEqual(await stored(), []);
   assert.equal((await list()).body.youtube, null);
+});
+
+test("notes about YouTube commenters go with their comments, the AI never reads them, and Facebook's notes stay", { skip }, async () => {
+  Object.assign(config.youtube, { fullAccess: true });
+  google.scope = `${SCOPES} https://www.googleapis.com/auth/youtube.force-ssl`;
+  google.library = [{ id: "vid-12345", title: "The Last Boat" }];
+  const at = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+  const said = (id: string, by: string) => ({ video: "vid-12345", comments: [{ id, by, text: "Lovely film", at: at(5) }] });
+  const noted = async () => (await q<{ who: string }>("SELECT page_id || ' ' || person_id AS who FROM inbox_person_notes ORDER BY 1")).map((r) => r.who);
+  const read = async () => {
+    await q("UPDATE youtube_channels SET comments_started_at = 'epoch'");
+    return (await call("owner", "POST", `/api/pages/${PAGE}/inbox/refresh`, { kind: "comment" })).body.threads as { id: string; fbId: string }[];
+  };
+  await q("DELETE FROM inbox_person_notes");
+  // A person on Facebook, and a YouTube commenter of another Page: nothing below may touch them.
+  await q("INSERT INTO inbox_person_notes (page_id, person_id, notes) VALUES ($1, '1234567890', 'From Facebook')", [PAGE]);
+  await q("INSERT INTO inbox_person_notes (page_id, person_id, notes) VALUES ($1, 'UC-mara', 'Another Page')", [PAGE2]);
+  const others = [`${PAGE} 1234567890`, `${PAGE2} UC-mara`].sort();
+
+  await connect();
+  google.threads = [said("c-1", "UC-mara"), said("c-2", "UC-mara"), said("c-3", "UC-jon")];
+  const threads = await read();
+  for (const id of ["c-1", "c-3"]) {
+    const t = threads.find((x) => x.fbId === id)!;
+    assert.equal((await call("owner", "PUT", `/api/inbox/threads/${t.id}/notes`, { notes: "Likes boats" })).status, 200, "people can still write notes");
+    const ai = await call("owner", "POST", `/api/inbox/threads/${t.id}/insight`, {});
+    assert.equal(ai.status, 400);
+    assert.match(ai.body.error, /doesn't read YouTube commenters/);
+  }
+  assert.deepEqual(await noted(), [...others, `${PAGE} UC-jon`, `${PAGE} UC-mara`].sort());
+
+  // One of two old threads goes: the notes stay for the comment that is left. Then the last one goes, and the notes with it.
+  await q("UPDATE inbox_threads SET last_activity_at = now() - interval '40 days' WHERE fb_id = 'c-1'");
+  google.threads = [said("c-2", "UC-mara"), said("c-3", "UC-jon")];
+  await read();
+  assert.ok((await noted()).includes(`${PAGE} UC-mara`));
+  await q("UPDATE inbox_threads SET last_activity_at = now() - interval '40 days' WHERE fb_id = 'c-2'");
+  google.threads = [said("c-3", "UC-jon")];
+  await read();
+  assert.deepEqual(await noted(), [...others, `${PAGE} UC-jon`].sort());
+
+  assert.equal((await call("owner", "DELETE", `/api/pages/${PAGE}/youtube`)).status, 200);
+  assert.deepEqual(await noted(), others, "disconnecting takes the notes");
+
+  // The same when the daily job drops a channel it couldn't confirm.
+  await connect();
+  const t = (await read()).find((x) => x.fbId === "c-3")!;
+  await call("owner", "PUT", `/api/inbox/threads/${t.id}/notes`, { notes: "Back again" });
+  assert.ok((await noted()).includes(`${PAGE} UC-jon`));
+  // The migration: descriptions the AI made earlier go, notes with a comment stay, notes without one go.
+  await q("UPDATE inbox_person_notes SET chat_style = '{}', chat_style_at = now(), insight_at = now()");
+  await q(youtubeNotesMigration);
+  const after = await q<{ person_id: string; styled: boolean }>("SELECT person_id, chat_style IS NOT NULL AS styled FROM inbox_person_notes ORDER BY person_id");
+  assert.deepEqual(after.map((r) => [r.person_id, r.styled]), [["1234567890", true], ["UC-jon", false]]);
+  await q("UPDATE youtube_channels SET checked_at = now() - interval '30 days', tried_at = now()");
+  await cron();
+  assert.deepEqual(await noted(), [`${PAGE} 1234567890`]);
+  await q("DELETE FROM inbox_person_notes");
 });
 
 test("Home's YouTube band: totals for every channel, the last 28 days for one that gave the analytics permission", { skip }, async () => {

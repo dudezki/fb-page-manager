@@ -235,6 +235,18 @@ export async function saveNotes(pageId: string, personId: string, notes: string,
   );
 }
 
+/**
+ * The notes about YouTube commenters go with their comments: deletes those of these Pages' commenters who have no
+ * comment left here. Call it after deleting threads, in the same transaction where there is one (`run`). YouTube's
+ * channel ids start with "UC"; Facebook's ids are numbers, so its people are never touched.
+ */
+export const dropYouTubeNotes = (pageIds: string[], run: (sql: string, values: unknown[]) => Promise<unknown> = q) =>
+  run(
+    `DELETE FROM inbox_person_notes n WHERE n.page_id = ANY($1) AND n.person_id LIKE 'UC%'
+       AND NOT EXISTS (SELECT 1 FROM inbox_threads t WHERE t.page_id = n.page_id AND t.source = 'youtube' AND t.person_id = n.person_id)`,
+    [pageIds],
+  );
+
 /** Until when the AI has read this person's messages for the notes, and how many they sent since. */
 export async function insightState(pageId: string, personId: string): Promise<{ readAt: string | null; newItems: number }> {
   if (!personId) return { readAt: null, newItems: 0 };

@@ -2,6 +2,7 @@ import type { User } from "../auth.js";
 import { config } from "../config.js";
 import { one, q, tx } from "../db.js";
 import { getPage } from "../facebook/pages.js";
+import { dropYouTubeNotes } from "../inbox/store.js";
 import { decryptSecret, encryptSecret, randomToken, sha256 } from "../security.js";
 import { currentWorkspace, inWorkspace } from "../workspace.js";
 import { mustBeOpen, youtubeOpen } from "./access.js";
@@ -245,6 +246,7 @@ export async function disconnectChannel(pageId: string): Promise<{ toldGoogle: b
     await c.query("DELETE FROM inbox_threads WHERE page_id = $1 AND source = 'youtube' AND EXISTS (SELECT 1 FROM youtube_channels WHERE page_id = $1 AND workspace_id = $2)", [pageId, currentWorkspace()]);
     const r = await c.query<{ refresh_token_enc: string | null }>("DELETE FROM youtube_channels WHERE page_id = $1 AND workspace_id = $2 RETURNING refresh_token_enc", [pageId, currentWorkspace()]);
     if (!r.rowCount) throw new YouTubeError("No channel is connected.", 404);
+    await dropYouTubeNotes([pageId], (sql, values) => c.query(sql, values));
     return { token: r.rows[0]!.refresh_token_enc, movies: held.rows.map((h) => h.id) };
   });
   if (!token) return { toldGoogle: true, movies }; // Google had already ended it
@@ -294,7 +296,11 @@ export async function channelUpkeep(limit = 20) {
   const removed = await q(
     `DELETE FROM youtube_channels WHERE lost_at < now() - ${KEEP_LOST_DAYS} * interval '1 day' OR checked_at < now() - ${MAX_UNCHECKED_DAYS} * interval '1 day' RETURNING id, page_id`,
   );
-  if (removed.length) await q("DELETE FROM inbox_threads WHERE source = 'youtube' AND page_id = ANY($1)", [removed.map((r) => (r as { page_id: string }).page_id)]);
+  if (removed.length) {
+    const pages = removed.map((r) => (r as { page_id: string }).page_id);
+    await q("DELETE FROM inbox_threads WHERE source = 'youtube' AND page_id = ANY($1)", [pages]);
+    await dropYouTubeNotes(pages);
+  }
   await q("DELETE FROM youtube_daily_use WHERE day < current_date - 7");
   return { checked: due.length, removed: removed.length };
 }

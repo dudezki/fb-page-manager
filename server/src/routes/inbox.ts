@@ -272,6 +272,8 @@ export async function inboxRoutes(app: FastifyInstance) {
     "/api/inbox/threads/:id/insight",
     route(async (req, reply) => {
       const { user, thread } = await threadFor(req);
+      // YouTube's rules don't allow making new data about people from its data (docs/youtube.md).
+      if (thread.source === "youtube") throw new HttpError(400, "The AI doesn't read YouTube commenters. You can still write notes yourself.");
       const input = await insightInput(thread); // refuses a short or unchanged chat before anything is spent
       await consume(user, "ai");
       return readInsight(thread, input, stopSignal(req, reply));
