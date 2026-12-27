@@ -14,11 +14,17 @@ import { GraphError, graphGet } from "./graph.js";
  * The unit: a `microAmount` is a millionth of a CENT, not of a dollar. Read as millionths of a dollar (until
  * 2026-12-27) every figure was 100 times too high: the app showed about $107 for November 2026 where Facebook's own
  * Creator Dashboard showed $1.42 for Content Monetization, and the split's bare numbers, which are dollars, added up
- * to exactly 0.01 of the totals. Facebook's dashboard still runs some 30% above this metric (it seems to drop each
- * day's fraction of a cent), so `earnings_other` logs how `monetization_approximate_earnings` compares.
+ * to exactly 0.01 of the totals.
+ *
+ * Content Monetization is one programme of several. `monetization_approximate_earnings` is what Facebook's dashboard
+ * calls "Approximate earnings": every programme together (Stars, Subscriptions, Content Monetization), as a bare
+ * number a day. It is stored beside the rest as source `ALL` and is the headline wherever a Page has it (Figma 100);
+ * Facebook gives the app no split of it, so what is not Content Monetization is shown as one remainder.
  */
 export const EARNINGS_METRIC = "content_monetization_earnings";
-const OTHER_METRIC = "monetization_approximate_earnings";
+const ALL_METRIC = "monetization_approximate_earnings";
+/** The `source` of a day's amount from every programme together. Not a name Facebook uses for a source. */
+export const ALL = "@all";
 export type EarningsState = "ok" | "none" | "denied";
 
 const DAYS = 90;
@@ -148,7 +154,7 @@ async function syncSources(pageId: string, token: string, totals: EarningRow[], 
   const sources = [...new Set(parts.map((r) => r.source))].sort();
   console.info(JSON.stringify({ event: "earnings_sources", page: pageId, ok: true, sources, days: days.size, ratio: totalSum > 0 ? Number((partsSum / totalSum).toPrecision(3)) : null, scale }));
   if (scale === null) return;
-  await q("DELETE FROM page_earnings WHERE page_id = $1 AND source <> 'total' AND day >= $2::date", [pageId, ymd(new Date(until - DAYS * DAY))]);
+  await q("DELETE FROM page_earnings WHERE page_id = $1 AND source NOT IN ('total', $3) AND day >= $2::date", [pageId, ymd(new Date(until - DAYS * DAY)), ALL]);
   await q(
     `INSERT INTO page_earnings (page_id, day, source, amount, currency)
      SELECT $1, d::date, s, sum(a), NULL FROM unnest($2::text[], $3::text[], $4::float8[]) AS t(d, s, a) GROUP BY 1, 2, 3
@@ -224,30 +230,39 @@ async function syncPostEarnings(pageId: string, token: string) {
 }
 
 /**
- * Facebook's dashboard shows more than `content_monetization_earnings` adds up to. Its other metric is read for the
- * same days and only compared: the log line carries how the two relate, never an amount, and nothing is stored.
+ * Every programme together, for the same days, stored as source `ALL`. Says whether anything was earned. A refusal
+ * is not a sync problem: the Page keeps its Content Monetization figures. The log line carries how the two relate,
+ * never an amount.
  */
-async function compareOther(pageId: string, token: string, totals: EarningRow[], until: number) {
+async function syncAll(pageId: string, token: string, totals: EarningRow[], until: number): Promise<boolean> {
+  const all: EarningRow[] = [];
   try {
-    const other: EarningRow[] = [];
     for (let from = until - DAYS * DAY; from < until; from += 30 * DAY) {
       const to = Math.min(from + 30 * DAY, until);
-      const res = await graphGet<{ data?: Series[] }>(`${pageId}/insights`, token, { metric: OTHER_METRIC, period: "day", since: ymd(new Date(from)), until: ymd(new Date(to)) });
-      other.push(...readSeries(res.data ?? []).filter((r) => r.source === "total"));
+      const res = await graphGet<{ data?: Series[] }>(`${pageId}/insights`, token, { metric: ALL_METRIC, period: "day", since: ymd(new Date(from)), until: ymd(new Date(to)) });
+      all.push(...readSeries(res.data ?? []).filter((r) => r.source === "total"));
     }
-    const mine = new Map(totals.map((r) => [r.day, r.amount]));
-    const shared = other.filter((r) => mine.has(r.day));
-    const sum = (rows: EarningRow[], last: number) => rows.filter((r) => Date.parse(r.day) >= until - (last + 1) * DAY).reduce((n, r) => n + r.amount, 0);
-    const ratio = (last: number) => {
-      const a = sum(shared, last);
-      const b = sum(totals.filter((r) => shared.some((o) => o.day === r.day)), last);
-      return b > 0 ? Number((a / b).toPrecision(3)) : null;
-    };
-    console.info(JSON.stringify({ event: "earnings_other", page: pageId, ok: true, days: shared.length, ratio90: ratio(DAYS), ratio28: ratio(28), whole: shared.every((r) => Number.isInteger(r.amount)) }));
   } catch (e) {
     if (fatal(e) || !(e instanceof GraphError)) throw e;
-    console.info(JSON.stringify({ event: "earnings_other", page: pageId, ok: false, code: e.code, message: e.message.slice(0, 200) }));
+    console.info(JSON.stringify({ event: "earnings_all", page: pageId, ok: false, code: e.code, message: e.message.slice(0, 200) }));
+    return false;
   }
+  if (all.length) {
+    await q(
+      `INSERT INTO page_earnings (page_id, day, source, amount, currency)
+       SELECT $1, d::date, $5, a, c FROM unnest($2::text[], $3::float8[], $4::text[]) AS t(d, a, c)
+       ON CONFLICT (page_id, day, source) DO UPDATE SET amount = excluded.amount, currency = COALESCE(excluded.currency, page_earnings.currency)`,
+      [pageId, all.map((r) => r.day), all.map((r) => r.amount), all.map((r) => r.currency), ALL],
+    );
+  }
+  const mine = new Map(totals.map((r) => [r.day, r.amount]));
+  const ratio = (last: number) => {
+    const rows = all.filter((r) => mine.has(r.day) && Date.parse(r.day) >= until - (last + 1) * DAY);
+    const part = rows.reduce((n, r) => n + mine.get(r.day)!, 0);
+    return part > 0 ? Number((rows.reduce((n, r) => n + r.amount, 0) / part).toPrecision(3)) : null;
+  };
+  console.info(JSON.stringify({ event: "earnings_all", page: pageId, ok: true, days: all.length, ratio90: ratio(DAYS), ratio28: ratio(28) }));
+  return all.some((r) => r.amount > 0);
 }
 
 /**
@@ -284,13 +299,14 @@ export async function syncEarnings(pageId: string, token: string, problem: Probl
       [pageId, rows.map((r) => r.day), rows.map((r) => r.source), rows.map((r) => r.amount), rows.map((r) => r.currency)],
     );
   }
+  const totals = rows.filter((r) => r.source === "total");
+  // A Page can earn from Stars or Subscriptions without being in Content Monetization.
+  if ((state === "ok" || state === "none") && (await syncAll(pageId, token, totals, until)) && state === "none") state = "ok";
   if (state) await q("UPDATE pages SET earnings_state = $2, earnings_synced_at = now() WHERE id = $1", [pageId, state]);
-  if (state === "ok") {
-    const totals = rows.filter((r) => r.source === "total");
+  if (state === "ok" && totals.length) {
     const days = totals.map((r) => r.day).sort();
     console.info(JSON.stringify({ event: "earnings_days", page: pageId, days: days.length, first: days[0] ?? null, last: days.at(-1) ?? null }));
     await syncSources(pageId, token, totals, until);
-    await compareOther(pageId, token, totals, until);
     await syncPostEarnings(pageId, token);
   }
   return state;
@@ -299,7 +315,7 @@ export async function syncEarnings(pageId: string, token: string, problem: Probl
 /** Of these Pages, the ones with an amount stored: Home's band has a fifth figure for them. */
 export async function pagesWithEarnings(pageIds: string[]): Promise<Set<string>> {
   if (!pageIds.length) return new Set();
-  const rows = await q<{ id: string }>("SELECT DISTINCT page_id AS id FROM page_earnings WHERE page_id = ANY($1) AND source = 'total'", [pageIds]);
+  const rows = await q<{ id: string }>("SELECT DISTINCT page_id AS id FROM page_earnings WHERE page_id = ANY($1) AND source IN ('total', $2)", [pageIds, ALL]);
   return new Set(rows.map((r) => r.id));
 }
 
@@ -312,8 +328,6 @@ export interface EarningsPost {
   format: "reel" | "video";
   views: number | null;
   earnings: number;
-  /** The amount for each 1,000 views; null without views. */
-  perThousand: number | null;
   permalink: string | null;
   /** The movie in this app, when the post went out from here. */
   batchId: string | null;
@@ -327,11 +341,14 @@ export interface Earnings {
   through: string | null;
   currency: string | null;
   days: Period;
+  /** What `total` counts: every programme Facebook pays the Page from, or Content Monetization alone when that is all it shared. */
+  basis: "all" | "content";
   total: { value: number | null; previous: number | null; change: number | null };
-  /** The amount for each 1,000 views of the Page in the same days; null without either. */
-  perThousand: number | null;
-  series: { day: string; value: number }[];
-  /** Facebook's own split of the amount, largest first. Empty when it gave none. */
+  /** The total's two parts, when it counts every programme and they agree: Content Monetization, and the rest. */
+  parts: { content: number; other: number; contentChange: number | null; otherChange: number | null } | null;
+  /** Each day's amount; `content` is the Content Monetization inside it, when the total counts every programme. */
+  series: { day: string; value: number; content: number | null }[];
+  /** Facebook's own split of Content Monetization, largest first. Empty when it gave none. */
   sources: { source: string; amount: number }[];
   /** Posts with an amount of their own, largest first. Empty when Facebook gave none. */
   posts: EarningsPost[];
@@ -347,51 +364,60 @@ export async function earnings(pageId: string, days: Period, figureOnly = false)
   const page = await one<{ state: EarningsState | null; at: Date | null }>("SELECT earnings_state AS state, earnings_synced_at AS at FROM pages WHERE id = $1", [pageId]);
   // Facebook counts a day's earnings some days late. Every window ends at the last day it has counted, not today, so
   // a period is never short of its newest days and compares like with like.
+  const basis: Earnings["basis"] = (await one("SELECT 1 FROM page_earnings WHERE page_id = $1 AND source = $2 LIMIT 1", [pageId, ALL])) ? "all" : "content";
+  const main = basis === "all" ? ALL : "total";
   const span = await one<{ last: string | null; first: string | null; currency: string | null }>(
     `SELECT to_char(max(day), 'YYYY-MM-DD') AS last, to_char(min(day), 'YYYY-MM-DD') AS first,
             (SELECT currency FROM page_earnings WHERE page_id = $1 AND currency IS NOT NULL ORDER BY day DESC LIMIT 1) AS currency
-     FROM page_earnings WHERE page_id = $1 AND source = 'total'`,
-    [pageId],
+     FROM page_earnings WHERE page_id = $1 AND source = $2`,
+    [pageId, main],
   );
   const through = span?.last ?? null;
-  const sum = async (fromDaysBefore: number, toDaysBefore: number) =>
+  const sum = async (source: string, fromDaysBefore: number, toDaysBefore: number) =>
     through
       ? ((
           await one<{ total: number | null }>(
             `SELECT sum(amount)::float8 AS total FROM page_earnings
-             WHERE page_id = $1 AND source = 'total' AND day > $2::date - $3::int AND day <= $2::date - $4::int`,
-            [pageId, through, fromDaysBefore, toDaysBefore],
+             WHERE page_id = $1 AND source = $5 AND day > $2::date - $3::int AND day <= $2::date - $4::int`,
+            [pageId, through, fromDaysBefore, toDaysBefore, source],
           )
         )?.total ?? null)
       : null;
-  const [value, previous] = await Promise.all([sum(days, 0), sum(days * 2, days)]);
+  const [value, previous, content, contentBefore] = await Promise.all([sum(main, days, 0), sum(main, days * 2, days), basis === "all" ? sum("total", days, 0) : null, basis === "all" ? sum("total", days * 2, days) : null]);
   // A change only against a whole earlier period: with less stored than that, the comparison would flatter.
   const wholeBefore = !!through && !!span?.first && Date.parse(span.first) <= Date.parse(through) - (days * 2 - 1) * DAY;
+  const change = (now: number | null, before: number | null) => (now !== null && before !== null && before > 0 && wholeBefore ? (now - before) / before : null);
+  // The parts only when they agree: Content Monetization can't be more than everything (half a cent of rounding aside).
+  const agree = value !== null && content !== null && value - content > -0.005;
   const out: Earnings = {
     state: page?.state ?? null,
     syncedAt: page?.at ? page.at.toISOString() : null,
     through,
     currency: span?.currency ?? null,
     days,
-    total: { value, previous, change: value !== null && previous && wholeBefore ? (value - previous) / previous : null },
-    perThousand: null,
+    basis,
+    total: { value, previous, change: change(value, previous) },
+    parts: agree
+      ? { content: content!, other: Math.max(0, value! - content!), contentChange: change(content, contentBefore), otherChange: change(value! - content!, previous !== null && contentBefore !== null ? previous - contentBefore : null) }
+      : null,
     series: [],
     sources: [],
     posts: [],
   };
   if (figureOnly) return out;
-  const [series, sources, views, posts] = await Promise.all([
-    q<{ day: string; value: number }>(
-      `SELECT to_char(day, 'YYYY-MM-DD') AS day, amount::float8 AS value FROM page_earnings
-       WHERE page_id = $1 AND source = 'total' AND day > $3::date - $2::int ORDER BY day`,
-      [pageId, days, through],
+  const [series, sources, posts] = await Promise.all([
+    q<{ day: string; value: number; content: number | null }>(
+      `SELECT to_char(day, 'YYYY-MM-DD') AS day, max(amount) FILTER (WHERE source = $4)::float8 AS value,
+              ${out.parts ? "max(amount) FILTER (WHERE source = 'total')::float8" : "NULL::float8"} AS content
+       FROM page_earnings WHERE page_id = $1 AND source IN ('total', $4) AND day > $3::date - $2::int AND day <= $3::date
+       GROUP BY day HAVING max(amount) FILTER (WHERE source = $4) IS NOT NULL ORDER BY day`,
+      [pageId, days, through, main],
     ),
     q<{ source: string; amount: number }>(
       `SELECT source, sum(amount)::float8 AS amount FROM page_earnings
-       WHERE page_id = $1 AND source <> 'total' AND day > $3::date - $2::int GROUP BY source HAVING sum(amount) > 0 ORDER BY 2 DESC LIMIT 8`,
-      [pageId, days, through],
+       WHERE page_id = $1 AND source NOT IN ('total', $4) AND day > $3::date - $2::int AND day <= $3::date GROUP BY source HAVING sum(amount) > 0 ORDER BY 2 DESC LIMIT 8`,
+      [pageId, days, through, ALL],
     ),
-    one<{ total: number | null }>("SELECT sum(value)::float8 AS total FROM page_daily WHERE page_id = $1 AND metric = 'views' AND day > $3::date - $2::int AND day <= $3::date", [pageId, days, through]),
     q<{ id: string; title: string | null; format: "reel" | "video"; views: number | null; earnings: number; permalink: string | null; batch_id: string | null }>(
       `SELECT p.id, p.title, p.format, p.views::float8 AS views, p.earnings::float8 AS earnings, p.permalink,
               (SELECT b.id FROM batches b WHERE b.fb_video_id = p.id AND b.page_id = p.page_id LIMIT 1) AS batch_id
@@ -402,7 +428,6 @@ export async function earnings(pageId: string, days: Period, figureOnly = false)
   ]);
   out.series = series;
   out.sources = sources;
-  out.perThousand = value !== null && views?.total ? (value / views.total) * 1000 : null;
-  out.posts = posts.map((p) => ({ id: p.id, title: p.title, format: p.format, views: p.views, earnings: p.earnings, perThousand: p.views ? (p.earnings / p.views) * 1000 : null, permalink: p.permalink, batchId: p.batch_id }));
+  out.posts = posts.map((p) => ({ id: p.id, title: p.title, format: p.format, views: p.views, earnings: p.earnings, permalink: p.permalink, batchId: p.batch_id }));
   return out;
 }

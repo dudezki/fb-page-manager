@@ -79,7 +79,7 @@ const realFetch = globalThis.fetch;
 const DAY = 86_400_000;
 /** What the stand-in answers for the Page's earnings: amounts per day, nothing, or a refusal. */
 /** `posts`: what each post earned to date; null for an empty answer, absent for an error. */
-let fb: { earnings: "amounts" | "empty" | "denied" | "broken"; perDay: number; asked: string[]; posts: Record<string, number | null>; sources: Record<string, number> | "refused"; ownIds: Record<string, string> };
+let fb: { earnings: "amounts" | "empty" | "denied" | "broken"; perDay: number; asked: string[]; posts: Record<string, number | null>; sources: Record<string, number> | "refused"; ownIds: Record<string, string>; all: number | "refused" | null };
 const state = async () => (await db.one<{ s: string | null; probed: Date | null }>("SELECT earnings_state AS s, earnings_probed_at AS probed FROM pages WHERE id = $1", [PAGE]))!;
 
 before(async () => {
@@ -97,6 +97,14 @@ before(async () => {
     fb.asked.push(`${url.pathname.split("/").slice(2).join("/")}?${metric}${url.searchParams.get("breakdown") ? `&${url.searchParams.get("breakdown")}` : ""}`);
     if (url.searchParams.get("fields") === "post_id") return Response.json(fb.ownIds[url.pathname.split("/").pop()!] ? { post_id: fb.ownIds[url.pathname.split("/").pop()!], id: "x" } : { id: "x" });
     if (!metric.includes("earnings")) return Response.json({ data: [] });
+    if (metric === "monetization_approximate_earnings") {
+      // Every programme together: a bare number a day, an empty list, or a refusal.
+      if (fb.all === null) return Response.json({ data: [] });
+      if (fb.all === "refused") return Response.json({ error: { message: "(#100) The value must be a valid insights metric", code: 100 } }, { status: 400 });
+      const values: Record<string, unknown>[] = [];
+      for (let t = Date.parse(`${url.searchParams.get("since")}T08:00:00Z`) + DAY; t <= Date.parse(`${url.searchParams.get("until")}T08:00:00Z`); t += DAY) values.push({ value: fb.all, end_time: new Date(t).toISOString() });
+      return Response.json({ data: [{ name: metric, period: "day", values }] });
+    }
     const post = /^\/v[\d.]+\/\d+_(\w+)\/insights$/.exec(url.pathname)?.[1];
     if (post) {
       const answer = fb.posts[post];
@@ -124,7 +132,7 @@ before(async () => {
   }) as typeof fetch;
 });
 beforeEach(async () => {
-  fb = { earnings: "amounts", perDay: 2, asked: [], posts: {}, sources: {}, ownIds: {} };
+  fb = { earnings: "amounts", perDay: 2, asked: [], posts: {}, sources: {}, ownIds: {}, all: null };
   if (!TEST_DB) return;
   await db.q("DELETE FROM page_earnings");
   await db.q("DELETE FROM posts");
@@ -162,7 +170,7 @@ test("the amount for each 1,000 views uses the Page's views of the same days", {
   const e = await earnings(PAGE, 7);
   assert.equal(e.series.length, 7);
   assert.equal(e.total.value, 14);
-  assert.equal(e.perThousand, 2);
+  assert.deepEqual([e.basis, e.parts], ["content", null]);
 });
 
 test("a Page outside Content Monetization ends as none, a refusal as denied, and neither is a sync problem", { skip }, async () => {
@@ -246,7 +254,7 @@ test("each recent post gets its own amount; one Facebook won't answer for keeps 
   const stored = await db.q<{ id: string; e: number | null }>("SELECT id, earnings::float8 AS e FROM posts ORDER BY id");
   assert.deepEqual(stored.map((r) => [r.id, r.e]), [["911", 12], ["912", 30], ["913", 7], ["914", null], ["915", null]]);
   const e = await earnings(PAGE, 28);
-  assert.deepEqual(e.posts.map((p) => [p.id, p.earnings, p.perThousand]), [["912", 30, 30], ["913", 7, 14], ["911", 12, 3]].sort((a, b) => (b[1] as number) - (a[1] as number)));
+  assert.deepEqual(e.posts.map((p) => [p.id, p.earnings]), [["912", 30], ["911", 12], ["913", 7]]);
   assert.deepEqual((await earnings(PAGE, 7)).posts.map((p) => p.id), ["911", "913"]);
 });
 
@@ -295,4 +303,44 @@ test("a period ends on the last day Facebook counted, so late days don't read as
 test("a micro amount is a millionth of a cent: what Facebook's own dashboard shows", () => {
   // 13 November 2026, as stored: 35 cents and a little, which the app had shown as $35.
   assert.equal(readAmount({ currency: "USD", microAmount: 35_001_300 })!.amount, 0.350013);
+});
+
+test("with every programme's figure, that is the total, and Content Monetization is one part of it", { skip }, async () => {
+  fb.all = 5;
+  fb.sources = { reel: 1.5, image: 0.5 };
+  assert.equal(await syncEarnings(PAGE, "t", () => {}), "ok");
+  const e = await earnings(PAGE, 28);
+  assert.deepEqual([e.basis, e.total.value, e.parts], ["all", 140, { content: 56, other: 84, contentChange: 0, otherChange: 0 }]);
+  assert.deepEqual(e.series[0] && [e.series[0].value, e.series[0].content], [5, 2]);
+  assert.equal(e.series.length, 28);
+  assert.deepEqual(e.sources, [{ source: "reel", amount: 42 }, { source: "image", amount: 14 }], "the split is Content Monetization's own");
+  assert.equal((await earningsFigure(PAGE)).value, 140);
+  assert.equal(e.total.change, 0, "compared with the 28 days before, of the same figure");
+});
+
+test("every programme's figure refused or absent leaves Content Monetization as it was", { skip }, async () => {
+  fb.all = "refused";
+  const problems: string[] = [];
+  assert.equal(await syncEarnings(PAGE, "t", (l) => problems.push(l)), "ok");
+  const e = await earnings(PAGE, 28);
+  assert.deepEqual([problems, e.basis, e.total.value, e.parts], [[], "content", 56, null]);
+});
+
+test("a total smaller than its part shows no parts", { skip }, async () => {
+  fb.all = 1;
+  await syncEarnings(PAGE, "t", () => {});
+  const e = await earnings(PAGE, 28);
+  assert.deepEqual([e.basis, e.total.value, e.parts, e.series[0]?.content], ["all", 28, null, null]);
+});
+
+test("a Page that earns only outside Content Monetization still has earnings", { skip }, async () => {
+  fb.earnings = "empty";
+  fb.all = 3;
+  assert.equal(await syncEarnings(PAGE, "t", () => {}), "ok");
+  const e = await earnings(PAGE, 7);
+  assert.deepEqual([e.basis, e.total.value, e.parts], ["all", 21, null]);
+  // Nothing earned anywhere: still outside.
+  await db.q("DELETE FROM page_earnings");
+  fb.all = 0;
+  assert.equal(await syncEarnings(PAGE, "t", () => {}), "none");
 });

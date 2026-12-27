@@ -217,13 +217,17 @@ export interface Earnings {
   through: string | null;
   currency: string | null;
   days: EarningsPeriod;
+  /** What `total` counts: every programme Facebook pays the Page from, or Content Monetization alone. */
+  basis: "all" | "content";
   total: MetricChange;
-  perThousand: number | null;
-  series: { day: string; value: number }[];
-  /** Facebook's own split, largest first; empty when it gave none. */
+  /** The total's two parts, when it counts every programme: Content Monetization, and the rest. */
+  parts: { content: number; other: number; contentChange: number | null; otherChange: number | null } | null;
+  /** Each day's amount; `content` is the Content Monetization inside it. */
+  series: { day: string; value: number; content: number | null }[];
+  /** Facebook's own split of Content Monetization, largest first; empty when it gave none. */
   sources: { source: string; amount: number }[];
   /** Posts with an amount of their own, largest first; empty when Facebook gave none. */
-  posts: { id: string; title: string | null; format: "reel" | "video"; views: number | null; earnings: number; perThousand: number | null; permalink: string | null; batchId: string | null }[];
+  posts: { id: string; title: string | null; format: "reel" | "video"; views: number | null; earnings: number; permalink: string | null; batchId: string | null }[];
 }
 
 /** One person's uploads across every Page over the last 28 days (the super admin included). */
