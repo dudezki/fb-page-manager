@@ -1,7 +1,7 @@
 import type { User } from "../auth.js";
 import { config } from "../config.js";
 import { one, q } from "../db.js";
-import { addSentItem, clearDraft, refreshThread, upsertItems, upsertThread, type ItemInput, type Thread } from "../inbox/store.js";
+import { addSentItem, clearDraft, dropYouTubeNotes, refreshThread, upsertItems, upsertThread, type ItemInput, type Thread } from "../inbox/store.js";
 import { InboxError } from "../inbox/sync.js";
 import { currentWorkspace, inWorkspace } from "../workspace.js";
 import { openWorkspaces, youtubeOpen } from "./access.js";
@@ -119,6 +119,7 @@ export async function syncYouTubeComments(pageId: string, o: { minSeconds?: numb
       await refreshThread(row.id, { created: row.created, initialUnread: !last.fromPage, newFanItems: fresh });
     }
     await q(`DELETE FROM inbox_threads WHERE page_id = $1 AND source = 'youtube' AND last_activity_at < now() - ${KEEP_DAYS} * interval '1 day' AND NOT (fb_id = ANY($2))`, [pageId, threads.map((t) => t.id)]);
+    await dropYouTubeNotes([pageId]);
     await q("UPDATE youtube_channels SET comments_synced_at = now(), comments_error = NULL WHERE id = $1", [c.id]);
   } catch (e) {
     await q("UPDATE youtube_channels SET comments_error = $2 WHERE id = $1", [c.id, inWords(e)]).catch(() => {});

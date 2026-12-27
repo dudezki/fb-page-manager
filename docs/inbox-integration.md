@@ -87,6 +87,7 @@ POST /{page-id}/messages
 
 Five bars and up to three reply tips in the person panel (Figma 65, `server/src/inbox/chatStyle.ts`). "Read the chat" and "Update" make one AI request that fills them and proposes notes.
 
+- **Facebook only:** never for people who comment on YouTube. See [youtube.md](youtube.md).
 - **What it reads:** the last 200 messages between the person and the Page. It needs 10 from the person; with 3 to 9, only notes are read. Notes still come only from messages that are new since the last kept reading.
 - **What is stored:** `inbox_person_notes.chat_style` holds levels, short reasons, tips, and the ids of the messages behind each bar, not their text. A bar with no real message behind it is left out.
 - **Interest** is counted, not read by the AI: days they wrote in the last 14.

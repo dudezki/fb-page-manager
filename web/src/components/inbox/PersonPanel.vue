@@ -70,6 +70,8 @@ const job = useAiJob();
 const reading = computed(() => job.state.value === "working");
 const insight = ref(props.detail.insight);
 const style = ref(props.detail.chatStyle);
+/** The AI never describes YouTube commenters or suggests notes on them: YouTube's rules. The team can still write notes. */
+const aiReads = computed(() => props.detail.thread.source !== "youtube");
 const enough = computed(() => !!style.value.reading || style.value.have >= style.value.needed);
 const found = ref<Insight | null>(null);
 const note = ref<string | null>(null);
@@ -187,7 +189,7 @@ const canNote = computed(() => !!props.detail.thread.personId);
 
     <hr v-if="p.messages || p.comments" class="border-line" :class="inDrawer ? '-mx-5' : '-mx-4'" />
 
-    <template v-if="canNote">
+    <template v-if="canNote && aiReads">
       <section class="flex flex-col gap-2" aria-labelledby="style-h">
         <ReadHeading v-if="enough" id="style-h" title="Chat psychology" :action="action" :again="updating" :done="done" :job="job" @read="read" @stop="ctl?.abort()" />
         <h3 v-else id="style-h" class="flex min-h-6 items-center text-small font-medium text-fg-2">Chat psychology</h3>
@@ -204,7 +206,7 @@ const canNote = computed(() => !!props.detail.thread.personId);
     </template>
 
     <section v-if="canNote" class="flex flex-col gap-2" aria-labelledby="notes-h">
-      <h3 v-if="enough" id="notes-h" class="flex min-h-6 items-center text-small font-medium text-fg-2">Notes for replies</h3>
+      <h3 v-if="enough || !aiReads" id="notes-h" class="flex min-h-6 items-center text-small font-medium text-fg-2">Notes for replies</h3>
       <ReadHeading v-else id="notes-h" title="Notes for replies" :action="action" :again="updating" :job="job" @read="read" @stop="ctl?.abort()" />
 
       <template v-if="found">
@@ -234,7 +236,7 @@ const canNote = computed(() => !!props.detail.thread.personId);
         @blur="flush"
       />
 
-      <template v-if="!enough">
+      <template v-if="!enough && aiReads">
         <AiStatus v-if="job.state.value === 'failed'" state="failed" :label="job.label.value" class="h-auto! whitespace-normal!" @retry="read" />
         <p v-if="note" role="status" class="text-cap text-fg-2">{{ note }}</p>
         <p v-else-if="canRead && updating" class="tnum text-cap text-fg-2">{{ newItems }} new message{{ newItems === 1 ? "" : "s" }} since the AI last read this chat.</p>
