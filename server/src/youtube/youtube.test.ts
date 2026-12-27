@@ -1590,6 +1590,65 @@ test("a movie that keeps its own words on YouTube says so, until YouTube gets wo
   ai.words = null;
 });
 
+test("a movie's words are written in one go, with YouTube's tags, and a rewrite waits to be kept", { skip }, async () => {
+  await connect();
+  const id = await movie();
+  await q("UPDATE batches SET caption = '', hashtags = '[]', description = 'A ferryman waits.' WHERE id = $1", [id]);
+  const write = (body: object = {}, who = "owner") => call(who, "POST", `/api/batches/${id}/words`, body);
+  const keep = (who = "owner") => call(who, "POST", `/api/batches/${id}/words/keep`);
+  const kept = async () => (await call("owner", "GET", wordsAt(`?movie=${id}`))).body.words;
+  const ONE = { caption: " The boat leaves. ", hashtags: ["#Boat", "Film", "#boat"], checks: [{ label: "Hook", passed: true, note: "Fine." }], titles: ["The Last Boat", "x".repeat(120), "Would You Board?"], tags: ["last boat", "b", "night #film"] };
+  ai.words = ONE;
+  ai.asked = [];
+  const first = await write({ tags: true });
+  assert.equal(first.status, 200, first.text);
+  assert.match(ai.asked.at(-1)!, /A ferryman waits\./);
+  assert.equal(first.body.next, null, "nothing was there, so it is kept at once");
+  assert.equal(first.body.batch.caption, "The boat leaves.");
+  assert.deepEqual(first.body.batch.hashtags, ["#Boat", "#Film"]);
+  assert.equal(first.body.batch.captionDraft, 1);
+  assert.deepEqual(first.body.batch.wordsAi, { titles: ["The Last Boat", "Would You Board?"], model: first.body.batch.wordsAi.model, costUsd: 0.004 });
+  assert.equal("prompt" in first.body.batch.wordsAi, false);
+  assert.deepEqual(first.body.youtube.tags, ["last boat", "night film"]);
+  assert.equal(first.body.youtube.follows, true);
+  assert.equal(first.body.youtube.from.text, "The boat leaves.\n\n#Boat #Film", "as the page reads the caption, so the tags don't look outdated");
+  assert.deepEqual(await kept(), first.body.youtube);
+
+  // A caption is there now: the next version waits.
+  ai.words = { ...ONE, caption: "Shorter.", tags: ["other"] };
+  const again = await write({ change: "Make it shorter", tags: true, current: { caption: "The boat leaves, typed.", hashtags: ["#Boat"] } });
+  assert.equal(again.status, 200, again.text);
+  assert.match(ai.asked.at(-1)!, /The boat leaves, typed\.[\s\S]*Make it shorter/);
+  assert.equal(again.body.batch.caption, "The boat leaves.", "not replaced yet");
+  assert.equal(again.body.next.caption, "Shorter.");
+  assert.equal(again.body.youtube, null);
+  assert.deepEqual((await kept()).tags, ["last boat", "night film"]);
+  assert.equal((await keep("stranger")).status, 404);
+  const done = await keep();
+  assert.equal(done.status, 200, done.text);
+  assert.equal(done.body.batch.caption, "Shorter.");
+  assert.equal(done.body.batch.captionDraft, 2);
+  assert.deepEqual(done.body.youtube.tags, ["other"]);
+  assert.equal((await keep()).status, 409, "kept once");
+
+  // The prompt holds the Page's instruction: the super admin's to read.
+  const prompt = await call("owner", "GET", `/api/batches/${id}/words/prompt`);
+  assert.match(prompt.body.prompt, /Make it shorter/);
+  assert.equal((await call("helper", "GET", `/api/batches/${id}/words/prompt`)).status, 403);
+
+  // Words YouTube has of its own are left alone, and no tags are asked for.
+  assert.equal((await call("owner", "PUT", wordsAt("/follows"), { movie: id, follows: false })).status, 200);
+  ai.words = { ...ONE, caption: "Third.", tags: ["never kept"] };
+  assert.equal((await write({ change: "Again", tags: true })).body.next.tags.length, 0);
+  assert.equal((await keep()).body.youtube, null);
+  assert.deepEqual((await kept()).tags, ["other"]);
+
+  assert.equal((await write({ nonsense: true })).status, 400);
+  await q("UPDATE batches SET caption = '', description = '' WHERE id = $1", [id]);
+  assert.equal((await write()).status, 400, "nothing to write from");
+  ai.words = null;
+});
+
 test("the YouTube words don't wait for the model to think, and say when it took too long", { skip }, async () => {
   await connect();
   const write = () => call("owner", "POST", wordsAt(), { video: "4002", title: "T", text: "Caption" });

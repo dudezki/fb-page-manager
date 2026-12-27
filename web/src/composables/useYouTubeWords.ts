@@ -72,6 +72,21 @@ export function useYouTubeWords(target: () => WordsFor | null, source: () => { t
     else edits.value.tags = [...w.tags];
   }
 
+  /** With the movie's own words the tags come with them (Figma 107): only a movie that has a caption and no tags starts by itself. */
+  const mayStart = () => own.value || !!source().text.trim();
+  /** Words written elsewhere for this video: the tags that came with the movie's words. */
+  function take(words: SavedWords) {
+    const ctl = running;
+    running = null;
+    ctl?.abort();
+    looked = true;
+    saved.value = words;
+    next.value = null;
+    reason.value = "";
+    if (!own.value || !touched.value) fill(words);
+    state.value = "ready";
+  }
+
   async function look() {
     running?.abort();
     running = null;
@@ -95,7 +110,7 @@ export function useYouTubeWords(target: () => WordsFor | null, source: () => { t
         state.value = "ready";
       } else {
         state.value = "none";
-        if (source().readable) void write();
+        if (source().readable && mayStart()) void write();
       }
     } catch (e) {
       if (key.value !== at) return;
@@ -209,7 +224,7 @@ export function useYouTubeWords(target: () => WordsFor | null, source: () => { t
   // The first caption was saved: now there is something to read.
   watch(
     () => source().settled,
-    (on) => on && state.value === "none" && looked && !touched.value && void write(),
+    (on) => on && state.value === "none" && looked && !touched.value && mayStart() && void write(),
   );
   onBeforeUnmount(() => {
     const ctl = running;
@@ -236,5 +251,5 @@ export function useYouTubeWords(target: () => WordsFor | null, source: () => { t
     description: bytesOf(fullDescription.value) > DESCRIPTION_MAX_BYTES,
     tags: tagsLength(tags.value) > TAGS_MAX,
   }));
-  return { state, saved, next, change, startedAt, reason, late, title, description, hashtags, tags, touched, outdated, readable: computed(() => source().readable), tooLong, fullDescription, own, titles, problem, write, stop, keep, undo, reset, setOwn, swapTitle };
+  return { state, saved, next, change, startedAt, reason, late, title, description, hashtags, tags, touched, outdated, readable: computed(() => source().readable), captioned: computed(() => !!source().text.trim()), tooLong, fullDescription, own, titles, problem, write, stop, keep, undo, reset, setOwn, swapTitle, take };
 }

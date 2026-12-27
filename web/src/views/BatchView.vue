@@ -2,14 +2,15 @@
 import AiLabelSwitch from "../components/AiLabelSwitch.vue";
 import CaptionRating from "../components/CaptionRating.vue";
 import CaptionTools from "../components/CaptionTools.vue";
+import WordsAi from "../components/WordsAi.vue";
 import { styledInHook } from "../lib/fancyText";
-import { computed, nextTick, onUnmounted, reactive, ref, watch } from "vue";
+import { computed, nextTick, onUnmounted, ref, watch } from "vue";
 import { RouterLink, useRouter } from "vue-router";
-import { type AiRequestRef, api, mediaUrl, type Batch, type FacebookStatus, type Preflight, type Slots } from "../api";
+import { api, mediaUrl, type Batch, type FacebookStatus, type Preflight, type Slots } from "../api";
 import Icon from "../components/Icon.vue";
 import StatusBar from "../components/StatusBar.vue";
-import AiStatus from "../components/AiStatus.vue";
-import { useAiJob } from "../composables/useAiJob";
+import { rewriteDiff } from "../lib/wordDiff";
+import { useMovieWords } from "../composables/useMovieWords";
 import MovieSkeleton from "../components/skeletons/MovieSkeleton.vue";
 import { useSkeleton } from "../composables/useSkeleton";
 import MovieThumbnailDrawer from "../components/MovieThumbnailDrawer.vue";
@@ -31,7 +32,6 @@ import { useInstagramCopy } from "../composables/useInstagramCopy";
 import { useYouTubeCopy } from "../composables/useYouTubeCopy";
 import { captionProblem } from "../lib/instagramApi";
 import { cleanHashtag, TITLE_MAX, visibilityName } from "../lib/youtubeApi";
-import AiKeyNotice from "../components/AiKeyNotice.vue";
 import { useAiReady } from "../lib/aiReady";
 import { uploadFile } from "../upload";
 import { isAway, onBack } from "../lib/attention";
@@ -50,7 +50,6 @@ const skeleton = useSkeleton(() => !batch.value && !notFound.value);
 const error = ref<string | null>(null);
 const saving = ref(false);
 const savedAt = ref<number | null>(null);
-const generating = ref<null | "new" | "shorter" | "stronger_hook">(null);
 const publishing = ref(false);
 const confirmOpen = ref(false);
 const pickedTime = ref<string>(""); // datetime-local value
@@ -206,44 +205,8 @@ async function save(): Promise<boolean> {
   }
 }
 
-// The AI-at-work chip for the caption, and a key that replays the reveal when a new caption lands.
-const captionJob = reactive(useAiJob());
+// A key that replays the reveal when a new caption lands.
 const captionReveal = ref(0);
-/** The request behind the caption just written on this movie, to rate it. */
-const captionRequest = ref<(AiRequestRef & { batchId: string }) | null>(null);
-let lastRefinement: "shorter" | "stronger_hook" | undefined;
-// Steps in the order the request does the work; the last one holds until the answer arrives.
-const jobSteps = {
-  new: ["Reading your description…", "Thinking of a hook…", "Writing the caption…", "Picking hashtags…"],
-  shorter: ["Reading the caption…", "Trimming it down…", "Keeping the hook…"],
-  stronger_hook: ["Reading the caption…", "Trying sharper openings…", "Rewriting the first line…"],
-} as const;
-
-async function generate(refinement?: "shorter" | "stronger_hook") {
-  if (!batch.value) return;
-  if (!(await save())) return;
-  lastRefinement = refinement;
-  generating.value = refinement ?? "new";
-  captionJob.start([...jobSteps[generating.value]]);
-  error.value = null;
-  try {
-    captionRequest.value = null;
-    const r = await api.caption(batch.value.id, refinement);
-    captionRequest.value = r.request && { ...r.request, batchId: r.batch.id };
-    batch.value = r.batch;
-    preflight.value = r.preflight;
-    store.upsertBatch(r.batch);
-    form.value.caption = r.batch.caption;
-    form.value.hashtagText = r.batch.hashtags.join(" ");
-    captionReveal.value++;
-    captionJob.done("Caption ready");
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
-    captionJob.fail("Couldn't write it");
-  } finally {
-    generating.value = null;
-  }
-}
 
 watch(
   () => form.value.pageId,
@@ -299,10 +262,39 @@ const youtubeFollows = computed(() => youtubeOn.value && !youtube.words.own.valu
 const instagramFollows = computed(() => instagram.active.value && !instagram.ownWords.value);
 const titleLength = computed(() => [...form.value.title.trim()].length);
 const titleLimit = computed(() => (youtubeFollows.value ? TITLE_MAX : TITLE_LIMIT));
-/** Titles AI wrote, to swap in for every place. */
-const otherTitles = computed(() => (youtubeFollows.value ? youtube.words.titles.value.filter((t) => t !== form.value.title.trim()) : []));
+// The words by AI, in one go (Figma 107): caption, hashtags, checks and titles, and YouTube's tags while it takes these words.
+const movieWords = useMovieWords({
+  id: () => batch.value?.id ?? null,
+  current: () => ({ caption: form.value.caption, hashtags: hashtags.value }),
+  tags: () => youtubeFollows.value,
+  before: save,
+  took(r) {
+    batch.value = r.batch;
+    preflight.value = r.preflight;
+    store.upsertBatch(r.batch);
+    form.value.caption = r.batch.caption;
+    form.value.hashtagText = r.batch.hashtags.join(" ");
+    captionReveal.value++;
+    if (r.youtube) youtube.words.take(r.youtube);
+  },
+});
+const writing = computed(() => movieWords.state.value === "writing");
+/** A rewrite that waits for Keep or Undo. */
+const nextWords = computed(() => movieWords.next.value);
+/** Who wrote the words that are there, for the AI line. Older captions only kept who. */
+const wordsMade = computed(() => batch.value?.wordsAi ?? (batch.value?.captionGeneratedAt && batch.value.captionProvider ? { by: batch.value.captionProvider } : null));
+/** Titles AI wrote, to swap in for every place. The one swapped out takes the other's place, for this visit. */
+const titleChoices = ref<string[]>([]);
+watch(
+  () => `${batch.value?.id}\n${batch.value?.wordsAi?.titles.join("\n") ?? ""}`,
+  () => (titleChoices.value = [...(batch.value?.wordsAi?.titles ?? [])]),
+  { immediate: true },
+);
+const otherTitles = computed(() => (titleChoices.value.length ? titleChoices.value : youtubeFollows.value ? youtube.words.titles.value : []).filter((t) => t !== form.value.title.trim()));
 function useTitle(t: string) {
-  youtube.words.swapTitle(t, form.value.title);
+  const was = form.value.title.trim();
+  if (titleChoices.value.length) titleChoices.value = titleChoices.value.map((x) => (x === t ? was : x)).filter(Boolean);
+  else youtube.words.swapTitle(t, was);
   form.value.title = t;
   void save();
 }
@@ -581,17 +573,10 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
               maxlength="5000"
               @blur="save"
             />
-            <AiKeyNotice v-if="!aiReady" to="write captions with AI" class="mt-2" />
-            <div v-else class="mt-2 flex flex-wrap items-center gap-2">
-              <button type="button" class="btn btn-primary" :disabled="!!generating" @click="generate()">
-                <Icon name="sparkles" />
-                {{ batch.caption ? "Generate again" : "Generate caption" }}
-              </button>
-              <span class="text-cap text-fg-3">
-                Uses your Facebook system instruction ·
-                <RouterLink to="/settings" class="text-fg-2 underline hover:text-fg">Edit</RouterLink>
-              </span>
-            </div>
+            <p class="mt-2 text-cap text-fg-3">
+              AI writes the words from this, with your Facebook system instruction ·
+              <RouterLink to="/settings" class="text-fg-2 underline hover:text-fg">Edit</RouterLink>
+            </p>
           </div>
         </fieldset>
 
@@ -601,6 +586,16 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
             <p v-if="youtubeOn || instagram.active.value" class="text-cap text-fg-3">Written once for every place it is posted</p>
           </div>
           <PostTo v-if="store.isOwner && form.pageId" :youtube="youtube" :instagram="instagram" :page-id="form.pageId" />
+          <WordsAi
+            :words="movieWords"
+            :movie="batch.id"
+            :ready="aiReady"
+            :described="!!form.description.trim()"
+            :captioned="!!form.caption.trim()"
+            :made="wordsMade"
+            :tags="youtubeFollows"
+            :prompt="store.isOwner"
+          />
 
           <div class="min-w-0">
             <div class="mb-1.5 flex items-baseline justify-between gap-3">
@@ -620,21 +615,20 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
 
           <div class="flex flex-wrap items-center gap-2">
             <label for="caption" class="label mb-0 flex-1">Caption</label>
-            <CaptionTools :target="captionEl" :disabled="!!generating" />
-            <template v-if="aiReady">
-            <span class="mx-1 h-5 w-px bg-line-strong" aria-hidden="true" />
-            <button type="button" class="btn btn-ghost" :disabled="!batch.caption || !!generating" @click="generate('shorter')">Shorter</button>
-            <button type="button" class="btn btn-ghost" :disabled="!batch.caption || !!generating" @click="generate('stronger_hook')">Stronger hook</button>
-            </template>
+            <CaptionTools :target="captionEl" :disabled="writing || !!nextWords" />
           </div>
           <!-- While the AI writes, ghost lines fill the box; the new caption fades in from a slight blur. -->
-          <div v-if="generating" class="field min-h-[200px] space-y-3 py-4" aria-hidden="true">
+          <div v-if="writing" class="field min-h-[200px] space-y-3 py-4" aria-hidden="true">
             <span
               v-for="(w, i) in ['w-[94%]', 'w-[86%]', 'w-[60%]', '', 'w-[90%]', 'w-[72%]', 'w-[40%]']"
               :key="i"
               :class="w ? ['ai-ghost', w] : 'block h-1'"
             />
           </div>
+          <!-- A rewrite shows what changed before it takes the caption's place. -->
+          <p v-else-if="nextWords" class="field ai-reveal min-h-[200px] leading-relaxed whitespace-pre-wrap wrap-anywhere [border-color:var(--color-accent)]" tabindex="0" role="region" aria-label="New caption, with changes marked">
+            <template v-for="(r, i) in rewriteDiff(form.caption, nextWords.caption)" :key="i"><del v-if="r.removed" class="text-fg-3">{{ r.text }}</del><ins v-else-if="r.added" class="text-accent no-underline">{{ r.text }}</ins><template v-else>{{ r.text }}</template></template>
+          </p>
           <textarea
             v-else
             id="caption"
@@ -646,23 +640,14 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
             maxlength="10000"
             @blur="save"
           />
-          <p v-if="!generating && styledInHook(form.caption)" class="-mt-2 text-cap text-warn">
+          <p v-if="!writing && !nextWords && styledInHook(form.caption)" class="-mt-2 text-cap text-warn">
             Styled letters in the first 125 characters aren't found by Facebook search. Keep names and search words plain there.
           </p>
-          <AiStatus
-            v-if="captionJob.state"
-            class="-mt-2"
-            :state="captionJob.state"
-            :steps="captionJob.steps"
-            :label="captionJob.label"
-            :started-at="captionJob.startedAt"
-            @retry="generate(lastRefinement)"
-          />
-          <p v-else class="tnum -mt-2 text-cap text-fg-3">
-            {{ charCount }} characters
+          <p class="tnum -mt-2 text-cap text-fg-3">
+            {{ nextWords ? nextWords.caption.length : charCount }} characters
             <template v-if="batch.captionProvider"> · draft {{ batch.captionDraft }} by {{ batch.captionProvider }}</template>
           </p>
-          <CaptionRating v-if="captionRequest?.batchId === batch.id && !generating" :request="captionRequest" class="-mt-2" />
+          <CaptionRating v-if="movieWords.request.value?.batchId === batch.id && !writing" :request="movieWords.request.value" class="-mt-2" />
           <p v-if="captionForYouTube" class="-mt-2 flex min-w-0 flex-wrap items-center gap-x-2 text-cap">
             <YouTubeIcon :width="14" /><span class="text-bad">Too long for YouTube</span>
             <button type="button" class="ml-auto font-medium text-accent hover:underline max-md:min-h-[44px]" @click="youtube.words.setOwn(true)">Own words</button>
@@ -672,7 +657,11 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
             <button type="button" class="ml-auto font-medium text-accent hover:underline max-md:min-h-[44px]" @click="instagram.setOwn(true)">Own words</button>
           </p>
 
-          <div>
+          <div v-if="nextWords">
+            <p class="label">Hashtags</p>
+            <p class="field ai-reveal wrap-anywhere [border-color:var(--color-accent)]" tabindex="0" role="region" aria-label="New hashtags">{{ nextWords.hashtags.join(" ") || "None" }}</p>
+          </div>
+          <div v-else>
             <ChipsField
               v-model="hashtagList"
               label="Hashtags"
@@ -681,11 +670,12 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
               :clean="cleanHashtag"
               :split="/[\s,]+/"
               :max="HASHTAGS_LIMIT"
+              :disabled="writing"
             />
             <p v-if="badTags.length" class="mt-1 text-cap text-bad">Hashtags can't contain spaces or punctuation: {{ badTags.join(", ") }}</p>
           </div>
           <AiLabelSwitch v-model="aiLabel" what="video" />
-          <WordsPlatforms v-if="store.isOwner && form.pageId" :youtube="youtube" :instagram="instagram" />
+          <WordsPlatforms v-if="store.isOwner && form.pageId" :youtube="youtube" :instagram="instagram" :writing="writing && youtubeFollows" />
 
           <div v-if="batch.checks.length">
             <p class="label">Checks</p>
@@ -843,7 +833,7 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
         v-if="store.isOwner"
         type="button"
         class="btn btn-primary max-md:flex-[1.4]"
-        :disabled="publishing || !!generating || !form.caption.trim()"
+        :disabled="publishing || writing || !!nextWords || !form.caption.trim()"
         @click="openConfirm"
       >
         <Icon :name="mode === 'now' ? 'upload' : 'calendar'" /> {{ mode === "now" ? "Review and post" : "Review and schedule" }}

@@ -4,7 +4,7 @@ import { one, q } from "../db.js";
 import { getPage } from "../facebook/pages.js";
 import { getPageSettings } from "../pageSettings.js";
 import { currentWorkspace } from "../workspace.js";
-import { mustBeOpen } from "./access.js";
+import { mustBeOpen, youtubeOpen } from "./access.js";
 import { getTwin } from "./channels.js";
 import { YouTubeError } from "./google.js";
 import { Answer, toWords, wordsPrompt, type Material, type Words } from "./wordsPrompt.js";
@@ -122,6 +122,28 @@ export async function followWords(f: WordsFor, follows: boolean): Promise<void> 
      WHERE page_id = $1 AND ${s.column} = $2 AND workspace_id = $3 AND words IS NOT NULL`,
     [f.pageId, s.id, currentWorkspace(), follows],
   );
+}
+
+/**
+ * Whether a movie's video takes the movie's own words to YouTube (Figma 107): the Page has a channel, and YouTube has
+ * no words of its own for this movie. Only then are tags written with the movie's words.
+ */
+export async function followsMovie(pageId: string, movieId: string): Promise<boolean> {
+  if (!youtubeOpen() || !(await getTwin(pageId))) return false;
+  const r = await one<{ words: SavedWords | null }>("SELECT words FROM youtube_words WHERE page_id = $1 AND batch_id = $2 AND workspace_id = $3", [pageId, movieId, currentWorkspace()]);
+  return !r?.words || r.words.follows === true;
+}
+
+/** The tags and titles written in the same call as a movie's words. Never replaces words YouTube has of its own. */
+export async function keepMovieWords(pageId: string, movieId: string, w: Omit<SavedWords, "follows">): Promise<SavedWords | null> {
+  if (!(await followsMovie(pageId, movieId))) return null;
+  const saved: SavedWords = { ...w, follows: true };
+  await q(
+    `INSERT INTO youtube_words (workspace_id, page_id, batch_id, words) VALUES ($1, $2, $3, $4)
+     ON CONFLICT (page_id, batch_id) WHERE batch_id IS NOT NULL DO UPDATE SET words = EXCLUDED.words, next = NULL, updated_at = now()`,
+    [currentWorkspace(), pageId, movieId, JSON.stringify(saved)],
+  );
+  return saved;
 }
 
 /** What a video on the channel says now, and what its owner adds about it. */

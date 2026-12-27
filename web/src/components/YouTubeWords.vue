@@ -13,7 +13,14 @@ import Icon from "./Icon.vue";
  * A video's text for YouTube, written by AI and changed by the person (Figma 92): one line for how that stands, then the fields.
  * On a movie's page the video may keep the movie's own words (Figma 107): then only the tags are here.
  */
-const props = defineProps<{ words: ReturnType<typeof useYouTubeWords>; /** The caption can't be changed here: the video is posted. */ posted?: boolean; disabled?: boolean }>();
+const props = defineProps<{
+  words: ReturnType<typeof useYouTubeWords>;
+  /** The caption can't be changed here: the video is posted. */
+  posted?: boolean;
+  disabled?: boolean;
+  /** The movie's words are being written, and the tags with them (Figma 107): one activity line, above. */
+  writing?: boolean;
+}>();
 const w = reactive(props.words);
 const id = useId();
 const narrow = window.matchMedia("(max-width: 767px)").matches;
@@ -21,7 +28,9 @@ const STEPS = ["Reading your caption…", "Writing titles…", "Writing the desc
 /** The movie's own title, caption and hashtags go to YouTube. */
 const follows = computed(() => !w.own);
 
-const busy = computed(() => w.state === "writing" || w.state === "loading");
+const busy = computed(() => w.state === "writing" || w.state === "loading" || !!props.writing);
+/** With the movie's own words, the line is only there when the tags need a word: the words' own line is above. */
+const quiet = computed(() => !!props.writing || (follows.value && ((w.state === "ready" && !w.outdated) || (w.state === "none" && !w.captioned))));
 /** Nothing to read and nothing typed: the fields wait for a caption. */
 const empty = computed(() => w.state === "none" && !w.readable);
 const promptOpen = ref(false);
@@ -88,7 +97,7 @@ watch(
 
 <template>
   <div ref="root" class="grid grid-cols-[minmax(0,1fr)] gap-3">
-    <div class="flex min-h-6 min-w-0 flex-wrap items-center gap-x-3 text-small font-medium">
+    <div v-if="!quiet" class="flex min-h-6 min-w-0 flex-wrap items-center gap-x-3 text-small font-medium">
       <template v-if="w.state === 'writing'">
         <AiStatus state="working" :steps="follows ? ['Reading your caption…', 'Picking tags…'] : STEPS" :started-at="w.startedAt" class="flex-1 [&>.font-mono]:ml-auto" />
         <button ref="stopButton" type="button" class="shrink-0 text-bad hover:underline max-md:min-h-[44px] max-md:min-w-[44px]" @click="w.stop()">Stop</button>
@@ -104,8 +113,8 @@ watch(
       </template>
     </div>
 
-    <div v-if="canAsk && !busy && (!follows || w.saved)" class="grid gap-1.5">
-      <form v-if="!follows" class="flex min-w-0 overflow-hidden rounded-md border border-line-strong focus-within:border-accent" @submit.prevent="w.write()">
+    <div v-if="canAsk && !busy && !follows" class="grid gap-1.5">
+      <form class="flex min-w-0 overflow-hidden rounded-md border border-line-strong focus-within:border-accent" @submit.prevent="w.write()">
         <input
           ref="ask"
           v-model="w.change"
