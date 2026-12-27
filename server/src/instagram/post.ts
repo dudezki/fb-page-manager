@@ -341,6 +341,19 @@ export async function sweepFiles(limit = 20) {
   }
 }
 
+/** How a round waits for Instagram to prepare a Reel, instead of leaving it for the next one 5 minutes on. Tests replace it. */
+export const waiting = { on: true, sleep: (ms: number) => new Promise<void>((done) => setTimeout(done, ms)) };
+
+/** Milliseconds until a Reel that Instagram already has should be asked about again. Null when there is none. */
+async function untilNextCheck(): Promise<number | null> {
+  const r = await one<{ ms: string | null }>(
+    `SELECT extract(epoch FROM min(i.next_try_at) - now()) * 1000 AS ms FROM instagram_posts i JOIN instagram_accounts a ON a.id = i.account_ref
+     WHERE i.status = 'processing' AND i.next_try_at > now() AND i.keep_until > now() AND a.lost_at IS NULL AND ($1::uuid[] IS NULL OR i.workspace_id = ANY($1))`,
+    [config.instagram.workspaces === "all" ? null : config.instagram.workspaces],
+  );
+  return r?.ms == null ? null : Math.max(0, Number(r.ms));
+}
+
 /** One pass of the cron job: works through what is due until its time is up. */
 export async function runPosts(budgetMs = ROUND_BUDGET_MS) {
   const deadline = Date.now() + budgetMs;
@@ -348,7 +361,12 @@ export async function runPosts(budgetMs = ROUND_BUDGET_MS) {
   let rounds = 0;
   while (config.instagram.on && Date.now() < deadline) {
     const r = await claim();
-    if (!r) break;
+    if (!r) {
+      const ms = waiting.on ? await untilNextCheck() : null;
+      if (ms === null || Date.now() + ms >= deadline) break;
+      await waiting.sleep(ms + 250);
+      continue;
+    }
     rounds++;
     await inWorkspace(r.workspace_id, () => step(r, deadline));
   }

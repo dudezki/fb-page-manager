@@ -76,6 +76,17 @@ export interface InstagramLater {
   canSend: boolean;
 }
 
+/** A video whose caption AI writes: a movie here, or any video on the Page by Facebook's id. */
+export type CaptionFor = { pageId: string; movie?: string; video?: string };
+/** `from` is the Facebook caption it was written from. */
+export interface SavedCaption {
+  caption: string;
+  from: string;
+  model: string;
+  costUsd: number | null;
+  prompt: string;
+}
+
 /** One post on the account, posted from here or not. Mirrors server/src/instagram/library.ts. */
 export interface AccountPost {
   id: string;
@@ -151,6 +162,11 @@ export const instagramApi = {
   playPost: (pageId: string, id: string, signal?: AbortSignal) => request<{ url: string }>("GET", page(pageId, `/posts/${encodeURIComponent(id)}/play`), undefined, signal),
   setComments: (pageId: string, id: string, on: boolean) => request<{ commentsOn: boolean }>("PUT", page(pageId, `/posts/${encodeURIComponent(id)}/comments`), { on }),
   deletePost: (pageId: string, id: string) => request<{ ok: true }>("DELETE", page(pageId, `/posts/${encodeURIComponent(id)}`)),
+  /** The caption AI wrote that the person kept. Null when there is none. */
+  caption: ({ pageId, ...which }: CaptionFor) => request<{ caption: SavedCaption | null }>("GET", page(pageId, `/caption?${new URLSearchParams(which)}`)),
+  /** A new version. It replaces the kept one only after keepCaption. Nothing is posted. */
+  writeCaption: ({ pageId, ...which }: CaptionFor, body: { title: string; text: string; change?: string; current?: string }, signal: AbortSignal) => request<{ caption: SavedCaption }>("POST", page(pageId, "/caption"), { ...which, ...body }, signal),
+  keepCaption: ({ pageId, ...which }: CaptionFor) => request<{ ok: true }>("POST", page(pageId, "/caption/keep"), which),
   /** Every Page's Reels on their way, for the progress ring. */
   uploads: () => request<{ uploads: Sending[] }>("GET", "/api/instagram/uploads"),
   copy: (batchId: string) => request<{ copy: InstagramCopy | null }>("GET", movie(batchId)),

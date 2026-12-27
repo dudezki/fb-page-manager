@@ -10,7 +10,8 @@ import { cancelCopy, getCopy, retryCopy, waitingPosts } from "../instagram/plan.
 import { copiesOn, dropFile, facebookCopy, finishFile, laterState, sendLater, startFile, uploadsNow } from "../instagram/later.js";
 import { accountPosts, deletePost, missingPermissions, playPost, postDetails, setComments } from "../instagram/library.js";
 import { releaseCopy, sweepFiles } from "../instagram/post.js";
-import { errorReply, HttpError, parse } from "./api.js";
+import { keepCaption, savedCaption, writeCaption } from "../instagram/captions.js";
+import { errorReply, HttpError, parse, stopSignal } from "./api.js";
 import { InstagramAskSchema } from "./instagramAsk.js";
 
 /** A Page's Instagram account, its automatic sync, each video's copy there, and the posts on it. Super admin only, like the Page's token and its YouTube channel (role table in DEPLOY.md). */
@@ -163,6 +164,41 @@ export async function instagramRoutes(app: FastifyInstance) {
       await releaseCopy(id);
       await sweepFiles().catch((e: unknown) => req.log.warn(e));
       return { copy: await getCopy(id) };
+    }),
+  );
+
+  // ---- A caption by AI, for a video that isn't on Instagram yet: a movie here, or any video on the Page ----
+  const CAPTION = "/api/pages/:id/instagram/caption";
+  const Which = { movie: z.string().min(1).max(120).optional(), video: z.string().regex(/^\d{1,40}$/).optional() };
+  const captionFor = async (req: FastifyRequest, w: { movie?: string; video?: string }) => {
+    const { pageId } = await pageOf(req);
+    if (!w.movie === !w.video) throw new HttpError(400, "Name one movie or video.");
+    return w.movie ? { pageId, movieId: w.movie } : { pageId, videoId: w.video! };
+  };
+  app.get(
+    CAPTION,
+    // Not strict: the host adds a field of its own to the query in production.
+    route(async (req) => (requireOwner(req), { caption: await savedCaption(await captionFor(req, parse(z.object(Which), req.query))) })),
+  );
+  app.post(
+    CAPTION,
+    route(async (req, reply) => {
+      const { id: userId } = requireOwner(req);
+      const { movie, video, ...ask } = parse(
+        z.object({ ...Which, title: z.string().max(1000), text: z.string().max(20_000), change: z.string().trim().max(500).optional(), current: z.string().max(20_000).optional() }).strict(),
+        req.body,
+      );
+      const f = await captionFor(req, { movie, video });
+      await throttle(`instagram-caption:${userId}`, 60, 60);
+      return { caption: await writeCaption(f, ask, stopSignal(req, reply)) };
+    }),
+  );
+  app.post(
+    `${CAPTION}/keep`,
+    route(async (req) => {
+      requireOwner(req);
+      await keepCaption(await captionFor(req, parse(z.object(Which).strict(), req.body)));
+      return { ok: true };
     }),
   );
 

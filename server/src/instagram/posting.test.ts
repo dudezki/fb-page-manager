@@ -34,6 +34,7 @@ const db = await import("../db.js");
 const { q, one } = db;
 const { config } = await import("../config.js");
 const { FIRST_WORKSPACE } = await import("../migrations/workspaces.js");
+const { waiting } = await import("./post.js");
 const { releasePostedVideos } = await import("../facebook/publish.js");
 
 const OTHER_WORKSPACE = "bbbbbbbb-0000-4000-8000-000000000001";
@@ -85,6 +86,12 @@ async function standIn(input: unknown, init?: RequestInit): Promise<Response> {
     const [, from, to] = /^bytes=(\d+)-(\d+)$/.exec(headers.get("range")!)!.map(Number) as [number, number, number];
     const part = file.subarray(from, to + 1);
     return new Response(new Uint8Array(part), { status: 206, headers: { "content-type": "video/mp4", "content-range": `bytes ${from}-${from + part.length - 1}/${file.length}` } });
+  }
+  if (url.hostname === "ai-gateway.vercel.sh" && url.pathname === "/v1/models")
+    return Response.json({ data: [{ id: "test/writer", type: "language", tags: ["structured-output"], modalities: { input: ["text"], output: ["text"] } }] });
+  if (url.hostname === "ai-gateway.vercel.sh") {
+    ai.asked.push(JSON.parse(String(init!.body)).messages.at(-1).content);
+    return Response.json({ id: "gen-1", usage: { prompt_tokens: 900, completion_tokens: 200, cost: 0.004 }, choices: [{ message: { content: JSON.stringify(ai.answer) } }] });
   }
   assert.ok(!url.search.includes("page-token"), "the token is never in the address");
   if (url.hostname === "rupload.facebook.com") {
@@ -143,6 +150,7 @@ async function standIn(input: unknown, init?: RequestInit): Promise<Response> {
   throw new Error(`the stand-in doesn't know ${method} ${path}`);
 }
 
+const ai = { asked: [] as string[], answer: {} as object };
 let app: FastifyInstance;
 const cookies: Record<string, string> = {};
 async function call(who: string | null, method: string, url: string, body?: object) {
@@ -198,9 +206,10 @@ before(async () => {
 beforeEach(async () => {
   meta = { facebookPosts: [], facebookFails: false, quota: { used: 3, total: 100 }, containers: [], becomes: { state: "FINISHED" }, createError: null, uploadFails: false, published: [], loseAnswer: false, publishError: null, tokenRefused: false, noLink: false, video: { file: VIDEO, owner: PAGE, length: 41, thumbnail: "https://scontent.fbcdn.net/now.jpg" } };
   Object.assign(config.instagram, { on: true, workspaces: "all" });
+  waiting.on = false; // cron() below moves the clock instead
   files.clear();
   if (!TEST_DB) return;
-  for (const t of ["instagram_posts", "instagram_files", "instagram_accounts", "thumbnail_changes", "batches", "login_attempts"]) await q(`DELETE FROM ${t}`);
+  for (const t of ["instagram_captions", "instagram_posts", "instagram_files", "instagram_accounts", "thumbnail_changes", "batches", "login_attempts"]) await q(`DELETE FROM ${t}`);
   const { encryptSecret } = await import("../security.js");
   await q("UPDATE pages SET token_enc = $1", [encryptSecret("page-token")]);
   await q("INSERT INTO instagram_accounts (workspace_id, page_id, ig_id, username, name, connected_by) VALUES ($1, $2, $3, 'skye.valencia', 'Skye Valencia', $4)", [FIRST_WORKSPACE, PAGE, IG, OWNER]);
@@ -696,4 +705,72 @@ test("the progress ring hears of what moves and what just ended, not of what wai
   assert.match((await now())[0]!.url!, /instagram\.com/);
   await q("UPDATE instagram_posts SET updated_at = now() - interval '20 minutes' WHERE batch_id = $1", [id]);
   assert.deepEqual(await now(), []);
+});
+
+test("AI writes an Instagram caption only when asked, inside Instagram's limits, and it counts once it is kept", { skip }, async () => {
+  await q("INSERT INTO settings (workspace_id, key, value) VALUES ($1, 'app', $2) ON CONFLICT (workspace_id, key) DO UPDATE SET value = excluded.value", [FIRST_WORKSPACE, JSON.stringify({ aiProvider: "gateway", gatewayModel: "test/writer" })]);
+  const at = (rest = "") => `/api/pages/${PAGE}/instagram/caption${rest}`;
+  const id = await movie();
+  const write = (o: object = {}, who = "owner") => call(who, "POST", at(), { movie: id, title: "A title", text: "A caption #tag", ...o });
+  const kept = async () => (await call("owner", "GET", at(`?movie=${id}&path=x`))).body.caption;
+  ai.asked = [];
+  ai.answer = { caption: "Miss it, and you stay.\n\n\n\nWould you get on?\n#AIFilm #Boat", hashtags: ["AI Film", "#Boat", "#boat", "#Night!", "#Four"] };
+
+  assert.equal(await kept(), null, "nothing is written by looking");
+  assert.equal((await write({}, "helper")).status, 403);
+  assert.equal((await write({}, "stranger")).status, 404);
+  assert.equal((await write({ video: "4001" })).status, 400, "one movie or video, not both");
+  assert.equal((await write({ movie: "nobody" })).status, 404);
+  assert.equal((await write({ text: " " })).status, 400, "nothing to read");
+  assert.equal((await call("owner", "POST", at("/keep"), { movie: id })).status, 409);
+  assert.equal(ai.asked.length, 0, "a refusal costs nothing");
+
+  const first = await write();
+  assert.equal(first.status, 200, first.text);
+  assert.deepEqual([first.body.caption.caption, first.body.caption.from, first.body.caption.costUsd], ["Miss it, and you stay.\n\nWould you get on?\n\n#AIFilm #Boat #Night", "A caption #tag", 0.004]);
+  assert.deepEqual(JSON.parse(ai.asked[0]!), { title: "A title", facebookCaption: "A caption #tag", seconds: 41 });
+  assert.equal(await kept(), null, "not used unless kept");
+  assert.equal((await call("owner", "POST", at("/keep"), { movie: id })).status, 200);
+  assert.deepEqual(await kept(), first.body.caption);
+
+  await write({ change: "shorter", current: "Mine #One" });
+  const sent = JSON.parse(ai.asked[1]!);
+  assert.deepEqual([sent.change, sent.current], ["shorter", "Mine #One"]);
+  assert.deepEqual(await kept(), first.body.caption, "undone unless kept");
+
+  ai.answer = { caption: `${"@name ".repeat(25)}${"é".repeat(3000)}`, hashtags: ["#Boat"] };
+  const long = (await write()).body.caption.caption as string;
+  assert.ok([...long].length <= 2200 && long.endsWith("\n\n#Boat") && long.match(/@/g)!.length === 20);
+  ai.answer = { caption: "#only #tags", hashtags: [] };
+  assert.equal((await write()).status, 502, "an empty answer is not kept");
+
+  // A video that is on Facebook only by its own id, and a workspace where Instagram is off.
+  ai.answer = { caption: "Hello", hashtags: [] };
+  assert.equal((await write({ movie: undefined, video: "4001" })).body.caption.caption, "Hello");
+  Object.assign(config.instagram, { on: false });
+  assert.equal((await write()).status, 409);
+  assert.equal(meta.containers.length + meta.facebookPosts.length, 0, "nothing was posted by it");
+});
+
+test("a round waits for Instagram to prepare a Reel, so it is up without the next round", { skip }, async () => {
+  const id = await movie();
+  await post(id, ask());
+  waiting.on = true;
+  const real = waiting.sleep;
+  const waits: number[] = [];
+  meta.becomes = { state: "IN_PROGRESS" };
+  waiting.sleep = async (ms) => {
+    waits.push(ms);
+    if (waits.length === 2) meta.containers[0]!.state = "FINISHED";
+    await q("UPDATE instagram_posts SET next_try_at = now()");
+  };
+  try {
+    await call("cron", "GET", "/api/cron/instagram");
+  } finally {
+    waiting.sleep = real;
+  }
+  assert.equal((await copy(id)).status, "done");
+  assert.equal(meta.published.length, 1);
+  assert.equal(waits.length, 2);
+  assert.ok(waits[0]! > 20_000 && waits[0]! < 31_000 && waits[1]! > 50_000 && waits[1]! < 61_000, String(waits));
 });
