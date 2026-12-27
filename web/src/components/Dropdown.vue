@@ -6,7 +6,8 @@ import Icon from "./Icon.vue";
  * The app's dropdown: a button and a floating list (WAI-ARIA listbox). The list sits on the page body, so tables and
  * drawers never clip it, and it opens upward when there is more room above. `grouped` drops the border so several
  * can share one bordered group. `labelAt` puts the label on the button too: before the value, above it, or at the two
- * ends of a full-width row. `placeholder` shows while nothing is chosen.
+ * ends of a full-width row. `placeholder` shows while nothing is chosen. The `mark` slot draws a small picture in front
+ * of the value on the button and of each option, such as a platform's mark (Figma 99).
  */
 defineOptions({ inheritAttrs: false }); // they belong on the button, not the floating list
 const model = defineModel<T>({ required: true });
@@ -115,6 +116,7 @@ function onKey(e: KeyboardEvent) {
     </span>
     <template v-else>
       <span v-if="labelAt" class="font-normal text-fg-2" :class="{ 'flex-1 text-left': labelAt === 'row' }">{{ label }}</span>
+      <slot name="mark" :value="model" />
       <span class="truncate">{{ current }}</span>
     </template>
     <Icon name="chevron-down" :size="14" class="shrink-0 text-fg-3" :class="{ 'ml-auto': !labelAt }" />
@@ -140,6 +142,7 @@ function onKey(e: KeyboardEvent) {
         @pointermove="active = i"
         @click="choose(i)"
       >
+        <slot name="mark" :value="o.value" />
         <span class="min-w-0 flex-1 truncate">{{ o.label }}</span>
         <Icon v-if="o.value === model" name="check" :size="14" class="text-accent" />
       </li>

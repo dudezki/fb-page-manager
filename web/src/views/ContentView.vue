@@ -7,6 +7,8 @@ import PhotosPane from "../components/content/PhotosPane.vue";
 import PublishedPane from "../components/content/PublishedPane.vue";
 import YouTubeVideosPane from "../components/content/YouTubeVideosPane.vue";
 import YouTubeIcon from "../components/YouTubeIcon.vue";
+import FacebookIcon from "../components/FacebookIcon.vue";
+import Dropdown from "../components/Dropdown.vue";
 import ThumbnailResultsPane from "../components/content/ThumbnailResultsPane.vue";
 import Icon from "../components/Icon.vue";
 import { batchIn, postIn, type ContentStatus } from "../lib/content";
@@ -36,6 +38,11 @@ const fromFacebook = computed(() => status.value === "published" && store.isOwne
 /** Published has two sides where the Page has a channel (Figma 89): what Facebook has, and what YouTube has. */
 const channel = computed(() => (fromFacebook.value ? (page.value?.youtube ?? null) : null));
 const onYouTube = computed(() => !!channel.value && route.query.on === "youtube");
+/** Where it was published, as one dropdown beside search (Figma 99). Each place keeps its own address. */
+const PLACES = [
+  { value: "facebook", label: "Facebook" },
+  { value: "youtube", label: "YouTube" },
+] as const;
 const sourceTo = (youtube: boolean): RouteLocationRaw => ({ name: "videos", query: { ...(youtube ? { on: "youtube" } : {}), ...searchQuery.value } });
 
 // ---- Photo posts made here: the super admin's only ----------------------------------------------------
@@ -221,26 +228,8 @@ const removed = (id: string) => (posts.value = posts.value.filter((p) => p.id !=
     </RouterLink>
   </nav>
 
-  <!-- Filters on the left; the open list puts its view switch on the right (#content-tools). -->
+  <!-- Type chips on the left; where it was published, search and the open list's view switch (#content-tools) on the right. -->
   <div v-show="showFilters" class="flex min-h-[52px] items-center gap-3 py-2 max-md:flex-wrap max-md:gap-y-2">
-    <!-- Facebook or YouTube: only on a Page that has a channel. -->
-    <div v-if="channel" role="group" aria-label="Published on" class="flex shrink-0 overflow-hidden rounded-md border border-line-strong">
-      <RouterLink
-        v-for="s in [false, true]"
-        :key="String(s)"
-        :to="sourceTo(s)"
-        :aria-current="onYouTube === s ? 'true' : undefined"
-        class="flex h-8 items-center gap-2 px-3 text-small outline-offset-[-2px] max-md:h-[44px] max-md:px-4"
-        :class="[onYouTube === s ? 'bg-hover font-medium text-fg' : 'text-fg-2 hover:text-fg', { 'border-l border-line-strong': s }]"
-      >
-        <YouTubeIcon v-if="s" />
-        <svg v-else width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" class="shrink-0">
-          <circle cx="8" cy="8" r="8" fill="#1877F2" />
-          <path d="M10.9 10.3l.35-2.3H9.05V6.5c0-.63.3-1.25 1.3-1.25h1V3.3s-.9-.16-1.77-.16c-1.8 0-2.98 1.1-2.98 3.07V8H4.6v2.3h2V16h2.45v-5.7z" fill="#fff" />
-        </svg>
-        {{ s ? "YouTube" : "Facebook" }}
-      </RouterLink>
-    </div>
     <nav
       v-if="store.isOwner"
       ref="chips"
@@ -260,8 +249,24 @@ const removed = (id: string) => (posts.value = posts.value.filter((p) => p.id !=
         <span v-if="filterCount(f.key) !== null" class="tnum text-cap font-normal" :class="type === f.key ? 'text-fg-2' : 'text-fg-3'">{{ filterCount(f.key) }}</span>
       </RouterLink>
     </nav>
-    <!-- Thumbnail results is a list of changes, not of posts. On phones the box has a line of its own. -->
-    <div v-if="type !== 'thumbnails'" role="search" class="relative ml-auto flex w-60 shrink-0 items-center max-md:order-last max-md:w-full">
+    <!-- Facebook or YouTube: only on a Page that has a channel. -->
+    <Dropdown
+      v-if="channel"
+      :model-value="onYouTube ? 'youtube' : 'facebook'"
+      :options="PLACES"
+      label="Published on"
+      class="!h-8 shrink-0 max-md:!h-[44px]"
+      @update:model-value="(v) => router.push(sourceTo(v === 'youtube'))"
+    >
+      <template #mark="{ value }"><YouTubeIcon v-if="value === 'youtube'" :width="16" /><FacebookIcon v-else /></template>
+    </Dropdown>
+    <!-- Thumbnail results is a list of changes, not of posts. On phones the box has a line of its own, or shares the dropdown's. -->
+    <div
+      v-if="type !== 'thumbnails'"
+      role="search"
+      class="relative flex w-60 shrink-0 items-center"
+      :class="channel ? 'max-md:w-auto max-md:min-w-0 max-md:flex-1' : 'ml-auto max-md:order-last max-md:w-full'"
+    >
       <Icon name="search" :size="16" class="pointer-events-none absolute left-2.5 text-fg-3" />
       <input
         ref="searchBox"
