@@ -1,6 +1,6 @@
 import type { User } from "../auth.js";
 import { canUsePage } from "../auth.js";
-import type { PageCounts } from "../inbox/store.js";
+import { facebookCounts, type PageCounts } from "../inbox/store.js";
 
 /**
  * Who hears what over the live connection, with no socket, database or clock of its own so the access rules can be
@@ -26,8 +26,7 @@ export const visiblePages = (user: User, pages: Record<string, PageCounts>) =>
   Object.fromEntries(
     Object.entries(pages)
       .filter(([id]) => canUsePage(user, id))
-      // YouTube is the super admin's (role table in DEPLOY.md): nobody else is told how many of its comments wait.
-      .map(([id, c]) => [id, user.role === "owner" ? c : { ...c, youtube: 0 }]),
+      .map(([id, c]) => [id, user.role === "owner" ? c : facebookCounts(c)]),
   );
 
 /** The whole picture, sent on every connect so nothing missed can stay wrong. */

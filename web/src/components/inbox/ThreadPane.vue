@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { AssistantState } from "../../lib/automationApi";
-import { canTranslate, inboxApi, isStandIn, type InboxItem, type ThreadDetail } from "../../lib/inboxApi";
+import { canTranslate, inboxApi, isStandIn, personOf, SOURCE_NAMES, type InboxItem, type ThreadDetail } from "../../lib/inboxApi";
 import { useTranslations } from "../../composables/useTranslations";
 import { useAiReady } from "../../lib/aiReady";
 import AiStatus from "../AiStatus.vue";
 import Avatar from "../Avatar.vue";
 import Icon from "../Icon.vue";
-import YouTubeIcon from "../YouTubeIcon.vue";
+import SourceMark from "./SourceMark.vue";
 import CommentNotice from "./CommentNotice.vue";
 import Attachments from "./Attachments.vue";
 import ReplyComposer from "./ReplyComposer.vue";
@@ -22,8 +22,10 @@ const emit = defineEmits<{ updated: [ThreadDetail]; draft: [boolean]; person: []
 
 const thread = computed(() => props.detail.thread);
 const isMessage = computed(() => thread.value.kind === "message");
-const onYouTube = computed(() => thread.value.source === "youtube");
-const name = computed(() => thread.value.personName || (isMessage.value ? "Messenger user" : onYouTube.value ? "YouTube user" : "Facebook user"));
+const source = computed(() => thread.value.source);
+/** Instagram takes no reply under a hidden comment: unhiding comes first (Figma 104 B). */
+const hiddenFirst = computed(() => (source.value === "instagram" && thread.value.hidden ? (props.detail.items.find((i) => i.fbId === thread.value.fbId) ?? null) : null));
+const name = computed(() => personOf(thread.value));
 const first = computed(() => name.value.split(/\s+/)[0]!);
 
 /** Time left to reply, counted down from the last fan message (messages only). */
@@ -175,7 +177,7 @@ watch(
 <template>
   <div class="flex min-h-0 flex-1 flex-col">
     <header class="flex min-h-14 items-center gap-3 border-b border-line px-4 md:px-6">
-      <RouterLink :to="{ name: 'inbox', query: { kind: thread.kind } }" class="-ml-2 grid size-11 shrink-0 place-items-center rounded text-fg-2 hover:text-fg md:hidden" aria-label="Back to Inbox">
+      <RouterLink :to="{ name: 'inbox', query: { kind: thread.kind } }" class="-ml-2 grid size-[44px] shrink-0 place-items-center rounded text-fg-2 hover:text-fg md:hidden" aria-label="Back to Inbox">
         <Icon name="chevron-left" :size="20" />
       </RouterLink>
       <template v-if="isMessage">
@@ -186,12 +188,12 @@ watch(
         <span v-if="windowMs" class="ml-auto flex shrink-0 items-center gap-1.5 text-cap text-fg-2"><Icon name="clock" :size="14" /> Reply window: {{ windowLeft(windowMs) }}</span>
       </template>
       <template v-else>
-        <YouTubeIcon v-if="onYouTube" class="shrink-0" />
+        <span v-if="source !== 'facebook'" class="shrink-0"><SourceMark :source="source" /></span>
         <h2 class="min-w-0 truncate text-section font-semibold">
           Comment on “{{ postTitle(thread.post?.message) }}”<template v-if="thread.post?.createdAt"> · {{ shortDate(thread.post.createdAt) }}</template>
         </h2>
-        <a v-if="postUrl" :href="postUrl" target="_blank" rel="noopener" class="ml-auto flex shrink-0 items-center gap-1 text-cap text-fg-2 hover:text-fg max-md:min-h-11"
-          ><span class="max-sm:sr-only">{{ onYouTube ? "View on YouTube" : "View post on Facebook" }}</span> <Icon name="arrow-up-right" :size="14"
+        <a v-if="postUrl" :href="postUrl" target="_blank" rel="noopener" class="ml-auto flex shrink-0 items-center justify-center gap-1 text-cap text-fg-2 hover:text-fg max-md:-mr-3 max-md:min-h-[44px] max-md:min-w-[44px]"
+          ><span class="max-sm:sr-only">{{ source === "facebook" ? "View post on Facebook" : `View on ${SOURCE_NAMES[source]}` }}</span> <Icon name="arrow-up-right" :size="14"
         /></a>
       </template>
     </header>
@@ -230,7 +232,7 @@ watch(
         <div v-if="thread.post" class="mb-5 flex items-center gap-3">
           <img v-if="thread.post.picture" :src="thread.post.picture" alt="" class="size-14 shrink-0 rounded bg-raised object-cover" />
           <p class="min-w-0">
-            <span class="line-clamp-1 text-body">{{ thread.post.message || (onYouTube ? "Video" : "Post without text") }}</span>
+            <span class="line-clamp-1 text-body">{{ thread.post.message || (source === 'youtube' ? "Video" : "Post without text") }}</span>
             <span v-if="thread.post.createdAt" class="text-cap text-fg-3">Posted {{ shortDate(thread.post.createdAt) }}</span>
           </p>
         </div>
@@ -241,8 +243,8 @@ watch(
               <div class="flex items-start gap-1">
               <div class="min-w-0 rounded-lg bg-raised px-3 py-2">
                 <p class="text-small font-medium [overflow-wrap:anywhere]">
-                  <button v-if="personButton && n === 0 && !i.fromPage" type="button" class="hover:text-accent" @click="emit('person')">{{ i.senderName || name }}</button
-                  ><template v-else>{{ i.fromPage ? pageName : i.senderName || name }}</template><span v-if="i.hidden" class="ml-2 font-normal text-fg-3">Hidden</span>
+                  <button v-if="personButton && n === 0 && !i.fromPage" type="button" class="text-left hover:text-accent" @click="emit('person')">{{ i.senderName || name }}</button
+                  ><template v-else>{{ i.fromPage ? pageName : i.senderName || name }}</template><span v-if="i.hidden && source !== 'instagram'" class="ml-2 font-normal text-fg-3">Hidden</span>
                 </p>
                 <p v-if="i.text" class="text-body break-words whitespace-pre-line">{{ i.text }}</p>
                 <TranslatedText v-if="shown(i)" :result="shown(i)!" />
@@ -254,13 +256,16 @@ watch(
               <p class="mt-1 flex flex-wrap items-center gap-x-1 text-cap text-fg-3">
                 <AiStatus v-if="translating(i)" state="working" :steps="['Translating…']" :started-at="jobOf(i)!.startedAt" class="-my-1" />
                 <span v-else>{{ i.fromPage && i.sentByName ? `Sent by ${i.sentByName} · ` : "" }}{{ ago(i.createdAt) }}{{ translateNote(i) }}</span>
-                <!-- Liking and hiding are Facebook's; a YouTube comment is answered or left. -->
-                <template v-if="!i.fromPage && !onYouTube">
+                <!-- Liking is Facebook's alone, hiding also Instagram's; a YouTube comment is answered or left. -->
+                <template v-if="!i.fromPage && source !== 'youtube'">
                   <span aria-hidden="true">·</span>
-                  <span v-if="i.liked" class="text-accent">Liked</span>
-                  <button v-else type="button" class="hover:text-fg max-md:min-h-11" :disabled="busy === i.id" @click="act(i, 'like')">Like</button>
-                  <span aria-hidden="true">·</span>
-                  <button type="button" class="hover:text-fg max-md:min-h-11" :disabled="busy === i.id" @click="act(i, i.hidden ? 'unhide' : 'hide')">
+                  <template v-if="source === 'facebook'">
+                    <span v-if="i.liked" class="text-accent">Liked</span>
+                    <button v-else type="button" class="hover:text-fg max-md:min-h-11" :disabled="busy === i.id" @click="act(i, 'like')">Like</button>
+                    <span aria-hidden="true">·</span>
+                  </template>
+                  <template v-else-if="i.hidden">Hidden <span aria-hidden="true">·</span></template>
+                  <button type="button" class="hover:text-fg max-md:min-h-[44px] max-md:min-w-[44px]" :disabled="busy === i.id" @click="act(i, i.hidden ? 'unhide' : 'hide')">
                     {{ i.hidden ? "Unhide" : "Hide" }}
                   </button>
                 </template>
@@ -268,7 +273,7 @@ watch(
             </div>
           </li>
         </ul>
-        <p v-if="!onYouTube" class="mt-4 text-cap text-fg-3">Hiding keeps a comment visible only to its writer and their friends, and can be undone.</p>
+        <p v-if="source === 'facebook'" class="mt-4 text-cap text-fg-3">Hiding keeps a comment visible only to its writer and their friends, and can be undone.</p>
         <p v-if="actionError" role="alert" class="mt-2 text-small text-bad">{{ actionError }}</p>
       </template>
     </div>
@@ -285,6 +290,12 @@ watch(
       <Icon name="wand" class="text-accent" />
       <p class="min-w-0 flex-1 text-small" :class="passError ? 'text-bad' : 'text-fg-2'" :role="passError ? 'alert' : undefined">{{ passError ?? "The assistant is replying here." }}</p>
       <button type="button" class="btn btn-secondary max-md:min-h-11" :disabled="passing" @click="pass('person')">Take over</button>
+    </div>
+    <div v-else-if="hiddenFirst" class="px-4 pt-12 pb-[calc(12px+env(safe-area-inset-bottom))] md:px-6">
+      <div data-reply-box class="pointer-events-auto flex items-center gap-3 rounded-lg border border-line-strong bg-surface p-2 pl-3">
+      <p class="min-w-0 flex-1 text-small text-fg-2">Unhide this comment to reply to it.</p>
+      <button type="button" class="btn btn-secondary max-md:min-h-[44px]" :disabled="busy === hiddenFirst.id" @click="act(hiddenFirst, 'unhide')">Unhide</button>
+      </div>
     </div>
     <ReplyComposer v-else :key="thread.id" :class="{ 'pt-3!': mode === 'agent' || mode === 'closed' }" :detail="detail" :page-name="pageName" :mode="mode" :testing="assistant?.mode === 'test'" @sent="emit('updated', $event)" @draft="emit('draft', $event)">
       <button v-if="canGiveBack" type="button" class="self-start text-small font-medium text-accent hover:underline max-md:min-h-11" :disabled="passing" @click="pass('assistant')">Give back to the assistant</button>

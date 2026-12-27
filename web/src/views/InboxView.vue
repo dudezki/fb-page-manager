@@ -9,7 +9,7 @@ import ThreadList from "../components/inbox/ThreadList.vue";
 import ThreadPane from "../components/inbox/ThreadPane.vue";
 import { ago } from "../format";
 import { automationApi, clockOrDay, type AssistantState } from "../lib/automationApi";
-import { inboxApi, type InboxList, type ThreadDetail, type ThreadKind } from "../lib/inboxApi";
+import { inboxApi, type InboxList, type InboxThread, type ThreadDetail, type ThreadKind } from "../lib/inboxApi";
 import { useAppStore } from "../stores/app";
 import { useLiveStore } from "../stores/live";
 import { isAway, onBack } from "../lib/attention";
@@ -79,13 +79,22 @@ async function loadList(o: { force?: boolean; quiet?: boolean; stored?: boolean 
 
 const threads = computed(() => (list.value && list.value.kind === kind.value ? list.value.threads : []));
 /** Loaded, and this half of the Inbox has nothing at all: one empty state in place of an empty list beside an empty chat. */
-const nothingYet = computed(() => !props.threadId && !listError.value && list.value?.kind === kind.value && !threads.value.length && !(youtube.value && (youtube.value.reconnect || !youtube.value.canRead)));
+const nothingYet = computed(() => !props.threadId && !listError.value && list.value?.kind === kind.value && !threads.value.length && !(youtube.value && (youtube.value.reconnect || !youtube.value.canRead)) && !instagramProblem.value);
 const counts = computed(() => live.of(page.value?.id));
 const sync = computed(() => list.value?.sync ?? null);
-const permissionBlocked = computed(() => !!sync.value?.permissionMissing && !threads.value.length && !youtube.value);
+const permissionBlocked = computed(() => !!sync.value?.permissionMissing && !threads.value.length && !youtube.value && !instagram.value);
 /** The Page's YouTube channel on Comments, for the super admin (Figma 89 D); null otherwise. */
 const youtube = computed(() => (list.value?.kind === kind.value ? (list.value.youtube ?? null) : null));
-const reconnectTo = computed(() => ({ name: "settings-page", params: { pageId: page.value?.id ?? "" }, hash: "#youtube" }));
+/** The same for its Instagram account (Figma 104). */
+const instagram = computed(() => (list.value?.kind === kind.value ? (list.value.instagram ?? null) : null));
+const instagramProblem = computed(() => {
+  const i = instagram.value;
+  return !i ? null : i.reconnect ? "Instagram comments need the Page reconnected." : !i.canRead ? "Instagram comments need one more permission." : i.error;
+});
+const emptyComments = computed(() => {
+  const more = [youtube.value && `${youtube.value.channel}’s videos`, instagram.value && `@${instagram.value.account}`].filter(Boolean);
+  return `Comments on ${["this Page’s posts", ...more].join(", ").replace(/, ([^,]+)$/, " and $1")} appear here, ready to answer.`;
+});
 
 function switchKind(k: ThreadKind) {
   if (k === kind.value && !props.threadId) return;
@@ -253,9 +262,15 @@ const statusLine = computed(() => {
   if (sync.value?.syncedAt) parts.push(`last synced ${ago(sync.value.syncedAt)}`);
   return parts.join(" · ");
 });
-const syncProblem = computed(() => (sync.value?.error && !permissionBlocked.value ? sync.value.error : youtube.value?.error ? `YouTube: ${youtube.value.error}` : null));
-/** Who a reply goes out as: the channel on a YouTube comment, the Page elsewhere. */
-const replyName = computed(() => (detail.value?.thread.source === "youtube" ? (page.value?.youtube?.title ?? list.value?.youtube?.channel ?? pageName.value) : pageName.value));
+/** Which comments the list shows. With Instagram chosen and nothing stored, the list itself says what is wrong. */
+const listSource = ref<"all" | InboxThread["source"]>("all");
+const syncProblem = computed(() => (sync.value?.error && !permissionBlocked.value ? `Couldn't sync: ${sync.value.error}` : youtube.value?.error ? `Couldn't sync: YouTube: ${youtube.value.error}` : listSource.value === "instagram" && !threads.value.some((t) => t.source === "instagram") ? null : instagramProblem.value));
+/** Who a reply goes out as: the channel or the account on its own comments, the Page elsewhere. */
+const replyName = computed(() => {
+  const account = detail.value?.thread.source === "instagram" ? (page.value?.instagram?.username ?? list.value?.instagram?.account) : null;
+  if (account) return `@${account}`;
+  return detail.value?.thread.source === "youtube" ? (page.value?.youtube?.title ?? list.value?.youtube?.channel ?? pageName.value) : pageName.value;
+});
 const pageName = computed(() => page.value?.name ?? "the Page");
 </script>
 
@@ -306,18 +321,19 @@ const pageName = computed(() => page.value?.name ?? "the Page");
 
     <div v-else-if="nothingYet" class="flex flex-1 flex-col justify-center">
       <EmptyState v-if="kind === 'message'" graphic="messages" title="No messages yet" text="When someone messages this Page, the chat appears here." />
-      <EmptyState v-else graphic="comments" title="No comments yet" :text="youtube ? `Comments on this Page’s posts and on ${youtube.channel}’s videos appear here, ready to answer.` : 'Comments on this Page’s posts appear here, ready to answer.'" />
+      <EmptyState v-else graphic="comments" title="No comments yet" :text="emptyComments" />
     </div>
 
     <div
       v-else
-      class="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] md:grid-cols-[300px_minmax(0,1fr)] lg:grid-cols-[320px_minmax(0,1fr)]"
-      :class="{ 'xl:grid-cols-[320px_minmax(0,1fr)_260px]': detail && wide }"
+      class="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] md:grid-cols-[300px_minmax(0,1fr)] lg:grid-cols-[var(--list)_minmax(0,1fr)]"
+      :class="{ 'xl:grid-cols-[var(--list)_minmax(0,1fr)_260px]': detail && wide }"
+      :style="{ '--list': page.youtube || page.instagram ? '380px' : '320px' }"
     >
-      <!-- List -->
+      <!-- List: wider where comments come from several places, so the dropdown and the filters share a row -->
       <aside aria-label="Conversations" class="flex min-h-0 min-w-0 flex-col md:border-r md:border-line" :class="{ 'max-md:hidden': threadId }">
         <p v-if="listError" role="alert" class="px-4 pt-3 text-small text-bad">{{ listError }}</p>
-        <ThreadList :threads="threads" :kind="kind" :selected-id="threadId ?? null" :loading="listLoading" :now="now" :waiting="showWaiting" :youtube="youtube" :reconnect-to="reconnectTo" class="min-h-0 flex-1" @filter="onFilter" />
+        <ThreadList v-model:source="listSource" :threads="threads" :kind="kind" :selected-id="threadId ?? null" :loading="listLoading" :now="now" :waiting="showWaiting" :page-id="page.id" :youtube="youtube" :instagram="instagram" :refreshing="refreshing" class="min-h-0 flex-1" @filter="onFilter" @retry="loadList({ force: true })" />
       </aside>
 
       <!-- Thread: full screen on phones -->
@@ -361,7 +377,7 @@ const pageName = computed(() => page.value?.name ?? "the Page");
 
     <!-- Docked status bar -->
     <footer v-if="page?.connected && (statusLine || syncProblem)" class="flex min-h-9 items-center gap-3 border-t border-line px-4 py-1.5 text-cap text-fg-3 md:px-6" :class="{ 'max-md:hidden': threadId }">
-      <span v-if="syncProblem" class="min-w-0 flex-1 truncate text-bad" role="status">Couldn't sync: {{ syncProblem }}</span>
+      <span v-if="syncProblem" class="min-w-0 flex-1 truncate text-bad" role="status">{{ syncProblem }}</span>
       <span v-else class="tnum min-w-0 flex-1 truncate">{{ statusLine }}</span>
       <button type="button" class="flex items-center gap-1 hover:text-fg max-md:min-h-11" :disabled="refreshing" @click="loadList({ force: true })">
         <Icon name="refresh" :size="14" /> {{ refreshing ? "Syncing…" : "Refresh" }}

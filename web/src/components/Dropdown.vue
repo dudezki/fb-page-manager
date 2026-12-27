@@ -7,11 +7,12 @@ import Icon from "./Icon.vue";
  * drawers never clip it, and it opens upward when there is more room above. `grouped` drops the border so several
  * can share one bordered group. `labelAt` puts the label on the button too: before the value, above it, or at the two
  * ends of a full-width row. `placeholder` shows while nothing is chosen. The `mark` slot draws a small picture in front
- * of the value on the button and of each option, such as a platform's mark (Figma 99).
+ * of the value on the button and of each option, such as a platform's mark (Figma 99). `sheet`: on phones the list comes
+ * up from the bottom of the screen instead of floating by the button (Figma 104 D).
  */
 defineOptions({ inheritAttrs: false }); // they belong on the button, not the floating list
 const model = defineModel<T>({ required: true });
-const props = defineProps<{ options: readonly { value: T; label: string }[]; label: string; grouped?: boolean; labelAt?: "before" | "above" | "row"; disabled?: boolean; placeholder?: string }>();
+const props = defineProps<{ options: readonly { value: T; label: string }[]; label: string; grouped?: boolean; labelAt?: "before" | "above" | "row"; disabled?: boolean; placeholder?: string; sheet?: boolean }>();
 
 const id = useId();
 const button = ref<HTMLButtonElement | null>(null);
@@ -19,11 +20,13 @@ const list = ref<HTMLElement | null>(null);
 const open = ref(false);
 const active = ref(0);
 const place = ref<Record<string, string>>({});
+const asSheet = ref(false);
 const current = computed(() => props.options.find((o) => o.value === model.value)?.label ?? props.placeholder ?? "");
 let typed = "";
 let typedAt = 0;
 
 async function show() {
+  asSheet.value = !!props.sheet && window.matchMedia("(max-width: 767px)").matches;
   const r = button.value!.getBoundingClientRect();
   const below = window.innerHeight - r.bottom - 12;
   const up = below < Math.min(280, props.options.length * 36 + 8) && r.top > below;
@@ -122,14 +125,16 @@ function onKey(e: KeyboardEvent) {
     <Icon name="chevron-down" :size="14" class="shrink-0 text-fg-3" :class="{ 'ml-auto': !labelAt }" />
   </button>
   <Teleport to="body">
+    <div v-if="open && asSheet" class="fade-in fixed inset-0 z-[70] bg-black/60" aria-hidden="true" />
     <ul
       v-if="open"
       :id="`${id}-list`"
       ref="list"
       role="listbox"
       :aria-label="label"
-      class="fixed z-[70] max-w-[calc(100vw-16px)] overflow-y-auto rounded-lg border border-line-strong bg-raised p-1 shadow-[0_12px_32px_-8px_rgb(0_0_0/0.6)]"
-      :style="place"
+      class="fixed z-[70] overflow-y-auto border border-line-strong bg-raised"
+      :class="asSheet ? 'fade-in inset-x-0 bottom-0 max-h-[70dvh] rounded-t-xl border-x-0 border-b-0 p-2 pb-[calc(8px+env(safe-area-inset-bottom))]' : 'max-w-[calc(100vw-16px)] rounded-lg p-1 shadow-[0_12px_32px_-8px_rgb(0_0_0/0.6)]'"
+      :style="asSheet ? undefined : place"
     >
       <li
         v-for="(o, i) in options"

@@ -8,13 +8,13 @@ import type { CommentEvent, InboxEvent, MessageEvent } from "./webhook.js";
 /** Inbox storage: threads, their items, per-person notes, one saved draft per thread, and sync state. */
 
 export type ThreadKind = "message" | "comment";
-export type ThreadSource = "facebook" | "youtube";
+export type ThreadSource = "facebook" | "youtube" | "instagram";
 
 export interface Thread {
   id: string;
   pageId: string;
   kind: ThreadKind;
-  /** Where it came from: the Page on Facebook, or the Page's YouTube channel (comments only; super admin only). */
+  /** Where it came from: the Page on Facebook, or its YouTube channel or Instagram account (comments only; super admin only). */
   source: ThreadSource;
   fbId: string;
   personId: string;
@@ -105,13 +105,13 @@ const threadFromRow = (r: Record<string, unknown>): Thread => ({
 
 // ---- Reading -----------------------------------------------------------------------------
 
-/** `youtube`: also the threads from the Page's YouTube channel, which only the super admin may see. */
-export async function listThreads(pageId: string, kind: ThreadKind, limit = 200, youtube = false): Promise<Thread[]> {
-  const rows = await q(`SELECT ${THREAD_COLS} FROM inbox_threads t WHERE t.page_id = $1 AND t.kind = $2 AND (t.source = 'facebook' OR $4) ORDER BY t.last_activity_at DESC LIMIT $3`, [
+/** `more`: also the threads from the Page's YouTube channel or Instagram account, which only the super admin may see. */
+export async function listThreads(pageId: string, kind: ThreadKind, limit = 200, more: ThreadSource[] = []): Promise<Thread[]> {
+  const rows = await q(`SELECT ${THREAD_COLS} FROM inbox_threads t WHERE t.page_id = $1 AND t.kind = $2 AND t.source = ANY($4) ORDER BY t.last_activity_at DESC LIMIT $3`, [
     pageId,
     kind,
     limit,
-    youtube,
+    ["facebook", ...more],
   ]);
   return rows.map(threadFromRow);
 }
@@ -122,6 +122,8 @@ export interface PageCounts {
   comment: number;
   /** Comments on the Page's YouTube channel. Only the super admin is told (see live/hub.ts and the counts route). */
   youtube: number;
+  /** The same for its Instagram account. */
+  instagram: number;
   /** Goes up with every change to the Page's Inbox, so an older answer never replaces a newer one. */
   rev: number;
 }
@@ -132,21 +134,26 @@ export interface PageCounts {
  */
 export async function countsByPage(pageIds: string[] | null): Promise<Record<string, PageCounts>> {
   if (pageIds && !pageIds.length) return {};
-  const rows = await q<{ id: string; rev: string; m: string; c: string; y: string }>(
+  const rows = await q<{ id: string; rev: string; m: string; c: string; y: string; ig: string }>(
     `SELECT p.id, p.inbox_rev AS rev, count(t.id) FILTER (WHERE t.kind = 'message') AS m, count(t.id) FILTER (WHERE t.kind = 'comment' AND t.source = 'facebook') AS c,
-            count(t.id) FILTER (WHERE t.kind = 'comment' AND t.source = 'youtube') AS y
+            count(t.id) FILTER (WHERE t.kind = 'comment' AND t.source = 'youtube') AS y,
+            count(t.id) FILTER (WHERE t.kind = 'comment' AND t.source = 'instagram') AS ig
      FROM pages p LEFT JOIN inbox_threads t
        ON t.page_id = p.id AND ((t.kind = 'message' AND (t.handed_over_at IS NOT NULL OR (t.unread AND t.handler <> 'assistant'))) OR (t.kind = 'comment' AND t.needs_reply AND NOT t.hidden))
      WHERE $1::text[] IS NULL OR p.id = ANY($1)
      GROUP BY p.id`,
     [pageIds],
   );
-  return Object.fromEntries(rows.map((r) => [r.id, { message: Number(r.m), comment: Number(r.c), youtube: Number(r.y), rev: Number(r.rev) }]));
+  return Object.fromEntries(rows.map((r) => [r.id, { message: Number(r.m), comment: Number(r.c), youtube: Number(r.y), instagram: Number(r.ig), rev: Number(r.rev) }]));
 }
 
-export async function inboxCounts(pageId: string, youtube = false): Promise<{ message: number; comment: number; youtube: number }> {
-  const c = (await countsByPage([pageId]))[pageId];
-  return { message: c?.message ?? 0, comment: c?.comment ?? 0, youtube: youtube ? (c?.youtube ?? 0) : 0 };
+/** What anyone but the super admin is told: Facebook's numbers. YouTube and Instagram are the super admin's (role table in DEPLOY.md). */
+export const facebookCounts = (c: PageCounts): PageCounts => ({ ...c, youtube: 0, instagram: 0 });
+
+/** One Page's counts. `everywhere`: with its YouTube channel's and Instagram account's. */
+export async function inboxCounts(pageId: string, everywhere = false): Promise<Omit<PageCounts, "rev">> {
+  const { rev: _, ...c } = (await countsByPage([pageId]))[pageId] ?? { message: 0, comment: 0, youtube: 0, instagram: 0, rev: 0 };
+  return everywhere ? c : { ...c, youtube: 0, instagram: 0 };
 }
 
 /** Each Page's change number: the one small question asked every few seconds while someone is watching. */
@@ -246,6 +253,20 @@ export const dropYouTubeNotes = (pageIds: string[], run: (sql: string, values: u
        AND NOT EXISTS (SELECT 1 FROM inbox_threads t WHERE t.page_id = n.page_id AND t.source = 'youtube' AND t.person_id = n.person_id)`,
     [pageIds],
   );
+
+type Run = (sql: string, values: unknown[]) => Promise<unknown>;
+/** The same for Instagram's commenters, whose ids are stored as "ig:…" (instagram/comments.ts). */
+export const dropInstagramNotes = (pageIds: string[], run: Run = q) =>
+  run(
+    `DELETE FROM inbox_person_notes n WHERE n.page_id = ANY($1) AND n.person_id LIKE 'ig:%'
+       AND NOT EXISTS (SELECT 1 FROM inbox_threads t WHERE t.page_id = n.page_id AND t.source = 'instagram' AND t.person_id = n.person_id)`,
+    [pageIds],
+  );
+/** Every Instagram comment of these Pages, with the notes about who wrote them. */
+export async function dropInstagramComments(pageIds: string[], run: Run = q) {
+  await run("DELETE FROM inbox_threads WHERE page_id = ANY($1) AND source = 'instagram'", [pageIds]);
+  await dropInstagramNotes(pageIds, run);
+}
 
 /** Until when the AI has read this person's messages for the notes, and how many they sent since. */
 export async function insightState(pageId: string, personId: string): Promise<{ readAt: string | null; newItems: number }> {
