@@ -4,7 +4,8 @@ import { VISIBILITIES, type YouTubeChoices } from "../lib/youtubeApi";
 import Dropdown from "./Dropdown.vue";
 
 /** Who can see a video on YouTube, and the two answers YouTube wants for each one. Nothing is answered beforehand. */
-const props = defineProps<{ choices: YouTubeChoices; disabled?: boolean }>();
+/** `scheduled`: it goes public at a chosen time, so there is nothing to choose about who sees it (Figma 106). */
+const props = defineProps<{ choices: YouTubeChoices; disabled?: boolean; scheduled?: boolean }>();
 const emit = defineEmits<{ change: [choices: YouTubeChoices] }>();
 const id = useId();
 const questions = [
@@ -27,7 +28,7 @@ const set = (part: Partial<YouTubeChoices>) => {
 
 <template>
   <div class="grid gap-3">
-    <Dropdown :model-value="choices.visibility" :options="VISIBILITIES" label="Who can see it" label-at="above" :disabled="disabled" @update:model-value="set({ visibility: $event })" />
+    <Dropdown v-if="!scheduled" :model-value="choices.visibility" :options="VISIBILITIES" label="Who can see it" label-at="above" :disabled="disabled" @update:model-value="set({ visibility: $event })" />
     <fieldset v-for="q in questions" :key="q.key" :disabled="disabled" class="min-w-0">
       <legend class="label">
         {{ q.label }} <a :href="q.help" target="_blank" rel="noopener noreferrer" class="ml-1 font-normal text-accent hover:underline">What counts<span class="sr-only"> (opens YouTube Help)</span></a>

@@ -228,7 +228,7 @@ export const youtubeApi = {
   copies: (pageId: string) => request<{ canSend: boolean; reconnect: boolean; copies: Record<string, CopyMark> }>("GET", page(pageId, "/copies")),
   later: (v: Posted) => request<LaterState>("GET", video(v)),
   facebookFile: (v: Posted) => request<{ file: { bytes: number } | null }>("GET", video(v, "/facebook-file")),
-  send: (v: Posted, body: YouTubeAsk & { source: "stored" | "facebook" | "upload"; file?: string }) => request<LaterState>("POST", video(v), body),
+  send: (v: Posted, body: YouTubeAsk & { source: "stored" | "facebook" | "upload"; file?: string; /** Uploaded now as private; YouTube turns it public then. */ publishAt?: string }) => request<LaterState>("POST", video(v), body),
   retryVideo: (v: Posted) => request<LaterState>("POST", video(v, "/retry"), {}),
   cancelVideo: (v: Posted) => request<LaterState>("DELETE", video(v)),
   /** The same JPEG Facebook got, as base64. */

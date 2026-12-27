@@ -1086,6 +1086,31 @@ test("the ring's list: what is on its way or just ended, for super admins of tha
   assert.deepEqual(await list(), []);
 });
 
+test("a video sent later can have a time: it goes up as private at once, and YouTube turns it public then", { skip }, async () => {
+  await connect();
+  const { video } = await posted();
+  const at = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString();
+  for (const [when, why] of [[at(5), /at least 11 minutes/], [at(30 * 24 * 60), /next 29 days/]] as const) {
+    const no = await send(video, { source: "stored", publishAt: when });
+    assert.deepEqual([no.status, why.test(no.body.error)], [400, true], no.text);
+  }
+  assert.equal((await send(video, { source: "stored", publishAt: "tomorrow" })).status, 400);
+  const when = at(60);
+  // Asked as unlisted, but a time means public: that is the only thing YouTube schedules.
+  const r = await send(video, { source: "stored", visibility: "unlisted", publishAt: when });
+  assert.deepEqual([r.status, r.body.copy.status, r.body.copy.publishAt, r.body.copy.visibility], [200, "queued", when, "public"], r.text);
+  await cron();
+  await cron();
+  const { status } = sessions[0]!.meta;
+  assert.deepEqual([sessions.length, status.privacyStatus, status.publishAt, sessions[0]!.notify], [1, "private", when, "false"]);
+  // Without a time it is as before: what was asked, at once.
+  const now = await posted();
+  await send(now.video, { source: "stored", visibility: "unlisted" });
+  await cron();
+  await cron();
+  assert.deepEqual([sessions[1]!.meta.status.privacyStatus, sessions[1]!.meta.status.publishAt], ["unlisted", undefined]);
+});
+
 test("a new thumbnail goes to the finished YouTube copy only, and a refusal says why", { skip }, async () => {
   await connect();
   const put = (who = "owner", video = "4001", jpeg = "/9j/4AAQ") => call(who, "POST", `/api/pages/${PAGE}/videos/${video}/youtube/thumbnail`, { jpeg });
