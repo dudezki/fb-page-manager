@@ -421,7 +421,7 @@ export async function earnings(pageId: string, days: Period, figureOnly = false)
     q<{ id: string; title: string | null; format: "reel" | "video"; views: number | null; earnings: number; permalink: string | null; batch_id: string | null }>(
       `SELECT p.id, p.title, p.format, p.views::float8 AS views, p.earnings::float8 AS earnings, p.permalink,
               (SELECT b.id FROM batches b WHERE b.fb_video_id = p.id AND b.page_id = p.page_id LIMIT 1) AS batch_id
-       FROM posts p WHERE p.page_id = $1 AND p.earnings > 0 AND p.published_at >= now() - make_interval(days => $2)
+       FROM posts p WHERE p.page_id = $1 AND p.earnings >= 0.005 AND p.published_at >= now() - make_interval(days => $2)
        ORDER BY p.earnings DESC LIMIT 10`,
       [pageId, days],
     ),

@@ -267,6 +267,14 @@ test("a post Facebook doesn't know as {page}_{video} is asked for under its own 
   assert.deepEqual(stored.map((r) => [r.id, r.e]), [["931", 9], ["932", null]]);
 });
 
+test("a post that earned less than a cent is not a top earner: it would read as $0.00", { skip }, async () => {
+  for (const [id, earned] of [["931", 0.004], ["932", 0.005], ["933", 0.2]] as const)
+    await db.q("INSERT INTO posts (id, page_id, format, published_at, synced_at, views, earnings) VALUES ($1, $2, 'reel', now(), now(), 100, $3)", [id, PAGE, earned]);
+  await syncEarnings(PAGE, "t", () => {});
+  await db.q("UPDATE posts SET earnings = CASE id WHEN '931' THEN 0.004 WHEN '932' THEN 0.005 ELSE 0.2 END");
+  assert.deepEqual((await earnings(PAGE, 28)).posts.map((p) => p.id), ["933", "932"]);
+});
+
 test("posts are not asked about when the Page's earnings were refused", { skip }, async () => {
   await db.q("INSERT INTO posts (id, page_id, format, published_at, synced_at) VALUES ('921', $1, 'reel', now(), now())", [PAGE]);
   fb.earnings = "denied";
