@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { reactive, useId } from "vue";
 import type { useInstagramCopy } from "../composables/useInstagramCopy";
-import { CAPTION_MAX } from "../lib/instagramApi";
+import { CAPTION_MAX, captionLength } from "../lib/instagramApi";
+import MadeWithAi from "./MadeWithAi.vue";
 import Switch from "./Switch.vue";
 
 /** On a movie's page, under "Also post to YouTube": whether it also goes to the Page's Instagram account, as a Reel (Figma 95 B). */
@@ -28,20 +29,13 @@ const id = useId();
       <div>
         <label :for="`${id}-caption`" class="label">Instagram caption</label>
         <textarea :id="`${id}-caption`" :value="c.caption" class="field min-h-[120px] resize-y leading-relaxed max-md:text-body" @input="c.choose({ caption: ($event.target as HTMLTextAreaElement).value })" />
-        <p class="tnum mt-1 text-cap" :class="[...c.caption.trim()].length > CAPTION_MAX ? 'text-bad' : 'text-fg-3'">
-          {{ [...c.caption.trim()].length }} of {{ CAPTION_MAX }} · Starts from the Facebook caption. Instagram doesn't allow changing it after posting.
+        <p class="tnum mt-1 text-cap" :class="captionLength(c.caption) > CAPTION_MAX ? 'text-bad' : 'text-fg-3'">
+          <template v-if="captionLength(c.caption) > CAPTION_MAX * 0.9">{{ captionLength(c.caption) }} of {{ CAPTION_MAX }}. </template>From the Facebook caption. It can't be changed after posting.
         </p>
       </div>
-      <fieldset class="min-w-0">
-        <legend class="label">Made or changed with AI?</legend>
-        <div class="flex gap-5">
-          <label v-for="o in [{ label: 'No', value: false }, { label: 'Yes', value: true }]" :key="o.label" class="flex min-h-7 cursor-pointer items-center gap-2 text-small max-md:min-h-11 max-md:text-body">
-            <input type="radio" :name="`${id}-ai`" :checked="c.aiGenerated === o.value" class="accent-[var(--color-accent)]" @change="c.choose({ aiGenerated: o.value })" />
-            {{ o.label }}
-          </label>
-        </div>
-        <p class="mt-1 text-cap text-fg-3">With Yes, Instagram shows its AI label. {{ c.cover }}.</p>
-      </fieldset>
+      <MadeWithAi :value="c.aiGenerated" @change="c.choose({ aiGenerated: $event })">
+        <p class="mt-1 text-cap text-fg-3"><template v-if="c.aiGenerated">Instagram shows its AI label. </template>{{ c.cover }}.</p>
+      </MadeWithAi>
     </div>
   </section>
 </template>

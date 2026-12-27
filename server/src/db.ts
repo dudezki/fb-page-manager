@@ -36,6 +36,7 @@ import { earningsMigration } from "./migrations/earnings.js";
 import { earningsUnitMigration } from "./migrations/earningsUnit.js";
 import { instagramMigration } from "./migrations/instagram.js";
 import { instagramPostsMigration } from "./migrations/instagramPosts.js";
+import { instagramLaterMigration } from "./migrations/instagramLater.js";
 import { youtubeNotesMigration } from "./migrations/youtubeNotes.js";
 
 export const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 5, idleTimeoutMillis: 10_000, connectionTimeoutMillis: 10_000 });
@@ -505,6 +506,8 @@ export const migrations: string[] = [
   youtubeNotesMigration,
   // Earnings were stored 100 times too high. See migrations/earningsUnit.ts.
   earningsUnitMigration,
+  // Sending a video to Instagram after it was posted, and automatic sync. See migrations/instagramLater.ts.
+  instagramLaterMigration,
 ];
 
 let readyPromise: Promise<void> | null = null;

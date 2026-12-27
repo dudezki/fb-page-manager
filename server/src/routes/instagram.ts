@@ -5,14 +5,17 @@ import { config } from "../config.js";
 import { getPage } from "../facebook/pages.js";
 import { instagramOpen } from "../instagram/access.js";
 import { getBatch } from "../batches/repository.js";
-import { getAccount, link, LinkError, lookUp, refresh, unlink } from "../instagram/account.js";
+import { getAccount, link, LinkError, lookUp, refresh, saveSettings, unlink } from "../instagram/account.js";
 import { cancelCopy, getCopy, retryCopy, waitingPosts } from "../instagram/plan.js";
-import { releaseCopy } from "../instagram/post.js";
+import { copiesOn, dropFile, facebookCopy, finishFile, laterState, sendLater, startFile } from "../instagram/later.js";
+import { releaseCopy, sweepFiles } from "../instagram/post.js";
 import { errorReply, HttpError, parse } from "./api.js";
+import { InstagramAskSchema } from "./instagramAsk.js";
 
-/** A Page's Instagram account and each movie's copy there. Super admin only, like the Page's token and its YouTube channel (role table in DEPLOY.md). */
+/** A Page's Instagram account, its automatic sync, and each video's copy there. Super admin only, like the Page's token and its YouTube channel (role table in DEPLOY.md). */
 
 const Id = z.object({ id: z.string().min(1).max(120) });
+const AccountId = z.string().regex(/^\d{5,30}$/, "Invalid account id");
 
 export async function instagramRoutes(app: FastifyInstance) {
   const route =
@@ -34,6 +37,10 @@ export async function instagramRoutes(app: FastifyInstance) {
     if (!instagramOpen()) throw new HttpError(503, "Instagram isn't switched on for this workspace.");
   };
   const state = async (pageId: string) => ({ on: instagramOpen(), policies: config.instagram.policies, account: await getAccount(pageId), waiting: await waitingPosts(pageId) });
+  const videoOf = async (req: FastifyRequest) => {
+    const { pageId } = await pageOf(req);
+    return { pageId, videoId: parse(z.object({ id: z.string(), videoId: z.string().regex(/^\d{1,40}$/) }), req.params).videoId };
+  };
   const movieOf = async (req: FastifyRequest) => {
     requireOwner(req);
     const b = await getBatch(parse(Id, req.params).id);
@@ -66,9 +73,21 @@ export async function instagramRoutes(app: FastifyInstance) {
     route(async (req) => {
       const { user, pageId } = await pageOf(req);
       mustBeOpen();
-      const { accountId } = parse(z.object({ accountId: z.string().regex(/^\d{5,30}$/, "Invalid account id") }).strict(), req.body);
+      const { accountId } = parse(z.object({ accountId: AccountId }).strict(), req.body);
       await throttle(`instagram-connect:${user.id}`, 20, 60);
       await link(user.id, pageId, accountId);
+      return state(pageId);
+    }),
+  );
+
+  app.put(
+    "/api/pages/:id/instagram",
+    route(async (req) => {
+      const { user, pageId } = await pageOf(req);
+      const { accountId, agreed, ...s } = parse(z.object({ accountId: AccountId, aiGenerated: z.boolean(), autoSync: z.boolean(), agreed: z.boolean().optional() }).strict(), req.body);
+      // The screen sends this only from the button under the words that say what will happen.
+      if (s.autoSync && !agreed) throw new HttpError(400, "Agree to automatic sync first.");
+      await saveSettings(user.id, pageId, accountId, s);
       return state(pageId);
     }),
   );
@@ -79,6 +98,7 @@ export async function instagramRoutes(app: FastifyInstance) {
     route(async (req) => {
       const { pageId } = await pageOf(req);
       await unlink(pageId);
+      await sweepFiles().catch((e: unknown) => req.log.warn(e));
       return state(pageId);
     }),
   );
@@ -103,7 +123,75 @@ export async function instagramRoutes(app: FastifyInstance) {
       const id = await movieOf(req);
       await cancelCopy(id);
       await releaseCopy(id);
+      await sweepFiles().catch((e: unknown) => req.log.warn(e));
       return { copy: await getCopy(id) };
+    }),
+  );
+
+  // ---- Any video already on Facebook ----
+  app.get(
+    "/api/pages/:id/instagram/copies",
+    route(async (req) => {
+      const { pageId } = await pageOf(req);
+      const [account, copies] = await Promise.all([getAccount(pageId), copiesOn(pageId)]);
+      return { canSend: instagramOpen() && !!account && !account.needsReconnect, copies };
+    }),
+  );
+  const VIDEO = "/api/pages/:id/videos/:videoId/instagram";
+  app.get(
+    VIDEO,
+    route(async (req) => laterState(await videoOf(req))),
+  );
+  app.get(
+    `${VIDEO}/facebook-file`,
+    route(async (req) => ({ file: await facebookCopy(await videoOf(req)) })),
+  );
+  app.post(
+    VIDEO,
+    route(async (req) => {
+      const v = await videoOf(req);
+      const { source, file, ...ask } = parse(InstagramAskSchema.extend({ source: z.enum(["stored", "facebook", "upload"]), file: z.string().max(400).optional() }), req.body);
+      await sendLater(v, ask, source, file);
+      return laterState(v);
+    }),
+  );
+  app.post(
+    `${VIDEO}/retry`,
+    route(async (req) => {
+      const v = await videoOf(req);
+      await retryCopy(v);
+      return laterState(v);
+    }),
+  );
+  // Always works, also while Instagram is switched off.
+  app.delete(
+    VIDEO,
+    route(async (req) => {
+      const v = await videoOf(req);
+      const { movie } = await cancelCopy(v);
+      if (movie) await releaseCopy(movie);
+      await sweepFiles().catch((e: unknown) => req.log.warn(e));
+      return laterState(v);
+    }),
+  );
+  app.post(
+    `${VIDEO}/file`,
+    route(async (req) => startFile(await videoOf(req), parse(z.object({ name: z.string().trim().min(1).max(200), size: z.number().int().positive(), contentType: z.string().max(100) }).strict(), req.body))),
+  );
+  app.post(
+    `${VIDEO}/file/complete`,
+    route(async (req) => {
+      const v = await videoOf(req);
+      const body = parse(z.object({ key: z.string().min(1).max(400), parts: z.array(z.object({ partNumber: z.number().int().min(1).max(10_000), etag: z.string().min(1).max(200) }).strict()).min(1).max(10_000) }).strict(), req.body);
+      await finishFile(v, body.key, body.parts);
+      return { ok: true };
+    }),
+  );
+  app.post(
+    `${VIDEO}/file/drop`,
+    route(async (req) => {
+      await dropFile(await videoOf(req), parse(z.object({ key: z.string().min(1).max(400) }).strict(), req.body).key);
+      return { ok: true };
     }),
   );
 }

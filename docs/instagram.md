@@ -1,6 +1,6 @@
 # Instagram twin
 
-A Page can be linked to the Instagram professional account that is connected to it on Facebook: one Page, one account. Page Manager finds the account, links it after a yes, shows its name, picture, followers and today's post count, and can send a movie there as a Reel along with its Facebook post. It is off until the server is switched on, and then open only to the workspaces named.
+A Page can be linked to the Instagram professional account that is connected to it on Facebook: one Page, one account. Page Manager finds the account, links it after a yes, shows its name, picture, followers and today's post count, and can send a movie there as a Reel along with its Facebook post, or later. It is off until the server is switched on, and then open only to the workspaces named.
 
 ## Setting it up
 1. The Instagram account must be Professional (Business or Creator) and linked to the Page on Facebook (the Page's settings › Linked accounts).
@@ -30,7 +30,7 @@ What the section says for each answer:
 Routes, super admin only (`server/src/routes/instagram.ts`, `server/src/instagram/account.ts`): `GET /api/pages/:id/instagram` (what is stored), `POST …/instagram/check` (asks Facebook; 30 an hour a person), `POST …/instagram/connect`, `DELETE …/instagram`. `GET /api/pages` adds each Page's account for the Page menu; contributors are never sent it.
 
 ## Posting a movie as a Reel
-A movie's page shows **Also post to Instagram** under YouTube's block, for the super admin of a Page with a linked account. It is off for every movie. Switched on, it has its own caption (starting from the Facebook one, 2,200 characters, 30 hashtags and 20 mentions at most) and asks "Made or changed with AI?", which has no default. A movie Instagram can't take (under 3 seconds, over 15 minutes or over 300 MB) shows the reason instead of the switch. The confirmation names every place, and the server takes only the account that was on screen.
+A movie's page shows **Also post to Instagram** under YouTube's block, for the super admin of a Page with a linked account. It is off for every movie, unless automatic sync is on (below). Switched on, it has its own caption (starting from the Facebook one, 2,200 characters, 30 hashtags and 20 mentions at most) and asks "Made or changed with AI?", which has no default. A movie Instagram can't take (under 3 seconds, over 15 minutes or over 300 MB) shows the reason instead of the switch. The confirmation names every place, and the server takes only the account that was on screen.
 
 After that the 5-minute job (`/api/cron/instagram`, `server/src/instagram/post.ts`) does the rest:
 
@@ -47,11 +47,36 @@ The Instagram caption and cover can't be changed after posting, and Page Manager
 
 Routes, super admin only: `POST /api/batches/:id/publish` takes `instagram: { accountId, caption, aiGenerated }`; `GET /api/batches/:id/instagram`, `POST …/instagram/retry`, `DELETE …/instagram`.
 
+## Posting a video later
+A video that is already on Facebook, posted from here or not, can be sent to Instagram afterwards: **Post to Instagram** on the movie's page, or in a video's actions in Content › Published. One video at a time, each with its own yes, once per video. `server/src/instagram/later.ts` checks it and writes the yes down; the 5-minute job sends it like any other.
+
+The file is, in this order:
+
+1. The original, while it is kept. On a Page with a linked account, a movie Instagram can take keeps its original for 7 days after going live, as with YouTube.
+2. Facebook's copy, which is already compressed, or the original uploaded again for this alone (`instagram/<page>/` in R2, 300 MB at most). The person picks; when Facebook gives no file, only the upload is left.
+
+The cover is the movie's own thumbnail, or Facebook's current one when it was changed there since or the video wasn't posted from here. When Facebook gives none, Instagram picks a frame and the video says so.
+
+A video Instagram can't take shows why instead of the button. For one not posted from here, the server asks Facebook for its length and whether it is this Page's before writing anything down. In Published it isn't offered when its length doesn't fit. One that ended without a Reel can be sent afresh; one that may be up can't, so it is never posted twice.
+
+There is no percentage while it uploads: the file goes to Instagram in a single request.
+
+Routes, super admin only: `GET /api/pages/:id/instagram/copies` (which videos went, or are on their way), and under `/api/pages/:id/videos/:videoId/instagram`: `GET`, `POST`, `DELETE`, `POST /retry`, `GET /facebook-file`, `POST /file`, `/file/complete`, `/file/drop`.
+
+## Automatic sync
+In Settings › a Page › Instagram. The person first answers "Are your movies made or changed with AI?", then turns it on in a dialog that says what will happen. From then on **Also post to Instagram** starts on for each new movie, with that answer filled in. It posts nothing by itself: every post still has its own confirmation, and the server sends only what that request names.
+
+Changing the answer while it is on asks for a new yes. Who agreed, when and to what is kept in `auto_consent`. Linking a different account clears the answer and turns it off. `PUT /api/pages/:id/instagram` saves both.
+
 ## What is stored, and for how long
 | | Kept |
 |---|---|
-| A movie's Reel: caption, AI answer, time, who approved it, status, Instagram's ids and link (`instagram_posts`) | Until the movie is deleted or the account is disconnected |
+| A movie's Reel: caption, AI answer, time, who approved it, status, Instagram's ids and link (`instagram_posts`) | Until the movie is deleted or the account is disconnected; for a video not posted from here, until the account is disconnected or the Page is removed |
 | The movie's video, while Instagram still needs it | Until Instagram has it, 7 days past its posting time at most |
+| The movie's video, when it didn't go to Instagram | 7 days after going live, so it can still be sent |
+| An original uploaded again for Instagram (`instagram_files`) | Until Instagram has it or it is stopped, 7 days at most; a day if it was never sent |
+| The answer about AI | Until the account is disconnected, or a different one is connected |
+| Who agreed to automatic sync, and when | Until it is turned off, or the account is disconnected |
 | The account's id, username, name, picture link, follower count, today's post count and limit, who linked it and when (`instagram_accounts`) | Until disconnected, or the Page is removed |
 | The same, for an account that can no longer be reached | 29 days after it was lost, then deleted by the daily job |
 
@@ -61,6 +86,6 @@ The daily job (`/api/cron/sync`) reads each linked account again, at most 20 a r
 
 ## Limits
 - Linking and reading work with the real Facebook (2026-12-27): the daily limit reads 100, and a Page without `instagram_basic` got "no account", not an error.
-- Posting is tested against a stand-in only (`server/src/instagram/posting.test.ts`), never the real Instagram. Not confirmed there: that `share_to_feed` and `is_ai_generated` are taken with a resumable upload, that Instagram fetches the cover from a signed storage link, and that a file near 300 MB, which is read into memory, is sent within the function's time and memory.
+- Posting is tested against a stand-in only (`server/src/instagram/posting.test.ts`), never the real Instagram. Not confirmed there: that `share_to_feed` and `is_ai_generated` are taken with a resumable upload, that Instagram fetches the cover from a signed storage link, and that a file near 300 MB, which is read into memory, is sent within the function's time and memory. For a video sent later, also not confirmed: that Instagram fetches a cover from Facebook's own picture link.
 - The picture link is Instagram's own and expires; it is fetched again with each check.
 - Photos, the account's posts, comments and messages are later stages (`docs/instagram-plan.md` is kept outside the repository).

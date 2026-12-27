@@ -1,4 +1,5 @@
 import { request } from "../api";
+import type { UploadPart, UploadStart } from "../upload";
 
 /** A Page's Instagram account. Mirrors server/src/instagram. Super admin only. */
 export interface InstagramAccount {
@@ -15,6 +16,10 @@ export interface LinkedAccount extends InstagramAccount {
   connectedBy: string | null;
   needsReconnect: boolean;
   lostReason: string | null;
+  /** "Are your movies made or changed with AI?" Null until answered. */
+  aiGenerated: boolean | null;
+  /** "Also post to Instagram" starts on for each new movie. */
+  autoSync: boolean;
 }
 /** What Facebook answered when asked for the Page's Instagram account. */
 export type Lookup =
@@ -52,28 +57,65 @@ export interface InstagramCopy {
   hold: "reconnect" | "off" | null;
   canStop: boolean;
   canRetry: boolean;
+  /** It ended without a Reel, so it may be sent afresh. */
+  canSend: boolean;
+}
+/** A video on Facebook, posted here or not. */
+export interface Posted {
+  pageId: string;
+  videoId: string;
+}
+export interface InstagramLater {
+  copy: InstagramCopy | null;
+  account: { id: string; username: string; needsReconnect: boolean; aiGenerated: boolean | null } | null;
+  /** The original, while it is kept here. */
+  original: { bytes: number; until: string } | null;
+  /** Why Instagram can't take it. */
+  unfit: string | null;
+  canSend: boolean;
 }
 
 export const CAPTION_MAX = 2200;
+export const MAX_BYTES = 300 * 1024 ** 2;
+export const captionLength = (text: string) => [...text.trim()].length;
+/** What Instagram wouldn't take. The server checks the same. */
+export function captionProblem(text: string): string | null {
+  if (captionLength(text) > CAPTION_MAX) return `The Instagram caption has ${captionLength(text)} characters. Instagram takes ${CAPTION_MAX}.`;
+  if ((text.match(/#[^\s#]+/g) ?? []).length > 30) return "The Instagram caption has more than 30 hashtags.";
+  if ((text.match(/@[\w.]+/g) ?? []).length > 20) return "The Instagram caption has more than 20 @ mentions.";
+  return null;
+}
 const minutes = (s: number) => (s >= 90 ? `${Math.round(s / 60)} minutes` : `${Math.round(s)} seconds`);
 /** Why Instagram can't take a movie, or null when it can. The server checks the same (instagram/plan.ts). */
 export function unfit(b: { durationSec: number | null; videoBytes: number | null }): string | null {
   const tail = "Instagram takes videos from 3 seconds to 15 minutes, up to 300 MB, so it goes to Facebook only.";
   if (b.durationSec !== null && b.durationSec > 15 * 60) return `This movie is ${minutes(b.durationSec)}. ${tail}`;
   if (b.durationSec !== null && b.durationSec < 3) return `This movie is under 3 seconds. ${tail}`;
-  if (b.videoBytes !== null && b.videoBytes > 300 * 1024 ** 2) return `This movie is ${Math.round(b.videoBytes / 1024 ** 2)} MB. ${tail}`;
+  if (b.videoBytes !== null && b.videoBytes > MAX_BYTES) return `This movie is ${Math.round(b.videoBytes / 1024 ** 2)} MB. ${tail}`;
   return null;
 }
 
 const movie = (batchId: string, rest = "") => `/api/batches/${encodeURIComponent(batchId)}/instagram${rest}`;
 const page = (pageId: string, rest = "") => `/api/pages/${encodeURIComponent(pageId)}/instagram${rest}`;
+const video = (v: Posted, rest = "") => `/api/pages/${encodeURIComponent(v.pageId)}/videos/${encodeURIComponent(v.videoId)}/instagram${rest}`;
 export const instagramApi = {
   get: (pageId: string) => request<InstagramState>("GET", page(pageId)),
   check: (pageId: string) => request<InstagramState & { found: Lookup }>("POST", page(pageId, "/check")),
   connect: (pageId: string, accountId: string) => request<InstagramState>("POST", page(pageId, "/connect"), { accountId }),
   disconnect: (pageId: string) => request<InstagramState>("DELETE", page(pageId)),
+  save: (pageId: string, accountId: string, s: { aiGenerated: boolean; autoSync: boolean; agreed?: boolean }) => request<InstagramState>("PUT", page(pageId), { accountId, ...s }),
+  copies: (pageId: string) => request<{ canSend: boolean; copies: Record<string, { status: InstagramCopy["status"] }> }>("GET", page(pageId, "/copies")),
   copy: (batchId: string) => request<{ copy: InstagramCopy | null }>("GET", movie(batchId)),
   retry: (batchId: string) => request<{ copy: InstagramCopy }>("POST", movie(batchId, "/retry"), {}),
   cancel: (batchId: string) => request<{ copy: InstagramCopy }>("DELETE", movie(batchId)),
+  /** By Facebook's video id. */
+  later: (v: Posted) => request<InstagramLater>("GET", video(v)),
+  facebookFile: (v: Posted) => request<{ file: { bytes: number } | null }>("GET", video(v, "/facebook-file")),
+  send: (v: Posted, body: InstagramAsk & { source: "stored" | "facebook" | "upload"; file?: string }) => request<InstagramLater>("POST", video(v), body),
+  retryVideo: (v: Posted) => request<InstagramLater>("POST", video(v, "/retry"), {}),
+  cancelVideo: (v: Posted) => request<InstagramLater>("DELETE", video(v)),
+  startFile: (v: Posted, f: { name: string; size: number; contentType: string }) => request<UploadStart & { key: string }>("POST", video(v, "/file"), f),
+  finishFile: (v: Posted, key: string, parts: UploadPart[]) => request<{ ok: true }>("POST", video(v, "/file/complete"), { key, parts }),
+  dropFile: (v: Posted, key: string) => request<{ ok: true }>("POST", video(v, "/file/drop"), { key }),
 };
 export const profileUrl = (username: string) => `https://www.instagram.com/${encodeURIComponent(username)}/`;
