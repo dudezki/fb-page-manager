@@ -16,16 +16,16 @@ const db = await import("../db.js");
 const { FIRST_WORKSPACE } = await import("../migrations/workspaces.js");
 const { inWorkspace } = await import("../workspace.js");
 const { GraphError } = await import("./graph.js");
-const { earnings, earningsFigure, isDenied, partsScale, readAmount, readPostAmount, readSeries, syncEarnings } = await import("./earnings.js");
+const { MICRO, earnings, earningsFigure, isDenied, partsScale, readAmount, readPostAmount, readSeries, syncEarnings } = await import("./earnings.js");
 const { syncPage } = await import("./insights.js");
 
-test("an amount is read as a number or from an object, and millionths become whole units", () => {
+test("an amount is read as a number or from an object, and micro amounts become whole units", () => {
   assert.deepEqual(readAmount(12.5), { amount: 12.5, currency: null });
-  assert.deepEqual(readAmount(1_234_000_000, "micro_amount"), { amount: 1234, currency: null });
-  assert.deepEqual(readAmount({ microAmount: 2_500_000, currency: "usd" }), { amount: 2.5, currency: "USD" });
-  assert.deepEqual(readAmount({ micro_amount: "750000", currency: "PHP" }), { amount: 0.75, currency: "PHP" });
+  assert.deepEqual(readAmount(123_400_000_000, "micro_amount"), { amount: 1234, currency: null });
+  assert.deepEqual(readAmount({ microAmount: 250_000_000, currency: "usd" }), { amount: 2.5, currency: "USD" });
+  assert.deepEqual(readAmount({ micro_amount: "75000000", currency: "PHP" }), { amount: 0.75, currency: "PHP" });
   assert.deepEqual(readAmount({ amount: 3.2, currency: "USD" }), { amount: 3.2, currency: "USD" });
-  assert.deepEqual(readAmount({ value: 4_000_000, unit: "micro_amount", currency: "USD" }), { amount: 4, currency: "USD" });
+  assert.deepEqual(readAmount({ value: 400_000_000, unit: "micro_amount", currency: "USD" }), { amount: 4, currency: "USD" });
   assert.deepEqual(readAmount({ amount: 1, currency: "dollars" }), { amount: 1, currency: null }, "only a three-letter code is a currency");
 });
 
@@ -42,7 +42,7 @@ test("a day is stamped with the midnight that ends it", () => {
 });
 
 test("the unit and the currency may sit on the series or on each value", () => {
-  const rows = readSeries([{ unit: "micro_amount", values: [{ value: 2_000_000, currency: "usd", end_time: "2026-12-25T08:00:00+0000" }] }]);
+  const rows = readSeries([{ unit: "micro_amount", values: [{ value: 200_000_000, currency: "usd", end_time: "2026-12-25T08:00:00+0000" }] }]);
   assert.deepEqual(rows, [{ day: "2026-12-24", source: "total", amount: 2, currency: "USD" }]);
 });
 
@@ -102,7 +102,7 @@ before(async () => {
       const answer = fb.posts[post];
       if (answer === undefined) return Response.json({ error: { message: "An unknown error has occurred.", code: 1 } }, { status: 500 });
       // As the live answer came: the metric twice, each a lifetime figure.
-      const entry = { name: metric, period: "lifetime", values: [{ value: { currency: "USD", microAmount: answer * 1e6 } }] };
+      const entry = { name: metric, period: "lifetime", values: [{ value: { currency: "USD", microAmount: answer * MICRO } }] };
       return Response.json({ data: answer === null ? [] : [entry, entry] });
     }
     if (fb.earnings === "denied") return Response.json({ error: { message: "This data is only visible to Page admins with access to monetization insights.", code: 100 } }, { status: 400 });
@@ -118,7 +118,7 @@ before(async () => {
       return Response.json({ data: [{ name: metric, period: "day", values }] });
     }
     for (let t = Date.parse(`${url.searchParams.get("since")}T08:00:00Z`) + DAY; t <= Date.parse(`${url.searchParams.get("until")}T08:00:00Z`); t += DAY) {
-      values.push({ value: { microAmount: fb.perDay * 1e6, currency: "USD" }, end_time: new Date(t).toISOString() });
+      values.push({ value: { microAmount: fb.perDay * MICRO, currency: "USD" }, end_time: new Date(t).toISOString() });
     }
     return Response.json({ data: [{ name: metric, period: "day", values }] });
   }) as typeof fetch;
@@ -188,16 +188,15 @@ test("an answer nobody can read keeps the last state and is reported", { skip },
 
 test("parts are scaled by what the same days' totals say, or left out", () => {
   assert.equal(partsScale(101.2, 100), 1);
-  assert.equal(partsScale(99_400_000, 100), 1e-6);
-  assert.equal(partsScale(1.004, 100), 100);
-  assert.equal(partsScale(1.3, 100), null);
+  assert.equal(partsScale(99.4 * MICRO, 100), 1 / MICRO);
+  assert.equal(partsScale(1.004, 100), null); // a hundredth: the totals were read in the wrong unit, not the parts
   assert.equal(partsScale(10_000, 100), null); // cents, or something else: not guessed at
   assert.equal(partsScale(0, 100), null);
   assert.equal(partsScale(5, 0), null);
 });
 
 test("the split by source is kept in the totals' unit and replaces the last one", { skip }, async () => {
-  fb.sources = { video_reels: 1.5e6, image: 0.5e6, bonus: 0 };
+  fb.sources = { video_reels: 1.5 * MICRO, image: 0.5 * MICRO, bonus: 0 };
   await syncEarnings(PAGE, "t", () => {});
   let e = await earnings(PAGE, 28);
   assert.deepEqual(e.sources, [{ source: "video_reels", amount: 42 }, { source: "image", amount: 14 }]);
@@ -221,9 +220,9 @@ test("a split that doesn't add up to the totals is not shown, and one Facebook r
 
 test("a post's amount is its lifetime figure, counted once however often Facebook repeats it", () => {
   const entry = (period: string, micro: number) => ({ name: "content_monetization_earnings", period, values: [{ value: { currency: "USD", microAmount: micro } }] });
-  assert.deepEqual(readPostAmount([entry("lifetime", 4_250_000), entry("lifetime", 4_250_000)]), { amount: 4.25, currency: "USD" });
-  assert.equal(readPostAmount([entry("day", 9_000_000), entry("lifetime", 4_000_000)])!.amount, 4);
-  assert.equal(readPostAmount([entry("day", 3_000_000)])!.amount, 3);
+  assert.deepEqual(readPostAmount([entry("lifetime", 425_000_000), entry("lifetime", 425_000_000)]), { amount: 4.25, currency: "USD" });
+  assert.equal(readPostAmount([entry("day", 900_000_000), entry("lifetime", 400_000_000)])!.amount, 4);
+  assert.equal(readPostAmount([entry("day", 300_000_000)])!.amount, 3);
   assert.equal(readPostAmount([{ name: "other_metric", period: "lifetime", values: [{ value: 5 }] }]), null);
   assert.equal(readPostAmount([]), null);
 });
@@ -291,4 +290,9 @@ test("a period ends on the last day Facebook counted, so late days don't read as
   const long = await earnings(PAGE, 90);
   assert.equal(long.total.value, 120);
   assert.equal(long.total.change, null);
+});
+
+test("a micro amount is a millionth of a cent: what Facebook's own dashboard shows", () => {
+  // 13 November 2026, as stored: 35 cents and a little, which the app had shown as $35.
+  assert.equal(readAmount({ currency: "USD", microAmount: 35_001_300 })!.amount, 0.350013);
 });
