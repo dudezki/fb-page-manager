@@ -120,3 +120,19 @@ export async function graphList<T>(path: string, token: string, params: Params, 
   }
   return out.slice(0, limit);
 }
+
+export interface TokenInfo {
+  is_valid?: boolean;
+  expires_at?: number;
+  data_access_expires_at?: number;
+  scopes?: string[];
+}
+/** What Facebook says about the token. It is asked in the request's body, so the token is never part of an address. Null when it won't say. */
+export async function inspectToken(token: string): Promise<TokenInfo | null> {
+  try {
+    return (await graphPost<{ data?: TokenInfo }>("debug_token", token, { method: "get", input_token: token }, 30_000)).data ?? null;
+  } catch (e) {
+    if (e instanceof GraphError && !e.isTokenProblem) return null;
+    throw e;
+  }
+}

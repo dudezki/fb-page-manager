@@ -1,5 +1,5 @@
 import { one, q } from "../db.js";
-import { GraphError, graphGet, graphPost } from "../facebook/graph.js";
+import { GraphError, graphGet, graphPost, inspectToken } from "../facebook/graph.js";
 import { insightsFor, sum } from "../facebook/insights.js";
 import { getPageToken, type Page } from "../facebook/pages.js";
 import { videoOnPage } from "../facebook/thumbnails.js";
@@ -177,21 +177,6 @@ const NEEDED: Record<string, string> = {
 };
 const FOR_MESSAGES = { pages_messaging: "Read and reply to messages" };
 
-interface TokenInfo {
-  is_valid?: boolean;
-  expires_at?: number;
-  data_access_expires_at?: number;
-  scopes?: string[];
-}
-/** What Facebook says about the token. It is asked in the request's body, so the token is never part of an address. Null when it won't say. */
-async function inspect(token: string): Promise<TokenInfo | null> {
-  try {
-    return (await graphPost<{ data?: TokenInfo }>("debug_token", token, { method: "get", input_token: token }, 30_000)).data ?? null;
-  } catch (e) {
-    if (e instanceof GraphError && !e.isTokenProblem) return null;
-    throw e;
-  }
-}
 const day = (s?: number) => (s ? new Date(s * 1000).toISOString() : null);
 
 export async function tokenStatus(page: Page) {
@@ -200,7 +185,7 @@ export async function tokenStatus(page: Page) {
   if (!token) return { ...base, status: "missing", detail: "Connect this Page in Page Manager's Settings." };
   try {
     await graphGet(page.id, token, { fields: "id" });
-    const t = await inspect(token);
+    const t = await inspectToken(token);
     return { ...base, status: "working", expires_at: t ? (day(t.expires_at) ?? "never") : "unknown", data_access_expires_at: t ? day(t.data_access_expires_at) : "unknown" };
   } catch (e) {
     if (e instanceof GraphError && e.isTokenProblem) return { ...base, status: "rejected", detail: e.friendly };
@@ -209,7 +194,7 @@ export async function tokenStatus(page: Page) {
 }
 
 export async function permissions(pageId: string, messages: boolean) {
-  const t = await inspect(await pageToken(pageId));
+  const t = await inspectToken(await pageToken(pageId));
   if (!t?.scopes) return { page_id: pageId, known: false, detail: "Facebook didn't say which permissions this token has. A refused request will name the missing one." };
   return { page_id: pageId, known: true, permissions: Object.entries({ ...NEEDED, ...(messages ? FOR_MESSAGES : {}) }).map(([permission, needed_for]) => ({ permission, granted: t.scopes!.includes(permission), needed_for })) };
 }

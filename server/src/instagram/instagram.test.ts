@@ -46,6 +46,7 @@ let facebook: {
   /** Today's count; null when the token can't post. */
   quota: { used: number; total: number } | null;
   asked: string[];
+  scopes: string[];
 };
 const realFetch = globalThis.fetch;
 const refuse = (code: number, message: string) => Response.json({ error: { message, code } }, { status: 400 });
@@ -56,6 +57,7 @@ async function standIn(input: unknown, init?: RequestInit): Promise<Response> {
   const headers = new Headers(init?.headers);
   assert.equal(headers.get("authorization"), "Bearer page-token", "the Page's own token, in the header");
   assert.ok(!url.search.includes("page-token"), "the token is never in the address");
+  if (url.pathname.endsWith("/debug_token")) return Response.json({ data: { scopes: facebook.scopes } });
   assert.equal(init?.method ?? "GET", "GET", "this stage only reads");
   facebook.asked.push(url.pathname + url.search);
   if (facebook.down) throw new Error("network");
@@ -102,7 +104,7 @@ before(async () => {
   await app.ready();
 });
 beforeEach(async () => {
-  facebook = { linked: { [PAGE]: { id: "17841400000000001", username: "skye.valencia", name: "Skye Valencia", followers: 12400 } }, error: null, down: false, quota: { used: 3, total: 100 }, asked: [] };
+  facebook = { linked: { [PAGE]: { id: "17841400000000001", username: "skye.valencia", name: "Skye Valencia", followers: 12400 } }, error: null, down: false, quota: { used: 3, total: 100 }, asked: [], scopes: ["instagram_basic"] };
   Object.assign(config.instagram, { on: true, workspaces: [FIRST_WORKSPACE, OTHER_WORKSPACE] });
   if (TEST_DB) {
     for (const t of ["instagram_accounts", "login_attempts"]) await q(`DELETE FROM ${t}`);
@@ -151,6 +153,12 @@ test("looking up shows the account and stores nothing; the yes links it", { skip
   assert.deepEqual(pages.find((p) => p.id === PAGE)!.instagram, { id: "17841400000000001", username: "skye.valencia", followers: 12400, needsReconnect: false, aiGenerated: null, autoSync: false });
   assert.equal(pages.find((p) => p.id === PAGE2)!.instagram, null);
   assert.equal((await call("owner", "GET", "/api/me")).body.app.instagram, true);
+});
+
+test("Settings names the permissions that managing posts still needs", { skip }, async () => {
+  assert.deepEqual((await check()).body.missing, ["instagram_manage_insights", "instagram_manage_comments", "instagram_manage_contents"]);
+  facebook.scopes = ["instagram_manage_insights", "instagram_manage_comments", "instagram_manage_contents"];
+  assert.deepEqual((await check()).body.missing, []);
 });
 
 test("an id that isn't this Page's account links nothing", { skip }, async () => {

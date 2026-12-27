@@ -43,7 +43,7 @@ Each step is saved before the next one (`instagram_posts`). Before publishing, a
 
 The movie's page shows how it stands, with at most one of: **View on Instagram**, **Try again** (a problem that may pass) or **Stop Instagram post** (until it is being published). When the token is refused or a permission is missing, the post is held and the Page must be reconnected; it goes on by itself once the account answers. Posting a scheduled movie early on Facebook sends the Reel then too. Cancelling the Facebook post before its time doesn't cancel the Reel: stop it on the movie's page. A post removed from Facebook before the Reel was sent is not sent.
 
-The Instagram caption and cover can't be changed after posting, and Page Manager can't delete a Reel. Posts made through the AI app connection go to Facebook only.
+The Instagram caption and cover can't be changed after posting. A Reel can be deleted in Content › Published › Instagram (below). Posts made through the AI app connection go to Facebook only.
 
 Routes, super admin only: `POST /api/batches/:id/publish` takes `instagram: { accountId, caption, aiGenerated }`; `GET /api/batches/:id/instagram`, `POST …/instagram/retry`, `DELETE …/instagram`.
 
@@ -68,6 +68,25 @@ In Settings › a Page › Instagram. The person first answers "Are your movies 
 
 Changing the answer while it is on asks for a new yes. Who agreed, when and to what is kept in `auto_consent`. Linking a different account clears the answer and turns it off. `PUT /api/pages/:id/instagram` saves both.
 
+## The account's posts
+Content › Published › Instagram, for the super admin of a Page with a linked account (`?on=instagram`): every Reel and photo on the account, posted from here or not, with views, likes and comments. Stories aren't listed. `server/src/instagram/library.ts` reads them from Instagram each time, 24 a page, and stores nothing.
+
+A post opens in a drawer with its reach, saves and, for a Reel, average watch time. There its comments can be turned on or off, at once, and it can be deleted from Instagram for good after one question. Neither touches Facebook. The server first checks that the post is on this Page's own account. Deleting also removes the app's own note of the copy (`instagram_posts`), so the video no longer says it is on Instagram and can be sent again.
+
+Listing needs only what linking needs. The rest takes one permission each, granted to the app on Facebook; the stored Page token gains them without being replaced:
+
+| Permission | For |
+|---|---|
+| `instagram_manage_insights` | Views, reach, saves, average watch time |
+| `instagram_manage_comments` | Turning comments on or off |
+| `instagram_manage_contents` | Deleting posts |
+
+Facebook is asked which of them the token has (`debug_token`). What is missing isn't offered, and Settings › a Page › Instagram names it with **Check again**. When Facebook won't say, everything is offered and a refusal names the missing one.
+
+What Instagram doesn't give shows as a dash or is left out: views of some older posts, likes when they are hidden, and the length, which is known only for movies posted from here. Some Reels with licensed music come without a file and open on Instagram instead. Views are one request a post, 8 at a time. Instagram can't be searched or filtered by type, so both narrow the posts loaded so far, with **Look further** for older ones.
+
+Routes, super admin only, under `/api/pages/:id/instagram/posts`: `GET` (`?cursor=`), `GET /:postId`, `GET /:postId/play`, `PUT /:postId/comments`, `DELETE /:postId`.
+
 ## What is stored, and for how long
 | | Kept |
 |---|---|
@@ -88,4 +107,5 @@ The daily job (`/api/cron/sync`) reads each linked account again, at most 20 a r
 - Linking and reading work with the real Facebook (2026-12-27): the daily limit reads 100, and a Page without `instagram_basic` got "no account", not an error.
 - Posting is tested against a stand-in only (`server/src/instagram/posting.test.ts`), never the real Instagram. Not confirmed there: that `share_to_feed` and `is_ai_generated` are taken with a resumable upload, that Instagram fetches the cover from a signed storage link, and that a file near 300 MB, which is read into memory, is sent within the function's time and memory. For a video sent later, also not confirmed: that Instagram fetches a cover from Facebook's own picture link.
 - The picture link is Instagram's own and expires; it is fetched again with each check.
-- Photos, the account's posts, comments and messages are later stages (`docs/instagram-plan.md` is kept outside the repository).
+- The account's posts are tested against a stand-in only (`server/src/instagram/library.test.ts`). Not confirmed with the real Instagram: listing, numbers, turning comments on or off and deleting with the Page's token, that the average watch time comes in milliseconds, and that its pictures and videos load under the site's rules (`media-src` in `vercel.json` allows `*.cdninstagram.com`).
+- Posting photos, and Instagram's comments and messages, are later stages (`docs/instagram-plan.md` is kept outside the repository).
