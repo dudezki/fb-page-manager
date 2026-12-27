@@ -61,6 +61,11 @@ const youtube = ref<InstanceType<typeof YouTubeCopyStatus> | null>(null);
 const sendingToYouTube = ref(false);
 const instagram = ref<InstanceType<typeof InstagramCopyStatus> | null>(null);
 const sendingToInstagram = ref(false);
+const changingInstagram = ref(false);
+function toInstagram(change: boolean) {
+  changingInstagram.value = change;
+  sendingToInstagram.value = true;
+}
 const asVideo = computed(() => ({
   title: props.batch.title,
   text: text.value,
@@ -213,7 +218,7 @@ const count = (n: number | null | undefined, one: string) => (n == null ? [] : [
 
     <div class="flex min-w-0 flex-col divide-y divide-line lg:col-start-1 lg:row-start-2">
       <YouTubeCopyStatus v-if="store.isOwner" :batch-id="batch.id" :batch-status="batch.status" :page-id="batch.pageId" ref="youtube" :video="live" @send="sendingToYouTube = true" />
-      <InstagramCopyStatus v-if="store.isOwner && store.me?.app.instagram" :batch-id="batch.id" :batch-status="batch.status" :page-id="batch.pageId" ref="instagram" :video="live" @send="sendingToInstagram = true" />
+      <InstagramCopyStatus v-if="store.isOwner && store.me?.app.instagram" :batch-id="batch.id" :batch-status="batch.status" :page-id="batch.pageId" ref="instagram" :video="live" :title="batch.title" @send="toInstagram(false)" @change="toInstagram(true)" />
       <section v-if="batch.caption.trim() || batch.hashtags.length" aria-labelledby="pm-caption" class="flex flex-col gap-2 py-4">
         <h2 id="pm-caption" class="text-body font-semibold">
           Caption <span v-if="batch.captionProvider" class="ml-1 text-cap font-normal text-fg-3">Draft {{ batch.captionDraft }} by {{ batch.captionProvider }}</span>
@@ -244,7 +249,7 @@ const count = (n: number | null | undefined, one: string) => (n == null ? [] : [
   </div>
 
   <PostToYouTubeDrawer v-if="live && store.isOwner" afresh :open="sendingToYouTube" :video="live" :info="asVideo" @close="sendingToYouTube = false" @changed="youtube?.load()" />
-  <PostToInstagramDrawer v-if="live && store.isOwner && store.me?.app.instagram" afresh :open="sendingToInstagram" :video="live" :info="asVideo" @close="sendingToInstagram = false" @changed="instagram?.load()" />
+  <PostToInstagramDrawer v-if="live && store.isOwner && store.me?.app.instagram" afresh :change="changingInstagram" :open="sendingToInstagram" :video="live" :info="asVideo" @close="sendingToInstagram = false" @changed="instagram?.load()" />
 
   <template v-if="link">
     <div class="h-20 md:hidden" aria-hidden="true" />

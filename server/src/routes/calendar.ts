@@ -5,6 +5,7 @@ import { requireOwner, requirePage, requireUser } from "../auth.js";
 import { calendarItems } from "../calendar/calendar.js";
 import { imageMime } from "../facebook/imageModels.js";
 import { getPage } from "../facebook/pages.js";
+import { calendarPosts } from "../instagram/schedule.js";
 import { timezoneFor } from "../pageSettings.js";
 import { getPhotoPost, MAX_PHOTOS, reschedulePost, settleScheduled } from "../studio/photoPosts.js";
 import { imageBytes } from "../studio/studio.js";
@@ -42,8 +43,13 @@ export async function calendarRoutes(app: FastifyInstance) {
       if (to <= from || to.getTime() - from.getTime() > MAX_RANGE_MS) throw new HttpError(400, "Pick a range of up to two months.");
       // Ask Facebook about posts whose time has passed, without holding the page up if it is slow.
       await Promise.race([settleScheduled(id), new Promise<void>((r) => setTimeout(r, 4_000).unref())]);
-      const [items, best] = await Promise.all([calendarItems(id, from, to), user.role === "owner" ? timezoneFor(id).then((tz) => bestTimes(id, tz, from, to)) : []]);
-      return { items, best };
+      const owner = user.role === "owner";
+      const [items, reels, best] = await Promise.all([
+        calendarItems(id, from, to),
+        owner ? calendarPosts(id, from, to) : [], // Instagram is the super admin's alone
+        owner ? timezoneFor(id).then((tz) => bestTimes(id, tz, from, to)) : [],
+      ]);
+      return { items: [...items, ...reels], best };
     }),
   );
 

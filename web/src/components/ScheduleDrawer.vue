@@ -9,7 +9,7 @@ import { toLocalInput, when } from "../format";
  * window. The button names the exact time, so it is the confirmation. A refusal shows here and the post stays a draft.
  */
 /** `suggested`: a time already in mind (a day picked on the calendar, or the post's current time when moving it). */
-const props = defineProps<{ open: boolean; postId: string; submit: (scheduledFor: string) => Promise<void>; title?: string; verb?: string; suggested?: string | null }>();
+const props = defineProps<{ open: boolean; postId: string; /** Where the suggestions come from; a photo post's own unless said. */ times?: () => Promise<Slots>; submit: (scheduledFor: string) => Promise<void>; title?: string; verb?: string; suggested?: string | null }>();
 const emit = defineEmits<{ close: [] }>();
 
 const slots = ref<Slots | null>(null);
@@ -22,7 +22,7 @@ const max = ref("");
 
 async function loadSlots() {
   loading.value = true;
-  slots.value = await api.photoPostSlots(props.postId).catch(() => null); // suggestions only: any time can still be typed
+  slots.value = await (props.times ?? (() => api.photoPostSlots(props.postId)))().catch(() => null); // suggestions only: any time can still be typed
   loading.value = false;
   if (!picked.value && slots.value?.slots[0]) picked.value = toLocalInput(slots.value.slots[0].at);
 }
@@ -89,7 +89,7 @@ async function schedule() {
       <span v-for="i in 3" :key="i" class="bone mb-1.5 block h-14 rounded-md" />
     </div>
     <template v-else-if="slots?.slots.length">
-      <p id="slots-label" class="label">{{ slots.basis === "history" ? `Best times from ${slots.postCount} past posts` : "Suggested times (general defaults)" }}</p>
+      <p id="slots-label" class="label">{{ slots.basis === "history" ? `Best times from ${slots.postCount} past ${props.times ? "Facebook " : ""}posts` : "Suggested times (general defaults)" }}</p>
       <div role="group" aria-labelledby="slots-label" class="space-y-1.5">
         <button
           v-for="s in slots.slots"

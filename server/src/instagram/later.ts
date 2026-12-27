@@ -7,11 +7,12 @@ import { currentWorkspace } from "../workspace.js";
 import { facebookFile } from "../youtube/facebookFile.js";
 import { InstagramError, instagramOpen, mustBeOpen } from "./access.js";
 import { getAccount } from "./account.js";
+import { chosenTime } from "./schedule.js";
 import { accountFor, getCopy, KEEP_DAYS, MAX_BYTES, MAY_SEND_AFRESH, unfitLater, waitingOriginal, type InstagramAsk, type InstagramCopy, type InstagramStatus } from "./plan.js";
 
 /**
  * "Post to Instagram" for a video that is already on Facebook, posted here or not. One video at a time, each with its own
- * yes. post.ts sends it like any other. Its file: the original while it is kept, Facebook's copy, or the original
+ * yes, now or at a time they choose (schedule.ts). post.ts sends it like any other. Its file: the original while it is kept, Facebook's copy, or the original
  * uploaded again for this alone.
  */
 export interface Posted {
@@ -113,12 +114,23 @@ async function fileFor(v: Posted, movie: Batch | null, source: Source, path: str
   return { bytes: info!.size, path };
 }
 
-export async function sendLater(v: Posted, ask: InstagramAsk, source: Source, path?: string): Promise<InstagramCopy> {
+/** One that was planned and then deleted from Facebook can still go up from the original; only its length is unknown then. */
+async function lengthOf(v: Posted, source: Source): Promise<number | null> {
+  try {
+    return (await videoOnPage(v.pageId, v.videoId, await tokenFor(v.pageId))).length ?? null;
+  } catch (e) {
+    if (source === "upload" && e instanceof ThumbError && e.status === 404 && (await getCopy(v))?.needsOriginal) return null;
+    throw e;
+  }
+}
+
+export async function sendLater(v: Posted, ask: InstagramAsk, source: Source, path?: string, publishAt?: string): Promise<InstagramCopy> {
   mustBeOpen(409);
+  const at = chosenTime(publishAt);
   const [ref, movie] = [await accountFor(v.pageId, ask), await movieOf(v)];
   if (movie && movie.status !== "published") throw new InstagramError(NOT_POSTED[movie.status] ?? "This video isn't on Facebook yet.", 409);
   // For a video not posted from here Facebook knows the length, and whether it is this Page's.
-  const durationSec = movie?.durationSec ?? (await videoOnPage(v.pageId, v.videoId, await tokenFor(v.pageId))).length ?? null;
+  const durationSec = movie?.durationSec ?? (await lengthOf(v, source));
   const file = await fileFor(v, movie, source, path);
   const problem = unfitLater({ durationSec, videoBytes: file.bytes });
   if (problem) throw new InstagramError(problem, 409);
@@ -126,9 +138,9 @@ export async function sendLater(v: Posted, ask: InstagramAsk, source: Source, pa
     // One that ended without a Reel makes room for this one; any other stays.
     await c.query(`DELETE FROM instagram_posts i WHERE i.workspace_id = $1 AND ((i.page_id = $2 AND i.fb_video_id = $3) OR i.batch_id = $4) AND ${MAY_SEND_AFRESH}`, [currentWorkspace(), v.pageId, v.videoId, movie?.id ?? null]);
     const { rowCount } = await c.query(
-      `INSERT INTO instagram_posts (workspace_id, account_ref, batch_id, page_id, fb_video_id, source, file_path, caption, ai_generated, approved_by, keep_until)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now() + ${KEEP_DAYS} * interval '1 day') ON CONFLICT DO NOTHING`,
-      [currentWorkspace(), ref, movie?.id ?? null, v.pageId, v.videoId, source, file.path, ask.caption, ask.aiGenerated, currentUserId()],
+      `INSERT INTO instagram_posts (workspace_id, account_ref, batch_id, page_id, fb_video_id, source, file_path, caption, ai_generated, approved_by, publish_at, keep_until)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, COALESCE($11::timestamptz, now()) + ${KEEP_DAYS} * interval '1 day') ON CONFLICT DO NOTHING`,
+      [currentWorkspace(), ref, movie?.id ?? null, v.pageId, v.videoId, source, file.path, ask.caption, ask.aiGenerated, currentUserId(), at],
     );
     if (!rowCount) throw new InstagramError("This video is already on Instagram, or on its way. Reload the page.", 409);
     if (file.path) {

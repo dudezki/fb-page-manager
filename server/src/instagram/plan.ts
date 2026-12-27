@@ -33,7 +33,19 @@ export interface InstagramCopy {
   canRetry: boolean;
   /** It ended without a Reel on Instagram, so the person may send it afresh. */
   canSend: boolean;
+  /** Sent for a video already on Facebook, rather than together with its Facebook post. */
+  later: boolean;
+  /** It waits for its time, so its words and time can still change. */
+  canChange: boolean;
+  caption: string;
+  aiGenerated: boolean;
+  source: "stored" | "facebook" | "upload";
+  /** Facebook gives no file for it, so only the original can go. */
+  needsOriginal: boolean;
 }
+/** Facebook's copy was chosen, and there is none when its time comes. */
+export const NOT_ON_FACEBOOK = "Not posted: Facebook no longer has this video.";
+export const NO_FACEBOOK_FILE = "Not posted: Facebook doesn't offer this video's file.";
 
 /** Instagram's limits for a Reel. Every video goes there as a Reel. */
 export const MAX_BYTES = 300 * 1024 ** 2;
@@ -159,6 +171,12 @@ export async function getCopy(of: CopyOf): Promise<InstagramCopy | null> {
     canStop: moving && !r.publishing && !r.media_id,
     canRetry: status === "failed" && !r.publishing && !r.media_id && (r.keep_until as Date).getTime() > Date.now(),
     canSend: r.afresh as boolean,
+    later: r.fb_video_id !== null,
+    canChange: status === "waiting" && r.fb_video_id !== null && !!publishAt && publishAt.getTime() > Date.now() && !r.lease_until,
+    caption: r.caption as string,
+    aiGenerated: r.ai_generated as boolean,
+    source: r.source as InstagramCopy["source"],
+    needsOriginal: r.error === NO_FACEBOOK_FILE || r.error === NOT_ON_FACEBOOK,
   };
 }
 

@@ -7,6 +7,7 @@ import CalendarItemLink from "../components/CalendarItemLink.vue";
 import Drawer from "../components/Drawer.vue";
 import Dropdown from "../components/Dropdown.vue";
 import Icon from "../components/Icon.vue";
+import InstagramIcon from "../components/InstagramIcon.vue";
 import NewPostMenu from "../components/NewPostMenu.vue";
 import StatusBar from "../components/StatusBar.vue";
 import IconButton from "../components/IconButton.vue";
@@ -16,6 +17,7 @@ import { useSkeleton } from "../composables/useSkeleton";
 import { when } from "../format";
 import { calendarApi, type CalendarItem } from "../lib/calendarApi";
 import { addDays, addMonths, clock, dayKey, daysFrom, monthGrid, parseDay, sameTimeOn, startOfMonth, startOfWeek } from "../lib/calendarDays";
+import { instagramApi } from "../lib/instagramApi";
 import { useHoverCard } from "../lib/hoverCard";
 import { useAppStore } from "../stores/app";
 import EmptyState from "../components/EmptyState.vue";
@@ -24,7 +26,7 @@ import NoPage from "../components/NoPage.vue";
 /**
  * Everything going out on the selected Page: movies and photo posts by day (Figma 39). Month or week on larger
  * screens, a list by day on phones. The super admin drags a scheduled photo post to another day, or moves it from the
- * day's drawer. Movies stay put: Facebook documents no way to change the time of a video it already holds.
+ * day's drawer; a Reel that waits for Instagram moves the same way (Figma 103 B). Movies stay put: Facebook documents no way to change the time of a video it already holds.
  */
 const store = useAppStore();
 const route = useRoute();
@@ -127,7 +129,7 @@ const on = (d: Date) => byDay.value.get(dayKey(d)) ?? [];
 const bestOn = computed(() => new Map(best.value.map((at) => [dayKey(new Date(at)), at])));
 const nothing = computed(() => loaded.value && !days.value.some((d) => (view.value === "week" || d.getMonth() === anchor.value.getMonth()) && on(d).length));
 
-const KIND = { movie: "Movie", photo: "Photo post" } as const;
+const KIND = { movie: "Movie", photo: "Photo post", instagram: "Instagram Reel" } as const;
 const STATE = { posted: "Posted", failed: "Failed", sending: "Uploading" } as const;
 const meta = (i: CalendarItem) => `${clock(i.at)} · ${KIND[i.kind]}${i.state === "scheduled" ? "" : ` · ${STATE[i.state]}`}`;
 const tone = (i: CalendarItem) => (i.state === "failed" ? "text-bad" : i.state === "posted" ? "text-fg-3" : "text-fg");
@@ -149,17 +151,16 @@ const planning = ref(false);
 
 // ---- Moving a scheduled photo post ----
 const notice = ref<{ text: string; bad?: boolean; undo?: { item: CalendarItem; to: string } } | null>(null);
-/** The move Facebook is working on: one at a time. */
+/** The move being worked on: one at a time. */
 const move = ref<{ id: string; from: string; to: string } | null>(null);
-const canMove = (i: CalendarItem) => store.isOwner && i.kind === "photo" && i.state === "scheduled" && !move.value;
+const canMove = (i: CalendarItem) => store.isOwner && i.kind !== "movie" && i.state === "scheduled" && !move.value && (i.kind === "photo" || Date.parse(i.at) > Date.now());
 
 async function moveTo(item: CalendarItem, to: string, undone = false) {
   const from = item.at;
   move.value = { id: item.id, from, to };
   notice.value = { text: `Moving “${item.title}”…` };
   try {
-    const { post } = await calendarApi.move(item.id, to);
-    const at = post.scheduledFor ?? to;
+    const at = await calendarApi.move(page.value!.id, item, to);
     const moved = { ...item, at };
     items.value = items.value.map((i) => (i.id === item.id ? moved : i));
     notice.value = { text: `Moved “${item.title}” to ${when(at)}`, undo: undone ? undefined : { item: moved, to: from } };
@@ -214,10 +215,13 @@ const dayTitle = (d: Date) => d.toLocaleDateString(undefined, { weekday: "long",
 const picking = ref<CalendarItem | null>(null);
 /** The drawer keeps showing its content while it slides away. */
 const pickedId = ref("");
+const pickedTimes = ref<(() => ReturnType<typeof instagramApi.times>) | undefined>();
 function pickTime(i: CalendarItem) {
   openDay.value = null;
   picking.value = i;
   pickedId.value = i.id;
+  const pageId = page.value!.id;
+  pickedTimes.value = i.video ? () => instagramApi.times(pageId) : undefined;
 }
 
 // ---- Phone: a strip of the month's days, and the list from the chosen day on ----
@@ -318,10 +322,10 @@ const phoneMonth = computed({
           <li v-for="i in on(d)" :key="i.id" class="flex items-center">
             <CalendarItemLink :item="i" class="flex min-h-[64px] min-w-0 flex-1 items-center gap-3 py-2">
               <img v-if="i.thumb" :src="i.thumb" alt="" loading="lazy" class="size-12 shrink-0 rounded-md bg-black object-cover" />
-              <span v-else class="grid size-12 shrink-0 place-items-center rounded-md bg-raised text-fg-3"><Icon :name="i.kind === 'movie' ? 'film' : 'image'" :size="20" /></span>
+              <span v-else class="grid size-12 shrink-0 place-items-center rounded-md bg-raised text-fg-3"><Icon :name="i.kind === 'photo' ? 'image' : 'film'" :size="20" /></span>
               <span class="min-w-0 flex-1">
                 <span class="block truncate text-[16px] leading-6" :class="tone(i)">{{ i.title }}</span>
-                <span class="tnum block truncate text-small text-fg-3">{{ meta(i) }}</span>
+                <span class="tnum flex items-center gap-1.5 text-small text-fg-3"><InstagramIcon v-if="i.kind === 'instagram'" /><span class="truncate">{{ meta(i) }}</span></span>
               </span>
             </CalendarItemLink>
             <button v-if="canMove(i)" type="button" class="grid size-[44px] shrink-0 place-items-center text-fg-3" :aria-label="`Move ${i.title}`" @click="pickTime(i)"><Icon name="clock" :size="20" /></button>
@@ -387,13 +391,14 @@ const phoneMonth = computed({
               >
                 <template v-if="view === 'week'">
                   <img v-if="i.thumb" :src="i.thumb" alt="" loading="lazy" draggable="false" class="aspect-[3/2] w-full rounded-sm bg-black object-cover object-top" :class="{ 'opacity-60': i.state === 'posted' }" />
-                  <span v-else class="grid aspect-[3/2] w-full place-items-center rounded-sm bg-raised text-fg-3"><Icon :name="i.kind === 'movie' ? 'film' : 'image'" :size="20" /></span>
-                  <span class="tnum mt-1 block text-cap" :class="i.state === 'failed' ? 'text-bad' : 'text-fg-3'">{{ i.state === "failed" ? "Failed" : clock(i.at) }}</span>
+                  <span v-else class="grid aspect-[3/2] w-full place-items-center rounded-sm bg-raised text-fg-3"><Icon :name="i.kind === 'photo' ? 'image' : 'film'" :size="20" /></span>
+                  <span class="tnum mt-1 flex items-center gap-1.5 text-cap" :class="i.state === 'failed' ? 'text-bad' : 'text-fg-3'"><InstagramIcon v-if="i.kind === 'instagram'" />{{ i.state === "failed" ? "Failed" : clock(i.at) }}</span>
                   <span class="block truncate text-small" :class="tone(i)">{{ i.title }}</span>
                 </template>
                 <template v-else>
                   <img v-if="i.thumb" :src="i.thumb" alt="" loading="lazy" draggable="false" class="h-3.5 w-[18px] shrink-0 rounded-[2px] bg-black object-cover" />
-                  <Icon v-else :name="i.kind === 'movie' ? 'film' : 'image'" :size="14" class="mx-0.5 text-fg-3" />
+                  <Icon v-else :name="i.kind === 'photo' ? 'image' : 'film'" :size="14" class="mx-0.5 text-fg-3" />
+                  <InstagramIcon v-if="i.kind === 'instagram'" :size="12" />
                   <span class="tnum shrink-0 text-[11px]" :class="i.state === 'failed' ? 'text-bad' : 'text-fg-3'">{{ i.state === "failed" ? "Failed" : clock(i.at) }}</span>
                   <span class="min-w-0 truncate text-cap" :class="tone(i)">{{ i.title }}</span>
                 </template>
@@ -436,10 +441,10 @@ const phoneMonth = computed({
       <li v-for="i in on(openDay)" :key="i.id" class="flex items-center gap-1">
         <CalendarItemLink :item="i" class="flex min-w-0 flex-1 items-center gap-3 rounded-md py-2.5 hover:bg-hover" v-bind="peek.bind(i)">
           <img v-if="i.thumb" :src="i.thumb" alt="" class="size-10 shrink-0 rounded-sm bg-black object-cover" />
-          <span v-else class="grid size-10 shrink-0 place-items-center rounded-sm bg-surface text-fg-3"><Icon :name="i.kind === 'movie' ? 'film' : 'image'" /></span>
+          <span v-else class="grid size-10 shrink-0 place-items-center rounded-sm bg-surface text-fg-3"><Icon :name="i.kind === 'photo' ? 'image' : 'film'" /></span>
           <span class="min-w-0 flex-1">
             <span class="block truncate text-small font-medium" :class="tone(i)">{{ i.title }}</span>
-            <span class="tnum block truncate text-cap text-fg-3">{{ meta(i) }}</span>
+            <span class="tnum flex items-center gap-1.5 text-cap text-fg-3"><InstagramIcon v-if="i.kind === 'instagram'" /><span class="truncate">{{ meta(i) }}</span></span>
           </span>
         </CalendarItemLink>
         <IconButton v-if="canMove(i)" :label="`Move ${i.title.length > 24 ? 'this post' : i.title}`" align="end" @click="pickTime(i)"><Icon name="clock" /></IconButton>
@@ -450,5 +455,5 @@ const phoneMonth = computed({
     </template>
   </Drawer>
   <PlanWeekDrawer v-if="page && store.isOwner" :open="planning" :page-id="page.id" :day="anchor" @close="planning = false" />
-  <ScheduleDrawer v-if="pickedId" :open="!!picking" :post-id="pickedId" title="Move post" verb="Move to" :suggested="picking?.at" :submit="(to) => moveTo(picking!, to)" @close="picking = null" />
+  <ScheduleDrawer v-if="pickedId" :open="!!picking" :post-id="pickedId" :times="pickedTimes" title="Move post" verb="Move to" :suggested="picking?.at" :submit="(to) => moveTo(picking!, to)" @close="picking = null" />
 </template>

@@ -60,6 +60,8 @@ let meta: {
   loseAnswer: boolean;
   publishError: { code: number; subcode?: number; message: string } | null;
   tokenRefused: boolean;
+  /** Videos deleted from Facebook. */
+  gone: string[];
   noLink: boolean;
   /** Facebook's own copy of a video already there: its file, whose it is, how long it is, and its thumbnail. */
   video: { file: Buffer | null; owner: string; length: number; thumbnail: string | null };
@@ -115,6 +117,7 @@ async function standIn(input: unknown, init?: RequestInit): Promise<Response> {
   const body = init?.body instanceof URLSearchParams ? init.body : new URLSearchParams();
   // A video already on Facebook
   if (/^4\d{3}$/.test(path) || (path === "900" && url.searchParams.get("fields") !== "permalink_url")) {
+    if (meta.gone.includes(path)) return refuse({ code: 100, subcode: 33, message: "Unsupported get request." });
     const v = meta.video;
     const fields = url.searchParams.get("fields") ?? "";
     if (method === "GET" && fields) return Response.json({ id: path, from: { id: v.owner }, length: v.length, permalink_url: "/reel/900", ...(v.file && fields.includes("source") ? { source: "https://video.fbcdn.net/v.mp4" } : {}), ...(v.thumbnail ? { thumbnails: { data: [{ uri: v.thumbnail, width: 1080, height: 1920, is_preferred: true }] } } : {}) });
@@ -204,7 +207,7 @@ before(async () => {
   await app.ready();
 });
 beforeEach(async () => {
-  meta = { facebookPosts: [], facebookFails: false, quota: { used: 3, total: 100 }, containers: [], becomes: { state: "FINISHED" }, createError: null, uploadFails: false, published: [], loseAnswer: false, publishError: null, tokenRefused: false, noLink: false, video: { file: VIDEO, owner: PAGE, length: 41, thumbnail: "https://scontent.fbcdn.net/now.jpg" } };
+  meta = { facebookPosts: [], facebookFails: false, quota: { used: 3, total: 100 }, containers: [], becomes: { state: "FINISHED" }, createError: null, uploadFails: false, published: [], loseAnswer: false, publishError: null, tokenRefused: false, gone: [], noLink: false, video: { file: VIDEO, owner: PAGE, length: 41, thumbnail: "https://scontent.fbcdn.net/now.jpg" } };
   Object.assign(config.instagram, { on: true, workspaces: "all" });
   waiting.on = false; // cron() below moves the clock instead
   files.clear();
@@ -325,7 +328,7 @@ test("today's posts are used: it waits by itself and nothing is made", { skip },
   meta.quota = { used: 100, total: 100 };
   await cron();
   assert.equal(meta.containers.length, 0);
-  assert.partialDeepStrictEqual(await copy(id), { status: "waiting", note: "Today's 100 Instagram posts are used. Page Manager tries again every hour.", canStop: true });
+  assert.partialDeepStrictEqual(await copy(id), { status: "waiting", note: "Waiting: Instagram's limit for today is reached. It goes up when there is room.", canStop: true });
   assert.ok((await row(id))!.next_try_at as Date > new Date(Date.now() + 50 * 60_000));
   meta.quota.used = 99;
   await cron();
@@ -588,7 +591,7 @@ test("Facebook's file gone between the yes and its turn: it ends, and may be sen
   await cron();
   const s = await state("4004");
   assert.deepEqual([s.copy.status, s.canSend, meta.containers.length], ["refused", true, 0]);
-  assert.match(s.copy.error, /Send the original/);
+  assert.match(s.copy.error, /doesn't offer this video's file/);
   meta.video.file = VIDEO;
   assert.equal((await send("4004")).body.copy.status, "waiting");
 });
@@ -773,4 +776,119 @@ test("a round waits for Instagram to prepare a Reel, so it is up without the nex
   assert.equal(meta.published.length, 1);
   assert.equal(waits.length, 2);
   assert.ok(waits[0]! > 20_000 && waits[0]! < 31_000 && waits[1]! > 50_000 && waits[1]! < 61_000, String(waits));
+});
+
+test("a video already on Facebook goes up at the chosen time, and can be changed, sent now or cancelled until then", { skip }, async () => {
+  const inHours = (h: number) => new Date(Date.now() + h * 3600_000).toISOString();
+  const planned = async () => (await call("owner", "GET", `/api/pages/${PAGE}/instagram/scheduled`)).body.posts;
+  const calendar = async (who = "owner") =>
+    (await call(who, "GET", `/api/pages/${PAGE}/calendar?${new URLSearchParams({ from: inHours(-24), to: inHours(24 * 35) })}`)).body.items.filter((i: { kind: string }) => i.kind === "instagram");
+  const change = (video: string, o: object, who = "owner") => call(who, "PUT", later(video), o);
+  await q("INSERT INTO posts (id, page_id, format, title, caption, published_at, duration_sec, synced_at) VALUES ('4001', $1, 'reel', 'The Last Boat', 'It leaves at midnight', now(), 41, now()) ON CONFLICT DO NOTHING", [PAGE]);
+
+  for (const at of [inHours(0.1), inHours(24 * 30), inHours(-1)]) assert.equal((await send("4001", { publishAt: at })).status, 400, `${at} is outside the window`);
+  assert.equal((await kept()).length, 0);
+  const at = inHours(48);
+  const r = await send("4001", { publishAt: at });
+  assert.equal(r.status, 200, r.text);
+  assert.partialDeepStrictEqual(r.body.copy, { status: "waiting", waitsFor: "time", publishAt: at, canChange: true, canStop: true, later: true, caption: "On Instagram #film", aiGenerated: true, source: "facebook" });
+  assert.ok(Date.parse(r.body.copy.keepUntil) > Date.parse(at) + 6 * 86400_000, "its days count from its time");
+  assert.equal((await cron()).rounds, 0, "nothing is sent before its time");
+  assert.equal(meta.containers.length, 0);
+  assert.equal((await send("4001")).status, 409, "one video, one Instagram post");
+
+  assert.partialDeepStrictEqual(await planned(), [{ publishAt: at, problem: null, video: { videoId: "4001", title: "The Last Boat", text: "It leaves at midnight", durationSec: 41 } }]);
+  assert.partialDeepStrictEqual(await calendar(), [{ kind: "instagram", state: "scheduled", at, title: "The Last Boat" }]);
+  assert.deepEqual(await calendar("helper"), [], "a contributor sees nothing of Instagram");
+  assert.equal((await call("helper", "GET", `/api/pages/${PAGE}/instagram/scheduled`)).status, 403);
+  assert.equal((await call("owner", "GET", `/api/pages/${PAGE}/instagram/times`)).body.slots.length > 0, true);
+
+  // Changed: only what is named.
+  const moved = inHours(72);
+  assert.partialDeepStrictEqual((await change("4001", { publishAt: moved })).body.copy, { publishAt: moved, caption: "On Instagram #film", aiGenerated: true });
+  assert.partialDeepStrictEqual((await change("4001", { caption: "New words", aiGenerated: false })).body.copy, { publishAt: moved, caption: "New words", aiGenerated: false });
+  assert.equal((await change("4001", { publishAt: inHours(0.05) })).status, 400);
+  assert.equal((await change("4001", { caption: "x".repeat(2201) })).status, 400);
+  assert.equal((await change("4001", { publishAt: null }, "helper")).status, 403);
+  assert.notEqual((await change("4001", { publishAt: null }, "stranger")).status, 200);
+  assert.equal((await planned())[0].publishAt, moved);
+
+  // A lost Page holds it, and says so.
+  await q("UPDATE instagram_accounts SET lost_at = now()");
+  assert.equal((await planned())[0].problem, "reconnect");
+  await q("UPDATE instagram_accounts SET lost_at = NULL");
+
+  // Its time comes.
+  await q("UPDATE instagram_posts SET publish_at = now() - interval '1 minute'");
+  assert.equal((await change("4001", { caption: "Too late" })).status, 409);
+  await cron();
+  await cron();
+  assert.equal(meta.published.length, 1);
+  assert.equal(meta.containers[0]!.params.get("caption"), "New words");
+  assert.equal(meta.containers[0]!.params.has("is_ai_generated"), false);
+  assert.deepEqual(await planned(), []);
+  assert.equal((await calendar())[0].state, "posted");
+
+  // Sent now instead.
+  await send("4002", { publishAt: at });
+  assert.partialDeepStrictEqual((await change("4002", { publishAt: null })).body.copy, { status: "waiting", publishAt: null, waitsFor: null, canChange: false });
+  await cron();
+  await cron();
+  assert.equal(meta.published.length, 2);
+
+  // Cancelled: gone from both lists, and it may be scheduled again.
+  await send("4003", { publishAt: at });
+  assert.equal((await call("owner", "DELETE", later("4003"))).body.copy.status, "cancelled");
+  assert.deepEqual(await planned(), []);
+  assert.equal((await calendar()).some((i: { video: { videoId: string } }) => i.video.videoId === "4003"), false);
+  assert.equal((await send("4003", { publishAt: at })).status, 200);
+
+  // Facebook has no file when its time comes: only the original can go.
+  meta.video.file = null;
+  await q("UPDATE instagram_posts SET publish_at = now() WHERE fb_video_id = '4003'");
+  await cron();
+  assert.partialDeepStrictEqual((await state("4003")).copy, { status: "refused", needsOriginal: true, canSend: true });
+});
+
+test("originals wait in storage until the chosen time, and go when it is cancelled", { skip }, async () => {
+  const at = new Date(Date.now() + 20 * 86400_000).toISOString();
+  const id = await movie();
+  await post(id);
+  assert.equal((await send("900", { source: "stored", publishAt: at })).status, 200);
+  await q("UPDATE batches SET submitted_at = now() - interval '15 days' WHERE id = $1", [id]);
+  await releasePostedVideos();
+  assert.equal(stored(id), true, "kept past the usual 7 days");
+  assert.equal((await call("owner", "DELETE", later("900"))).status, 200);
+  assert.equal(stored(id), false);
+});
+
+test("deleted from Facebook before its time: it says so, and only the original can still go", { skip }, async () => {
+  const at = new Date(Date.now() + 86400_000).toISOString();
+  await send("4005", { publishAt: at });
+  meta.gone = ["4005"];
+  meta.video.file = null;
+  await q("UPDATE instagram_posts SET publish_at = now()");
+  await cron();
+  assert.partialDeepStrictEqual((await state("4005")).copy, { status: "refused", error: "Not posted: Facebook no longer has this video.", needsOriginal: true, canSend: true });
+  assert.equal(meta.containers.length, 0);
+  assert.notEqual((await send("4005")).status, 200, "there is no copy on Facebook to send");
+  const { key } = (await call("owner", "POST", later("4005", "/file"), { name: "boat.mp4", size: VIDEO.length, contentType: "video/mp4" })).body;
+  files.set(key, { bytes: VIDEO, type: "video/mp4" });
+  const again = await send("4005", { source: "upload", file: key, publishAt: at });
+  assert.equal(again.status, 200, again.text);
+  assert.partialDeepStrictEqual(again.body.copy, { status: "waiting", source: "upload", publishAt: at });
+  assert.notEqual((await call("owner", "POST", later("4006", "/file"), { name: "x.mp4", size: 1, contentType: "video/mp4" })).status, 500);
+});
+
+test("a token refused while Facebook's copy is read holds the post until the Page is reconnected", { skip }, async () => {
+  await send("4007", { publishAt: new Date(Date.now() + 86400_000).toISOString() });
+  await q("UPDATE instagram_posts SET publish_at = now()");
+  meta.tokenRefused = true;
+  await cron();
+  assert.partialDeepStrictEqual((await state("4007")).copy, { status: "waiting", hold: "reconnect", error: null });
+  meta.tokenRefused = false;
+  await q("UPDATE instagram_accounts SET lost_at = NULL");
+  await cron();
+  await cron();
+  assert.equal((await state("4007")).copy.status, "done");
 });

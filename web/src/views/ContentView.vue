@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { RouterLink, useRoute, useRouter, type RouteLocationRaw } from "vue-router";
 import { api, type PhotoPostListItem } from "../api";
+import PostToInstagramDrawer from "../components/PostToInstagramDrawer.vue";
 import ContentList from "../components/content/ContentList.vue";
 import PhotosPane from "../components/content/PhotosPane.vue";
 import PublishedPane from "../components/content/PublishedPane.vue";
@@ -15,6 +16,9 @@ import ThumbnailResultsPane from "../components/content/ThumbnailResultsPane.vue
 import Icon from "../components/Icon.vue";
 import { batchIn, postIn, type ContentStatus } from "../lib/content";
 import { onBack } from "../lib/attention";
+import { useInstagramPlanned } from "../composables/useInstagramPlanned";
+import { duration } from "../format";
+import type { PlannedVideo } from "../lib/instagramApi";
 import { matches, movieText, postText, wordsOf } from "../lib/search";
 import { useAppStore } from "../stores/app";
 import NoPage from "../components/NoPage.vue";
@@ -91,6 +95,43 @@ watch(
   () => posts.value.some((p) => p.status === "scheduled" && p.scheduledFor && Date.parse(p.scheduledFor) <= Date.now()) && void updatePosts(),
 );
 watch(() => route.fullPath, () => (error.value = null));
+
+// ---- Videos that wait for their time on Instagram (Figma 103 B) ------------------------------------------
+const planned = useInstagramPlanned(
+  () => (store.isOwner && store.me?.app.instagram && page.value?.instagram ? page.value.id : null),
+  () => store.pages,
+);
+watch(planned.error, (e) => e && (error.value = `Couldn't get what waits for Instagram. ${e}`));
+/** One that wasn't posted from here has no page of its own: its address opens the drawer over this list. */
+const opened = ref<PlannedVideo | null>(null);
+const openNow = computed(() => status.value === "scheduled" && !!opened.value && route.query.instagram === opened.value.videoId);
+watch(
+  [() => route.query.instagram, planned.posts],
+  async ([id]) => {
+    const video = planned.posts.value.find((p) => p.video.videoId === id)?.video;
+    if (!video || opened.value?.videoId === id) return;
+    opened.value = null;
+    await nextTick();
+    opened.value = video;
+  },
+  { immediate: true },
+);
+function closeInstagram() {
+  const { instagram: _, ...rest } = route.query;
+  void router.replace({ query: rest });
+}
+/** Cancelled or sent now, it has left this list, and the drawer goes with it. */
+async function changedInstagram() {
+  const id = opened.value?.videoId;
+  await planned.load();
+  if (openNow.value && opened.value?.videoId === id && !planned.posts.value.some((p) => p.video.videoId === id)) closeInstagram();
+}
+const infoOf = (v: PlannedVideo) => ({
+  title: v.title,
+  text: v.text,
+  about: [v.format === "video" ? "Video" : "Reel", v.durationSec !== null ? duration(v.durationSec) : "", v.postedAt ? new Date(v.postedAt).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) : ""].filter(Boolean).join(" · "),
+  thumbnail: v.thumbnail,
+});
 
 // ---- Search (Figma 79), kept in the address --------------------------------------------------------------
 const inAddress = () => (typeof route.query.q === "string" ? route.query.q.slice(0, 100) : "");
@@ -170,10 +211,11 @@ watch(
   },
   { flush: "post" },
 );
-/** While searching, the counts are of what matches. */
-const movies = (s: ContentStatus) => foundMovies.value.filter(batchIn(s)).length;
+const foundPlanned = computed(() => planned.posts.value.filter((p) => matches(words.value, p.video.title, p.video.text)));
+/** While searching, the counts are of what matches. A video waiting for Instagram counts with the movies. */
+const movies = (s: ContentStatus) => foundMovies.value.filter(batchIn(s)).length + (s === "scheduled" ? foundPlanned.value.length : 0);
 const photos = (s: ContentStatus) => foundPosts.value.filter(postIn(s)).length;
-const ready = computed(() => store.batchesLoaded && postsLoaded.value);
+const ready = computed(() => store.batchesLoaded && postsLoaded.value && planned.loaded.value);
 /** Facebook's own list has no total, so Published shows a count only where this app keeps the records. */
 function tabCount(s: ContentStatus): number | null {
   if (!ready.value || (s === "published" && store.isOwner)) return null;
@@ -187,7 +229,7 @@ function filterCount(key: string): number | null {
   return key === "movies" ? movies(status.value) : movies(status.value) + photos(status.value);
 }
 /** Nothing on this tab at all: the filter has nothing to filter, so it goes, and one empty state speaks for every type. */
-const bare = computed(() => ready.value && !fromFacebook.value && !store.pageBatches.some(batchIn(status.value)) && !posts.value.some(postIn(status.value)));
+const bare = computed(() => ready.value && !fromFacebook.value && !store.pageBatches.some(batchIn(status.value)) && !posts.value.some(postIn(status.value)) && !(status.value === "scheduled" && planned.posts.value.length));
 /** Facebook's own list says when Published has nothing; with no Page there is nothing to filter either. */
 const nothingPublished = ref(false);
 const showFilters = computed(() => !bare.value && (choice.value || !(fromFacebook.value && (!page.value || (type.value === "all" && nothingPublished.value)))));
@@ -310,5 +352,6 @@ const removed = (id: string) => (posts.value = posts.value.filter((p) => p.id !=
   <PhotosPane v-else-if="type === 'photos' && !bare" :key="`photos-${status}`" :status="status" :posts="foundPosts" :loaded="postsLoaded" :query="search.trim()" @clear="clearSearch" @deleted="removed" @error="error = $event" />
   <ThumbnailResultsPane v-else-if="type === 'thumbnails'" />
   <PublishedPane v-else-if="fromFacebook" :type="type as 'all' | 'videos' | 'reels'" :posts="posts" :posts-loaded="postsLoaded" :query="search" @nothing="nothingPublished = $event" @clear="clearSearch" />
-  <ContentList v-else :status="status" :type="bare ? 'all' : (type as 'all' | 'movies')" :posts="foundPosts" :posts-loaded="postsLoaded" :query="search.trim()" @clear="clearSearch" @deleted="removed" @error="error = $event" />
+  <ContentList v-else :status="status" :type="bare ? 'all' : (type as 'all' | 'movies')" :posts="foundPosts" :instagram="status === 'scheduled' ? foundPlanned : []" :posts-loaded="postsLoaded && planned.loaded.value" :query="search.trim()" @clear="clearSearch" @deleted="removed" @error="error = $event" />
+  <PostToInstagramDrawer v-if="opened && page" :open="openNow" :video="{ pageId: page.id, videoId: opened.videoId }" :info="infoOf(opened)" @close="closeInstagram" @changed="changedInstagram" />
 </template>

@@ -81,6 +81,8 @@ export async function tokenFor(pageId: string) {
   return token;
 }
 
+/** Facebook has no such video: deleted or taken down. It answers a 400 for those, not a 404. */
+const gone = (e: unknown) => e instanceof GraphError && (e.httpStatus === 404 || (e.code === 100 && e.subcode === 33));
 export const friendly = (e: unknown) => (e instanceof GraphError ? e.friendly : e instanceof Error ? e.message : String(e));
 
 /** One page of the Page's videos or Reels, newest first, with a cursor for the next page. */
@@ -160,10 +162,12 @@ export async function videoOnPage(pageId: string, videoId: string, token: string
     return v;
   } catch (e) {
     if (e instanceof ThumbError) throw e;
-    throw new ThumbError(friendly(e), e instanceof GraphError && e.httpStatus === 404 ? 404 : 502);
+    throw new ThumbError(friendly(e), gone(e) ? 404 : 502);
   }
 }
 
+/** The video is there, but Facebook gives no file for it. */
+export const NO_FILE = "Facebook didn't give a file to play for this video.";
 /** A fresh link to play one of the Page's videos. Facebook's links expire, so this is asked for on each play. */
 export async function videoPlayLink(pageId: string, videoId: string): Promise<string> {
   const token = await tokenFor(pageId);
@@ -171,11 +175,11 @@ export async function videoPlayLink(pageId: string, videoId: string): Promise<st
   try {
     v = await graphGet<{ source?: string; from?: { id: string } }>(videoId, token, { fields: "source,from" });
   } catch (e) {
-    throw new ThumbError(friendly(e), e instanceof GraphError && e.httpStatus === 404 ? 404 : 502);
+    throw new ThumbError(friendly(e), gone(e) ? 404 : 502, { cause: e });
   }
   if (v.from?.id && v.from.id !== pageId) throw new ThumbError("That video belongs to a different Page.", 404);
   const url = playLink(v.source);
-  if (!url) throw new ThumbError("Facebook didn't give a file to play for this video.", 404);
+  if (!url) throw new ThumbError(NO_FILE, 404);
   return url;
 }
 

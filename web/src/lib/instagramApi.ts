@@ -1,5 +1,5 @@
 import type { Sending } from "../stores/sending";
-import { request } from "../api";
+import { request, type Slots } from "../api";
 import type { UploadPart, UploadStart } from "../upload";
 
 /** A Page's Instagram account. Mirrors server/src/instagram. Super admin only. */
@@ -60,7 +60,36 @@ export interface InstagramCopy {
   canRetry: boolean;
   /** It ended without a Reel, so it may be sent afresh. */
   canSend: boolean;
+  /** Sent for a video already on Facebook, rather than together with its Facebook post. */
+  later: boolean;
+  /** It waits for its time, so its words and time can still change. */
+  canChange: boolean;
+  caption: string;
+  aiGenerated: boolean;
+  source: "stored" | "facebook" | "upload";
+  /** Facebook has no file for it any more, so only the original can go. */
+  needsOriginal: boolean;
 }
+/** A video already on Facebook that was given a time on Instagram. Mirrors server/src/instagram/schedule.ts. */
+export interface PlannedVideo {
+  videoId: string;
+  batchId: string | null;
+  title: string;
+  /** Its words on Facebook. */
+  text: string;
+  thumbnail: string | null;
+  format: "reel" | "video" | null;
+  durationSec: number | null;
+  postedAt: string | null;
+}
+export interface PlannedPost {
+  id: string;
+  video: PlannedVideo;
+  publishAt: string;
+  problem: "reconnect" | "off" | "limit" | null;
+}
+/** Where a planned video is looked at and changed: its movie's page, or the drawer over Content › Scheduled. */
+export const plannedPage = (v: PlannedVideo) => (v.batchId ? { name: "batch", params: { id: v.batchId } } : { name: "content-scheduled", query: { instagram: v.videoId } });
 /** A video on Facebook, posted here or not. */
 export interface Posted {
   pageId: string;
@@ -175,7 +204,12 @@ export const instagramApi = {
   /** By Facebook's video id. */
   later: (v: Posted) => request<InstagramLater>("GET", video(v)),
   facebookFile: (v: Posted) => request<{ file: { bytes: number } | null }>("GET", video(v, "/facebook-file")),
-  send: (v: Posted, body: InstagramAsk & { source: "stored" | "facebook" | "upload"; file?: string }) => request<InstagramLater>("POST", video(v), body),
+  send: (v: Posted, body: InstagramAsk & { source: "stored" | "facebook" | "upload"; file?: string; /** Left out: as soon as possible. */ publishAt?: string }) => request<InstagramLater>("POST", video(v), body),
+  /** While it waits for its time. `publishAt: null` sends it now. */
+  change: (v: Posted, body: { caption?: string; aiGenerated?: boolean; publishAt?: string | null }) => request<InstagramLater>("PUT", video(v), body),
+  scheduled: (pageId: string) => request<{ posts: PlannedPost[] }>("GET", page(pageId, "/scheduled")),
+  /** The Page's best times on Facebook. */
+  times: (pageId: string) => request<Slots>("GET", page(pageId, "/times")),
   retryVideo: (v: Posted) => request<InstagramLater>("POST", video(v, "/retry"), {}),
   cancelVideo: (v: Posted) => request<InstagramLater>("DELETE", video(v)),
   startFile: (v: Posted, f: { name: string; size: number; contentType: string }) => request<UploadStart & { key: string }>("POST", video(v, "/file"), f),
