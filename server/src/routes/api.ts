@@ -4,6 +4,8 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { announceRequest, declineRequest, listAccessRequests, requestAccess } from "../accessRequests.js";
 import { generateCaption } from "../ai/captions.js";
+import { heldWritten, holdWritten, keepWritten, Stopped, writeMovieWords, writtenPrompt, type WrittenWords } from "../batches/words.js";
+import { followsMovie } from "../youtube/words.js";
 import { modelSpeeds } from "../ai/modelSpeeds.js";
 import { textModels } from "../ai/textModels.js";
 import { hasPageGatewayKey, setPageGatewayKey } from "../ai/gatewayKey.js";
@@ -807,6 +809,77 @@ export async function apiRoutes(app: FastifyInstance) {
         }),
       );
       return { ...saved, request: result.request };
+    }),
+  );
+
+  // ---- A movie's words in one go (Figma 107): caption, hashtags, checks, titles, and tags for YouTube ----
+  /** A rewrite as the page shows it before it is kept. */
+  const waiting = (w: WrittenWords) => ({ caption: w.caption, hashtags: w.hashtags, titles: w.titles, tags: w.tags, model: w.model, costUsd: w.costUsd });
+  /** Tags are YouTube's, and YouTube is the super admin's (role table in DEPLOY.md). */
+  const tagsFor = async (user: User, b: Batch) => (user.role === "owner" && b.pageId && (await followsMovie(b.pageId, b.id)) ? b.pageId : null);
+  app.post(
+    "/api/batches/:id/words",
+    route(async (req, reply) => {
+      const user = requireUser(req);
+      const p = parse(IdParam, req.params);
+      const body = parse(
+        z
+          .object({
+            change: z.string().trim().min(1).max(500).optional(),
+            current: z.object({ caption: z.string().max(10_000), hashtags: z.array(z.string().max(200)).max(60) }).strict().optional(),
+            tags: z.boolean().optional(),
+          })
+          .strict(),
+        req.body ?? {},
+      );
+      const b = await batchFor(user, p.id, { edit: true });
+      const now = body.current?.caption.trim() ?? b.caption.trim();
+      if (!b.description.trim() && !(body.change && now)) throw new HttpError(400, "Write a short description of the movie first.");
+      const stop = stopSignal(req, reply);
+      await consume(user, "ai");
+      const page = b.pageId ? await getPage(b.pageId) : null;
+      const youtube = body.tags ? await tagsFor(user, b) : null;
+      let written: WrittenWords;
+      try {
+        written = await writeMovieWords(
+          b,
+          { change: body.change, current: body.current ?? { caption: b.caption, hashtags: b.hashtags }, tags: !!youtube },
+          { pageName: page?.name, pageRules: page?.captionRules, pageSettings: page ? await getPageSettings(page.id) : null },
+          stop,
+        );
+      } catch (e) {
+        if (e instanceof Stopped) throw new HttpError(499, "Stopped · nothing changed");
+        throw e;
+      }
+      // A caption that is already there is only replaced once the person keeps the new one.
+      if (now) {
+        await holdWritten(b.id, written);
+        return { ...(await withPreflight(b)), request: written.request, next: waiting(written), youtube: null };
+      }
+      const kept = await keepWritten(b, written, youtube);
+      return { ...(await withPreflight(kept.batch)), request: written.request, next: null, youtube: kept.youtube };
+    }),
+  );
+  app.post(
+    "/api/batches/:id/words/keep",
+    route(async (req) => {
+      const user = requireUser(req);
+      const p = parse(IdParam, req.params);
+      const b = await batchFor(user, p.id, { edit: true });
+      const next = await heldWritten(b.id);
+      if (!next) throw new HttpError(409, "There is no new version to keep.");
+      const kept = await keepWritten(b, next, await tagsFor(user, b));
+      return { ...(await withPreflight(kept.batch)), request: next.request, next: null, youtube: kept.youtube };
+    }),
+  );
+  // The prompt holds the Page's instruction, which is the super admin's to see.
+  app.get(
+    "/api/batches/:id/words/prompt",
+    route(async (req) => {
+      const user = requireOwner(req);
+      const p = parse(IdParam, req.params);
+      const b = await batchFor(user, p.id);
+      return { prompt: await writtenPrompt(b.id) };
     }),
   );
 

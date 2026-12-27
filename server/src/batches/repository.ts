@@ -38,6 +38,8 @@ export interface Batch {
   captionGeneratedAt: string | null;
   captionProvider: string | null;
   captionDraft: number;
+  /** What AI wrote with the caption in one go: titles to choose from, and what it cost. Null before that, and for older movies. */
+  wordsAi: { titles: string[]; model: string; costUsd: number | null } | null;
   scheduledFor: string | null;
   status: BatchStatus;
   fbVideoId: string | null;
@@ -51,6 +53,13 @@ export interface Batch {
   uploadedByName: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+/** The part of the stored column every reader of a movie gets: not the prompt, and not a rewrite that waits. */
+function wordsAiOf(v: unknown): Batch["wordsAi"] {
+  const w = v as { titles?: unknown; model?: unknown; costUsd?: unknown } | null;
+  if (!w || !Array.isArray(w.titles) || typeof w.model !== "string") return null;
+  return { titles: w.titles.filter((t): t is string => typeof t === "string"), model: w.model, costUsd: typeof w.costUsd === "number" ? w.costUsd : null };
 }
 
 const iso = (d: unknown) => (d instanceof Date ? d.toISOString() : d == null ? null : String(d));
@@ -87,6 +96,7 @@ function fromRow(r: Record<string, unknown>): Batch {
     captionGeneratedAt: iso(r.caption_generated_at),
     captionProvider: (r.caption_provider as string) ?? null,
     captionDraft: r.caption_draft as number,
+    wordsAi: wordsAiOf(r.words_ai),
     scheduledFor: iso(r.scheduled_for),
     status: r.status as BatchStatus,
     fbVideoId: (r.fb_video_id as string) ?? null,
@@ -145,7 +155,7 @@ const columns: Record<string, string> = {
 };
 const JSON_COLS = new Set(["hashtags", "checks", "warnings"]);
 
-export type BatchPatch = Partial<Omit<Batch, "id" | "issues" | "createdAt" | "updatedAt" | "uploadedBy" | "uploadedByName">>;
+export type BatchPatch = Partial<Omit<Batch, "id" | "issues" | "createdAt" | "updatedAt" | "uploadedBy" | "uploadedByName" | "wordsAi">>;
 
 export async function updateBatch(id: string, patch: BatchPatch): Promise<Batch> {
   const sets: string[] = [];

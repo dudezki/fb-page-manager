@@ -27,7 +27,7 @@ const refinementText: Record<Refinement, string> = {
   stronger_hook: "Rewrite the current caption with a stronger first line: more tension or curiosity, still honest. Keep the rest close to the original.",
 };
 
-function normalizeHashtags(tags: string[]): string[] {
+export function normalizeHashtags(tags: string[]): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
   for (const raw of tags) {
@@ -41,10 +41,14 @@ function normalizeHashtags(tags: string[]): string[] {
   return out.slice(0, 8);
 }
 
-export async function generateCaption(
-  batch: Batch,
-  opts: { refinement?: Refinement; pageName?: string; pageRules?: string[]; pageSettings?: PageSettings | null },
-) {
+export interface CaptionContext {
+  pageName?: string;
+  pageRules?: string[];
+  pageSettings?: PageSettings | null;
+}
+
+/** Who writes a movie's caption, the instruction they follow, and what they are told about the movie. */
+export async function captionBrief(batch: Batch, opts: CaptionContext) {
   const settings = await getSettings();
   const ps = opts.pageSettings ?? null;
   const provider = await getProvider("Movie caption", ps, batch.pageId);
@@ -60,7 +64,12 @@ export async function generateCaption(
     "",
     "Operator's description:",
     batch.description.trim() || "(No description given. Work only from the title and say nothing you cannot support.)",
-  ].filter((l) => l !== null);
+  ].filter((l): l is string => l !== null);
+  return { provider, system: identity ? `${instruction}\n\n${identity}` : instruction, lines };
+}
+
+export async function generateCaption(batch: Batch, opts: CaptionContext & { refinement?: Refinement }) {
+  const { provider, system, lines } = await captionBrief(batch, opts);
 
   if (opts.refinement && batch.caption) {
     lines.push("", "Current caption:", batch.caption, "", "Current hashtags: " + batch.hashtags.join(" "), "", refinementText[opts.refinement]);
@@ -70,7 +79,7 @@ export async function generateCaption(
 
   let request: RequestRef | null = null;
   const result = await provider.generateJson({
-    system: identity ? `${instruction}\n\n${identity}` : instruction,
+    system,
     prompt: lines.join("\n"),
     schema: CaptionResult,
     effort: "medium",

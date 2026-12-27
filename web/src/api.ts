@@ -1,6 +1,6 @@
 import type { Design } from "./lib/coverText";
 import type { InstagramAsk } from "./lib/instagramApi";
-import type { YouTubeAsk } from "./lib/youtubeApi";
+import type { SavedWords, YouTubeAsk } from "./lib/youtubeApi";
 import type { CustomOutfit } from "./lib/wardrobeApi";
 
 export type BatchStatus = "new" | "in_progress" | "uploading" | "scheduled" | "published" | "failed" | "removed";
@@ -29,6 +29,8 @@ export interface Batch {
   captionGeneratedAt: string | null;
   captionProvider: string | null;
   captionDraft: number;
+  /** What AI wrote with the caption in one go: titles to choose from, and what it cost. Null before that, and for older movies. */
+  wordsAi: { titles: string[]; model: string; costUsd: number | null } | null;
   scheduledFor: string | null;
   status: BatchStatus;
   fbVideoId: string | null;
@@ -532,6 +534,17 @@ export interface Artwork {
 export const artworkUrl = (id: string) => `/api/artwork/${enc(id)}/image`;
 export const movieArtworkUrl = (batchId: string, artId: string) => `/api/batches/${enc(batchId)}/artwork/${enc(artId)}/image`;
 type BatchResult = { batch: Batch; preflight: Preflight };
+/** A rewrite of a movie's words that waits to be kept. */
+export interface WordsNext {
+  caption: string;
+  hashtags: string[];
+  titles: string[];
+  tags: string[];
+  model: string;
+  costUsd: number | null;
+}
+/** `next`: a caption was there, so the new words wait. `youtube`: the tags kept for the Page's channel, when they were written. */
+export type WordsResult = BatchResult & { request: AiRequestRef | null; next: WordsNext | null; youtube: SavedWords | null };
 
 /** A fictional persona kept per Page. Its reference set goes with each prompt so the same person appears every time. */
 export interface Character {
@@ -913,8 +926,11 @@ export const api = {
     id: string,
     file: { kind: "video" | "thumbnail"; pathname: string; name: string; durationSec?: number | null; width?: number | null; height?: number | null },
   ) => request<BatchResult>("POST", `/api/batches/${enc(id)}/files`, file),
-  caption: (id: string, refinement?: "shorter" | "stronger_hook") =>
-    request<BatchResult & { request: AiRequestRef | null }>("POST", `/api/batches/${enc(id)}/caption`, refinement ? { refinement } : {}),
+  /** A movie's words in one go. `change` is what the person wants different; `tags` asks for YouTube's too. */
+  writeWords: (id: string, body: { change?: string; current?: { caption: string; hashtags: string[] }; tags?: boolean }, signal?: AbortSignal) =>
+    request<WordsResult>("POST", `/api/batches/${enc(id)}/words`, body, signal),
+  keepWords: (id: string) => request<WordsResult>("POST", `/api/batches/${enc(id)}/words/keep`),
+  wordsPrompt: (id: string) => request<{ prompt: string | null }>("GET", `/api/batches/${enc(id)}/words/prompt`),
   /** `id` is the AI request that wrote the caption. */
   rateCaption: (id: string, rating: number | null) => request<{ rating: number | null }>("PUT", `/api/captions/${enc(id)}/rating`, { rating }),
   slots: (id: string) => request<Slots>("GET", `/api/batches/${enc(id)}/slots`),

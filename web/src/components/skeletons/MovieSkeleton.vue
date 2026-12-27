@@ -41,22 +41,23 @@ const store = useAppStore();
             <p class="label">Your description</p>
             <!-- A text box leaves 5.5px under itself (the line's descender room); the bones keep it. -->
             <div class="pb-[5.5px]"><span class="bone h-[96px] rounded-md" /></div>
-            <div class="mt-2 flex flex-wrap items-center gap-2">
-              <span class="bone h-[32px] w-[138px] rounded-md max-md:h-[44px]" />
-              <BoneLine :line="16" class="w-56 max-md:basis-full" />
-            </div>
+            <BoneLine :line="16" class="mt-2 w-72 max-w-full" />
           </div>
         </section>
         <section class="panel space-y-4 p-5">
           <h2 class="text-section font-semibold">Words</h2>
+          <!-- The AI line and the box to say what to change. -->
+          <div class="grid gap-1.5">
+            <div class="flex min-h-6 items-center max-md:min-h-[44px]"><span class="bone h-4 w-48" /></div>
+            <span class="bone h-[34px] rounded-md max-md:h-[46px]" />
+          </div>
           <div>
             <div class="mb-1.5 flex items-baseline justify-between gap-3"><p class="label mb-0">Title</p><BoneLine :line="16" class="w-14" /></div>
             <span class="bone h-[38px] rounded-md" />
           </div>
-          <!-- Phones: the caption tools wrap onto two rows of 44px buttons. -->
-          <div class="flex min-h-[32px] items-center gap-2 max-md:min-h-[95px] max-md:items-start">
-            <p class="label mb-0 flex-1 max-md:mt-[12px]">Caption</p>
-            <span v-for="w in ['w-20', 'w-20', 'w-[70px]', 'w-[108px]']" :key="w" class="bone h-5 max-md:hidden" :class="w" />
+          <div class="flex min-h-[32px] items-center gap-2 max-md:min-h-[44px]">
+            <p class="label mb-0 flex-1">Caption</p>
+            <span v-for="w in ['w-20', 'w-20']" :key="w" class="bone h-5 max-md:hidden" :class="w" />
           </div>
           <div class="pb-[5.5px]"><span class="bone h-[200px] rounded-md" /></div>
           <BoneLine :line="16" class="-mt-2 w-48" />

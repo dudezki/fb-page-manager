@@ -36,11 +36,26 @@ function unique(list: string[]) {
   return list.filter((s) => s && !seen.has(s.toLowerCase()) && seen.add(s.toLowerCase()));
 }
 
+/** The titles that fit YouTube, the best first. One that is too long is cut only when none fits. */
+export function cleanTitles(list: string[]): string[] {
+  const titles = unique(list.map((t) => line(t).replace(/^["“](.*)["”]$/, "$1")));
+  const fits = titles.filter((t) => [...t].length <= TITLE_MAX);
+  return fits.length ? fits : titles.slice(0, 1).map((t) => [...t].slice(0, TITLE_MAX).join("").trim());
+}
+
+/** As many tags as YouTube takes. */
+export function cleanTags(list: string[]): string[] {
+  const tags: string[] = [];
+  // YouTube drops tags of a single character without a word.
+  for (const t of unique(list.map((t) => line(t.replace(/[#,"]/g, " ")))).filter((t) => t.length > 1 && [...t].length <= TAG_MAX)) {
+    if (tags.length < TAGS && tagsLength([...tags, t]) <= TAGS_MAX) tags.push(t);
+  }
+  return tags;
+}
+
 /** Keeps an answer inside YouTube's limits. Null when it has no title or description to use. */
 export function toWords(a: z.infer<typeof Answer>): Words | null {
-  const titles = unique(a.titles.map((t) => line(t).replace(/^["“](.*)["”]$/, "$1")));
-  const fits = titles.filter((t) => [...t].length <= TITLE_MAX);
-  const [title, ...others] = fits.length ? fits : titles.slice(0, 1).map((t) => [...t].slice(0, TITLE_MAX).join("").trim());
+  const [title, ...others] = cleanTitles(a.titles);
   // Hashtags have a place of their own, so a line of nothing else goes.
   const description = plain(a.description)
     .split("\n")
@@ -51,11 +66,7 @@ export function toWords(a: z.infer<typeof Answer>): Words | null {
   if (!title || !description) return null;
   const hashtags = unique(a.hashtags.map((h) => h.replace(/[^\p{L}\p{N}_]/gu, "")).filter(Boolean).map((h) => `#${h}`)).slice(0, HASHTAGS);
   const room = DESCRIPTION_MAX_BYTES - Buffer.byteLength(hashtags.join(" ")) - 2;
-  const tags: string[] = [];
-  // YouTube drops tags of a single character without a word.
-  for (const t of unique(a.tags.map((t) => line(t.replace(/[#,"]/g, " ")))).filter((t) => t.length > 1 && [...t].length <= TAG_MAX)) {
-    if (tags.length < TAGS && tagsLength([...tags, t]) <= TAGS_MAX) tags.push(t);
-  }
+  const tags = cleanTags(a.tags);
   return { title, others: others.slice(0, 2), description: Buffer.from(description).subarray(0, room).toString().replace(/\uFFFD+$/, "").trim(), hashtags, tags };
 }
 

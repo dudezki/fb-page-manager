@@ -14,7 +14,7 @@ import YouTubeWords from "./YouTubeWords.vue";
  * Under a movie's words (Figma 107): one row per place it goes, saying whether that place gets the same words, and under
  * it only what that place alone has. Nothing here when the movie goes to Facebook only.
  */
-const props = defineProps<{ youtube: ReturnType<typeof useYouTubeCopy>; instagram: ReturnType<typeof useInstagramCopy> }>();
+const props = defineProps<{ youtube: ReturnType<typeof useYouTubeCopy>; instagram: ReturnType<typeof useInstagramCopy>; /** The movie's words are being written, YouTube's tags with them. */ writing?: boolean }>();
 const y = reactive(props.youtube);
 const g = reactive(props.instagram);
 const w = reactive(props.youtube.words);
@@ -36,7 +36,7 @@ const link = "ml-auto shrink-0 font-medium text-accent hover:underline max-md:mi
         <span :class="unfit ? 'text-bad' : 'text-fg-3'">{{ unfit ?? (w.own ? "Own words" : "Same words, plus") }}</span>
         <button type="button" :class="link" @click="w.setOwn(!w.own)">{{ w.own ? "Use the shared words" : "Own words" }}</button>
       </div>
-      <YouTubeWords :words="youtube.words" />
+      <YouTubeWords :words="youtube.words" :writing="writing && !w.own" />
       <YouTubeChoicesFields :choices="y.choices" @change="y.choose({ choices: $event })" />
     </section>
 

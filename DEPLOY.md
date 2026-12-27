@@ -31,6 +31,8 @@ The **platform admin** is the first workspace's super admin (`users.is_platform_
 | Upload movies, write descriptions, generate captions | ✓ (no limits) | Assigned Pages only, within daily limits |
 | Movie thumbnails: upload an image or take a frame, add text to it (each person can save a default text setup per Page, for themselves only), generate AI artwork, optionally showing a person from a reference photo or repainting a frame of the video | ✓ (no limits); the reference can also be a character or an image from Assets | Own movies on assigned Pages; AI artwork shares the Page's 20-a-day cap; the reference is an uploaded photo or a frame of that video |
 | Characters (Assets › Characters; AI personas per Page): create, draft with AI, build each one's reference set | ✓ | – |
+| A movie's words by AI in one go (caption, hashtags, titles): write them, say what to change, keep or undo a rewrite | ✓ | Movies they uploaded, within daily limits |
+| The tags for YouTube written with those words, and "See the prompt" (it holds the Page's instruction) | ✓ | – |
 | Rate an AI caption (1 to 5 stars, averaged per text model) | ✓ | Captions they asked for |
 | Photo and text posts (New post › Photo or Text): generate or upload the photo, or post text only; write it with AI, post now or schedule | ✓ | – |
 | Motion videos (Upload → Motion): move a character with Kling motion control, save the result as an upload; set the monthly limit in Settings | ✓ | – |
