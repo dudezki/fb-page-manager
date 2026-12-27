@@ -415,6 +415,7 @@ const WITHOUT_SESSION = [
   "GET /api/cron/automation",
   "GET /api/cron/youtube",
   "GET /api/cron/instagram", // instagram/posting.test.ts
+  "GET /api/cron/content", // content/content.test.ts
   // Checks the session itself: youtube/youtube.test.ts.
   "GET /api/youtube/callback",
   "POST /api/auth/login",

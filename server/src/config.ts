@@ -64,6 +64,9 @@ const Env = z.object({
   INSTAGRAM_SYNC: z.enum(["on", "off"]).default("off"),
   // The workspaces that may use Instagram: ids separated by commas, or "all". Empty means none.
   INSTAGRAM_WORKSPACES: z.string().default(""),
+  // Whether the hourly job reads each Page's videos and posts from Facebook, YouTube and Instagram and keeps them as one
+  // list (docs/content-items.md). The privacy page must say so before this is switched on.
+  CONTENT_SYNC: z.enum(["on", "off"]).default("off"),
   AI_PROVIDER: z.enum(["anthropic", "ollama", "gateway"]).default("anthropic"),
   // Vercel AI Gateway model for text, as "creator/model". On Vercel the Gateway signs in by itself;
   // elsewhere it needs AI_GATEWAY_API_KEY.
@@ -125,6 +128,7 @@ export const config = {
     workspaces: youtubeWorkspaces(env.INSTAGRAM_WORKSPACES, "INSTAGRAM_WORKSPACES"),
     policies,
   },
+  contentSync: env.CONTENT_SYNC === "on",
   facebook: { graphVersion: env.FB_GRAPH_VERSION },
   ai: {
     defaultProvider: env.AI_PROVIDER,
