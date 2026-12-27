@@ -56,6 +56,8 @@ let meta: {
   createError: { code: number; subcode?: number; message: string } | null;
   /** What the upload host answers instead of taking the file. */
   uploadFails: { status?: number; retriable?: boolean; message: string; container?: string } | null;
+  /** Runs while Instagram takes the file. */
+  duringUpload: (() => Promise<void>) | null;
   published: string[];
   /** Instagram publishes, but the answer is lost. */
   loseAnswer: boolean;
@@ -108,6 +110,7 @@ async function standIn(input: unknown, init?: RequestInit): Promise<Response> {
     if (meta.uploadFails?.container) c.status = meta.uploadFails.container;
     if (meta.uploadFails) return Response.json({ debug_info: { retriable: meta.uploadFails.retriable, type: "ProcessingFailedError", message: meta.uploadFails.message } }, { status: meta.uploadFails.status ?? 400 });
     c.bytes = (await new Response(init!.body as ArrayBuffer).arrayBuffer()).byteLength;
+    await meta.duringUpload?.();
     assert.equal(headers.get("file_size"), String(c.bytes));
     Object.assign(c, meta.becomes);
     return Response.json({ success: true, message: "Upload successful." });
@@ -209,7 +212,7 @@ before(async () => {
   await app.ready();
 });
 beforeEach(async () => {
-  meta = { facebookPosts: [], facebookFails: false, quota: { used: 3, total: 100 }, containers: [], becomes: { state: "FINISHED" }, createError: null, uploadFails: null, published: [], loseAnswer: false, publishError: null, tokenRefused: false, gone: [], noLink: false, video: { file: VIDEO, owner: PAGE, length: 41, thumbnail: "https://scontent.fbcdn.net/now.jpg" } };
+  meta = { facebookPosts: [], facebookFails: false, quota: { used: 3, total: 100 }, containers: [], becomes: { state: "FINISHED" }, createError: null, uploadFails: null, duringUpload: null, published: [], loseAnswer: false, publishError: null, tokenRefused: false, gone: [], noLink: false, video: { file: VIDEO, owner: PAGE, length: 41, thumbnail: "https://scontent.fbcdn.net/now.jpg" } };
   Object.assign(config.instagram, { on: true, workspaces: "all" });
   waiting.on = false; // cron() below moves the clock instead
   files.clear();
@@ -419,6 +422,24 @@ test("the container's own reason is used when the upload's answer says little, a
   await cron();
   assert.partialDeepStrictEqual(await copy(id), { status: "refused", canRetry: false });
   assert.match((await copy(id)).error, /can't read this video's format/);
+});
+
+test("the ring hears how far the upload is, and only while it uploads", { skip }, async () => {
+  const id = await movie();
+  await post(id, ask());
+  const ring = async () => (await call("owner", "GET", "/api/instagram/uploads")).body.uploads[0];
+  assert.equal((await ring()).progress, null);
+  let seen: { status: string; progress: number } | undefined;
+  meta.duringUpload = async () => {
+    for (let i = 0; i < 50 && !seen?.progress; i++) seen = await ring();
+    assert.equal((await copy(id)).progress, seen!.progress);
+  };
+  meta.becomes = { state: "IN_PROGRESS" };
+  await cron();
+  assert.equal(seen!.status, "uploading");
+  assert.ok(seen!.progress > 0 && seen!.progress <= 1, String(seen!.progress));
+  assert.partialDeepStrictEqual(await ring(), { status: "processing", progress: null });
+  assert.equal((await row(id))!.progress, null);
 });
 
 test("a lost answer to publishing never posts twice", { skip }, async () => {

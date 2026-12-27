@@ -66,12 +66,12 @@ export async function copiesOn(pageId: string): Promise<Record<string, { status:
 
 /**
  * What goes to Instagram right now in this workspace, and what ended in the last minutes, for the progress ring. Leaves out
- * what waits for its time, for tomorrow's limit or for a reconnect. No percentage: the file goes in a single request.
+ * what waits for its time, for tomorrow's limit or for a reconnect.
  */
 export async function uploadsNow() {
   if (!instagramOpen()) return [];
-  const rows = await q<{ id: string; title: string | null; caption: string; status: InstagramStatus; permalink: string | null; error: string | null; next_try_at: Date; page_id: string; video_id: string | null; batch_id: string | null }>(
-    `SELECT i.id, b.title, i.caption, i.status, i.permalink, i.error, i.next_try_at, i.batch_id, a.page_id, COALESCE(i.fb_video_id, b.fb_video_id) AS video_id
+  const rows = await q<{ id: string; title: string | null; caption: string; status: InstagramStatus; permalink: string | null; error: string | null; next_try_at: Date; progress: number | null; page_id: string; video_id: string | null; batch_id: string | null }>(
+    `SELECT i.id, b.title, i.caption, i.status, i.permalink, i.error, i.next_try_at, i.progress, i.batch_id, a.page_id, COALESCE(i.fb_video_id, b.fb_video_id) AS video_id
      FROM instagram_posts i JOIN instagram_accounts a ON a.id = i.account_ref JOIN pages p ON p.id = a.page_id LEFT JOIN batches b ON b.id = i.batch_id
      WHERE i.workspace_id = $1 AND (
        (i.status IN ('waiting','uploading','processing') AND NOT (i.status = 'waiting' AND i.note IS NOT NULL) AND (i.publish_at IS NULL OR i.publish_at <= now()) AND i.keep_until > now()
@@ -84,7 +84,7 @@ export async function uploadsNow() {
     id: r.id,
     title: r.title || r.caption.split("\n").find((l) => l.trim())?.trim() || "Reel",
     status: r.status,
-    progress: null,
+    progress: r.status === "uploading" ? (r.progress ?? 0) : null,
     url: r.permalink,
     error: r.error,
     retryAt: r.status === "waiting" && r.error ? r.next_try_at.toISOString() : null,

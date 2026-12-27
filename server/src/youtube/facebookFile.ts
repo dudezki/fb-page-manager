@@ -30,10 +30,11 @@ export async function facebookFile(pageId: string, videoId: string): Promise<Fac
   return { bytes: total, fingerprint: createHash("sha256").update(part).digest("hex") };
 }
 
-/** Bytes [from, to] inclusive. */
-export async function readFacebook(pageId: string, videoId: string, from: number, to: number, total: number): Promise<Blob> {
+/** Bytes [from, to] inclusive. `onRead` is told how many have come in. */
+export async function readFacebook(pageId: string, videoId: string, from: number, to: number, total: number, onRead?: (bytes: number) => void): Promise<Blob> {
   const starts = Array.from({ length: Math.ceil((to - from + 1) / PIECE) }, (_, i) => from + i * PIECE);
   const parts: Buffer<ArrayBuffer>[] = [];
+  let read = 0;
   for (let i = 0; i < starts.length; i += AT_ONCE) {
     const got = await Promise.all(
       starts.slice(i, i + AT_ONCE).map(async (start) => {
@@ -41,6 +42,7 @@ export async function readFacebook(pageId: string, videoId: string, from: number
         const p = await piece(pageId, videoId, start, end);
         if (p.total !== total) throw new FileChanged();
         if (p.part.length !== end - start + 1) throw new Error("Facebook sent less of the video than asked.");
+        onRead?.((read += p.part.length));
         return p.part;
       }),
     );

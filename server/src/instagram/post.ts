@@ -66,7 +66,25 @@ async function save(r: Row, sql: string, values: unknown[] = []) {
   const kept = await q(`UPDATE instagram_posts SET ${sql}, updated_at = now() WHERE id = $1 AND lease_id = $2 RETURNING id`, [r.id, r.lease_id, ...values]);
   if (!kept.length) throw new Stopped();
 }
-const RELEASE = "lease_id = NULL, lease_until = NULL";
+const RELEASE = "lease_id = NULL, lease_until = NULL, progress = NULL";
+const SAY_EVERY_MS = 1_500;
+
+/**
+ * Saves how far the file is, for the progress ring. Reading it is the first half and sending it the second, since every
+ * byte makes both trips. Never holds up or fails the upload; `end` waits for the last save, so none comes after the next step's.
+ */
+function progressOf(r: Row, bytes: number) {
+  let said = 0;
+  let busy: Promise<unknown> | null = null;
+  const tell = (share: number) => {
+    if (busy || Date.now() - said < SAY_EVERY_MS) return;
+    said = Date.now();
+    busy = q("UPDATE instagram_posts SET progress = $3 WHERE id = $1 AND lease_id = $2", [r.id, r.lease_id, Math.min(1, share)])
+      .catch(() => undefined)
+      .finally(() => (busy = null));
+  };
+  return { read: (n: number) => tell(n / bytes / 2), sent: (n: number) => tell(0.5 + n / bytes / 2), end: async () => void (await busy) };
+}
 const LATER = (minutes: string) => `next_try_at = now() + ${minutes} * interval '1 minute'`;
 
 /** The next copy with something to do; the one that waited longest goes first. */
@@ -192,15 +210,18 @@ async function transfer(r: Row, b: Batch | null, deadline: number): Promise<void
   if (deadline - Date.now() < UPLOAD_ROOM_MS) return save(r, `${LATER("1")}, ${RELEASE}`);
   const token = await tokenFor(r);
   // One copy in memory; Instagram's Reels are capped at 300 MB. Read whole in this round, so it is never two versions mixed.
-  let video: ArrayBuffer | Blob;
-  if (r.source === "facebook") {
-    const bytes = await look(r, b);
-    video = await readFacebook(r.page, r.fb_video_id!, 0, bytes - 1, bytes);
-  } else {
-    const path = storedAt(r, b);
-    if (!path) throw new Ends(GONE, true);
-    video = await readBuffer(path);
+  const bytes = await look(r, b);
+  const progress = progressOf(r, bytes);
+  try {
+    const video = r.source === "facebook" ? await readFacebook(r.page, r.fb_video_id!, 0, bytes - 1, bytes, progress.read) : await readBuffer(storedAt(r, b)!, progress.read);
+    await send(r, token, video, progress.sent);
+  } finally {
+    await progress.end();
   }
+  await save(r, `status = 'processing', attempts = 0, next_try_at = now() + interval '30 seconds', ${RELEASE}`);
+}
+
+async function send(r: Row, token: string, video: ArrayBuffer | Blob, onSent: (bytes: number) => void) {
   const size = video instanceof Blob ? video.size : video.byteLength;
   await save(r, `lease_until = now() + ${LEASE}`);
   const answer = await rawPost<{ success?: boolean; message?: string }>(
@@ -209,9 +230,9 @@ async function transfer(r: Row, b: Batch | null, deadline: number): Promise<void
     { offset: "0", file_size: String(size) },
     video,
     UPLOAD_TIMEOUT_MS,
+    onSent,
   );
   if (answer?.success !== true) throw new GraphError(answer?.message ?? "Instagram didn't confirm the upload.", null, null, 502);
-  await save(r, `status = 'processing', attempts = 0, next_try_at = now() + interval '30 seconds', ${RELEASE}`);
 }
 
 /** Asks how the container is doing, and publishes it once Instagram has prepared it. */
@@ -276,20 +297,25 @@ async function step(r: Row, deadline: number) {
   }
 }
 
+async function saidByContainer(r: Row): Promise<{ say: string; final: boolean } | null> {
+  const token = r.container_id ? await getPageToken(r.page) : null;
+  if (!token) return null;
+  const c = await graphGet<{ status?: string }>(r.container_id!, token, { fields: "status_code,status" }).catch(() => null);
+  const known = reasonIn(c?.status ?? "");
+  return known ? { say: known.say, final: known.final ?? false } : null;
+}
+
 /** Why the file didn't get there, in words for the person. The container sometimes knows more than the upload's answer. */
 async function whyNot(r: Row, e: unknown): Promise<{ say: string; final: boolean }> {
   const plain = (say: string) => ({ say, final: false });
   if (e instanceof ThumbError) return plain(e.message);
-  if (!(e instanceof GraphError)) return plain(e instanceof Error && e.name === "TimeoutError" ? "Sending it took too long." : "Sending it was interrupted.");
+  // Instagram may have said no and hung up before its answer could be read.
+  if (!(e instanceof GraphError)) return (await saidByContainer(r)) ?? plain(e instanceof Error && e.name === "TimeoutError" ? "Sending it took too long." : "Sending it was interrupted.");
   if (e.isRateLimit) return plain("Instagram asked to wait before sending more.");
   if (e.httpStatus < 400 || e.httpStatus >= 500 || e.code === 1 || e.code === 2) return plain("Instagram had a problem on its side.");
-  let known = reasonIn(`${e.subcode ?? ""} ${e.message}`);
-  if (!known && r.container_id) {
-    const token = await getPageToken(r.page);
-    const c = token ? await graphGet<{ status?: string }>(r.container_id, token, { fields: "status_code,status" }).catch(() => null) : null;
-    known = reasonIn(c?.status ?? "");
-  }
-  return known ? { say: known.say, final: known.final ?? false } : plain(`Instagram refused the file: ${e.message.replace(/[\s.]+$/, "")}.`);
+  const known = reasonIn(`${e.subcode ?? ""} ${e.message}`);
+  if (known) return { say: known.say, final: known.final ?? false };
+  return (await saidByContainer(r)) ?? plain(`Instagram refused the file: ${e.message.replace(/[\s.]+$/, "")}.`);
 }
 
 /** Decides what a problem means for the copy: wait, try again later, or end. */

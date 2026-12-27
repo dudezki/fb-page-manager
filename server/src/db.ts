@@ -41,6 +41,7 @@ import { instagramCaptionsMigration } from "./migrations/instagramCaptions.js";
 import { instagramCommentsMigration } from "./migrations/instagramComments.js";
 import { youtubeNotesMigration } from "./migrations/youtubeNotes.js";
 import { contentItemsMigration } from "./migrations/contentItems.js";
+import { instagramProgressMigration } from "./migrations/instagramProgress.js";
 
 export const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 5, idleTimeoutMillis: 10_000, connectionTimeoutMillis: 10_000 });
 if (config.isVercel) attachDatabasePool(pool);
@@ -517,6 +518,8 @@ export const migrations: string[] = [
   instagramCommentsMigration,
   // One list, stage 1: each piece of content once, and its copies on each platform. See migrations/contentItems.ts.
   contentItemsMigration,
+  // How far a file is on its way to Instagram. See migrations/instagramProgress.ts.
+  instagramProgressMigration,
 ];
 
 let readyPromise: Promise<void> | null = null;

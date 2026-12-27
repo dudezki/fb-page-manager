@@ -55,6 +55,8 @@ export interface InstagramCopy {
   note: string | null;
   /** Why it ended, or why the last try failed while it waits for `retryAt`. */
   error: string | null;
+  /** 0 to 1 while it uploads. */
+  progress: number | null;
   retryAt: string | null;
   keepUntil: string;
   hold: "reconnect" | "off" | null;
