@@ -39,6 +39,7 @@ import { instagramPostsMigration } from "./migrations/instagramPosts.js";
 import { instagramLaterMigration } from "./migrations/instagramLater.js";
 import { instagramCaptionsMigration } from "./migrations/instagramCaptions.js";
 import { youtubeNotesMigration } from "./migrations/youtubeNotes.js";
+import { contentItemsMigration } from "./migrations/contentItems.js";
 
 export const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 5, idleTimeoutMillis: 10_000, connectionTimeoutMillis: 10_000 });
 if (config.isVercel) attachDatabasePool(pool);
@@ -511,6 +512,8 @@ export const migrations: string[] = [
   instagramLaterMigration,
   // Captions AI wrote for Instagram. See migrations/instagramCaptions.ts.
   instagramCaptionsMigration,
+  // One list, stage 1: each piece of content once, and its copies on each platform. See migrations/contentItems.ts.
+  contentItemsMigration,
 ];
 
 let readyPromise: Promise<void> | null = null;
