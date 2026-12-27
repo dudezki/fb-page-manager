@@ -7,6 +7,7 @@ import Icon, { type IconName } from "../Icon.vue";
 import SkeletonRegion from "../SkeletonRegion.vue";
 import ThumbnailMaker from "../ThumbnailMaker.vue";
 import Modal from "../Modal.vue";
+import PostToInstagramDrawer from "../PostToInstagramDrawer.vue";
 import PostToYouTubeDrawer from "../PostToYouTubeDrawer.vue";
 import VideoDialog from "../VideoDialog.vue";
 import VideoPlayer from "../VideoPlayer.vue";
@@ -26,6 +27,7 @@ import MatchLine from "./MatchLine.vue";
 import { useOlderVideos } from "../../composables/useOlderVideos";
 import { isAway } from "../../lib/attention";
 import { youtubeApi, type CopyMark } from "../../lib/youtubeApi";
+import { useInstagramCopies } from "../../composables/useInstagramCopies";
 import { useAlsoYouTube } from "../../composables/useAlsoYouTube";
 import { useYouTubeStore } from "../../stores/youtube";
 import { usePlayerStore } from "../../stores/player";
@@ -464,10 +466,17 @@ async function toYouTube(v: PageVideo) {
   await nextTick(); // the drawer has to be there, closed, to slide in and load
   youtubeOpen.value = true;
 }
-const youtubeInfo = computed(() => {
-  const v = youtubeFor.value!;
-  return { title: label(v), text: v.description ?? "", about: [about(v), day(v.createdAt)].filter(Boolean).join(" · "), thumbnail: v.thumbnail };
-});
+const infoOf = (v: PageVideo) => ({ title: label(v), text: v.description ?? "", about: [about(v), day(v.createdAt)].filter(Boolean).join(" · "), thumbnail: v.thumbnail });
+// ---- Instagram (Figma 101 C): the same from here ----
+const instagram = useInstagramCopies(() => (store.isOwner && store.me?.app.instagram ? (page.value?.id ?? null) : null));
+const instagramLabel = (v: PageVideo) => (planned(v) ? null : instagram.label(v));
+const instagramFor = ref<PageVideo | null>(null);
+const instagramOpen = ref(false);
+async function toInstagram(v: PageVideo) {
+  instagramFor.value = v;
+  await nextTick(); // the drawer has to be there, closed, to slide in and load
+  instagramOpen.value = true;
+}
 
 const compactFmt = new Intl.NumberFormat(undefined, {
   notation: "compact",
@@ -775,7 +784,7 @@ async function openSheet(v: PageVideo) {
   await nextTick(); // the sheet has to be there, closed, to slide in
   sheetOpen.value = true;
 }
-async function pickFromSheet(action: Action | "pin" | "youtube") {
+async function pickFromSheet(action: Action | "pin" | "youtube" | "instagram") {
   sheetOpen.value = false;
   await nextTick(); // focus is back on the options button, where the next drawer returns it
   pick(sheetFor.value!, action);
@@ -805,9 +814,10 @@ function onMenuKey(e: KeyboardEvent) {
     closeMenu(true);
   } else if (e.key === "Tab") closeMenu();
 }
-function pick(v: PageVideo, action: Action | "pin" | "youtube") {
+function pick(v: PageVideo, action: Action | "pin" | "youtube" | "instagram") {
   closeMenu();
   if (action === "youtube") return toYouTube(v);
+  if (action === "instagram") return toInstagram(v);
   if (action === "pin") return void togglePin(v);
   act(v, action);
 }
@@ -954,6 +964,7 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
             </p>
             <p v-if="done === v.id && doneBoth" class="mt-0.5 text-cap text-ok" role="status">Thumbnail updated on Facebook and YouTube</p>
             <p v-if="failedCopy(v) && !planned(v)" class="mt-0.5 text-cap text-bad">YouTube upload failed. <button type="button" class="relative font-medium underline max-md:after:absolute max-md:after:-inset-x-2 max-md:after:-inset-y-3.5 max-md:after:content-['']" aria-haspopup="dialog" @click="toYouTube(v)">See why</button></p>
+            <p v-if="instagram.failed(v) && !planned(v)" class="mt-0.5 text-cap text-bad">Instagram post failed. <button type="button" class="relative font-medium underline max-md:after:absolute max-md:after:-inset-x-2 max-md:after:-inset-y-3.5 max-md:after:content-['']" aria-haspopup="dialog" @click="toInstagram(v)">See why</button></p>
             <p v-if="refused[v.id] || pinFailed[v.id]" role="alert" class="mt-1 text-cap text-bad">{{ refused[v.id] || pinFailed[v.id] }}</p>
             <p v-if="(counts(v) || marks.has(v.id)) && !planned(v)" class="tnum mt-1.5 flex items-center gap-3 text-cap text-fg-2">
               <template v-for="c in counts(v) ?? []" :key="c.unit">
@@ -976,16 +987,18 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
           </div>
           <!-- With a mouse the actions lie over the row's right edge and wait for hover or keyboard focus, so titles get the full width.
                Touch screens can't rely on hover, so there they stay in the row, always visible; phones get one options button.
+               Below desktop width the buttons drop their icons, so all of them fit in the row.
                A scheduled movie has Post now there instead; its thumbnail is changed from its card. -->
           <div
             v-else
-            class="flex shrink-0 flex-wrap justify-end gap-1.5 transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100 max-md:hidden hoverable:absolute hoverable:inset-y-0 hoverable:right-0 hoverable:flex-nowrap hoverable:items-center hoverable:bg-[linear-gradient(to_right,transparent,var(--color-raised)_2.5rem)] hoverable:pr-4 hoverable:pl-14 hoverable:opacity-0"
+            class="flex shrink-0 flex-wrap justify-end gap-1.5 transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100 max-lg:[&_svg]:hidden max-md:hidden hoverable:absolute hoverable:inset-y-0 hoverable:right-0 hoverable:flex-nowrap hoverable:items-center hoverable:bg-[linear-gradient(to_right,transparent,var(--color-raised)_2.5rem)] hoverable:pr-4 hoverable:pl-14 hoverable:opacity-0"
             :class="drawerId === v.id && 'opacity-100!'"
           >
             <button type="button" class="btn btn-secondary h-8 text-small" :data-video-focus="v.id" :aria-label="`${pinnedIds.has(v.id) ? 'Unpin' : 'Pin to top:'} ${label(v)}`" @click="togglePin(v)">
               <Icon :name="pinnedIds.has(v.id) ? 'unpin' : 'pin'" /> {{ pinnedIds.has(v.id) ? "Unpin" : "Pin" }}
             </button>
             <button v-if="offersYouTube(v)" type="button" class="btn btn-secondary h-8 text-small" aria-haspopup="dialog" :aria-label="`Post to YouTube: ${label(v)}`" @click="toYouTube(v)"><Icon name="send" /> YouTube</button>
+            <button v-if="instagramLabel(v)" type="button" class="btn btn-secondary h-8 text-small" aria-haspopup="dialog" :aria-label="`${instagramLabel(v)}: ${label(v)}`" @click="toInstagram(v)"><Icon name="send" /> Instagram</button>
             <button
               v-for="a in ACTIONS"
               :key="a.mode"
@@ -1076,6 +1089,7 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
                     <ThumbnailMark v-if="marks.has(v.id)" :class="quietId !== v.id && 'pointer-events-auto'" :change="marks.get(v.id)!" @open="resultFor = marks.get(v.id)!" />
                   </p>
                   <p v-if="failedCopy(v) && !planned(v)" class="mt-0.5 text-cap text-bad">YouTube upload failed. <button type="button" class="pointer-events-auto relative font-medium underline max-md:after:absolute max-md:after:-inset-x-2 max-md:after:-inset-y-3.5 max-md:after:content-['']" aria-haspopup="dialog" @click="toYouTube(v)">See why</button></p>
+                  <p v-if="instagram.failed(v) && !planned(v)" class="mt-0.5 text-cap text-bad">Instagram post failed. <button type="button" class="pointer-events-auto relative font-medium underline max-md:after:absolute max-md:after:-inset-x-2 max-md:after:-inset-y-3.5 max-md:after:content-['']" aria-haspopup="dialog" @click="toInstagram(v)">See why</button></p>
                   <!-- Beside the play button there is no room for it on phones once Post now is there. -->
                   <p v-if="v.playable === false" class="tnum mt-0.5 text-cap text-fg-2">{{ about(v) }}</p>
                   <p v-else-if="hasAction(v)" class="tnum mt-0.5 text-cap text-fg-2 md:hidden">{{ about(v) }}</p>
@@ -1153,6 +1167,16 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
                     @click="pick(v, 'youtube')"
                   >
                     <Icon name="send" class="text-fg-2" /> Post to YouTube
+                  </button>
+                  <button
+                    v-if="instagramLabel(v)"
+                    type="button"
+                    role="menuitem"
+                    aria-haspopup="dialog"
+                    class="flex h-8 w-full items-center gap-2 rounded-sm px-2.5 text-left text-small text-fg hover:bg-hover focus-visible:bg-hover focus-visible:outline-none max-md:h-[44px] max-md:text-body"
+                    @click="pick(v, 'instagram')"
+                  >
+                    <Icon name="send" class="text-fg-2" /> {{ instagramLabel(v) }}
                   </button>
                 </div>
                 <button
@@ -1313,6 +1337,11 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
             <Icon name="send" :size="20" class="text-fg-2" /> Post to YouTube
           </button>
         </li>
+        <li v-if="instagramLabel(sheetFor)">
+          <button type="button" class="flex h-[52px] w-full items-center gap-3 px-5 text-left text-body text-fg active:bg-hover" aria-haspopup="dialog" @click="pickFromSheet('instagram')">
+            <Icon name="send" :size="20" class="text-fg-2" /> {{ instagramLabel(sheetFor) }}
+          </button>
+        </li>
         <li role="separator" class="my-2 border-t border-line" />
       </template>
       <li v-for="a in ACTIONS" :key="a.mode">
@@ -1322,7 +1351,8 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
       </li>
     </ul>
   </Drawer>
-  <PostToYouTubeDrawer v-if="youtubeFor && page" :open="youtubeOpen" :video="{ pageId: page.id, videoId: youtubeFor.id }" :info="youtubeInfo" @close="youtubeOpen = false" @changed="loadCopies" />
+  <PostToYouTubeDrawer v-if="youtubeFor && page" :open="youtubeOpen" :video="{ pageId: page.id, videoId: youtubeFor.id }" :info="infoOf(youtubeFor)" @close="youtubeOpen = false" @changed="loadCopies" />
+  <PostToInstagramDrawer v-if="instagramFor && page" :open="instagramOpen" :video="{ pageId: page.id, videoId: instagramFor.id }" :info="infoOf(instagramFor)" @close="instagramOpen = false" @changed="instagram.load" />
   <ThumbnailResultDrawer :change="resultFor" @close="resultFor = null" @put-back="putBack" />
 
   <p class="sr-only" role="status">{{ announce }}</p>

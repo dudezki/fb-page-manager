@@ -5,10 +5,14 @@ import { num } from "../../format";
 import { useAppStore } from "../../stores/app";
 import Icon from "../Icon.vue";
 import InstagramIcon from "../InstagramIcon.vue";
+import MadeWithAi from "../MadeWithAi.vue";
+import Modal from "../Modal.vue";
+import Switch from "../Switch.vue";
 
 /**
  * Settings → a Page → Instagram (Figma 95 A): the Instagram account linked to the Page on Facebook. It is read with the
  * Page's own token, so there is no second sign-in. An account is linked here only after the person confirms it.
+ * Automatic sync (Figma 101 D) only switches Instagram on beforehand for each new movie; every post has its own yes.
  */
 const props = defineProps<{ pageId: string; pageName: string }>();
 const store = useAppStore();
@@ -16,7 +20,7 @@ const state = ref<InstagramState | null>(null);
 /** What Facebook said when last asked. Null until it answers. */
 const found = ref<Lookup | null>(null);
 const error = ref<string | null>(null);
-const busy = ref<"check" | "connect" | "disconnect" | null>(null);
+const busy = ref<"check" | "connect" | "save" | "disconnect" | null>(null);
 const msg = ref<{ ok: boolean; text: string } | null>(null);
 
 const account = computed(() => state.value?.account ?? null);
@@ -57,17 +61,17 @@ async function load(id: string) {
 }
 watch(() => props.pageId, load, { immediate: true });
 
-async function run(kind: "connect" | "disconnect", work: () => Promise<InstagramState>, done: string) {
+async function run(kind: "connect" | "save" | "disconnect", work: () => Promise<InstagramState>, done?: string) {
   if (busy.value) return;
   busy.value = kind;
   msg.value = null;
   try {
     state.value = await work();
-    msg.value = { ok: true, text: done };
+    if (done) msg.value = { ok: true, text: done };
     // The Page menu shows the account too.
     const listed = store.pages.find((p) => p.id === props.pageId);
     const a = state.value.account;
-    if (listed) listed.instagram = a && state.value.on ? { id: a.id, username: a.username, followers: a.followers, needsReconnect: a.needsReconnect } : null;
+    if (listed) listed.instagram = a && state.value.on ? { id: a.id, username: a.username, followers: a.followers, needsReconnect: a.needsReconnect, aiGenerated: a.aiGenerated, autoSync: a.autoSync } : null;
   } catch (e) {
     msg.value = { ok: false, text: e instanceof Error ? e.message : String(e) };
   } finally {
@@ -75,6 +79,19 @@ async function run(kind: "connect" | "disconnect", work: () => Promise<Instagram
   }
 }
 const connect = () => run("connect", () => instagramApi.connect(props.pageId, offered.value!.id), "Instagram account connected.");
+/** The answer about AI that automatic sync is being agreed to with. */
+const proposal = ref<boolean | null>(null);
+const save = (s: { aiGenerated: boolean; autoSync: boolean; agreed?: boolean }, done?: string) => run("save", () => instagramApi.save(props.pageId, account.value!.id, s), done);
+/** With automatic sync on, another answer changes what they agreed to. */
+const answer = (aiGenerated: boolean) => (account.value!.autoSync ? void (proposal.value = aiGenerated) : void save({ aiGenerated, autoSync: false }));
+function setAuto(on: boolean) {
+  if (on) proposal.value = account.value!.aiGenerated;
+  else void save({ aiGenerated: account.value!.aiGenerated!, autoSync: false }, "Automatic sync is off. Movies you already confirmed still go to Instagram; stop one on its own page.");
+}
+async function agree() {
+  await save({ aiGenerated: proposal.value!, autoSync: true, agreed: true }, "Automatic sync is on for new movies.");
+  proposal.value = null;
+}
 async function disconnect() {
   const a = account.value!;
   const n = state.value?.waiting ?? 0;
@@ -112,7 +129,17 @@ async function disconnect() {
           <p v-else class="text-fg-2">This Page can read the account but not post to it. Posting needs instagram_content_publish.</p>
           <p class="text-fg-3">Connected {{ connectedOn }}<template v-if="account.connectedBy"> by {{ account.connectedBy }}</template></p>
         </div>
-        <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <template v-if="state.on && !account.needsReconnect && account.posts">
+          <div class="border-t border-line pt-4"><MadeWithAi :value="account.aiGenerated" legend="Are your movies made or changed with AI?" :disabled="!!busy" @change="answer" /></div>
+          <div class="flex items-center gap-4">
+            <div class="min-w-0 flex-1">
+              <p class="text-small font-medium">Automatic sync</p>
+              <p class="text-cap text-fg-3">{{ account.aiGenerated === null ? "Answer the question above first." : "“Also post to Instagram” starts on for each new movie. You still confirm every post." }}</p>
+            </div>
+            <Switch :on="account.autoSync" label="Automatic sync" :disabled="!!busy || account.aiGenerated === null" @change="setAuto" />
+          </div>
+        </template>
+        <div class="flex flex-wrap items-center gap-x-4 gap-y-2" :class="state.on && !account.needsReconnect && account.posts && 'border-t border-line pt-4'">
           <RouterLink v-if="account.needsReconnect && state.on" :to="{ name: 'settings-connect' }" class="btn btn-secondary">Reconnect the Page</RouterLink>
           <a v-else-if="!account.needsReconnect" :href="profileUrl(account.username)" target="_blank" rel="noopener noreferrer" class="btn btn-secondary">View on Instagram <Icon name="arrow-up-right" :size="14" /></a>
           <button type="button" class="btn btn-ghost text-bad" :disabled="!!busy" @click="disconnect">{{ busy === "disconnect" ? "Disconnecting…" : "Disconnect" }}</button>
@@ -179,5 +206,23 @@ async function disconnect() {
 
       <p v-if="msg" role="status" class="text-small" :class="msg.ok ? 'result-ok' : 'result-bad'">{{ msg.text }}</p>
     </div>
+
+    <Modal :open="proposal !== null && !!account" title="Automatic sync" width="500px" :locked="!!busy" @close="proposal = null">
+      <template #default="{ titleId }">
+        <div v-if="proposal !== null && account" class="overflow-y-auto p-5">
+          <h2 :id="titleId" class="text-section font-semibold break-words">Include @{{ account.username }} with every new movie?</h2>
+          <ul class="mt-4 list-disc space-y-1.5 pl-5 text-small text-fg-2">
+            <li>“Also post to Instagram” starts on for every new movie you post to {{ pageName }}. You can switch it off there.</li>
+            <li>The Instagram caption starts as the Facebook one. You can change it before posting.</li>
+            <li>Each one starts with Instagram's AI label <strong class="font-medium text-fg">{{ proposal ? "on" : "off" }}</strong>. You can change this too.</li>
+            <li>Movies Instagram can't take (over 15 minutes or 300 MB) go to Facebook only.</li>
+          </ul>
+          <div class="mt-5 flex justify-end gap-2 max-md:flex-col-reverse">
+            <button type="button" class="btn btn-ghost" :disabled="!!busy" @click="proposal = null">Cancel</button>
+            <button type="button" class="btn btn-primary" :disabled="!!busy" @click="agree">{{ busy ? "Saving…" : account.autoSync ? "Agree to the change" : "Turn on automatic sync" }}</button>
+          </div>
+        </div>
+      </template>
+    </Modal>
   </section>
 </template>

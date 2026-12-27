@@ -148,7 +148,7 @@ test("looking up shows the account and stores nothing; the yes links it", { skip
   assert.deepEqual(linked.body.policies, { privacy: "https://policies.test/privacy", terms: "https://policies.test/terms" });
 
   const pages = (await call("owner", "GET", "/api/pages")).body as { id: string; instagram: unknown }[];
-  assert.deepEqual(pages.find((p) => p.id === PAGE)!.instagram, { id: "17841400000000001", username: "skye.valencia", followers: 12400, needsReconnect: false });
+  assert.deepEqual(pages.find((p) => p.id === PAGE)!.instagram, { id: "17841400000000001", username: "skye.valencia", followers: 12400, needsReconnect: false, aiGenerated: null, autoSync: false });
   assert.equal(pages.find((p) => p.id === PAGE2)!.instagram, null);
   assert.equal((await call("owner", "GET", "/api/me")).body.app.instagram, true);
 });

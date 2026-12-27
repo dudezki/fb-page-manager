@@ -1,14 +1,15 @@
 import { computed, ref, watch } from "vue";
-import { CAPTION_MAX, instagramApi, unfit, type InstagramAsk } from "../lib/instagramApi";
+import { captionProblem, instagramApi, unfit, type InstagramAsk } from "../lib/instagramApi";
 
 /**
- * "Also post to Instagram" for the movie being prepared (Figma 95 B). Off by default; nothing goes up until they confirm
- * the post. The caption starts from the Facebook one and follows it until they change it. What the person chose belongs
- * to that movie alone, and comes back when Facebook refuses the post.
+ * "Also post to Instagram" for the movie being prepared (Figma 95 B, 101 D). Starts on only with automatic sync, which
+ * they turned on in Settings, with their answer about AI filled in; nothing goes up until they confirm the post. The
+ * caption starts from the Facebook one and follows it until they change it. What the person chose belongs to that movie
+ * alone, and comes back when Facebook refuses the post.
  */
 export function useInstagramCopy(
   /** The Page's account as the Page list gives it, or null where Instagram isn't offered. */
-  account: () => { id: string; username: string; needsReconnect: boolean } | null,
+  account: () => { id: string; username: string; needsReconnect: boolean; aiGenerated: boolean | null; autoSync: boolean } | null,
   movie: () => { id: string; failed: boolean; text: string; durationSec: number | null; videoBytes: number | null; hasThumbnail: boolean },
 ) {
   const chosen = new Map<string, { accountId: string; on: boolean; caption: string | null; aiGenerated: boolean | null }>();
@@ -22,11 +23,11 @@ export function useInstagramCopy(
     const k = key.value;
     const a = account();
     const mine = a && chosen.get(movie().id)?.accountId === a.id ? chosen.get(movie().id)! : null;
-    on.value = !!mine?.on && !a?.needsReconnect;
+    // Trying a refused post again: the last answer counts, not automatic sync.
+    on.value = !!a && !a.needsReconnect && (mine?.on ?? (a.autoSync && !movie().failed));
     own.value = mine?.caption ?? null;
-    aiGenerated.value = mine?.aiGenerated ?? null;
+    aiGenerated.value = mine?.aiGenerated ?? a?.aiGenerated ?? null;
     if (!a || mine || !movie().failed || !movie().id) return;
-    // Trying a refused post again: the last answer counts.
     const last = await instagramApi.copy(movie().id).catch(() => null);
     if (k === key.value && last?.copy && !a.needsReconnect) on.value = true;
   }
@@ -47,10 +48,8 @@ export function useInstagramCopy(
   const active = computed(() => on.value && !!account() && !account()!.needsReconnect && !reason.value);
   const problem = computed(() => {
     if (!active.value) return null;
-    const text = caption.value.trim();
-    if ([...text].length > CAPTION_MAX) return `The Instagram caption has ${[...text].length} characters. Instagram takes ${CAPTION_MAX}.`;
-    if ((text.match(/#[^\s#]+/g) ?? []).length > 30) return "The Instagram caption has more than 30 hashtags.";
-    if ((text.match(/@[\w.]+/g) ?? []).length > 20) return "The Instagram caption has more than 20 @ mentions.";
+    const wrong = captionProblem(caption.value);
+    if (wrong) return wrong;
     if (aiGenerated.value === null) return "Answer “Made or changed with AI?” for Instagram.";
     return null;
   });

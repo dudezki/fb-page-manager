@@ -78,7 +78,7 @@ export interface ListedPage extends Page {
     analytics: boolean;
   } | null;
   /** The Page's Instagram account. Null without one, where Instagram is off, and for contributors. */
-  instagram: { id: string; username: string; followers: number | null; needsReconnect: boolean } | null;
+  instagram: { id: string; username: string; followers: number | null; needsReconnect: boolean; aiGenerated: boolean | null; autoSync: boolean } | null;
 }
 
 export type Role = "owner" | "contributor";

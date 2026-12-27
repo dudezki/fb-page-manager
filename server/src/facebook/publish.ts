@@ -6,7 +6,8 @@ import { getPageToken } from "./pages.js";
 import { inWorkspace } from "../workspace.js";
 import { openWorkspaces } from "../youtube/access.js";
 import { keepsFile, planFor, savePlan, youtubeNeedsFile, type YouTubeAsk } from "../youtube/plan.js";
-import { instagramNeedsFile, NEEDS_FILE as INSTAGRAM_NEEDS_FILE, planFor as instagramPlanFor, savePlan as saveInstagramPlan, type InstagramAsk } from "../instagram/plan.js";
+import { openWorkspaces as openInstagram } from "../instagram/access.js";
+import { instagramNeedsFile, keepsFile as instagramKeepsFile, planFor as instagramPlanFor, savePlan as saveInstagramPlan, type InstagramAsk } from "../instagram/plan.js";
 import { MAX_AHEAD_MS, MIN_LEAD_MS } from "./scheduleWindow.js";
 
 const VIDEO_MAX_AHEAD_MS = 180 * 24 * 3600_000;
@@ -229,7 +230,7 @@ async function videoRound(batchId: string, startedAt: number): Promise<Batch> {
  * Facebook video id and permalink (the link to the real post) plus the file's name, size and length.
  * The thumbnail stays; it is small and the app's lists show it. A failed delete keeps the file and the
  * path, so nothing points at a missing file. It stays while its YouTube or Instagram copy needs it,
- * and for 7 days on a Page with a YouTube channel, in case the person sends it there later.
+ * and for 7 days on a Page with a YouTube channel or an Instagram account, in case the person sends it there later.
  */
 export async function releaseVideo(batch: Batch): Promise<Batch> {
   if (!batch.videoPath || !["published", "scheduled", "removed"].includes(batch.status)) return batch;
@@ -247,8 +248,8 @@ export async function releaseVideo(batch: Batch): Promise<Batch> {
 /** Clears stored copies of videos that are already on Facebook (posted before auto-delete, or a delete that failed). Runs from the daily job. */
 export async function releasePostedVideos(limit = 50) {
   const rows = await q<{ id: string; workspace_id: string }>(
-    `SELECT id, workspace_id FROM batches b WHERE status IN ('published','scheduled','removed') AND video_path IS NOT NULL AND fb_video_id IS NOT NULL AND NOT ${keepsFile("$2")} AND NOT ${INSTAGRAM_NEEDS_FILE} ORDER BY updated_at LIMIT $1`,
-    [limit, openWorkspaces()],
+    `SELECT id, workspace_id FROM batches b WHERE status IN ('published','scheduled','removed') AND video_path IS NOT NULL AND fb_video_id IS NOT NULL AND NOT ${keepsFile("$2")} AND NOT ${instagramKeepsFile("$3")} ORDER BY updated_at LIMIT $1`,
+    [limit, openWorkspaces(), openInstagram()],
   );
   let removed = 0;
   for (const { id, workspace_id } of rows) {

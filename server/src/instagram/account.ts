@@ -2,7 +2,7 @@ import { q, one } from "../db.js";
 import { graphGet, GraphError } from "../facebook/graph.js";
 import { getPageToken } from "../facebook/pages.js";
 import { currentWorkspace, inWorkspace } from "../workspace.js";
-import { instagramOpen } from "./access.js";
+import { InstagramError, instagramOpen, mustBeOpen } from "./access.js";
 
 /**
  * A Page's Instagram account (docs/instagram.md). The account is the one linked to the Page on Facebook, read with the
@@ -24,6 +24,10 @@ export interface LinkedAccount extends InstagramAccount {
   /** Instagram stopped answering for it, or the Page has no token: the Page must be reconnected. */
   needsReconnect: boolean;
   lostReason: string | null;
+  /** "Are your movies made or changed with AI?" Null until answered. */
+  aiGenerated: boolean | null;
+  /** "Also post to Instagram" starts on for each new movie. */
+  autoSync: boolean;
 }
 
 /** What asking Facebook for the Page's Instagram account can come to. */
@@ -76,15 +80,16 @@ export async function lookUp(pageId: string): Promise<Lookup> {
 
 interface Row {
   page_id: string; ig_id: string; username: string; name: string | null; picture_url: string | null; followers: number | null; posts_used: number | null; posts_limit: number | null;
-  connected_at: Date; connected_by: string | null; lost_at: Date | null; lost_reason: string | null; no_token: boolean;
+  connected_at: Date; connected_by: string | null; lost_at: Date | null; lost_reason: string | null; no_token: boolean; ai_generated: boolean | null; auto_sync: boolean;
 }
-const SELECT = `SELECT a.page_id, a.ig_id, a.username, a.name, a.picture_url, a.followers, a.posts_used, a.posts_limit, a.connected_at, u.name AS connected_by, a.lost_at, a.lost_reason, p.token_enc IS NULL AS no_token
+const SELECT = `SELECT a.page_id, a.ig_id, a.username, a.name, a.picture_url, a.followers, a.posts_used, a.posts_limit, a.connected_at, u.name AS connected_by, a.lost_at, a.lost_reason, a.ai_generated, a.auto_sync, p.token_enc IS NULL AS no_token
   FROM instagram_accounts a JOIN pages p ON p.id = a.page_id LEFT JOIN users u ON u.id = a.connected_by`;
 const linked = (r: Row): LinkedAccount => ({
   id: r.ig_id, username: r.username, name: r.name, pictureUrl: r.picture_url, followers: r.followers,
   posts: r.posts_used === null || r.posts_limit === null ? null : { used: r.posts_used, limit: r.posts_limit },
   connectedAt: new Date(r.connected_at).toISOString(), connectedBy: r.connected_by,
   needsReconnect: !!r.lost_at || r.no_token, lostReason: r.no_token ? "This Page has no token." : r.lost_reason,
+  aiGenerated: r.ai_generated, autoSync: r.auto_sync,
 });
 
 export async function getAccount(pageId: string): Promise<LinkedAccount | null> {
@@ -92,12 +97,12 @@ export async function getAccount(pageId: string): Promise<LinkedAccount | null> 
   return r ? linked(r) : null;
 }
 
-export interface PageInstagram { id: string; username: string; followers: number | null; needsReconnect: boolean }
+export interface PageInstagram { id: string; username: string; followers: number | null; needsReconnect: boolean; aiGenerated: boolean | null; autoSync: boolean }
 /** Each Page's account in this workspace, for the Page switcher. */
 export async function accountsByPage(): Promise<Map<string, PageInstagram>> {
   if (!instagramOpen()) return new Map();
   const rows = await q<Row>(`${SELECT} WHERE a.workspace_id = $1`, [currentWorkspace()]);
-  return new Map(rows.map((r) => [r.page_id, { id: r.ig_id, username: r.username, followers: r.followers, needsReconnect: !!r.lost_at || r.no_token }]));
+  return new Map(rows.map((r) => [r.page_id, { id: r.ig_id, username: r.username, followers: r.followers, needsReconnect: !!r.lost_at || r.no_token, aiGenerated: r.ai_generated, autoSync: r.auto_sync }]));
 }
 
 export class LinkError extends Error {}
@@ -116,9 +121,25 @@ export async function link(userId: string, pageId: string, igId: string): Promis
     `INSERT INTO instagram_accounts (workspace_id, page_id, ig_id, username, name, picture_url, followers, posts_used, posts_limit, connected_by)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
      ON CONFLICT (page_id) DO UPDATE SET ig_id = EXCLUDED.ig_id, username = EXCLUDED.username, name = EXCLUDED.name, picture_url = EXCLUDED.picture_url, followers = EXCLUDED.followers,
-       posts_used = EXCLUDED.posts_used, posts_limit = EXCLUDED.posts_limit, connected_by = EXCLUDED.connected_by, connected_at = now(), checked_at = now(), tried_at = now(), lost_at = NULL, lost_reason = NULL`,
+       posts_used = EXCLUDED.posts_used, posts_limit = EXCLUDED.posts_limit, connected_by = EXCLUDED.connected_by, connected_at = now(), checked_at = now(), tried_at = now(), lost_at = NULL, lost_reason = NULL,
+       -- The answers were about the account they were given for.
+       ai_generated = CASE WHEN instagram_accounts.ig_id = EXCLUDED.ig_id THEN instagram_accounts.ai_generated END,
+       auto_sync = instagram_accounts.auto_sync AND instagram_accounts.ig_id = EXCLUDED.ig_id,
+       auto_consent = CASE WHEN instagram_accounts.ig_id = EXCLUDED.ig_id THEN instagram_accounts.auto_consent END`,
     [currentWorkspace(), pageId, a.id, a.username, a.name, a.pictureUrl, a.followers, a.posts?.used ?? null, a.posts?.limit ?? null, userId],
   );
+}
+
+/** The answer about AI, and automatic sync. It only fills in the next movies; each post still needs its own yes. */
+export async function saveSettings(userId: string, pageId: string, igId: string, s: { aiGenerated: boolean; autoSync: boolean }): Promise<void> {
+  if (s.autoSync) mustBeOpen();
+  const consent = s.autoSync ? JSON.stringify({ by: userId, at: new Date().toISOString(), accountId: igId, aiGenerated: s.aiGenerated }) : null;
+  const saved = await q(
+    `UPDATE instagram_accounts a SET ai_generated = $4, auto_sync = $5, auto_consent = $6 FROM pages p
+     WHERE p.id = a.page_id AND a.page_id = $1 AND a.workspace_id = $2 AND a.ig_id = $3 AND (NOT $5 OR (a.lost_at IS NULL AND p.token_enc IS NOT NULL)) RETURNING a.id`,
+    [pageId, currentWorkspace(), igId, s.aiGenerated, s.autoSync, consent],
+  );
+  if (!saved.length) throw new InstagramError("This account isn't connected any more. Reload the page.", 409);
 }
 
 /** Deletes everything stored about the Page's account. Nothing changes on Instagram. */
