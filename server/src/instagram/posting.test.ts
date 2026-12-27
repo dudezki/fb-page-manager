@@ -681,3 +681,19 @@ test("automatic sync needs the AI answer and its own yes, posts nothing by itsel
   await q("UPDATE instagram_accounts SET lost_at = now()");
   assert.equal((await put({ autoSync: true, agreed: true })).status, 409, "not for an account out of reach");
 });
+
+test("the progress ring hears of what moves and what just ended, not of what waits for its time", { skip }, async () => {
+  const now = async (who = "owner") => (await call(who, "GET", "/api/instagram/uploads")).body.uploads as { title: string; status: string; url: string | null; batchId: string }[];
+  const id = await movie();
+  const later = await movie();
+  await post(id, ask());
+  await post(later, ask(), new Date(Date.now() + 3 * 3600_000).toISOString());
+  assert.deepEqual((await now()).map((u) => [u.batchId, u.title, u.status]), [[id, "A title", "waiting"]]);
+  assert.deepEqual(await now("stranger"), []);
+  assert.equal((await call("helper", "GET", "/api/instagram/uploads")).status, 403);
+  for (let i = 0; i < 4; i++) await cron();
+  assert.partialDeepStrictEqual(await now(), [{ batchId: id, status: "done" }]);
+  assert.match((await now())[0]!.url!, /instagram\.com/);
+  await q("UPDATE instagram_posts SET updated_at = now() - interval '20 minutes' WHERE batch_id = $1", [id]);
+  assert.deepEqual(await now(), []);
+});

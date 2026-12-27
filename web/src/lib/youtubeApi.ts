@@ -1,3 +1,4 @@
+import type { Sending } from "../stores/sending";
 import { request, type Artwork, type ArtworkRequest } from "../api";
 import type { UploadPart, UploadStart } from "../upload";
 
@@ -102,15 +103,6 @@ export interface LaterState {
   canSend: boolean;
 }
 /** One on its way to YouTube, or just ended, on any Page. */
-export interface YouTubeUpload extends CopyMark {
-  id: string;
-  title: string;
-  error: string | null;
-  bytes: number;
-  pageId: string | null;
-  videoId: string | null;
-  batchId: string | null;
-}
 export type CopyMark = Pick<YouTubeCopy, "status" | "progress" | "url">;
 
 /** A video on the channel, with YouTube's own numbers. Null where YouTube gives none. */
@@ -208,7 +200,7 @@ export const youtubeApi = {
   copy: (batchId: string) => request<{ copy: YouTubeCopy | null }>("GET", movie(batchId)),
   retry: (batchId: string) => request<{ copy: YouTubeCopy }>("POST", movie(batchId, "/retry"), {}),
   cancel: (batchId: string) => request<{ copy: YouTubeCopy }>("DELETE", movie(batchId)),
-  uploads: () => request<{ uploads: YouTubeUpload[] }>("GET", "/api/youtube/uploads"),
+  uploads: () => request<{ uploads: Sending[] }>("GET", "/api/youtube/uploads"),
   /** By Facebook's video id. */
   /** The channel's numbers for Home's YouTube band. */
   numbers: (pageId: string) => request<ChannelNumbers>("GET", page(pageId, "/numbers")),

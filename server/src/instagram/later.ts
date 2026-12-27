@@ -63,6 +63,36 @@ export async function copiesOn(pageId: string): Promise<Record<string, { status:
   return Object.fromEntries(rows.map((r) => [r.video, { status: r.status }]));
 }
 
+/**
+ * What goes to Instagram right now in this workspace, and what ended in the last minutes, for the progress ring. Leaves out
+ * what waits for its time, for tomorrow's limit or for a reconnect. No percentage: the file goes in a single request.
+ */
+export async function uploadsNow() {
+  if (!instagramOpen()) return [];
+  const rows = await q<{ id: string; title: string | null; caption: string; status: InstagramStatus; permalink: string | null; error: string | null; page_id: string; video_id: string | null; batch_id: string | null }>(
+    `SELECT i.id, b.title, i.caption, i.status, i.permalink, i.error, i.batch_id, a.page_id, COALESCE(i.fb_video_id, b.fb_video_id) AS video_id
+     FROM instagram_posts i JOIN instagram_accounts a ON a.id = i.account_ref JOIN pages p ON p.id = a.page_id LEFT JOIN batches b ON b.id = i.batch_id
+     WHERE i.workspace_id = $1 AND (
+       (i.status IN ('waiting','uploading','processing') AND NOT (i.status = 'waiting' AND i.note IS NOT NULL) AND (i.publish_at IS NULL OR i.publish_at <= now()) AND i.keep_until > now()
+         AND a.lost_at IS NULL AND p.token_enc IS NOT NULL AND (i.batch_id IS NULL OR b.status IN ('published','scheduled')))
+       OR (i.status IN ('done','failed','refused') AND i.updated_at > now() - interval '15 minutes'))
+     ORDER BY i.approved_at DESC, i.id LIMIT 50`,
+    [currentWorkspace()],
+  );
+  return rows.map((r) => ({
+    id: r.id,
+    title: r.title || r.caption.split("\n").find((l) => l.trim())?.trim() || "Reel",
+    status: r.status,
+    progress: null,
+    url: r.permalink,
+    error: r.error,
+    bytes: 0,
+    pageId: r.page_id,
+    videoId: r.video_id,
+    batchId: r.batch_id,
+  }));
+}
+
 /** Where the bytes come from, checked before the person's yes is written down. */
 async function fileFor(v: Posted, movie: Batch | null, source: Source, path: string | undefined): Promise<{ bytes: number; path: string | null }> {
   if (source === "facebook") {

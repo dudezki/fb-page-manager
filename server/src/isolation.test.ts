@@ -155,6 +155,7 @@ const cases = (): Record<string, Case> => ({
   "POST /api/pages/:id/videos/:videoId/instagram/file/complete": at((x) => `/api/pages/${x.page}/videos/${x.video}/instagram/file/complete`, () => ({ key: "k", parts: [{ partNumber: 1, etag: "e" }] }), [409]),
   "POST /api/pages/:id/videos/:videoId/instagram/file/drop": at((x) => `/api/pages/${x.page}/videos/${x.video}/instagram/file/drop`, () => ({ key: "k" })),
   "GET /api/youtube/uploads": own_(),
+  "GET /api/instagram/uploads": own_(),
   "POST /api/pages/:id/youtube/videos/:videoId/words": at((x) => `/api/pages/${x.page}/youtube/videos/abcdef12345/words`, () => ({ title: "T", description: "", hashtags: [], tags: [] }), [409]),
   "GET /api/pages/:id/youtube/numbers": at((x) => `/api/pages/${x.page}/youtube/numbers`),
   "GET /api/pages/:id/youtube/videos": at((x) => `/api/pages/${x.page}/youtube/videos`),

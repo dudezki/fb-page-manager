@@ -5,6 +5,7 @@ import { computed, ref, shallowRef } from "vue";
 import { api, type Batch } from "../api";
 import { uploadFile, type VideoMeta } from "../upload";
 import { useAppStore } from "./app";
+import { useInstagramStore } from "./instagram";
 import { useYouTubeStore } from "./youtube";
 
 /**
@@ -129,7 +130,8 @@ export const useUploadsStore = defineStore("uploads", () => {
     const id = `facebook:${b.id}`;
     if (b.status === "failed") finish(id, false, b.error ?? "Posting failed.");
     else finish(id, true);
-    void useYouTubeStore().check(); // its copy may start now
+    void useYouTubeStore().check(); // its copies may start now
+    void useInstagramStore().check();
   }
 
   /** Keeps a regular-video upload going, one server round at a time, until Facebook has the whole file. */
