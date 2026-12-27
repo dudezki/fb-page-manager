@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from "vue";
-import { when, whenShort } from "../format";
+import { tryingAgain, when, whenShort } from "../format";
 import { isAway, onBack } from "../lib/attention";
 import { instagramApi, type InstagramCopy, type InstagramLater, type Posted } from "../lib/instagramApi";
 import { useInstagramStore } from "../stores/instagram";
@@ -113,12 +113,15 @@ const retry = () => act(() => ask(instagramApi.retryVideo, instagramApi.retry));
   <section v-if="copy || offer" aria-label="Instagram" class="flex flex-col gap-2" :class="!bare && 'py-4'">
     <h2 v-if="!bare" class="text-body font-semibold">Instagram <span class="ml-1 text-cap font-normal text-fg-3">@{{ copy?.account ?? later?.account?.username }}</span></h2>
     <div v-if="copy" aria-live="polite" class="max-w-[75ch] space-y-1 text-small">
-      <p v-if="copy.error" class="text-bad">{{ copy.error }}</p>
-      <p v-else-if="copy.hold === 'off'" class="text-warn">On hold: Instagram is switched off for this workspace.</p>
+      <template v-if="copy.error">
+        <p class="wrap-anywhere text-bad">{{ copy.error }}</p>
+        <p v-if="copy.retryAt && !copy.hold" class="text-fg-2">{{ tryingAgain(copy.retryAt) }}</p>
+      </template>
+      <p v-if="copy.hold === 'off'" class="text-warn">On hold: Instagram is switched off for this workspace.</p>
       <p v-else-if="copy.hold" class="text-warn">
         On hold: reconnect the Page to post this.
       </p>
-      <p v-else class="text-fg-2">{{ copy.note && moving ? copy.note : line }}</p>
+      <p v-else-if="!copy.error" class="text-fg-2">{{ copy.note && moving ? copy.note : line }}</p>
       <p v-if="copy.note && !moving" class="text-warn">{{ copy.note }}</p>
       <p v-if="error" role="alert" class="text-bad">{{ error }}</p>
     </div>

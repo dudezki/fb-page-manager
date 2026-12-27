@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { tryingAgain } from "../format";
 import { useInstagramStore } from "../stores/instagram";
 import { isMoving, type Sending } from "../stores/sending";
 import { useYouTubeStore } from "../stores/youtube";
@@ -23,12 +24,15 @@ const root = ref<HTMLElement | null>(null);
 const n = computed(() => sending.moving.length);
 const pct = computed(() => Math.floor(sending.overallPct));
 const failed = computed(() => !n.value && sending.uploads.some((u) => u.status !== "done"));
+/** Nothing moves: each one failed and waits for its next try. */
+const held = computed(() => n.value > 0 && sending.moving.every((u) => u.retryAt));
 /** Waiting for its turn, or YouTube is working on it: no number moves, so the ring does. */
-const turning = computed(() => n.value > 0 && !(measured && sending.moving.some((u) => u.status === "uploading")));
+const turning = computed(() => n.value > 0 && !held.value && !(measured && sending.moving.some((u) => u.status === "uploading")));
 const stage = (u: Sending) =>
   ({ waiting: "Waiting to start", queued: "Waiting to start", uploading: `Uploading to ${place}`, processing: `${place} is processing it`, done: `On ${place}`, failed: "Failed", refused: "Refused", cancelled: "Stopped" })[u.status];
 const label = computed(() => {
   if (!n.value) return failed.value ? `${measured ? "A YouTube" : "An Instagram"} upload failed` : `${place} uploads finished`;
+  if (held.value) return `${place}: ${n.value === 1 ? "a video" : `${n.value} videos`} couldn't be sent, trying again later`;
   if (!turning.value) return `${place}: ${n.value} uploading, ${pct.value}% done`;
   const videos = n.value === 1 ? "a video" : `${n.value} videos`;
   if (sending.moving.some((u) => u.status === "uploading")) return `Uploading ${videos} to ${place}`;
@@ -60,7 +64,7 @@ onBeforeUnmount(() => document.removeEventListener("mousedown", onOutside));
         aria-haspopup="dialog"
         @click="open = !open"
       >
-        <ProgressRing :pct="n ? pct : 100" :turning="turning" :tone="n ? 'accent' : failed ? 'bad' : 'ok'" />
+        <ProgressRing :pct="n && !held ? pct : 100" :turning="turning" :tone="held || failed ? 'bad' : n ? 'accent' : 'ok'" />
         <span class="relative grid justify-items-center gap-0.5">
           <YouTubeIcon v-if="measured" class="h-[10px] w-[14px]" /><InstagramIcon v-else :size="n ? 18 : 14" />
           <span v-if="n && measured" class="tnum text-[10px] leading-none font-semibold text-fg">{{ pct }}%</span>
@@ -88,7 +92,8 @@ onBeforeUnmount(() => document.removeEventListener("mousedown", onOutside));
                 <Icon name="x" :size="12" />
               </button>
             </div>
-            <p class="mt-0.5 text-cap" :class="u.error ? 'text-bad' : 'text-fg-3'">{{ u.error ?? stage(u) }}</p>
+            <p class="mt-0.5 text-cap wrap-anywhere" :class="u.error ? 'text-bad' : 'text-fg-3'">{{ u.error ?? stage(u) }}</p>
+            <p v-if="u.retryAt" class="mt-0.5 text-cap text-fg-3">{{ tryingAgain(u.retryAt) }}</p>
             <div v-if="measured && u.status === 'uploading'" class="mt-1.5 h-1 overflow-hidden rounded-full bg-hover">
               <div class="h-full rounded-full bg-accent transition-[width] duration-500 motion-reduce:transition-none" :style="{ width: `${sending.pctOf(u)}%` }" />
             </div>

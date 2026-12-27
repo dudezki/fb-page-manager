@@ -11,6 +11,8 @@ export class GraphError extends Error {
     readonly code: number | null,
     readonly subcode: number | null,
     readonly httpStatus: number,
+    /** What the upload host adds: its kind of problem, and false when it says the same request would fail again. */
+    readonly upload: { type: string | null; retriable: boolean | null } | null = null,
   ) {
     super(message);
   }
@@ -47,6 +49,22 @@ function scrub(text: string, token: string) {
   return token ? text.split(token).join("[token]") : text;
 }
 
+interface UploadProblem {
+  retriable?: boolean;
+  type?: string;
+  message?: string;
+}
+/** The upload host's reason. Its `message` is plain words, or JSON with Facebook's usual error inside. */
+function uploadReason(info: UploadProblem): string {
+  const said = typeof info.message === "string" ? info.message : "";
+  try {
+    const inner = JSON.parse(said) as { error?: { message?: string }; message?: string } | null;
+    return inner?.error?.message ?? inner?.message ?? said;
+  } catch {
+    return said;
+  }
+}
+
 async function parse(res: Response, token: string): Promise<unknown> {
   const text = await res.text();
   let body: unknown = null;
@@ -56,6 +74,11 @@ async function parse(res: Response, token: string): Promise<unknown> {
     body = null;
   }
   const err = (body as { error?: { message?: string; code?: number; error_subcode?: number } } | null)?.error;
+  const info = (body as { debug_info?: UploadProblem } | null)?.debug_info;
+  if (!res.ok && !err && info && typeof info === "object") {
+    const said = uploadReason(info).slice(0, 200) || info.type || res.statusText;
+    throw new GraphError(scrub(said, token), null, null, res.status, { type: info.type ?? null, retriable: info.retriable ?? null });
+  }
   if (!res.ok || err) {
     throw new GraphError(scrub(err?.message ?? (text.slice(0, 200) || res.statusText), token), err?.code ?? null, err?.error_subcode ?? null, res.status);
   }

@@ -54,7 +54,8 @@ let meta: {
   /** What the next container becomes once its file is in. */
   becomes: { state: string; status?: string };
   createError: { code: number; subcode?: number; message: string } | null;
-  uploadFails: boolean;
+  /** What the upload host answers instead of taking the file. */
+  uploadFails: { status?: number; retriable?: boolean; message: string; container?: string } | null;
   published: string[];
   /** Instagram publishes, but the answer is lost. */
   loseAnswer: boolean;
@@ -104,7 +105,8 @@ async function standIn(input: unknown, init?: RequestInit): Promise<Response> {
     const c = meta.containers.find((x) => x.id === id);
     assert.ok(c, `an upload goes to a container Instagram made: ${url.pathname}`);
     assert.equal(headers.get("offset"), "0");
-    if (meta.uploadFails) return Response.json({ debug_info: { retriable: false, type: "ProcessingFailedError", message: "stand-in" } }, { status: 400 });
+    if (meta.uploadFails?.container) c.status = meta.uploadFails.container;
+    if (meta.uploadFails) return Response.json({ debug_info: { retriable: meta.uploadFails.retriable, type: "ProcessingFailedError", message: meta.uploadFails.message } }, { status: meta.uploadFails.status ?? 400 });
     c.bytes = (await new Response(init!.body as ArrayBuffer).arrayBuffer()).byteLength;
     assert.equal(headers.get("file_size"), String(c.bytes));
     Object.assign(c, meta.becomes);
@@ -207,7 +209,7 @@ before(async () => {
   await app.ready();
 });
 beforeEach(async () => {
-  meta = { facebookPosts: [], facebookFails: false, quota: { used: 3, total: 100 }, containers: [], becomes: { state: "FINISHED" }, createError: null, uploadFails: false, published: [], loseAnswer: false, publishError: null, tokenRefused: false, gone: [], noLink: false, video: { file: VIDEO, owner: PAGE, length: 41, thumbnail: "https://scontent.fbcdn.net/now.jpg" } };
+  meta = { facebookPosts: [], facebookFails: false, quota: { used: 3, total: 100 }, containers: [], becomes: { state: "FINISHED" }, createError: null, uploadFails: null, published: [], loseAnswer: false, publishError: null, tokenRefused: false, gone: [], noLink: false, video: { file: VIDEO, owner: PAGE, length: 41, thumbnail: "https://scontent.fbcdn.net/now.jpg" } };
   Object.assign(config.instagram, { on: true, workspaces: "all" });
   waiting.on = false; // cron() below moves the clock instead
   files.clear();
@@ -377,14 +379,46 @@ test("a video Instagram can't prepare says why; a passing reason offers Try agai
 test("a send that was cut off starts over with a new container", { skip }, async () => {
   const id = await movie();
   await post(id, ask());
-  meta.uploadFails = true;
+  meta.uploadFails = { status: 500, message: "stand-in" };
   await cron();
-  assert.partialDeepStrictEqual(await row(id), { status: "waiting", container_id: null, attempts: 1 });
-  meta.uploadFails = false;
+  assert.partialDeepStrictEqual(await row(id), { status: "waiting", container_id: null, attempts: 1, error: "Instagram had a problem on its side." });
+  meta.uploadFails = null;
   await cron();
   await cron();
   assert.equal(meta.containers.length, 2);
   assert.deepEqual(meta.published, [meta.containers[1]!.id]);
+});
+
+test("a refused file says why and when it is tried again, and stops once Instagram repeats it", { skip }, async () => {
+  const id = await movie();
+  await post(id, ask());
+  assert.equal((await copy(id)).retryAt, null, "nothing failed yet");
+  meta.uploadFails = { retriable: false, message: JSON.stringify({ success: false, error: { message: "The bitrate is too high." } }) };
+  await cron();
+  const said = "Instagram refused the file: The bitrate is too high.";
+  const waits = await copy(id);
+  assert.partialDeepStrictEqual(waits, { status: "waiting", error: said, canStop: true });
+  assert.partialDeepStrictEqual((await call("owner", "GET", "/api/instagram/uploads")).body.uploads[0], { status: "waiting", error: said, retryAt: waits.retryAt });
+  assert.ok(waits.retryAt);
+  await cron();
+  assert.partialDeepStrictEqual(await copy(id), { status: "failed", error: said, retryAt: null, canRetry: true });
+  const tries = meta.containers.length;
+  await cron();
+  assert.equal(meta.containers.length, tries, "nothing more is sent by itself");
+  meta.uploadFails = null;
+  assert.equal((await call("owner", "POST", `/api/batches/${id}/instagram/retry`)).body.copy.error, null);
+  await cron();
+  await cron();
+  assert.partialDeepStrictEqual(await copy(id), { status: "done", error: null });
+});
+
+test("the container's own reason is used when the upload's answer says little, and a hopeless file isn't sent again", { skip }, async () => {
+  const id = await movie();
+  await post(id, ask());
+  meta.uploadFails = { message: "Request processing failed", retriable: true, container: "Error: Media upload has failed with error code 2207026" };
+  await cron();
+  assert.partialDeepStrictEqual(await copy(id), { status: "refused", canRetry: false });
+  assert.match((await copy(id)).error, /can't read this video's format/);
 });
 
 test("a lost answer to publishing never posts twice", { skip }, async () => {
