@@ -275,11 +275,15 @@ const instagram = useInstagramCopy(
   () => ({
     id: batch.value?.id ?? "",
     failed: batch.value?.status === "failed",
+    title: form.value.title,
     text: [form.value.caption.trim(), hashtags.value.join(" ")].filter(Boolean).join("\n\n"),
+    readable: !!(form.value.caption.trim() || batch.value?.description.trim()),
+    savedFor: batch.value?.pageId ?? null,
     durationSec: batch.value?.durationSec ?? null,
     videoBytes: batch.value?.videoBytes ?? null,
     hasThumbnail: !!batch.value?.thumbPath,
   }),
+  () => form.value.pageId,
 );
 const { ask: instagramAsk, problem: instagramProblem } = instagram;
 /** Every place the video goes, for the dialog's title and button. */

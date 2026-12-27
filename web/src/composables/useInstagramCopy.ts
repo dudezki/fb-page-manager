@@ -1,16 +1,19 @@
 import { computed, ref, watch } from "vue";
 import { captionProblem, instagramApi, unfit, type InstagramAsk } from "../lib/instagramApi";
+import { useInstagramWords } from "./useInstagramWords";
 
 /**
  * "Also post to Instagram" for the movie being prepared (Figma 95 B, 101 D). Starts on only with automatic sync, which
  * they turned on in Settings, with their answer about AI filled in; nothing goes up until they confirm the post. The
- * caption starts from the Facebook one and follows it until they change it. What the person chose belongs to that movie
+ * caption starts from the Facebook one and follows it until they change it or keep one AI wrote (Figma 102 B). What the person chose belongs to that movie
  * alone, and comes back when Facebook refuses the post.
  */
 export function useInstagramCopy(
   /** The Page's account as the Page list gives it, or null where Instagram isn't offered. */
   account: () => { id: string; username: string; needsReconnect: boolean; aiGenerated: boolean | null; autoSync: boolean } | null,
-  movie: () => { id: string; failed: boolean; text: string; durationSec: number | null; videoBytes: number | null; hasThumbnail: boolean },
+  /** `savedFor`: the Page the saved movie is on. `readable`: it has a caption or description to write from. */
+  movie: () => { id: string; failed: boolean; title: string; text: string; readable: boolean; savedFor: string | null; durationSec: number | null; videoBytes: number | null; hasThumbnail: boolean },
+  pageId: () => string | null,
 ) {
   const chosen = new Map<string, { accountId: string; on: boolean; caption: string | null; aiGenerated: boolean | null }>();
   const on = ref(false);
@@ -46,8 +49,14 @@ export function useInstagramCopy(
   }
 
   const active = computed(() => on.value && !!account() && !account()!.needsReconnect && !reason.value);
+  const words = useInstagramWords(
+    () => (active.value && pageId() && movie().savedFor === pageId() ? { pageId: pageId()!, movie: movie().id } : null),
+    movie,
+    { get: () => caption.value, set: (v) => choose({ caption: v }), follows: () => own.value === null },
+  );
   const problem = computed(() => {
     if (!active.value) return null;
+    if (words.problem.value) return words.problem.value;
     const wrong = captionProblem(caption.value);
     if (wrong) return wrong;
     if (aiGenerated.value === null) return "Answer “Made or changed with AI?” for Instagram.";
@@ -55,5 +64,5 @@ export function useInstagramCopy(
   });
   /** What to send with the post: never undefined, so what the screen shows is what happens. */
   const ask = computed<InstagramAsk | null>(() => (active.value && !problem.value ? { accountId: account()!.id, caption: caption.value.trim(), aiGenerated: aiGenerated.value! } : null));
-  return { account: computed(account), on, caption, aiGenerated, cover, reason, problem, ask, choose };
+  return { account: computed(account), on, words, aiGenerated, cover, reason, problem, ask, choose };
 }

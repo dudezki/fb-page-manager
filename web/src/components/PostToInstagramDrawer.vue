@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, useId, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useFileToSend } from "../composables/useFileToSend";
-import { CAPTION_MAX, captionLength, captionProblem, instagramApi, MAX_BYTES, type InstagramLater, type Posted } from "../lib/instagramApi";
+import { useInstagramWords } from "../composables/useInstagramWords";
+import { captionProblem, instagramApi, MAX_BYTES, type InstagramLater, type Posted } from "../lib/instagramApi";
 import { useInstagramStore } from "../stores/instagram";
 import Drawer from "./Drawer.vue";
 import FileToSend from "./FileToSend.vue";
+import InstagramCaption from "./InstagramCaption.vue";
 import InstagramCopyStatus from "./InstagramCopyStatus.vue";
 import MadeWithAi from "./MadeWithAi.vue";
 
@@ -14,7 +16,6 @@ import MadeWithAi from "./MadeWithAi.vue";
  */
 const props = defineProps<{ open: boolean; /** Opened by the button that sends an ended copy afresh: its reason was read there. */ afresh?: boolean; video: Posted; info: { title: string; text: string; about: string; thumbnail: string | null } }>();
 const emit = defineEmits<{ close: []; changed: [] }>();
-const id = useId();
 
 const state = ref<InstagramLater | null>(null);
 const loadError = ref<string | null>(null);
@@ -32,6 +33,13 @@ const form = computed(() => {
   return !!s?.canSend && !!s.account && !s.account.needsReconnect && !s.unfit && (!s.copy || s.copy.status === "cancelled" || again.value);
 });
 const username = computed(() => state.value?.account?.username ?? state.value?.copy?.account);
+
+/** AI writes the caption when asked (Figma 102 A). */
+const words = useInstagramWords(
+  () => (props.open && form.value ? { pageId: props.video.pageId, video: props.video.videoId } : null),
+  () => ({ title: props.info.title, text: props.info.text, readable: !!props.info.text.trim() }),
+  { get: () => caption.value, set: (v) => (caption.value = v), follows: () => caption.value === props.info.text },
+);
 
 async function load() {
   const mine = ++run;
@@ -52,7 +60,7 @@ async function load() {
 /** Whichever way the details come up: opened, asked for afresh, or after stopping the last one. */
 watch(form, (on) => on && !state.value?.original && void files.checkFacebook());
 
-const problem = computed(() => files.problem ?? captionProblem(caption.value) ?? (aiGenerated.value === null ? "Answer “Made or changed with AI?”." : null));
+const problem = computed(() => files.problem ?? words.problem.value ?? captionProblem(caption.value) ?? (aiGenerated.value === null ? "Answer “Made or changed with AI?”." : null));
 async function send() {
   if (sending.value || problem.value || !state.value?.account) return;
   sending.value = true;
@@ -99,11 +107,7 @@ onBeforeUnmount(files.drop);
 
       <template v-else-if="form">
         <FileToSend :files="files" />
-        <div>
-          <label :for="`${id}-caption`" class="label">Instagram caption</label>
-          <textarea :id="`${id}-caption`" v-model="caption" :disabled="sending" class="field min-h-[152px] resize-y leading-relaxed max-md:text-body" />
-          <p v-if="captionLength(caption) > CAPTION_MAX * 0.9" class="tnum mt-1 text-cap" :class="captionLength(caption) > CAPTION_MAX ? 'text-bad' : 'text-fg-3'">{{ captionLength(caption) }} of {{ CAPTION_MAX }}</p>
-        </div>
+        <InstagramCaption :words="words" posted :disabled="sending" />
         <MadeWithAi :value="aiGenerated" :disabled="sending" @change="aiGenerated = $event" />
         <p class="text-cap text-fg-3">Goes up as a Reel, with this video's thumbnail as its cover. Instagram doesn't allow changing the caption or cover after posting.</p>
         <p v-if="sendError" role="alert" class="text-small text-bad">{{ sendError }}</p>

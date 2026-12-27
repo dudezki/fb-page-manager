@@ -37,7 +37,7 @@ After that the 5-minute job (`/api/cron/instagram`, `server/src/instagram/post.t
 1. It waits until Facebook has the movie, and for a scheduled one until its time. Facebook schedules its own post; Instagram can't, so Page Manager posts it then, within about 5 minutes.
 2. It asks for today's count. When the limit is used, it waits and asks again every hour.
 3. It makes a container (`POST /{account}/media`, `REELS`, resumable), with the movie's thumbnail as cover through a signed link that lasts an hour. Instagram takes JPEG covers up to 8 MB; for any other it picks a frame, and the movie's page says so.
-4. It sends the file to `rupload.facebook.com`, waits until Instagram has prepared it, publishes it, and keeps the link.
+4. It sends the file to `rupload.facebook.com`, waits until Instagram has prepared it, publishes it, and keeps the link. The same round waits for that, asking after 30 seconds and then a minute later, as long as its 200 seconds allow; only a slower one is left for the next round.
 
 Each step is saved before the next one (`instagram_posts`). Before publishing, a cut-off send starts over with a new container, up to 8 times. From the moment Instagram is asked to publish, the job only asks how it stands and never publishes again, so a lost answer can't post twice.
 
@@ -60,6 +60,11 @@ The cover is the movie's own thumbnail, or Facebook's current one when it was ch
 A video Instagram can't take shows why instead of the button. For one not posted from here, the server asks Facebook for its length and whether it is this Page's before writing anything down. In Published it isn't offered when its length doesn't fit. One that ended without a Reel can be sent afresh; one that may be up can't, so it is never posted twice.
 
 There is no percentage while it uploads: the file goes to Instagram in a single request. The Instagram ring at the top right (`SendingRing.vue`, also YouTube's) turns while a Reel is on its way from any Page, and lists what just ended for 15 minutes to a tab that was watching. `GET /api/instagram/uploads`, super admin only, feeds it; one that waits for its time, the daily limit or a reconnect isn't in it.
+
+### A caption by AI
+**Write for Instagram**, in "Post to Instagram" and under "Also post to Instagram", asks the Page's own text model for a caption (`server/src/instagram/captions.ts`, `captionPrompt.ts`; `InstagramCaption.vue`, `useInstagramWords.ts`). It writes only when pressed, never by itself, also with automatic sync. It reads the title, the uploader's description, the Facebook caption, the length, and the Page's identity and caption rules; it never sees the video. The answer comes back inside Instagram's limits, with at most three hashtags, and is shown against the caption in the form: nothing is replaced until **Keep**, and posting waits for Keep or Undo. The kept version stays with the video, so opening it again costs nothing. It never answers "Made or changed with AI?" and posts nothing. Each try names its model and cost and counts toward the AI budget; a stopped one may still be charged by the provider.
+
+Routes, super admin only, 60 an hour per person: `GET` and `POST /api/pages/:id/instagram/caption`, `POST …/caption/keep`.
 
 Routes, super admin only: `GET /api/pages/:id/instagram/copies` (which videos went, or are on their way), and under `/api/pages/:id/videos/:videoId/instagram`: `GET`, `POST`, `DELETE`, `POST /retry`, `GET /facebook-file`, `POST /file`, `/file/complete`, `/file/drop`.
 
@@ -94,6 +99,7 @@ Routes, super admin only, under `/api/pages/:id/instagram/posts`: `GET` (`?curso
 | The movie's video, while Instagram still needs it | Until Instagram has it, 7 days past its posting time at most |
 | The movie's video, when it didn't go to Instagram | 7 days after going live, so it can still be sent |
 | An original uploaded again for Instagram (`instagram_files`) | Until Instagram has it or it is stopped, 7 days at most; a day if it was never sent |
+| The caption AI wrote for a video, and the prompt it came from (`instagram_captions`; nothing from Instagram) | With the movie or the Page, also after disconnecting |
 | The answer about AI | Until the account is disconnected, or a different one is connected |
 | Who agreed to automatic sync, and when | Until it is turned off, or the account is disconnected |
 | The account's id, username, name, picture link, follower count, today's post count and limit, who linked it and when (`instagram_accounts`) | Until disconnected, or the Page is removed |
@@ -105,7 +111,7 @@ The daily job (`/api/cron/sync`) reads each linked account again, at most 20 a r
 
 ## Limits
 - Linking and reading work with the real Facebook (2026-12-27): the daily limit reads 100, and a Page without `instagram_basic` got "no account", not an error.
-- Posting is tested against a stand-in only (`server/src/instagram/posting.test.ts`), never the real Instagram. Not confirmed there: that `share_to_feed` and `is_ai_generated` are taken with a resumable upload, that Instagram fetches the cover from a signed storage link, and that a file near 300 MB, which is read into memory, is sent within the function's time and memory. For a video sent later, also not confirmed: that Instagram fetches a cover from Facebook's own picture link.
+- Sending a video that is already on Facebook works with the real Instagram (2026-12-27). The other ways of posting are tested against a stand-in only (`server/src/instagram/posting.test.ts`). Not confirmed with the real one: that `share_to_feed` and `is_ai_generated` are taken with a resumable upload, that Instagram fetches the cover from a signed storage link, and that a file near 300 MB, which is read into memory, is sent within the function's time and memory. For a video sent later, also not confirmed: that Instagram fetches a cover from Facebook's own picture link.
 - The picture link is Instagram's own and expires; it is fetched again with each check.
 - The account's posts are tested against a stand-in only (`server/src/instagram/library.test.ts`). Not confirmed with the real Instagram: listing, numbers, turning comments on or off and deleting with the Page's token, that the average watch time comes in milliseconds, and that its pictures and videos load under the site's rules (`media-src` in `vercel.json` allows `*.cdninstagram.com`).
 - Posting photos, and Instagram's comments and messages, are later stages (`docs/instagram-plan.md` is kept outside the repository).
