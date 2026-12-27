@@ -2,10 +2,12 @@
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useFileToSend } from "../composables/useFileToSend";
 import { useYouTubeWords } from "../composables/useYouTubeWords";
+import { whenShort } from "../format";
 import { youtubeApi, type LaterState, type Posted, type Twin, type YouTubeChoices } from "../lib/youtubeApi";
 import { useYouTubeStore } from "../stores/youtube";
 import Drawer from "./Drawer.vue";
 import FileToSend from "./FileToSend.vue";
+import WhenToPost from "./WhenToPost.vue";
 import YouTubeChoicesFields from "./YouTubeChoicesFields.vue";
 import YouTubeCopyStatus from "./YouTubeCopyStatus.vue";
 import YouTubeNotice from "./YouTubeNotice.vue";
@@ -14,6 +16,7 @@ import YouTubeWords from "./YouTubeWords.vue";
 /**
  * A video that is already on Facebook, checked and sent to the Page's YouTube channel (Figma 86). It takes the original
  * while that is kept, otherwise Facebook's copy or the original uploaded again. Once sent, it shows how that goes.
+ * With a time (Figma 106) it still goes up right away, as private, and YouTube turns it public then.
  */
 const props = defineProps<{ open: boolean; /** Opened by the button that sends an ended copy afresh: its reason was read there. */ afresh?: boolean; video: Posted; info: { title: string; text: string; about: string; thumbnail: string | null } }>();
 const emit = defineEmits<{ close: []; changed: [] }>();
@@ -26,6 +29,9 @@ const sending = ref(false);
 const sendError = ref<string | null>(null);
 /** The person asked to send it afresh after it ended without a video on YouTube. */
 const again = ref(false);
+const mode = ref<"now" | "schedule">("now");
+/** As the field holds it, in this browser's time. */
+const picked = ref("");
 let run = 0;
 const files = useFileToSend(youtubeApi, () => props.video, () => state.value?.original ?? null);
 
@@ -42,6 +48,8 @@ async function load() {
   twin.value = null;
   loadError.value = sendError.value = null;
   again.value = !!props.afresh;
+  mode.value = "now";
+  picked.value = "";
   files.reset();
   words.reset();
   try {
@@ -59,9 +67,22 @@ async function load() {
   }
 }
 
+const at = computed(() => {
+  const d = new Date(picked.value);
+  return picked.value && !Number.isNaN(d.getTime()) ? d.toISOString() : null;
+});
+/** The server checks the same (youtube/later.ts). */
+const timeProblem = computed(() => {
+  if (mode.value === "now") return null;
+  if (!at.value) return "Pick a date and time.";
+  const ahead = Date.parse(at.value) - Date.now();
+  return ahead < 11 * 60_000 || ahead > 29 * 24 * 3600_000 ? "Pick a time from 11 minutes to 29 days ahead." : null;
+});
+const button = computed(() => (mode.value === "now" ? "Upload to YouTube" : at.value ? `Schedule for ${whenShort(at.value)}` : "Schedule"));
+
 const problem = computed(() => {
   if (files.problem) return files.problem;
-  return words.problem(choices.value);
+  return words.problem(choices.value) ?? timeProblem.value;
 });
 
 async function send() {
@@ -72,7 +93,7 @@ async function send() {
     const { visibility, madeForKids, syntheticMedia } = choices.value;
     await youtubeApi.send(props.video, {
       channelId: twin.value.id, title: words.title.value.trim(), description: words.fullDescription.value, tags: words.tags.value, visibility,
-      madeForKids: madeForKids!, syntheticMedia: syntheticMedia!, ...files.chosen(),
+      madeForKids: madeForKids!, syntheticMedia: syntheticMedia!, ...files.chosen(), ...(mode.value === "schedule" ? { publishAt: at.value! } : {}),
     });
     files.handedOver();
     void useYouTubeStore().check();
@@ -115,7 +136,9 @@ onBeforeUnmount(files.drop);
       <template v-else-if="form">
         <FileToSend :files="files" />
         <YouTubeWords :words="words" posted :disabled="sending" />
-        <YouTubeChoicesFields :choices="choices" :disabled="sending" @change="choices = $event" />
+        <WhenToPost v-model:mode="mode" v-model:picked="picked" :page-id="video.pageId" :disabled="sending" />
+        <p v-if="mode === 'schedule'" class="text-cap text-fg-3">Uploads now as private. YouTube makes it public at this time.</p>
+        <YouTubeChoicesFields :choices="choices" :disabled="sending" :scheduled="mode === 'schedule'" @change="choices = $event" />
         <p class="text-cap text-fg-3">Your subscribers aren't notified.</p>
         <YouTubeNotice />
         <p v-if="sendError" role="alert" class="text-small text-bad">{{ sendError }}</p>
@@ -125,7 +148,7 @@ onBeforeUnmount(files.drop);
       <p class="min-w-0 flex-1 self-center text-cap text-fg-3 max-md:basis-full" aria-live="polite">{{ problem }}</p>
       <button type="button" class="btn btn-ghost max-md:min-h-[44px]" :disabled="sending" @click="emit('close')">Cancel</button>
       <button type="button" class="btn btn-primary max-md:min-h-[44px] max-md:flex-1" :disabled="sending || !!problem" @click="send">
-        <span v-if="sending" class="spinner" aria-hidden="true" /> Upload to YouTube
+        <span v-if="sending" class="spinner" aria-hidden="true" /> {{ button }}
       </button>
     </template>
   </Drawer>

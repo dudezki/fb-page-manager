@@ -321,8 +321,9 @@ export async function youtubeRoutes(app: FastifyInstance) {
     VIDEO,
     route(async (req) => {
       const v = await videoOf(req);
-      const { source, file, ...ask } = parse(YouTubeAskSchema.extend({ source: z.enum(["stored", "facebook", "upload"]), file: z.string().max(400).optional() }), req.body);
-      await sendLater(v, ask, source, file);
+      // `publishAt`: uploaded now as private, and YouTube turns it public then.
+      const { source, file, publishAt, ...ask } = parse(YouTubeAskSchema.extend({ source: z.enum(["stored", "facebook", "upload"]), file: z.string().max(400).optional(), publishAt: z.iso.datetime({ offset: true }).optional() }), req.body);
+      await sendLater(v, ask, source, file, publishAt);
       return laterState(v);
     }),
   );

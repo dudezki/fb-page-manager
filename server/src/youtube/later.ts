@@ -1,6 +1,7 @@
 import { abortMultipart, blobInfo, completeMultipart, MAX_VIDEO_BYTES, newKey, signedPut, SINGLE_PUT_MAX, startMultipart, storageReady, storedFileProblem, VIDEO_TYPES } from "../batches/media.js";
 import { getBatch, type Batch } from "../batches/repository.js";
 import { one, q, tx } from "../db.js";
+import { MAX_AHEAD_MS, MIN_LEAD_MS } from "../facebook/scheduleWindow.js";
 import { ThumbError } from "../facebook/thumbnails.js";
 import { currentUserId } from "../spend/context.js";
 import { currentWorkspace } from "../workspace.js";
@@ -149,8 +150,23 @@ async function fileFor(v: Posted, movie: Batch | null, source: Source, path: str
   return { bytes: info!.size, path, fingerprint: null };
 }
 
-export async function sendLater(v: Posted, ask: YouTubeAsk, source: Source, path?: string): Promise<YouTubeCopy> {
+/**
+ * The time a video sent later goes public, checked (Figma 106). YouTube does the timing: the video goes up right away
+ * as private, and YouTube turns it public then. The same window as scheduling anywhere else here, so there is one rule.
+ */
+function publicAt(publishAt: string | undefined): Date | null {
+  if (!publishAt) return null;
+  const at = new Date(publishAt);
+  const ahead = at.getTime() - Date.now();
+  if (!Number.isFinite(ahead)) throw new YouTubeError("Pick a date and time.", 400);
+  if (ahead < MIN_LEAD_MS) throw new YouTubeError("Pick a time at least 11 minutes from now.", 400);
+  if (ahead > MAX_AHEAD_MS) throw new YouTubeError("Pick a time within the next 29 days.", 400);
+  return at;
+}
+
+export async function sendLater(v: Posted, ask: YouTubeAsk, source: Source, path?: string, publishAt?: string): Promise<YouTubeCopy> {
   mustBeOpen(409);
+  const at = publicAt(publishAt);
   const [ref, movie] = [await channelFor(v.pageId, ask), await movieOf(v)];
   if (movie && movie.status !== "published") throw new YouTubeError(NOT_POSTED[movie.status] ?? "This video isn't on Facebook yet.", 409);
   const file = await fileFor(v, movie, source, path);
@@ -158,9 +174,10 @@ export async function sendLater(v: Posted, ask: YouTubeAsk, source: Source, path
     // One that ended without a video on YouTube makes room for this one; any other stays.
     await c.query(`DELETE FROM youtube_uploads u WHERE u.workspace_id = $1 AND ((u.page_id = $2 AND u.fb_video_id = $3) OR u.batch_id = $4) AND ${MAY_SEND_AFRESH}`, [currentWorkspace(), v.pageId, v.videoId, movie?.id ?? null]);
     const { rowCount } = await c.query(
-      `INSERT INTO youtube_uploads (workspace_id, channel_ref, batch_id, page_id, fb_video_id, source, file_path, fingerprint, notify, title, description, visibility, made_for_kids, synthetic_media, approved_by, status, bytes_total, tags, keep_until)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, false, $9, $10, $11, $12, $13, $14, 'queued', $15, $16, now() + ${KEEP_DAYS} * interval '1 day') ON CONFLICT DO NOTHING`,
-      [currentWorkspace(), ref, movie?.id ?? null, v.pageId, v.videoId, source, file.path, file.fingerprint, ask.title, ask.description, ask.visibility, ask.madeForKids, ask.syntheticMedia, currentUserId(), file.bytes, ask.tags],
+      `INSERT INTO youtube_uploads (workspace_id, channel_ref, batch_id, page_id, fb_video_id, source, file_path, fingerprint, notify, title, description, visibility, made_for_kids, synthetic_media, approved_by, status, bytes_total, tags, publish_at, keep_until)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, false, $9, $10, $11, $12, $13, $14, 'queued', $15, $16, $17, now() + ${KEEP_DAYS} * interval '1 day') ON CONFLICT DO NOTHING`,
+      // Only a public video can have a time: YouTube turns a scheduled one public by itself.
+      [currentWorkspace(), ref, movie?.id ?? null, v.pageId, v.videoId, source, file.path, file.fingerprint, ask.title, ask.description, at ? "public" : ask.visibility, ask.madeForKids, ask.syntheticMedia, currentUserId(), file.bytes, ask.tags, at],
     );
     if (!rowCount) throw new YouTubeError("This video is already on YouTube, or on its way. Reload the page.", 409);
     if (file.path) {
