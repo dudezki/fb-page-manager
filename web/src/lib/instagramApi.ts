@@ -75,6 +75,46 @@ export interface InstagramLater {
   canSend: boolean;
 }
 
+/** One post on the account, posted from here or not. Mirrors server/src/instagram/library.ts. */
+export interface AccountPost {
+  id: string;
+  kind: "reel" | "video" | "photo";
+  caption: string;
+  /** How many pictures an album has; 1 for anything else. */
+  items: number;
+  createdAt: string | null;
+  thumbnail: string | null;
+  playable: boolean;
+  url: string | null;
+  views: number | null;
+  likes: number | null;
+  comments: number | null;
+  commentsOn: boolean;
+  durationSec: number | null;
+  facebook: { videoId: string | null; batchId: string | null } | null;
+}
+/** What the Page's token may do beyond listing. */
+export interface Rights {
+  numbers: boolean;
+  comments: boolean;
+  remove: boolean;
+}
+export interface AccountPosts {
+  account: { username: string; followers: number | null; posts: number | null } | null;
+  reconnect: boolean;
+  rights: Rights;
+  posts: AccountPost[];
+  next: string | null;
+}
+export interface PostDetails extends AccountPost {
+  reached: number | null;
+  saves: number | null;
+  averageWatchSec: number | null;
+  rights: Rights;
+}
+/** What a post is called: the first line of its caption. */
+export const postTitle = (p: AccountPost) => p.caption.split("\n").find((l) => l.trim())?.trim() ?? "No caption";
+
 export const CAPTION_MAX = 2200;
 export const MAX_BYTES = 300 * 1024 ** 2;
 export const captionLength = (text: string) => [...text.trim()].length;
@@ -100,11 +140,16 @@ const page = (pageId: string, rest = "") => `/api/pages/${encodeURIComponent(pag
 const video = (v: Posted, rest = "") => `/api/pages/${encodeURIComponent(v.pageId)}/videos/${encodeURIComponent(v.videoId)}/instagram${rest}`;
 export const instagramApi = {
   get: (pageId: string) => request<InstagramState>("GET", page(pageId)),
-  check: (pageId: string) => request<InstagramState & { found: Lookup }>("POST", page(pageId, "/check")),
+  check: (pageId: string) => request<InstagramState & { found: Lookup; missing: string[] }>("POST", page(pageId, "/check")),
   connect: (pageId: string, accountId: string) => request<InstagramState>("POST", page(pageId, "/connect"), { accountId }),
   disconnect: (pageId: string) => request<InstagramState>("DELETE", page(pageId)),
   save: (pageId: string, accountId: string, s: { aiGenerated: boolean; autoSync: boolean; agreed?: boolean }) => request<InstagramState>("PUT", page(pageId), { accountId, ...s }),
   copies: (pageId: string) => request<{ canSend: boolean; copies: Record<string, { status: InstagramCopy["status"] }> }>("GET", page(pageId, "/copies")),
+  posts: (pageId: string, cursor?: string) => request<AccountPosts>("GET", page(pageId, `/posts${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`)),
+  post: (pageId: string, id: string) => request<PostDetails>("GET", page(pageId, `/posts/${encodeURIComponent(id)}`)),
+  playPost: (pageId: string, id: string, signal?: AbortSignal) => request<{ url: string }>("GET", page(pageId, `/posts/${encodeURIComponent(id)}/play`), undefined, signal),
+  setComments: (pageId: string, id: string, on: boolean) => request<{ commentsOn: boolean }>("PUT", page(pageId, `/posts/${encodeURIComponent(id)}/comments`), { on }),
+  deletePost: (pageId: string, id: string) => request<{ ok: true }>("DELETE", page(pageId, `/posts/${encodeURIComponent(id)}`)),
   copy: (batchId: string) => request<{ copy: InstagramCopy | null }>("GET", movie(batchId)),
   retry: (batchId: string) => request<{ copy: InstagramCopy }>("POST", movie(batchId, "/retry"), {}),
   cancel: (batchId: string) => request<{ copy: InstagramCopy }>("DELETE", movie(batchId)),

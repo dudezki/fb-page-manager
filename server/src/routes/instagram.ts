@@ -8,11 +8,12 @@ import { getBatch } from "../batches/repository.js";
 import { getAccount, link, LinkError, lookUp, refresh, saveSettings, unlink } from "../instagram/account.js";
 import { cancelCopy, getCopy, retryCopy, waitingPosts } from "../instagram/plan.js";
 import { copiesOn, dropFile, facebookCopy, finishFile, laterState, sendLater, startFile } from "../instagram/later.js";
+import { accountPosts, deletePost, missingPermissions, playPost, postDetails, setComments } from "../instagram/library.js";
 import { releaseCopy, sweepFiles } from "../instagram/post.js";
 import { errorReply, HttpError, parse } from "./api.js";
 import { InstagramAskSchema } from "./instagramAsk.js";
 
-/** A Page's Instagram account, its automatic sync, and each video's copy there. Super admin only, like the Page's token and its YouTube channel (role table in DEPLOY.md). */
+/** A Page's Instagram account, its automatic sync, each video's copy there, and the posts on it. Super admin only, like the Page's token and its YouTube channel (role table in DEPLOY.md). */
 
 const Id = z.object({ id: z.string().min(1).max(120) });
 const AccountId = z.string().regex(/^\d{5,30}$/, "Invalid account id");
@@ -63,7 +64,7 @@ export async function instagramRoutes(app: FastifyInstance) {
       await throttle(`instagram-check:${user.id}`, 30, 60);
       const account = await getAccount(pageId);
       const found = account ? await refresh(pageId) : await lookUp(pageId);
-      return { ...(await state(pageId)), found };
+      return { ...(await state(pageId)), found, missing: found.outcome === "found" ? await missingPermissions(pageId) : [] };
     }),
   );
 
@@ -100,6 +101,43 @@ export async function instagramRoutes(app: FastifyInstance) {
       await unlink(pageId);
       await sweepFiles().catch((e: unknown) => req.log.warn(e));
       return state(pageId);
+    }),
+  );
+
+  // ---- What is on the account (Content › Published › Instagram). Read from Instagram each time. ----
+  const POSTS = "/api/pages/:id/instagram/posts";
+  const postOf = async (req: FastifyRequest) => {
+    const { pageId } = await pageOf(req);
+    return [pageId, parse(z.object({ id: z.string(), postId: z.string().regex(/^\d{1,40}$/) }), req.params).postId] as const;
+  };
+  app.get(
+    POSTS,
+    route(async (req) => {
+      const { pageId } = await pageOf(req);
+      return accountPosts(pageId, parse(z.object({ cursor: z.string().max(1000).optional() }), req.query).cursor);
+    }),
+  );
+  app.get(
+    `${POSTS}/:postId`,
+    route(async (req) => postDetails(...(await postOf(req)))),
+  );
+  app.get(
+    `${POSTS}/:postId/play`,
+    route(async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      return playPost(...(await postOf(req)));
+    }),
+  );
+  app.put(
+    `${POSTS}/:postId/comments`,
+    route(async (req) => setComments(...(await postOf(req)), parse(z.object({ on: z.boolean() }).strict(), req.body).on)),
+  );
+  // The button that sends this names what goes.
+  app.delete(
+    `${POSTS}/:postId`,
+    route(async (req) => {
+      await deletePost(...(await postOf(req)));
+      return { ok: true };
     }),
   );
 

@@ -19,6 +19,8 @@ const store = useAppStore();
 const state = ref<InstagramState | null>(null);
 /** What Facebook said when last asked. Null until it answers. */
 const found = ref<Lookup | null>(null);
+/** Permissions that managing posts still needs (Figma 101 B). */
+const missing = ref<string[]>([]);
 const error = ref<string | null>(null);
 const busy = ref<"check" | "connect" | "save" | "disconnect" | null>(null);
 const msg = ref<{ ok: boolean; text: string } | null>(null);
@@ -28,16 +30,18 @@ const account = computed(() => state.value?.account ?? null);
 const offered = computed(() => (!account.value && found.value?.outcome === "found" ? found.value.account : null));
 /** Nothing to show where the app has no Instagram and this Page never had it. */
 const shown = computed(() => (state.value ? state.value.on || !!account.value : !!store.me?.app.instagram));
+const NEEDED_FOR: Record<string, string> = { instagram_manage_insights: "see views and reach", instagram_manage_comments: "turn comments on or off", instagram_manage_contents: "delete posts" };
 const connectedOn = computed(() => (account.value ? new Date(account.value.connectedAt).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : ""));
 const details = (a: { name: string | null; followers: number | null }) => [a.name, a.followers === null ? null : `${num(a.followers)} ${a.followers === 1 ? "follower" : "followers"}`].filter(Boolean).join(" · ");
 
 async function check(id = props.pageId) {
   busy.value = "check";
   try {
-    const { found: f, ...rest } = await instagramApi.check(id);
+    const { found: f, missing: m, ...rest } = await instagramApi.check(id);
     if (props.pageId !== id) return;
     state.value = rest;
     found.value = f;
+    missing.value = m;
   } catch (e) {
     if (props.pageId === id) found.value = { outcome: "failed", message: e instanceof Error ? e.message : String(e) };
   } finally {
@@ -47,6 +51,7 @@ async function check(id = props.pageId) {
 async function load(id: string) {
   state.value = null;
   found.value = null;
+  missing.value = [];
   error.value = null;
   msg.value = null;
   try {
@@ -128,6 +133,14 @@ async function disconnect() {
           <p v-if="account.posts" class="tnum text-fg-2">Posts today: {{ num(account.posts.used) }} of {{ num(account.posts.limit) }}</p>
           <p v-else class="text-fg-2">This Page can read the account but not post to it. Posting needs instagram_content_publish.</p>
           <p class="text-fg-3">Connected {{ connectedOn }}<template v-if="account.connectedBy"> by {{ account.connectedBy }}</template></p>
+        </div>
+        <div v-if="state.on && !account.needsReconnect && missing.length" class="border-t border-line pt-4">
+          <p class="text-small font-medium">Managing posts needs {{ missing.length === 1 ? "one more permission" : `${missing.length} more permissions` }}</p>
+          <p class="mt-1 max-w-[68ch] text-cap text-fg-2">Grant these to the app on Facebook, then check again:</p>
+          <ul class="mt-1 space-y-0.5 text-cap text-fg-2">
+            <li v-for="p in missing" :key="p"><code class="font-mono text-fg">{{ p }}</code>: {{ NEEDED_FOR[p] }}</li>
+          </ul>
+          <button type="button" class="btn btn-secondary mt-3" :disabled="!!busy" @click="check()">{{ busy === "check" ? "Checking…" : "Check again" }}</button>
         </div>
         <template v-if="state.on && !account.needsReconnect && account.posts">
           <div class="border-t border-line pt-4"><MadeWithAi :value="account.aiGenerated" legend="Are your movies made or changed with AI?" :disabled="!!busy" @change="answer" /></div>

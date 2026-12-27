@@ -46,8 +46,10 @@ const props = withDefaults(
     floating?: boolean;
     startAt?: number;
     bare?: boolean;
+    /** Asks another place than the Page for the link to play (Instagram). */
+    load?: (signal: AbortSignal) => Promise<{ url: string }>;
   }>(),
-  { playable: true, about: undefined, float: undefined, startAt: 0 },
+  { playable: true, about: undefined, float: undefined, startAt: 0, load: undefined },
 );
 const emit = defineEmits<{ start: []; size: [width: number, height: number]; quiet: [on: boolean]; floated: [] }>();
 const player = usePlayerStore();
@@ -76,7 +78,7 @@ async function start() {
   ctl?.abort();
   const mine = (ctl = new AbortController());
   try {
-    const r = await api.videoPlay(props.pageId, props.videoId, mine.signal);
+    const r = await (props.load ? props.load(mine.signal) : api.videoPlay(props.pageId, props.videoId, mine.signal));
     if (mine.signal.aborted) return;
     src.value = r.url;
     await nextTick();

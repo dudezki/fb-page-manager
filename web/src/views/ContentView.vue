@@ -6,6 +6,8 @@ import ContentList from "../components/content/ContentList.vue";
 import PhotosPane from "../components/content/PhotosPane.vue";
 import PublishedPane from "../components/content/PublishedPane.vue";
 import YouTubeVideosPane from "../components/content/YouTubeVideosPane.vue";
+import InstagramPostsPane from "../components/content/InstagramPostsPane.vue";
+import InstagramIcon from "../components/InstagramIcon.vue";
 import YouTubeIcon from "../components/YouTubeIcon.vue";
 import FacebookIcon from "../components/FacebookIcon.vue";
 import Dropdown from "../components/Dropdown.vue";
@@ -35,15 +37,22 @@ const TABS: { name: string; status: ContentStatus; label: string }[] = [
 const status = computed<ContentStatus>(() => TABS.find((t) => t.name === route.name)?.status ?? "todo");
 /** Published, for the super admin, is what Facebook has; everyone else sees this app's own records. */
 const fromFacebook = computed(() => status.value === "published" && store.isOwner);
-/** Published has two sides where the Page has a channel (Figma 89): what Facebook has, and what YouTube has. */
-const channel = computed(() => (fromFacebook.value ? (page.value?.youtube ?? null) : null));
-const onYouTube = computed(() => !!channel.value && route.query.on === "youtube");
-/** Where it was published, as one dropdown beside search (Figma 99). Each place keeps its own address. */
-const PLACES = [
+/** Published has a side for each place the Page posts to (Figma 89, 101): Facebook, its YouTube channel, its Instagram account. */
+type Place = "facebook" | "youtube" | "instagram";
+const places = computed<{ value: Place; label: string }[]>(() => [
   { value: "facebook", label: "Facebook" },
-  { value: "youtube", label: "YouTube" },
-] as const;
-const sourceTo = (youtube: boolean): RouteLocationRaw => ({ name: "videos", query: { ...(youtube ? { on: "youtube" } : {}), ...searchQuery.value } });
+  ...(page.value?.youtube ? [{ value: "youtube" as const, label: "YouTube" }] : []),
+  ...(page.value?.instagram ? [{ value: "instagram" as const, label: "Instagram" }] : []),
+]);
+/** One place needs no choice. */
+const choice = computed(() => fromFacebook.value && places.value.length > 1);
+/** Where it was published, as one dropdown beside search (Figma 99). Each place keeps its own address. */
+const place = computed<Place>(() => (choice.value && places.value.find((p) => p.value === route.query.on)?.value) || "facebook");
+const onYouTube = computed(() => place.value === "youtube");
+const onInstagram = computed(() => place.value === "instagram");
+const placeQuery = (p: Place) => (p === "facebook" ? {} : { on: p });
+const placeTo = (p: Place): RouteLocationRaw => ({ name: "videos", query: { ...placeQuery(p), ...searchQuery.value } });
+const searchLabel = computed(() => (onYouTube.value ? "Search this channel" : onInstagram.value ? "Search this account" : "Search content"));
 
 // ---- Photo posts made here: the super admin's only ----------------------------------------------------
 const posts = ref<PhotoPostListItem[]>([]);
@@ -124,6 +133,12 @@ const FILTERS = computed(() =>
         { key: "videos", label: "Regular videos" },
         { key: "shorts", label: "Shorts" },
       ]
+    : onInstagram.value
+    ? [
+        { key: "all", label: "All" },
+        { key: "reels", label: "Reels" },
+        { key: "photos", label: "Photos" },
+      ]
     : fromFacebook.value
     ? [
         { key: "all", label: "All" },
@@ -166,6 +181,7 @@ function tabCount(s: ContentStatus): number | null {
 }
 function filterCount(key: string): number | null {
   if (!ready.value) return null;
+  if (onInstagram.value) return null;
   if (key === "photos") return photos(status.value);
   if (fromFacebook.value) return null;
   return key === "movies" ? movies(status.value) : movies(status.value) + photos(status.value);
@@ -174,13 +190,13 @@ function filterCount(key: string): number | null {
 const bare = computed(() => ready.value && !fromFacebook.value && !store.pageBatches.some(batchIn(status.value)) && !posts.value.some(postIn(status.value)));
 /** Facebook's own list says when Published has nothing; with no Page there is nothing to filter either. */
 const nothingPublished = ref(false);
-const showFilters = computed(() => !bare.value && (!!channel.value || !(fromFacebook.value && (!page.value || (type.value === "all" && nothingPublished.value)))));
+const showFilters = computed(() => !bare.value && (choice.value || !(fromFacebook.value && (!page.value || (type.value === "all" && nothingPublished.value)))));
 const tabTo = (t: (typeof TABS)[number]): RouteLocationRaw => ({
   name: t.name,
   // Movies and Photos mean the same on To do and Scheduled; Published has its own filters.
   query: { ...(t.status !== "published" && status.value !== "published" && type.value !== "all" && store.isOwner ? { type: type.value } : {}), ...searchQuery.value },
 });
-const filterTo = (key: string): RouteLocationRaw => ({ name: route.name as string, query: { ...(onYouTube.value ? { on: "youtube" } : {}), ...(key === "all" ? {} : { type: key }), ...searchQuery.value } });
+const filterTo = (key: string): RouteLocationRaw => ({ name: route.name as string, query: { ...placeQuery(place.value), ...(key === "all" ? {} : { type: key }), ...searchQuery.value } });
 
 // ---- Header -----------------------------------------------------------------------------------------
 /** New movies the super admin would miss here: they wait on other Pages. */
@@ -235,7 +251,7 @@ const removed = (id: string) => (posts.value = posts.value.filter((p) => p.id !=
       ref="chips"
       aria-label="Content by type"
       class="-my-1 flex min-w-0 flex-1 gap-2 overflow-x-auto py-1 [scrollbar-width:none] max-md:-mx-4 max-md:px-4"
-      :class="{ 'max-md:basis-full': channel }"
+      :class="{ 'max-md:basis-full': choice }"
     >
       <RouterLink
         v-for="f in FILTERS"
@@ -249,23 +265,23 @@ const removed = (id: string) => (posts.value = posts.value.filter((p) => p.id !=
         <span v-if="filterCount(f.key) !== null" class="tnum text-cap font-normal" :class="type === f.key ? 'text-fg-2' : 'text-fg-3'">{{ filterCount(f.key) }}</span>
       </RouterLink>
     </nav>
-    <!-- Facebook or YouTube: only on a Page that has a channel. -->
+    <!-- Only on a Page that has more than Facebook. -->
     <Dropdown
-      v-if="channel"
-      :model-value="onYouTube ? 'youtube' : 'facebook'"
-      :options="PLACES"
+      v-if="choice"
+      :model-value="place"
+      :options="places"
       label="Published on"
       class="!h-8 shrink-0 max-md:!h-[44px]"
-      @update:model-value="(v) => router.push(sourceTo(v === 'youtube'))"
+      @update:model-value="(v) => router.push(placeTo(v))"
     >
-      <template #mark="{ value }"><YouTubeIcon v-if="value === 'youtube'" :width="16" /><FacebookIcon v-else /></template>
+      <template #mark="{ value }"><YouTubeIcon v-if="value === 'youtube'" :width="16" /><InstagramIcon v-else-if="value === 'instagram'" :size="16" /><FacebookIcon v-else /></template>
     </Dropdown>
     <!-- Thumbnail results is a list of changes, not of posts. On phones the box has a line of its own, or shares the dropdown's. -->
     <div
       v-if="type !== 'thumbnails'"
       role="search"
       class="relative flex w-60 shrink-0 items-center"
-      :class="channel ? 'max-md:w-auto max-md:min-w-0 max-md:flex-1' : 'ml-auto max-md:order-last max-md:w-full'"
+      :class="choice ? 'max-md:w-auto max-md:min-w-0 max-md:flex-1' : 'ml-auto max-md:order-last max-md:w-full'"
     >
       <Icon name="search" :size="16" class="pointer-events-none absolute left-2.5 text-fg-3" />
       <input
@@ -275,8 +291,8 @@ const removed = (id: string) => (posts.value = posts.value.filter((p) => p.id !=
         enterkeyhint="search"
         autocomplete="off"
         maxlength="100"
-        :placeholder="onYouTube ? 'Search this channel' : 'Search content'"
-        :aria-label="onYouTube ? 'Search this channel' : 'Search content'"
+        :placeholder="searchLabel"
+        :aria-label="searchLabel"
         class="field h-8 w-full px-8 max-md:h-[44px] max-md:pr-11 max-md:text-[16px]"
         @keydown.esc="clearSearch"
       />
@@ -290,6 +306,7 @@ const removed = (id: string) => (posts.value = posts.value.filter((p) => p.id !=
   <!-- Movies can be uploaded before a Page is connected, so their list still shows. -->
   <NoPage v-if="!page && store.isOwner && (fromFacebook || type === 'photos')" />
   <YouTubeVideosPane v-else-if="onYouTube" :type="type === 'videos' || type === 'shorts' ? type : 'all'" :query="search" @clear="clearSearch" />
+  <InstagramPostsPane v-else-if="onInstagram" :type="type === 'reels' || type === 'photos' ? type : 'all'" :query="search" @clear="clearSearch" />
   <PhotosPane v-else-if="type === 'photos' && !bare" :key="`photos-${status}`" :status="status" :posts="foundPosts" :loaded="postsLoaded" :query="search.trim()" @clear="clearSearch" @deleted="removed" @error="error = $event" />
   <ThumbnailResultsPane v-else-if="type === 'thumbnails'" />
   <PublishedPane v-else-if="fromFacebook" :type="type as 'all' | 'videos' | 'reels'" :posts="posts" :posts-loaded="postsLoaded" :query="search" @nothing="nothingPublished = $event" @clear="clearSearch" />
