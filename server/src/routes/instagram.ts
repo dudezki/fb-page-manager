@@ -7,7 +7,7 @@ import { instagramOpen } from "../instagram/access.js";
 import { getBatch } from "../batches/repository.js";
 import { getAccount, link, LinkError, lookUp, refresh, saveSettings, unlink } from "../instagram/account.js";
 import { cancelCopy, getCopy, retryCopy, waitingPosts } from "../instagram/plan.js";
-import { copiesOn, dropFile, facebookCopy, finishFile, laterState, sendLater, startFile } from "../instagram/later.js";
+import { copiesOn, dropFile, facebookCopy, finishFile, laterState, sendLater, startFile, uploadsNow } from "../instagram/later.js";
 import { accountPosts, deletePost, missingPermissions, playPost, postDetails, setComments } from "../instagram/library.js";
 import { releaseCopy, sweepFiles } from "../instagram/post.js";
 import { errorReply, HttpError, parse } from "./api.js";
@@ -163,6 +163,15 @@ export async function instagramRoutes(app: FastifyInstance) {
       await releaseCopy(id);
       await sweepFiles().catch((e: unknown) => req.log.warn(e));
       return { copy: await getCopy(id) };
+    }),
+  );
+
+  /** For the progress ring: every Page's Reels at once. */
+  app.get(
+    "/api/instagram/uploads",
+    route(async (req) => {
+      requireOwner(req);
+      return { uploads: await uploadsNow() };
     }),
   );
 

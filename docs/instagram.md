@@ -59,7 +59,7 @@ The cover is the movie's own thumbnail, or Facebook's current one when it was ch
 
 A video Instagram can't take shows why instead of the button. For one not posted from here, the server asks Facebook for its length and whether it is this Page's before writing anything down. In Published it isn't offered when its length doesn't fit. One that ended without a Reel can be sent afresh; one that may be up can't, so it is never posted twice.
 
-There is no percentage while it uploads: the file goes to Instagram in a single request.
+There is no percentage while it uploads: the file goes to Instagram in a single request. The Instagram ring at the top right (`SendingRing.vue`, also YouTube's) turns while a Reel is on its way from any Page, and lists what just ended for 15 minutes to a tab that was watching. `GET /api/instagram/uploads`, super admin only, feeds it; one that waits for its time, the daily limit or a reconnect isn't in it.
 
 Routes, super admin only: `GET /api/pages/:id/instagram/copies` (which videos went, or are on their way), and under `/api/pages/:id/videos/:videoId/instagram`: `GET`, `POST`, `DELETE`, `POST /retry`, `GET /facebook-file`, `POST /file`, `/file/complete`, `/file/drop`.
 

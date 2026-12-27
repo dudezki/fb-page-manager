@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref, useId, watch } from "vue";
 import { useFileToSend } from "../composables/useFileToSend";
 import { CAPTION_MAX, captionLength, captionProblem, instagramApi, MAX_BYTES, type InstagramLater, type Posted } from "../lib/instagramApi";
+import { useInstagramStore } from "../stores/instagram";
 import Drawer from "./Drawer.vue";
 import FileToSend from "./FileToSend.vue";
 import InstagramCopyStatus from "./InstagramCopyStatus.vue";
@@ -59,6 +60,7 @@ async function send() {
   try {
     await instagramApi.send(props.video, { accountId: state.value.account.id, caption: caption.value.trim(), aiGenerated: aiGenerated.value!, ...files.chosen() });
     files.handedOver();
+    void useInstagramStore().check();
     emit("changed");
     emit("close");
   } catch (e) {

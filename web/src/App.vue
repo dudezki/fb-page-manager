@@ -13,12 +13,13 @@ import NewPostMenu from "./components/NewPostMenu.vue";
 import CountBadge from "./components/CountBadge.vue";
 import SkeletonRegion from "./components/SkeletonRegion.vue";
 import UploadRing from "./components/UploadRing.vue";
-import YouTubeRing from "./components/YouTubeRing.vue";
+import SendingRing from "./components/SendingRing.vue";
 import FloatingPlayer from "./components/FloatingPlayer.vue";
 import { useSkeleton } from "./composables/useSkeleton";
 import { useAppStore } from "./stores/app";
 import { useLiveStore } from "./stores/live";
 import { useUploadsStore } from "./stores/uploads";
+import { useInstagramStore } from "./stores/instagram";
 import { useYouTubeStore } from "./stores/youtube";
 import { usePlayerStore } from "./stores/player";
 import { isAway, onBack } from "./lib/attention";
@@ -26,6 +27,13 @@ import { isAway, onBack } from "./lib/attention";
 const store = useAppStore();
 const uploads = useUploadsStore();
 const youtube = useYouTubeStore();
+const instagram = useInstagramStore();
+/** The rings stand side by side from the right edge, each only while it has something. */
+const RING_AT = ["right-4", "right-[4.75rem]", "right-[8.5rem]"];
+const ringAt = computed(() => {
+  const first = uploads.jobs.length ? 1 : 0;
+  return { youtube: RING_AT[first], instagram: RING_AT[first + (youtube.uploads.length ? 1 : 0)] };
+});
 const live = useLiveStore();
 const player = usePlayerStore();
 const route = useRoute();
@@ -40,8 +48,10 @@ const bootMeta = router.resolve(window.location.pathname).meta;
 const bootsIntoApp = store.wasSignedIn() && !bootMeta.public && !bootMeta.bare;
 
 /** Keeps headers clear of the rings at the top right. */
-const ringRoom = computed(() => ["", "md:!pr-20", "md:!pr-36"][(uploads.jobs.length ? 1 : 0) + (youtube.uploads.length ? 1 : 0)]);
-watch(() => store.isOwner, (yes) => (yes ? void youtube.check() : youtube.reset()), { immediate: true });
+const ringRoom = computed(() => ["", "md:!pr-20", "md:!pr-36", "md:!pr-52"][[uploads.jobs, youtube.uploads, instagram.uploads].filter((l) => l.length).length]);
+watch(() => store.isOwner, (yes) => {
+  for (const s of [youtube, instagram]) yes ? void s.check() : s.reset();
+}, { immediate: true });
 /** The app around the screen; not there on the sign-in screens, nor while saying yes to an AI app. */
 const signedIn = computed(() => !route.meta.public && !route.meta.bare && !!store.me);
 const nav = computed(() => {
@@ -406,7 +416,8 @@ function choose(id: string) {
             <Icon name="chevrons-up-down" class="text-fg-3" />
           </button>
           <span class="flex-1" />
-          <YouTubeRing bar />
+          <SendingRing to="youtube" bar />
+          <SendingRing to="instagram" bar />
           <button
             type="button"
             class="grid size-[44px] shrink-0 place-items-center rounded-full"
@@ -527,7 +538,8 @@ function choose(id: string) {
         <div :class="{ 'max-md:hidden': desktopOnly }"><RouterView /></div>
       </main>
       <UploadRing />
-      <YouTubeRing class="max-md:hidden" :class="uploads.jobs.length ? 'right-[4.75rem]' : 'right-4'" />
+      <SendingRing to="youtube" class="max-md:hidden" :class="ringAt.youtube" />
+      <SendingRing to="instagram" class="max-md:hidden" :class="ringAt.instagram" />
       <FloatingPlayer :above-tabs="showTabs" />
     </div>
   </div>

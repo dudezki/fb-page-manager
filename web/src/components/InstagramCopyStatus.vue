@@ -3,6 +3,7 @@ import { computed, onUnmounted, ref, watch } from "vue";
 import { when } from "../format";
 import { isAway, onBack } from "../lib/attention";
 import { instagramApi, type InstagramCopy, type InstagramLater, type Posted } from "../lib/instagramApi";
+import { useInstagramStore } from "../stores/instagram";
 import Icon from "./Icon.vue";
 
 /**
@@ -83,6 +84,7 @@ async function act(work: () => ReturnType<typeof ask>) {
   error.value = null;
   try {
     show(await work());
+    void useInstagramStore().check();
     poll();
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e);

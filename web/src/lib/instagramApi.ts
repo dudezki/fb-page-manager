@@ -1,3 +1,4 @@
+import type { Sending } from "../stores/sending";
 import { request } from "../api";
 import type { UploadPart, UploadStart } from "../upload";
 
@@ -150,6 +151,8 @@ export const instagramApi = {
   playPost: (pageId: string, id: string, signal?: AbortSignal) => request<{ url: string }>("GET", page(pageId, `/posts/${encodeURIComponent(id)}/play`), undefined, signal),
   setComments: (pageId: string, id: string, on: boolean) => request<{ commentsOn: boolean }>("PUT", page(pageId, `/posts/${encodeURIComponent(id)}/comments`), { on }),
   deletePost: (pageId: string, id: string) => request<{ ok: true }>("DELETE", page(pageId, `/posts/${encodeURIComponent(id)}`)),
+  /** Every Page's Reels on their way, for the progress ring. */
+  uploads: () => request<{ uploads: Sending[] }>("GET", "/api/instagram/uploads"),
   copy: (batchId: string) => request<{ copy: InstagramCopy | null }>("GET", movie(batchId)),
   retry: (batchId: string) => request<{ copy: InstagramCopy }>("POST", movie(batchId, "/retry"), {}),
   cancel: (batchId: string) => request<{ copy: InstagramCopy }>("DELETE", movie(batchId)),
