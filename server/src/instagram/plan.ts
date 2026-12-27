@@ -24,7 +24,10 @@ export interface InstagramCopy {
   /** The Reel on Instagram, once it is up and Instagram gave its link. */
   url: string | null;
   note: string | null;
+  /** Why it ended, or why the last try failed while it waits for the next. */
   error: string | null;
+  /** When it is tried again after a failed try. */
+  retryAt: string | null;
   /** "Try again" works until this time; then the stored file is deleted. */
   keepUntil: string;
   /** Nothing is sent until the Page is reconnected, or Instagram is switched back on. */
@@ -166,6 +169,7 @@ export async function getCopy(of: CopyOf): Promise<InstagramCopy | null> {
     url: (r.permalink as string) ?? null,
     note: (r.note as string) ?? null,
     error: (r.error as string) ?? null,
+    retryAt: status === "waiting" && r.error ? (r.next_try_at as Date).toISOString() : null,
     keepUntil: (r.keep_until as Date).toISOString(),
     hold: !moving ? null : !instagramOpen() ? "off" : r.lost ? "reconnect" : null,
     canStop: moving && !r.publishing && !r.media_id,

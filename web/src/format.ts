@@ -44,6 +44,13 @@ export function when(iso: string | null) {
 /** The same without the weekday, for a button. */
 export const whenShort = (iso: string) => new Date(iso).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
+/** When something that failed is tried again. The job runs every 5 minutes, so the time is never exact. */
+export const tryingAgain = (iso: string) => {
+  const at = new Date(iso);
+  if (at.getTime() < Date.now() + 60_000) return "Trying again within a few minutes.";
+  return `Trying again around ${at.toDateString() === new Date().toDateString() ? at.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : whenShort(iso)}.`;
+};
+
 export function ago(iso: string | null) {
   if (!iso) return "never";
   const s = (Date.now() - Date.parse(iso)) / 1000;

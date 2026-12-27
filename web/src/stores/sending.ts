@@ -11,7 +11,9 @@ export interface Sending {
   /** 0 to 1 while it uploads; null when it can't be measured. */
   progress: number | null;
   url: string | null;
+  /** Why it ended, or why the last try failed while it waits for `retryAt`. */
   error: string | null;
+  retryAt?: string | null;
   bytes: number;
   pageId: string | null;
   videoId: string | null;

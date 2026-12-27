@@ -53,7 +53,9 @@ export interface InstagramCopy {
   waitsFor: "facebook" | "time" | null;
   url: string | null;
   note: string | null;
+  /** Why it ended, or why the last try failed while it waits for `retryAt`. */
   error: string | null;
+  retryAt: string | null;
   keepUntil: string;
   hold: "reconnect" | "off" | null;
   canStop: boolean;

@@ -140,7 +140,7 @@ async function limitReached(r: Row, token: string): Promise<boolean> {
   }
 }
 const waitForLimit = (r: Row) =>
-  save(r, `status = 'waiting', container_id = NULL, ${LATER("60")}, note = $3, ${RELEASE}`, ["Waiting: Instagram's limit for today is reached. It goes up when there is room."]);
+  save(r, `status = 'waiting', container_id = NULL, ${LATER("60")}, note = $3, error = NULL, ${RELEASE}`, ["Waiting: Instagram's limit for today is reached. It goes up when there is room."]);
 
 const GONE = "The stored video is gone.";
 /** Where the stored file is, for a copy that has one. */
@@ -182,7 +182,7 @@ async function open(r: Row, b: Batch | null): Promise<void> {
     is_ai_generated: r.ai_generated ? true : undefined,
   });
   if (!made.id || !/^\d+$/.test(made.id)) throw new GraphError("Instagram didn't name a container.", null, null, 502);
-  await save(r, "status = 'uploading', container_id = $3, note = $4", [made.id, note]);
+  await save(r, "status = 'uploading', container_id = $3, note = $4, error = NULL", [made.id, note]);
   Object.assign(r, { status: "uploading", container_id: made.id });
 }
 
@@ -276,6 +276,22 @@ async function step(r: Row, deadline: number) {
   }
 }
 
+/** Why the file didn't get there, in words for the person. The container sometimes knows more than the upload's answer. */
+async function whyNot(r: Row, e: unknown): Promise<{ say: string; final: boolean }> {
+  const plain = (say: string) => ({ say, final: false });
+  if (e instanceof ThumbError) return plain(e.message);
+  if (!(e instanceof GraphError)) return plain(e instanceof Error && e.name === "TimeoutError" ? "Sending it took too long." : "Sending it was interrupted.");
+  if (e.isRateLimit) return plain("Instagram asked to wait before sending more.");
+  if (e.httpStatus < 400 || e.httpStatus >= 500 || e.code === 1 || e.code === 2) return plain("Instagram had a problem on its side.");
+  let known = reasonIn(`${e.subcode ?? ""} ${e.message}`);
+  if (!known && r.container_id) {
+    const token = await getPageToken(r.page);
+    const c = token ? await graphGet<{ status?: string }>(r.container_id, token, { fields: "status_code,status" }).catch(() => null) : null;
+    known = reasonIn(c?.status ?? "");
+  }
+  return known ? { say: known.say, final: known.final ?? false } : plain(`Instagram refused the file: ${e.message.replace(/[\s.]+$/, "")}.`);
+}
+
 /** Decides what a problem means for the copy: wait, try again later, or end. */
 async function settle(r: Row, problem: unknown): Promise<void> {
   // Facebook refused the token while its own copy was read: as good as Instagram refusing it.
@@ -283,11 +299,11 @@ async function settle(r: Row, problem: unknown): Promise<void> {
   const e = why instanceof GraphError && (why.isTokenProblem || why.isPermission) ? why : problem;
   if (e instanceof Ends) return save(r, `status = $3, error = $4, note = NULL, ${RELEASE}`, [e.final ? "refused" : "failed", e.message]);
   if (e instanceof GraphError) {
-    console.warn(JSON.stringify({ event: "instagram_post_problem", batch: r.batch_id ?? r.fb_video_id, at: r.status, status: e.httpStatus, code: e.code, subcode: e.subcode }));
+    console.warn(JSON.stringify({ event: "instagram_post_problem", batch: r.batch_id ?? r.fb_video_id, at: r.status, status: e.httpStatus, code: e.code, subcode: e.subcode, ...e.upload, said: e.message.slice(0, 200) }));
     // Settings and the movie ask for a reconnect; the claim skips the account until a check finds it again.
     if (e.isTokenProblem || e.isPermission) {
       await q("UPDATE instagram_accounts SET lost_at = COALESCE(lost_at, now()), lost_reason = $2 WHERE page_id = $1", [r.page, e.isTokenProblem ? "Facebook refused the Page's token." : "The Page's token can no longer post to Instagram."]);
-      return save(r, `note = NULL, ${RELEASE}`);
+      return save(r, `note = NULL, error = NULL, ${RELEASE}`);
     }
     if (e.subcode === 2207042) return waitForLimit(r);
     const reason = reasonIn(`${e.subcode ?? ""} ${e.message}`);
@@ -297,10 +313,15 @@ async function settle(r: Row, problem: unknown): Promise<void> {
   } else console.warn(`Instagram copy of ${r.batch_id ?? r.fb_video_id}:`, e instanceof Error ? e.message : e);
   // Once Instagram was asked to publish, it is only asked how it stands, so that never turns into "try again".
   if (r.publishing || r.media_id) return save(r, `attempts = attempts + 1, next_try_at = now() + LEAST(30, 1 + attempts) * interval '1 minute', ${RELEASE}`);
-  if (r.attempts + 1 >= MAX_TRIES) return save(r, `status = 'failed', error = 'It couldn''t be sent after several tries.', container_id = NULL, note = NULL, ${RELEASE}`);
+  const reason = r.status === "processing" ? null : await whyNot(r, e);
+  if (reason?.final) return save(r, `status = 'refused', error = $3, container_id = NULL, note = NULL, ${RELEASE}`, [reason.say]);
+  // Meta doesn't say how far "not retriable" can be trusted, so it gets one more try before the person is asked.
+  const hopeless = e instanceof GraphError && e.upload?.retriable === false && r.attempts > 0;
+  if (hopeless || r.attempts + 1 >= MAX_TRIES)
+    return save(r, `status = 'failed', error = $3, container_id = NULL, note = NULL, ${RELEASE}`, [hopeless ? reason!.say : `It couldn't be sent after several tries.${reason ? ` ${reason.say}` : ""}`]);
   // A send that was cut off needs a new container; a check that failed only waits.
   if (r.status === "processing") return save(r, `attempts = attempts + 1, next_try_at = now() + LEAST(30, 1 + attempts) * interval '1 minute', ${RELEASE}`);
-  await save(r, `status = 'waiting', container_id = NULL, attempts = attempts + 1, next_try_at = now() + LEAST(120, 5 * power(2, LEAST(attempts, 5))) * interval '1 minute', ${RELEASE}`);
+  await save(r, `status = 'waiting', container_id = NULL, attempts = attempts + 1, next_try_at = now() + LEAST(120, 5 * power(2, LEAST(attempts, 5))) * interval '1 minute', error = $3, note = NULL, ${RELEASE}`, [reason!.say]);
 }
 
 /** Deletes the stored video if Instagram was the last to need it. */
