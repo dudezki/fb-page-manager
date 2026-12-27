@@ -26,6 +26,8 @@ export interface InstagramCopy {
   note: string | null;
   /** Why it ended, or why the last try failed while it waits for the next. */
   error: string | null;
+  /** 0 to 1 while the file is on its way. Instagram doesn't say how far its own preparing is. */
+  progress: number | null;
   /** When it is tried again after a failed try. */
   retryAt: string | null;
   /** "Try again" works until this time; then the stored file is deleted. */
@@ -169,6 +171,7 @@ export async function getCopy(of: CopyOf): Promise<InstagramCopy | null> {
     url: (r.permalink as string) ?? null,
     note: (r.note as string) ?? null,
     error: (r.error as string) ?? null,
+    progress: status === "uploading" ? ((r.progress as number) ?? 0) : null,
     retryAt: status === "waiting" && r.error ? (r.next_try_at as Date).toISOString() : null,
     keepUntil: (r.keep_until as Date).toISOString(),
     hold: !moving ? null : !instagramOpen() ? "off" : r.lost ? "reconnect" : null,

@@ -135,10 +135,18 @@ export async function readRange(key: string, start: number, end: number): Promis
   return new Blob([buf]);
 }
 
-export async function readBuffer(key: string): Promise<ArrayBuffer> {
+export async function readBuffer(key: string, onRead?: (bytes: number) => void): Promise<ArrayBuffer> {
   const r = await openBlob(key);
   if (!r) throw new Error("File is missing from storage.");
-  return new Response(r.stream).arrayBuffer();
+  if (!onRead) return new Response(r.stream).arrayBuffer();
+  let read = 0;
+  const count = new TransformStream<Uint8Array, Uint8Array>({
+    transform(part, c) {
+      onRead((read += part.byteLength));
+      c.enqueue(part);
+    },
+  });
+  return new Response(r.stream.pipeThrough(count)).arrayBuffer();
 }
 
 export async function readAll(key: string): Promise<Blob> {

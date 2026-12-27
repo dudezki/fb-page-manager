@@ -118,14 +118,34 @@ export async function graphDelete<T = { success: boolean }>(path: string, token:
   return (await parse(res, token)) as T;
 }
 
-/** Raw request to an absolute URL (used for the Reels upload host). */
-export async function rawPost<T>(url: string, token: string, headers: Record<string, string>, body: Blob | ArrayBuffer, timeoutMs: number): Promise<T> {
+const SEND_PIECE = 256 * 1024;
+/** The same bytes handed over piece by piece, telling how many were taken. */
+function counted(body: Blob | ArrayBuffer, onSent: (bytes: number) => void): ReadableStream<Uint8Array> {
+  const file = body instanceof Blob ? body : new Blob([body]);
+  let at = 0;
+  return new ReadableStream<Uint8Array>(
+    {
+      async pull(c) {
+        onSent(at);
+        if (at >= file.size) return c.close();
+        const end = Math.min(at + SEND_PIECE, file.size);
+        c.enqueue(new Uint8Array(await file.slice(at, end).arrayBuffer()));
+        at = end;
+      },
+    },
+    { highWaterMark: 0 },
+  );
+}
+
+/** Raw request to an absolute URL (used for the Reels upload host). With `onSent` it tells how many bytes have left; the request itself stays the same. */
+export async function rawPost<T>(url: string, token: string, headers: Record<string, string>, body: Blob | ArrayBuffer, timeoutMs: number, onSent?: (bytes: number) => void): Promise<T> {
+  const size = body instanceof Blob ? body.size : body.byteLength;
   const res = await fetch(url, {
     method: "POST",
-    headers: { authorization: `OAuth ${token}`, ...headers },
-    body,
+    headers: { authorization: `OAuth ${token}`, ...headers, ...(onSent && { "content-length": String(size) }) },
+    ...(onSent ? { body: counted(body, onSent), duplex: "half" } : { body }),
     signal: AbortSignal.timeout(timeoutMs),
-  });
+  } as RequestInit);
   return (await parse(res, token)) as T;
 }
 

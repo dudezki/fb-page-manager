@@ -29,7 +29,7 @@ const line = computed(() => {
       if (c.waitsFor === "time") return `Goes to Instagram ${when(c.publishAt!)}.`;
       return "Starts within a few minutes.";
     case "uploading":
-      return "Uploading to Instagram.";
+      return `Uploading to Instagram, ${Math.floor((c.progress ?? 0) * 100)}%.`;
     case "processing":
       return "Instagram is preparing the Reel.";
     case "cancelled":
@@ -59,7 +59,7 @@ function show(s: { later: InstagramLater | null; copy: InstagramCopy | null }) {
 const until = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 const poll = () => {
   clearTimeout(timer);
-  if (moving.value) timer = setTimeout(() => !isAway() && void load(), 30_000);
+  if (moving.value) timer = setTimeout(() => !isAway() && void load(), copy.value?.status === "uploading" ? 4_000 : 30_000);
 };
 async function load() {
   const id = key.value;

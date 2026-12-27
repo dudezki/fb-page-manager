@@ -36,10 +36,11 @@ export const sendingStore = (name: string, ask: () => Promise<{ uploads: Sending
 
   const moving = computed(() => uploads.value.filter(isMoving));
   const pctOf = (u: Sending) => (u.status === "processing" || u.status === "done" ? 100 : (u.progress ?? 0) * 100);
-  /** Weighted by size, like the ring for uploads from this browser. */
+  /** Weighted by size, like the ring for uploads from this browser. Without those that wait for another try. */
   const overallPct = computed(() => {
-    const total = moving.value.reduce((s, u) => s + Math.max(u.bytes, 1), 0);
-    return total ? moving.value.reduce((s, u) => s + Math.max(u.bytes, 1) * pctOf(u), 0) / total : 100;
+    const going = moving.value.filter((u) => !u.retryAt);
+    const total = going.reduce((s, u) => s + Math.max(u.bytes, 1), 0);
+    return total ? going.reduce((s, u) => s + Math.max(u.bytes, 1) * pctOf(u), 0) / total : 100;
   });
 
   async function check() {
