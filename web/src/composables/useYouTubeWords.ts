@@ -26,8 +26,12 @@ const same = (a: string, b: string) => a.replace(/\s+/g, " ").trim() === b.repla
  * fields once somebody or AI filled them is only replaced after Keep. Without AI they hold the video's own title and caption.
  *
  * `readable`: there is a caption or description. `settled`: it is saved, so writing may start without a press.
+ *
+ * `shared` (a movie's page, Figma 107): the video goes up with the movie's own title, caption and hashtags until the
+ * person gives YouTube words of its own. Until then AI writes the tags and other titles only, and nothing is cut to fit:
+ * what YouTube won't take is said instead.
  */
-export function useYouTubeWords(target: () => WordsFor | null, source: () => { title: string; text: string; readable: boolean; settled: boolean }) {
+export function useYouTubeWords(target: () => WordsFor | null, source: () => { title: string; text: string; readable: boolean; settled: boolean }, opts: { shared?: boolean } = {}) {
   const store = useAppStore();
   const aiReady = useAiReady("text", () => target()?.pageId ?? null);
   const kept = reactive(new Map<string, Edits>());
@@ -37,6 +41,9 @@ export function useYouTubeWords(target: () => WordsFor | null, source: () => { t
   });
   const none = ref(blank());
   const edits = computed(() => (key.value && kept.get(key.value)) || none.value);
+  /** Per video: YouTube has words of its own. Always so away from a movie's page. */
+  const chose = ref<Record<string, boolean>>({});
+  const own = computed(() => !opts.shared || !!chose.value[key.value ?? ""]);
 
   const state = ref<WordsState>("none");
   const saved = ref<SavedWords | null>(null);
@@ -48,18 +55,21 @@ export function useYouTubeWords(target: () => WordsFor | null, source: () => { t
   let looked = false;
   let running: AbortController | null = null;
 
-  const own = computed(() => forYouTube(source().title, source().text));
+  const plain = (s: string) => s.replace(/[<>]/g, "").trim();
+  const base = computed(() => (opts.shared ? { title: plain(source().title), description: plain(source().text) } : forYouTube(source().title, source().text)));
   const field = <K extends keyof WordsText>(k: K, fallback: () => WordsText[K]) => computed<WordsText[K]>({ get: () => (edits.value[k] as WordsText[K] | null) ?? fallback(), set: (v) => ((edits.value as WordsText)[k] = v) });
-  const title = field("title", () => own.value.title);
-  const description = field("description", () => own.value.description);
+  const title = field("title", () => base.value.title);
+  const description = field("description", () => base.value.description);
   const hashtags = field("hashtags", () => []);
   const tags = field("tags", () => []);
   const touched = computed(() => Object.values(edits.value).some((v) => v !== null));
   /** The caption is another one than the words were written from. */
   const outdated = computed(() => !!saved.value && !same(saved.value.from.text, source().text));
 
+  /** With the movie's own words, only the tags are AI's. */
   function fill(w: SavedWords) {
-    Object.assign(edits.value, { title: w.title, description: w.description, hashtags: [...w.hashtags], tags: [...w.tags] });
+    if (own.value) Object.assign(edits.value, { title: w.title, description: w.description, hashtags: [...w.hashtags], tags: [...w.tags] });
+    else edits.value.tags = [...w.tags];
   }
 
   async function look() {
@@ -79,6 +89,8 @@ export function useYouTubeWords(target: () => WordsFor | null, source: () => { t
       looked = true;
       saved.value = words;
       if (words) {
+        // Words kept before the movie's own could be used are YouTube's own.
+        if (opts.shared && !(at in chose.value)) chose.value[at] = !words.follows;
         if (!touched.value) fill(words);
         state.value = "ready";
       } else {
@@ -102,7 +114,8 @@ export function useYouTubeWords(target: () => WordsFor | null, source: () => { t
     if (budget?.level === "over" && budget.whenOver === "pause") return void (state.value = "budget");
     const ctl = (running = new AbortController());
     const mine = () => running === ctl;
-    const over = touched.value;
+    const follows = !own.value;
+    const over = !follows && touched.value;
     next.value = null;
     reason.value = "";
     startedAt.value = Date.now();
@@ -115,6 +128,7 @@ export function useYouTubeWords(target: () => WordsFor | null, source: () => { t
           text: source().text,
           ...(change.value.trim() && { change: change.value.trim() }),
           ...(over && { current: { title: title.value, description: description.value, hashtags: hashtags.value, tags: tags.value } }),
+          ...(follows && { follows: true }),
         },
         ctl.signal,
       );
@@ -158,6 +172,36 @@ export function useYouTubeWords(target: () => WordsFor | null, source: () => { t
     next.value = null;
     state.value = saved.value ? "ready" : "none";
   }
+  /** "Own words" and back. Going back keeps the tags; the words AI wrote for YouTube stay kept for another time. */
+  function setOwn(on: boolean) {
+    const at = key.value;
+    const t = target();
+    if (!opts.shared || own.value === on) return;
+    const ctl = running;
+    running = null;
+    ctl?.abort();
+    chose.value[at ?? ""] = on;
+    next.value = null;
+    change.value = reason.value = "";
+    if (on) {
+      if (saved.value) fill(saved.value);
+    } else Object.assign(edits.value, { title: null, description: null, hashtags: null });
+    if (state.value !== "loading") state.value = saved.value ? "ready" : "none";
+    if (!saved.value || !t) return;
+    if (on) delete saved.value.follows;
+    else saved.value.follows = true;
+    // If this fails, only the next visit starts from the other one.
+    void youtubeApi.followWords(t, !on).catch(() => undefined);
+  }
+  /** The titles AI wrote, to swap in for the movie's own. */
+  const titles = computed(() => (saved.value ? [saved.value.title, ...saved.value.others].filter((t, i, all) => t.trim() && all.indexOf(t) === i) : []));
+  /** `from` takes the place of `to` among them, so it can be had back. */
+  function swapTitle(to: string, from: string) {
+    if (!saved.value) return;
+    const all = [saved.value.title, ...saved.value.others].map((t) => (t === to ? from.trim() : t)).filter((t) => t);
+    saved.value.title = all[0] ?? to;
+    saved.value.others = all.slice(1);
+  }
   /** Forgets what was typed, for a form that starts afresh each time it opens. */
   const reset = () => kept.clear();
 
@@ -183,6 +227,8 @@ export function useYouTubeWords(target: () => WordsFor | null, source: () => { t
     if (state.value === "writing") return "AI is writing the YouTube text. Stop it to use your own.";
     if (state.value === "review") return "Keep or undo the new YouTube text.";
     if (tagsLength(tags.value) > TAGS_MAX) return `The YouTube tags are over ${TAGS_MAX} characters.`;
+    if (!own.value && tooLong.value.title) return `The title has ${[...title.value.trim()].length} characters and YouTube takes ${TITLE_MAX}. Shorten it, or give YouTube its own words.`;
+    if (!own.value && tooLong.value.description) return "The caption is too long for YouTube. Shorten it, or give YouTube its own words.";
     return askProblem(title.value, fullDescription.value, choices);
   };
   const tooLong = computed(() => ({
@@ -190,5 +236,5 @@ export function useYouTubeWords(target: () => WordsFor | null, source: () => { t
     description: bytesOf(fullDescription.value) > DESCRIPTION_MAX_BYTES,
     tags: tagsLength(tags.value) > TAGS_MAX,
   }));
-  return { state, saved, next, change, startedAt, reason, late, title, description, hashtags, tags, touched, outdated, readable: computed(() => source().readable), tooLong, fullDescription, problem, write, stop, keep, undo, reset };
+  return { state, saved, next, change, startedAt, reason, late, title, description, hashtags, tags, touched, outdated, readable: computed(() => source().readable), tooLong, fullDescription, own, titles, problem, write, stop, keep, undo, reset, setOwn, swapTitle };
 }

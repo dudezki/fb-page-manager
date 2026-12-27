@@ -1562,6 +1562,34 @@ test("a changed version replaces the kept one only after the person keeps it", {
   ai.words = null;
 });
 
+test("a movie that keeps its own words on YouTube says so, until YouTube gets words of its own", { skip }, async () => {
+  await connect();
+  const id = await movie();
+  const at = (method: string, url: string, body?: object, who = "owner") => call(who, method, url, body);
+  const kept = async () => (await at("GET", wordsAt(`?movie=${id}`))).body.words;
+  const follow = (follows: boolean, who = "owner") => at("PUT", wordsAt("/follows"), { movie: id, follows }, who);
+  ai.words = WRITTEN;
+  assert.equal((await follow(true)).status, 200, "nothing kept yet, nothing to remember");
+  assert.equal(await kept(), null);
+  // Written for the shared words: kept at once, even with text on the screen.
+  const w = (await at("POST", wordsAt(), { movie: id, title: "T", text: "Caption", follows: true, current: { title: "T", description: "Caption", hashtags: [], tags: ["mine"] } })).body.words;
+  assert.equal(w.follows, true);
+  assert.deepEqual(await kept(), w);
+  assert.equal((await follow(false, "helper")).status, 403);
+  assert.notEqual((await follow(false, "stranger")).status, 200);
+  assert.equal((await at("PUT", wordsAt("/follows"), { movie: id })).status, 400);
+  assert.equal((await kept()).follows, true, "a refusal changes nothing");
+  assert.equal((await follow(false)).status, 200);
+  assert.equal("follows" in (await kept()), false, "own words now");
+  assert.equal((await kept()).title, w.title, "the words themselves stay");
+  assert.equal((await follow(true)).status, 200);
+  assert.equal((await kept()).follows, true);
+  // Words written for YouTube itself are its own.
+  assert.equal("follows" in (await at("POST", wordsAt(), { movie: id, title: "T", text: "Caption" })).body.words, false);
+  assert.equal("follows" in (await kept()), false);
+  ai.words = null;
+});
+
 test("the YouTube words don't wait for the model to think, and say when it took too long", { skip }, async () => {
   await connect();
   const write = () => call("owner", "POST", wordsAt(), { video: "4002", title: "T", text: "Caption" });

@@ -38,7 +38,7 @@ const line = computed((): { text: string; icon: "sparkles" | "check" | "alert"; 
     default:
       // The movie page's column is narrow: the short label keeps the button on the same row.
       if (!w.readable) return { ...quiet, text: props.posted ? "This video has no caption to read" : "Write a caption or description first" };
-      return { ...quiet, text: !w.follows ? "Your own caption" : w.hasText ? (props.posted ? "From the Facebook caption" : "From Facebook") : "No caption yet", action: "Write for Instagram" };
+      return { ...quiet, text: !w.follows ? "Your own caption" : w.hasText ? (props.posted ? "From the Facebook caption" : "The shared caption") : "No caption yet", action: "Write for Instagram" };
   }
 });
 const length = computed(() => captionLength(w.next?.caption ?? w.caption));

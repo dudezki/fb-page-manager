@@ -109,6 +109,18 @@ export function useInstagramWords(
     now.value = saved.value ? "ready" : "none";
   }
 
+  /** Back to the movie's own caption: what AI wrote for Instagram is no longer kept, so it doesn't come back by itself. */
+  function forget() {
+    const ctl = running;
+    running = null;
+    ctl?.abort();
+    saved.value = next.value = null;
+    change.value = reason.value = "";
+    if (now.value !== "loading") now.value = "none";
+    const t = target();
+    if (t) void instagramApi.dropCaption(t).catch(() => undefined);
+  }
+
   watch(key, look, { immediate: true });
   onBeforeUnmount(() => {
     const ctl = running;
@@ -124,5 +136,5 @@ export function useInstagramWords(
     return null;
   });
   const caption = computed({ get: form.get, set: form.set });
-  return { state, saved, next, change, startedAt, reason, late, outdated, caption, follows: computed(form.follows), hasText: computed(() => !!source().text.trim()), readable: computed(() => source().readable), problem, write, stop, keep, undo };
+  return { state, saved, next, change, startedAt, reason, late, outdated, caption, follows: computed(form.follows), hasText: computed(() => !!source().text.trim()), readable: computed(() => source().readable), problem, write, stop, keep, undo, forget };
 }

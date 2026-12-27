@@ -3,7 +3,7 @@ import { captionProblem, instagramApi, unfit, type InstagramAsk } from "../lib/i
 import { useInstagramWords } from "./useInstagramWords";
 
 /**
- * "Also post to Instagram" for the movie being prepared (Figma 95 B, 101 D). Starts on only with automatic sync, which
+ * Instagram in "Post to" for the movie being prepared (Figma 95 B, 101 D, 107). Starts on only with automatic sync, which
  * they turned on in Settings, with their answer about AI filled in; nothing goes up until they confirm the post. The
  * caption starts from the Facebook one and follows it until they change it or keep one AI wrote (Figma 102 B). What the person chose belongs to that movie
  * alone, and comes back when Facebook refuses the post.
@@ -15,7 +15,9 @@ export function useInstagramCopy(
   movie: () => { id: string; failed: boolean; title: string; text: string; readable: boolean; savedFor: string | null; durationSec: number | null; videoBytes: number | null; hasThumbnail: boolean },
   pageId: () => string | null,
 ) {
-  const chosen = new Map<string, { accountId: string; on: boolean; caption: string | null; aiGenerated: boolean | null }>();
+  const chosen = new Map<string, { accountId: string; on: boolean; caption: string | null; aiGenerated: boolean | null; separate: boolean }>();
+  /** They asked for a caption of Instagram's own, changed yet or not. */
+  const separate = ref(false);
   const on = ref(false);
   /** Their own words; null while it follows the Facebook caption. */
   const own = ref<string | null>(null);
@@ -29,6 +31,7 @@ export function useInstagramCopy(
     // Trying a refused post again: the last answer counts, not automatic sync.
     on.value = !!a && !a.needsReconnect && (mine?.on ?? (a.autoSync && !movie().failed));
     own.value = mine?.caption ?? null;
+    separate.value = mine?.separate ?? false;
     aiGenerated.value = mine?.aiGenerated ?? a?.aiGenerated ?? null;
     if (!a || mine || !movie().failed || !movie().id) return;
     const last = await instagramApi.copy(movie().id).catch(() => null);
@@ -45,7 +48,18 @@ export function useInstagramCopy(
     if (part.on !== undefined) on.value = part.on;
     if (part.caption !== undefined) own.value = part.caption === movie().text ? null : part.caption;
     if (part.aiGenerated !== undefined) aiGenerated.value = part.aiGenerated;
-    chosen.set(movie().id, { accountId: a.id, on: on.value, caption: own.value, aiGenerated: aiGenerated.value });
+    chosen.set(movie().id, { accountId: a.id, on: on.value, caption: own.value, aiGenerated: aiGenerated.value, separate: separate.value });
+  }
+  /** Instagram has a caption of its own: asked for, or one that differs (a caption AI wrote for it and they kept). */
+  const ownWords = computed(() => separate.value || own.value !== null);
+  /** "Own words" and "Use the shared caption". */
+  function setOwn(to: boolean) {
+    separate.value = to;
+    if (!to) {
+      own.value = null;
+      words.forget();
+    }
+    choose({});
   }
 
   const active = computed(() => on.value && !!account() && !account()!.needsReconnect && !reason.value);
@@ -64,5 +78,5 @@ export function useInstagramCopy(
   });
   /** What to send with the post: never undefined, so what the screen shows is what happens. */
   const ask = computed<InstagramAsk | null>(() => (active.value && !problem.value ? { accountId: account()!.id, caption: caption.value.trim(), aiGenerated: aiGenerated.value! } : null));
-  return { account: computed(account), on, words, aiGenerated, cover, reason, problem, ask, choose };
+  return { account: computed(account), on, active, ownWords, words, aiGenerated, cover, reason, problem, ask, choose, setOwn };
 }

@@ -21,12 +21,19 @@ export interface SavedWords extends Words {
   model: string;
   costUsd: number | null;
   prompt: string;
+  /**
+   * The video goes up with the movie's own title, caption and hashtags (Figma 107): of these words only the tags and
+   * the other titles are used. Left out: YouTube has words of its own, as every video did before.
+   */
+  follows?: true;
 }
 export interface WordsRequest {
   title: string;
   text: string;
   change?: string;
   current?: Material["current"];
+  /** Written for a video that keeps the movie's own words. Kept at once: nothing of the person's is replaced by it. */
+  follows?: boolean;
 }
 
 /** The movie behind it, if any: a video posted from here shares its movie's words. */
@@ -89,9 +96,9 @@ export async function writeWords(f: WordsFor, ask: WordsRequest, stop?: AbortSig
     { name: page?.name ?? "", rules: page?.captionRules ?? [], settings },
   );
   const { words, model, costUsd } = await ask_(f.pageId, settings, system, prompt, stop);
-  const saved: SavedWords = { ...words, from: { title: ask.title, text: ask.text }, model, costUsd, prompt: `${system}\n\n${prompt}` };
+  const saved: SavedWords = { ...words, from: { title: ask.title, text: ask.text }, model, costUsd, prompt: `${system}\n\n${prompt}`, ...(ask.follows && { follows: true as const }) };
   // With text of the person's own on the screen (`current`), it only replaces that after they keep it.
-  const into = ask.current ? "next" : "words";
+  const into = ask.current && !ask.follows ? "next" : "words";
   await q(
     `INSERT INTO youtube_words (workspace_id, page_id, ${s.column}, ${into}) VALUES ($1, $2, $3, $4)
      ON CONFLICT (page_id, ${s.column}) WHERE ${s.column} IS NOT NULL DO UPDATE SET ${into} = EXCLUDED.${into}, ${into === "words" ? "next = NULL, " : ""}updated_at = now()`,
@@ -105,6 +112,16 @@ export async function keepWords(f: WordsFor): Promise<void> {
   const s = await subject(f);
   const r = await q(`UPDATE youtube_words SET words = next, next = NULL, updated_at = now() WHERE page_id = $1 AND ${s.column} = $2 AND workspace_id = $3 AND next IS NOT NULL RETURNING id`, [f.pageId, s.id, currentWorkspace()]);
   if (!r.length) throw new YouTubeError("There is no new version to keep.", 409);
+}
+
+/** Whether the video uses the movie's own words on YouTube, or the ones kept here. Nothing to remember where none are kept. */
+export async function followWords(f: WordsFor, follows: boolean): Promise<void> {
+  const s = await subject(f);
+  await q(
+    `UPDATE youtube_words SET words = CASE WHEN $4 THEN words || '{"follows": true}'::jsonb ELSE words - 'follows' END, next = NULL, updated_at = now()
+     WHERE page_id = $1 AND ${s.column} = $2 AND workspace_id = $3 AND words IS NOT NULL`,
+    [f.pageId, s.id, currentWorkspace(), follows],
+  );
 }
 
 /** What a video on the channel says now, and what its owner adds about it. */
