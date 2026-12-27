@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import { RouterLink, type RouteLocationRaw } from "vue-router";
 import { ApiError } from "../../api";
 import { num } from "../../format";
@@ -170,6 +170,13 @@ async function improve() {
   }
 }
 const keep = (f: SeoField) => (open.value = open.value.filter((x) => x !== f));
+const checkText = ref<HTMLElement | null>(null);
+/** Keeps every change still shown. Its button goes with them, so the focus moves to the score they left, not to a button a second Enter would press. */
+async function keepAll() {
+  open.value = [];
+  await nextTick();
+  checkText.value?.focus({ preventScroll: true });
+}
 function undo(f: SeoField) {
   const b = before.value;
   if (!b) return;
@@ -343,7 +350,7 @@ const figures = computed(() => [
             <button type="button" class="btn shrink-0 bg-bad/15 font-medium text-bad hover:bg-bad/25 max-md:h-[44px]" @click="stopper?.abort()">Stop</button>
           </template>
           <template v-else>
-            <div class="min-w-0 flex-1" role="status">
+            <div ref="checkText" class="min-w-0 flex-1 outline-none" role="status" tabindex="-1">
               <p class="text-small font-medium">Search check: {{ before ? `${before.score} → ${check.score}` : check.good ? "good" : "needs work" }}</p>
               <p class="text-cap" :class="ai === 'failed' ? 'text-bad' : 'text-fg-3'" :role="ai === 'failed' ? 'alert' : undefined">
                 <template v-if="ai === 'failed'">{{ aiError }}</template>
@@ -372,6 +379,10 @@ const figures = computed(() => [
           <textarea v-model="tell" rows="2" maxlength="500" class="field mt-1.5 w-full resize-none" :disabled="saving || ai === 'working'" placeholder="What it shows, who is in it, where it is" />
           <span class="mt-1 block text-cap text-fg-3">It reads the words. It doesn’t watch the video.</span>
         </label>
+        <p v-if="open.length > 1" class="flex items-center justify-between gap-3 border-t border-line pt-3 text-small">
+          <span class="tnum text-fg-2">{{ open.length }} changes to check</span>
+          <button type="button" class="btn btn-secondary max-md:h-[44px]" :disabled="saving || ai === 'working'" @click="keepAll"><Icon name="check" :size="14" /> Keep all</button>
+        </p>
 
         <WordsDiff v-if="before && open.includes('title')" label="YouTube title" :count="counts.title" :before="before.title" :after="title" :disabled="saving" @keep="keep('title')" @undo="undo('title')" />
         <div v-else>
