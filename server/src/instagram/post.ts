@@ -24,6 +24,7 @@ const UPLOAD_ROOM_MS = 150_000; // an upload isn't started with less time left t
 const UPLOAD_TIMEOUT_MS = 200_000;
 const LEASE = "interval '6 minutes'"; // longer than a function can run
 const MAX_TRIES = 8;
+const MAX_CHECKS = 16;
 const COVER_MAX_BYTES = 8 * 1024 ** 2;
 const COVER_LINK_SECONDS = 60 * 60;
 
@@ -214,12 +215,24 @@ async function transfer(r: Row, b: Batch | null, deadline: number): Promise<void
   const progress = progressOf(r, bytes);
   try {
     const video = r.source === "facebook" ? await readFacebook(r.page, r.fb_video_id!, 0, bytes - 1, bytes, progress.read) : await readBuffer(storedAt(r, b)!, progress.read);
-    await send(r, token, video, progress.sent);
+    await send(r, token, video, progress.sent).catch((e: unknown) => {
+      if (!mayHaveArrived(e)) throw e;
+      report(r, e); // then on, as after a good answer: the container knows
+    });
   } finally {
     await progress.end();
   }
   await save(r, `status = 'processing', attempts = 0, next_try_at = now() + interval '30 seconds', ${RELEASE}`);
 }
+
+/**
+ * With longer videos Instagram's upload host gives up on its own answer after about 35 s and says "Request processing
+ * failed, not retriable", although it has the file and often prepares it all the same. Meta doesn't document it; other
+ * developers found it in October to December 2026, and so did we. Sending again only repeats it, so the container is asked instead.
+ */
+const mayHaveArrived = (e: unknown): e is GraphError => e instanceof GraphError && e.httpStatus === 400 && e.code === null && e.upload?.type === "ProcessingFailedError" && !reasonIn(e.message);
+const report = (r: Row, e: GraphError) =>
+  console.warn(JSON.stringify({ event: "instagram_post_problem", batch: r.batch_id ?? r.fb_video_id, at: r.status, status: e.httpStatus, code: e.code, subcode: e.subcode, ...e.upload, said: e.message.slice(0, 200) }));
 
 async function send(r: Row, token: string, video: ArrayBuffer | Blob, onSent: (bytes: number) => void) {
   const size = video instanceof Blob ? video.size : video.byteLength;
@@ -246,6 +259,8 @@ async function followUp(r: Row): Promise<void> {
     throw new Ends(why?.say ?? "Instagram couldn't prepare this video.", why?.final ?? false);
   }
   if (c.status_code === "EXPIRED") throw new Ends("Instagram didn't finish preparing the video in time.");
+  // About two hours of asking. Nothing was published, so trying again can't post twice.
+  if (c.status_code !== "FINISHED" && r.attempts >= MAX_CHECKS) throw new Ends("Instagram didn't finish preparing the video in time.");
   if (c.status_code !== "FINISHED") return save(r, `attempts = attempts + 1, next_try_at = now() + LEAST(10, 1 + attempts) * interval '1 minute', ${RELEASE}`);
 
   // From here on the Reel may be up even if no answer comes, so it is never simply started over.
@@ -325,7 +340,7 @@ async function settle(r: Row, problem: unknown): Promise<void> {
   const e = why instanceof GraphError && (why.isTokenProblem || why.isPermission) ? why : problem;
   if (e instanceof Ends) return save(r, `status = $3, error = $4, note = NULL, ${RELEASE}`, [e.final ? "refused" : "failed", e.message]);
   if (e instanceof GraphError) {
-    console.warn(JSON.stringify({ event: "instagram_post_problem", batch: r.batch_id ?? r.fb_video_id, at: r.status, status: e.httpStatus, code: e.code, subcode: e.subcode, ...e.upload, said: e.message.slice(0, 200) }));
+    report(r, e);
     // Settings and the movie ask for a reconnect; the claim skips the account until a check finds it again.
     if (e.isTokenProblem || e.isPermission) {
       await q("UPDATE instagram_accounts SET lost_at = COALESCE(lost_at, now()), lost_reason = $2 WHERE page_id = $1", [r.page, e.isTokenProblem ? "Facebook refused the Page's token." : "The Page's token can no longer post to Instagram."]);

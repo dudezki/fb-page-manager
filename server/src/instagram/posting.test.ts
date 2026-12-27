@@ -55,7 +55,7 @@ let meta: {
   becomes: { state: string; status?: string };
   createError: { code: number; subcode?: number; message: string } | null;
   /** What the upload host answers instead of taking the file. */
-  uploadFails: { status?: number; retriable?: boolean; message: string; container?: string } | null;
+  uploadFails: { status?: number; retriable?: boolean; type?: string; message: string; container?: string } | null;
   /** Runs while Instagram takes the file. */
   duringUpload: (() => Promise<void>) | null;
   published: string[];
@@ -108,7 +108,8 @@ async function standIn(input: unknown, init?: RequestInit): Promise<Response> {
     assert.ok(c, `an upload goes to a container Instagram made: ${url.pathname}`);
     assert.equal(headers.get("offset"), "0");
     if (meta.uploadFails?.container) c.status = meta.uploadFails.container;
-    if (meta.uploadFails) return Response.json({ debug_info: { retriable: meta.uploadFails.retriable, type: "ProcessingFailedError", message: meta.uploadFails.message } }, { status: meta.uploadFails.status ?? 400 });
+    if (meta.uploadFails?.type === "ProcessingFailedError") Object.assign(c, meta.becomes);
+    if (meta.uploadFails) return Response.json({ debug_info: { retriable: meta.uploadFails.retriable, type: meta.uploadFails.type ?? "SomeError", message: meta.uploadFails.message } }, { status: meta.uploadFails.status ?? 400 });
     c.bytes = (await new Response(init!.body as ArrayBuffer).arrayBuffer()).byteLength;
     await meta.duringUpload?.();
     assert.equal(headers.get("file_size"), String(c.bytes));
@@ -440,6 +441,41 @@ test("the ring hears how far the upload is, and only while it uploads", { skip }
   assert.ok(seen!.progress > 0 && seen!.progress <= 1, String(seen!.progress));
   assert.partialDeepStrictEqual(await ring(), { status: "processing", progress: null });
   assert.equal((await row(id))!.progress, null);
+});
+
+test("a long video Instagram calls failed is not sent again: its container is asked, and it goes up once", { skip }, async () => {
+  const id = await movie();
+  await post(id, ask());
+  meta.uploadFails = { type: "ProcessingFailedError", retriable: false, message: "Request processing failed" };
+  meta.becomes = { state: "IN_PROGRESS" };
+  await cron();
+  assert.partialDeepStrictEqual(await copy(id), { status: "processing", error: null, retryAt: null });
+  meta.containers[0]!.state = "FINISHED";
+  await cron();
+  assert.partialDeepStrictEqual(await copy(id), { status: "done", error: null });
+  assert.deepEqual([meta.containers.length, meta.published], [1, [meta.containers[0]!.id]]);
+});
+
+test("a long video Instagram really couldn't prepare ends, with a way to try again", { skip }, async () => {
+  const id = await movie();
+  await post(id, ask());
+  meta.uploadFails = { type: "ProcessingFailedError", retriable: false, message: "Request processing failed" };
+  meta.becomes = { state: "ERROR", status: "Error: unknown" };
+  await cron();
+  await cron();
+  assert.partialDeepStrictEqual(await copy(id), { status: "failed", canRetry: true, error: "Instagram couldn't prepare this video." });
+  assert.deepEqual([meta.containers.length, meta.published.length], [1, 0]);
+});
+
+test("one that Instagram never finishes preparing ends instead of waiting for days", { skip }, async () => {
+  const id = await movie();
+  await post(id, ask());
+  meta.becomes = { state: "IN_PROGRESS" };
+  await cron();
+  await q("UPDATE instagram_posts SET attempts = 16");
+  await cron();
+  assert.partialDeepStrictEqual(await copy(id), { status: "failed", canRetry: true, error: "Instagram didn't finish preparing the video in time." });
+  assert.equal(meta.published.length, 0);
 });
 
 test("a lost answer to publishing never posts twice", { skip }, async () => {
