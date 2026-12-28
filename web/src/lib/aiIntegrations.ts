@@ -9,7 +9,7 @@ export interface Tool {
   title: string;
   scope: Scope;
   /** This permission is enough too. */
-  or?: Scope;
+  or?: Scope[];
   limit?: string;
 }
 export interface Connection {

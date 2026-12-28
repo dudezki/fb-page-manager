@@ -26,3 +26,9 @@ CREATE TABLE IF NOT EXISTS ai_uploads (
 );
 CREATE INDEX IF NOT EXISTS ai_uploads_age ON ai_uploads (created_at);
 `;
+
+/** Images can be sent the same way. Only allows one more value; no row changes. */
+export const aiImageUploadsMigration = `
+ALTER TABLE ai_uploads DROP CONSTRAINT IF EXISTS ai_uploads_format_check;
+ALTER TABLE ai_uploads ADD CONSTRAINT ai_uploads_format_check CHECK (format IN ('reel','video','image'));
+`;

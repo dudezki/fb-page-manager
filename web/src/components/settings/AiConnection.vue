@@ -72,7 +72,7 @@ function setPage(id: string, box: HTMLInputElement) {
 }
 
 const open = ref<Scope | null>(null);
-const toolsOf = (s: Scope) => props.overview.tools.filter((t) => t.scope === s || t.or === s);
+const toolsOf = (s: Scope) => props.overview.tools.filter((t) => t.scope === s || t.or?.includes(s));
 function count(s: Scope) {
   const all = toolsOf(s);
   const on = all.filter((t) => !now.value.toolsOff.includes(t.name)).length;

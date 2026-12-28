@@ -63,8 +63,13 @@ export async function saveMedia(c: Connection, kind: "image" | "video", address:
 async function save(c: Connection, kind: "image" | "video", address: string): Promise<Media> {
   const image = kind === "image";
   const bytes = await fetcher(address, { maxBytes: image ? MAX_IMAGE_BYTES : MAX_AI_VIDEO_BYTES, timeoutMs: image ? 30_000 : 90_000, redirects: 3 });
+  return keep(c, kind, bytes);
+}
+
+/** Keeps bytes that already arrived, as a file of their own for one request. */
+export async function keep(c: Connection, kind: "image" | "video", bytes: Buffer): Promise<Media> {
   const mime = mediaType(kind, bytes);
-  if (!mime) throw new MediaError(image ? "Facebook takes JPEG or PNG photos, and this file is neither." : "The video must be an MP4 file.");
+  if (!mime) throw new MediaError(kind === "image" ? "Facebook takes JPEG or PNG photos, and this file is neither." : "The video must be an MP4 file.");
   const id = randomUUID();
   const path = `ai-media/${id}.${mime.split("/")[1]}`;
   const sha256 = createHash("sha256").update(bytes).digest("hex");

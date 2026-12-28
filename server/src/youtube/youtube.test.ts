@@ -2156,6 +2156,79 @@ test("a file that was never finished is deleted after a day, and one that became
   assert.match((await (await aiApp({ scopes: ["pages:read", "youtube:read"] })).use("start_upload", { title: "F", file_name: "f.mp4", size_bytes: 9, format: "reel" })).text, /isn't allowed/);
 });
 
+test("an image is sent with a signed link too, and serves as a thumbnail exactly as it was approved", { skip }, async () => {
+  await wide();
+  google.library = [{ id: "vid-12345", title: "The Last Boat" }];
+  // Managing is enough for an image, but not for a video.
+  const c = await aiApp({ scopes: ["pages:read", "youtube:read", "youtube:manage"] });
+  const about = { file_type: "png", file_name: "Cover art.png", size_bytes: PNG.length };
+  assert.match((await c.use("start_upload", { title: "F", file_name: "f.mp4", size_bytes: 9, format: "video" })).text, /may only send images/);
+  assert.match((await c.use("start_upload", { ...about, size_bytes: 11 * 1024 ** 2 })).text, /up to 10 MB/);
+  assert.match((await (await aiApp({ scopes: ["pages:read", "youtube:read"] })).use("start_upload", about)).text, /isn't allowed/);
+  assert.match((await (await aiApp()).use("start_upload", { file_name: "f.mp4", size_bytes: 9 })).text, /needs `title` and `format`/);
+
+  const start = (await c.use("start_upload", about)).out;
+  assert.deepEqual(start.headers, { "Content-Type": "image/png" });
+  const put = (bytes: Buffer) => fetch(start.url, { method: "PUT", headers: start.headers, body: new Uint8Array(bytes) });
+  const finish = () => c.use("finish_upload", { transfer_id: start.transfer_id });
+  assert.match((await finish()).text, /hasn't arrived/);
+  await put(PNG.subarray(0, 20));
+  assert.match((await finish()).text, /20 of 68 bytes/);
+  await put(Buffer.alloc(PNG.length, 1));
+  assert.match((await finish()).text, /must be a JPEG or PNG/);
+  await put(PNG);
+  const done = await finish();
+  assert.deepEqual([done.out.type, done.out.bytes, done.out.upload_id], ["image/png", PNG.length, undefined], done.text);
+  assert.equal((await finish()).out.image_id, done.out.image_id, "asked twice, the same image");
+  assert.deepEqual(await q("SELECT 1 FROM batches"), [], "an image is no movie");
+
+  // Only its own connection and its own Page may use it, and only one image goes into a thumbnail.
+  const set = { youtube_id: "vid-12345", image_id: done.out.image_id };
+  assert.match((await (await aiApp()).use("youtube_set_thumbnail", set)).text, /no such image/);
+  await q("UPDATE ai_uploads SET page_id = $1", [PAGE2]);
+  assert.match((await c.use("youtube_set_thumbnail", set)).text, /no such image/);
+  await q("UPDATE ai_uploads SET page_id = $1", [PAGE]);
+  assert.match((await c.use("youtube_set_thumbnail", { ...set, image_url: "https://files.example/t.png" })).text, /Give one of/);
+
+  const p = await c.use("youtube_set_thumbnail", set);
+  assert.equal(p.out.status, "waiting", p.text);
+  assert.deepEqual(google.thumbnails, [], "nothing before the yes");
+  // The link still works, but what was approved is a copy.
+  await put(Buffer.concat([PNG.subarray(0, 8), Buffer.alloc(60, 9)]));
+  const [m] = await q<{ path: string }>("SELECT path FROM ai_media");
+  assert.deepEqual(files.get(m!.path)!.bytes, PNG);
+  assert.equal((await c.use("confirm_action", { approval_id: p.out.approval_id, tool: "youtube_set_thumbnail" })).out.status, "done");
+  assert.deepEqual(google.thumbnails, ["vid-12345"]);
+
+  // After a day it is gone, file and row.
+  const { cleanUploads } = await import("../aiApps/uploads.js");
+  await q("UPDATE ai_uploads SET created_at = now() - interval '25 hours'");
+  assert.match((await c.use("youtube_set_thumbnail", set)).text, /more than a day old/);
+  await cleanUploads();
+  assert.deepEqual([[...files.keys()].filter((k) => k.startsWith("ai-uploads/")), await q("SELECT 1 FROM ai_uploads")], [[], []]);
+});
+
+test("when storage doesn't answer, finish_upload says what to do, and trying again makes one movie", { skip }, async () => {
+  const c = await aiApp();
+  const start = (await c.use("start_upload", { title: "Film", file_name: "film.mp4", size_bytes: FILM.length, format: "reel" })).out;
+  await fetch(start.url, { method: "PUT", headers: start.headers, body: new Uint8Array(FILM) });
+  const finish = () => c.use("finish_upload", { transfer_id: start.transfer_id });
+  const working = globalThis.fetch;
+  try {
+    // What Node throws when no address answers: an error without any words.
+    globalThis.fetch = async () => { throw new AggregateError([], ""); };
+    const r = await finish();
+    assert.ok(r.error);
+    assert.match(r.text, /isn't lost: call finish_upload again with the same transfer_id/);
+  } finally {
+    globalThis.fetch = working;
+  }
+  const [a, b] = [await finish(), await finish()];
+  assert.ok(a.out.upload_id, a.text);
+  assert.equal(a.out.upload_id, b.out.upload_id);
+  assert.equal((await one<{ n: number }>("SELECT count(*)::int AS n FROM batches"))!.n, 1);
+});
+
 test("a movie for YouTube alone can have a time, be stopped, and is refused once it changed", { skip }, async () => {
   await connect();
   const c = await aiApp();
