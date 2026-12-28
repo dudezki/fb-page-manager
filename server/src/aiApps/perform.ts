@@ -1,5 +1,6 @@
 import { waitUntil } from "@vercel/functions";
 import type { User } from "../auth.js";
+import { deleteBlobs } from "../batches/media.js";
 import { createBatch, getBatch, updateBatch, type Batch } from "../batches/repository.js";
 import { config } from "../config.js";
 import { one, q } from "../db.js";
@@ -11,9 +12,13 @@ import { InboxError } from "../inbox/sync.js";
 import { cancelSchedule, createDraft, getPhotoPost, publishDraft, scheduleDraft, updateDraft } from "../studio/photoPosts.js";
 import { addPostPhoto, StudioError } from "../studio/studio.js";
 import { inWorkspace } from "../workspace.js";
+import { GoogleError, YouTubeError } from "../youtube/google.js";
+import { getCopy, type YouTubeAsk } from "../youtube/plan.js";
 import { claim, finish, getAction, note, type Action } from "./actions.js";
 import { AiToolError, commentOnPage, onPage, pageToken } from "./facebook.js";
 import { sendReply } from "./messages.js";
+import { onYouTube } from "./catalog.js";
+import { YOUTUBE_WORK } from "./youtube.js";
 import { handOver, mediaBytes, MediaError, mediaOf } from "./media.js";
 
 /** Carries out what a person approved, from what was written down when it was proposed, never from what the app says later. */
@@ -38,7 +43,12 @@ const feedPost: Work = async (a, user) => {
 };
 
 const VIDEO_BUDGET_MS = 130_000; // the last round may take 150 s more, inside the function's 300 s
-const movieResult = (b: Batch): Result => ({
+async function movieResult(b: Batch): Promise<Result> {
+  // It is posted either way: YouTube's part is only added where it can be read.
+  const copy = await getCopy(b.id).catch(() => null);
+  return { ...postedMovie(b), ...(copy ? { youtube: { status: copy.status, url: copy.url, note: copy.note ?? "It goes up by itself once Facebook has the video. youtube_get_upload_status shows how far it is." } } : {}) };
+}
+const postedMovie = (b: Batch): Result => ({
   status: b.status === "scheduled" ? "scheduled" : "published",
   post_id: b.fbVideoId,
   video_id: b.fbVideoId,
@@ -59,14 +69,17 @@ const movie: Work = async (a, user) => {
   const caption = text(a, "message");
   const hashtags = a.input.ai_label === true ? ["#AIGenerated"] : [];
   let videoPath = text(a, "video_path");
-  const thumbPath = text(a, "thumb_path") || null;
+  let thumbPath = text(a, "thumb_path") || null;
+  const files = await mediaOf(user.workspaceId, a.input.media ?? []);
+  const picture = files.find((f) => f.mime.startsWith("image/"));
+  const thumb = picture && { thumbPath: picture.path, thumbName: `thumbnail.${picture.mime.split("/")[1]}` };
   if (!id) {
-    const [file] = await mediaOf(user.workspaceId, a.input.media ?? []);
+    const file = files.find((f) => f.mime === "video/mp4");
     if (!file) throw new AiToolError("There is no video to publish.");
     const made = await createBatch({ title, format, durationSec: null, width: null, height: null, uploadedBy: user.id });
     id = made.id;
     videoPath = file.path;
-    await updateBatch(id, { pageId, videoPath, videoName: `${id}.mp4`, videoBytes: file.bytes, caption, hashtags });
+    await updateBatch(id, { pageId, videoPath, videoName: `${id}.mp4`, videoBytes: file.bytes, caption, hashtags, ...thumb });
     await handOver(file);
   } else {
     // Only a movie that is still the one approved, and that nobody is posting, gets the approved words.
@@ -77,10 +90,18 @@ const movie: Work = async (a, user) => {
       [id, user.workspaceId, pageId, title, caption, JSON.stringify(hashtags), format, videoPath, thumbPath],
     );
     if (!mine.length) throw new AiToolError(MOVIE_CHANGED);
+    if (thumb) {
+      await updateBatch(id, thumb);
+      await deleteBlobs([thumbPath]);
+    }
+  }
+  if (picture) {
+    thumbPath = picture.path;
+    await handOver(picture);
   }
   await note(a.id, { upload_id: id });
   const started = Date.now();
-  let b = await publish(id, at, { pageId, format, videoPath, thumbPath, title, caption });
+  let b = await publish(id, at, { pageId, format, videoPath, thumbPath, title, caption }, (a.input.youtube as YouTubeAsk | undefined) ?? null);
   try {
     while (b.status === "uploading" && Date.now() - started < VIDEO_BUDGET_MS) {
       const next = await continueUpload(id);
@@ -140,6 +161,7 @@ const WORK: Partial<Record<Action["tool"], Work>> = {
     return { status: "published", comment_id: r.id };
   },
   send_message: sendReply,
+  ...YOUTUBE_WORK,
 };
 
 export async function hideComment(pageId: string, id: string, hidden: boolean) {
@@ -150,7 +172,7 @@ export async function hideComment(pageId: string, id: string, hidden: boolean) {
 }
 
 /**
- * Whether nothing was posted, for certain: Facebook said no, or one of our own checks stopped it first. Anything else may
+ * Whether nothing was posted, for certain: Facebook or YouTube said no, or one of our own checks stopped it first. Anything else may
  * have gone through, such as no answer, or our database failing just after Facebook took the post.
  */
 function refused(e: unknown): boolean {
@@ -158,6 +180,8 @@ function refused(e: unknown): boolean {
   for (let x = e; x instanceof Error; x = x.cause) {
     root = x;
     if (x instanceof GraphError) return x.httpStatus < 500 && x.code !== 1 && x.code !== 2; // 1 and 2: Facebook had a problem of its own
+    if (x instanceof GoogleError) return x.outOfQuota || (x.status >= 400 && x.status < 500);
+    if (x instanceof YouTubeError) return x.status !== 502; // 502: YouTube gave no answer
     if (x.name === "TimeoutError" || x.name === "AbortError" || x instanceof TypeError) return false;
   }
   return [AiToolError, MediaError, StudioError, PublishError, ThumbError, InboxError].some((known) => root instanceof known);
@@ -174,7 +198,7 @@ async function work(a: Action, user: User) {
     if (e instanceof StillSending) return;
     const known = refused(e);
     console.warn(JSON.stringify({ event: "ai_action_failed", action: a.id, tool: a.tool, known, error: messageOf(e) }));
-    await finish(a.id, known ? "failed" : "unknown", { error: known ? messageOf(e) : `Facebook didn't confirm this, so it may have gone through. Check the Page before trying again. (${messageOf(e)})` });
+    await finish(a.id, known ? "failed" : "unknown", { error: known ? messageOf(e) : `${onYouTube(a.tool) ? "YouTube didn't confirm this, so it may have gone through. Check the channel" : "Facebook didn't confirm this, so it may have gone through. Check the Page"} before trying again. (${messageOf(e)})` });
     return;
   }
   // Outside the try: if this can't be written down, the request stays "running" and settleLost() calls it unclear.
@@ -208,7 +232,7 @@ export async function settleMovies(budgetMs = 60_000) {
       let b = await getBatch(r.upload_id);
       if (b?.status === "uploading") b = await continueUpload(b.id);
       if (!b) return finish(r.id, "unknown", { error: "The movie was removed from Page Manager. Check the Page." });
-      if (b.status === "published" || b.status === "scheduled") return finish(r.id, "done", { result: movieResult(b) });
+      if (b.status === "published" || b.status === "scheduled") return finish(r.id, "done", { result: await movieResult(b) });
       // A Reel is sent in one go, so one still "uploading" by now was cut off.
       if (b.status !== "uploading" || (b.format === "reel" && r.late)) return finish(r.id, "unknown", { error: b.error ?? "The video didn't finish. Check the Page before trying again." });
     }).catch((e) => console.warn("AI app video failed:", messageOf(e)));

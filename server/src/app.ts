@@ -25,6 +25,7 @@ import { ownPresetRoutes } from "./routes/ownPresets.js";
 import { wardrobeRoutes } from "./routes/wardrobe.js";
 import { MCP_PUBLIC, mcpRoutes } from "./routes/mcp.js";
 import { aiConnectionRoutes } from "./routes/aiConnections.js";
+import { cleanUploads } from "./aiApps/uploads.js";
 import { cleanActions, forgetMessages, settleLost } from "./aiApps/actions.js";
 import { cleanConnections } from "./aiApps/connections.js";
 import { cleanMedia } from "./aiApps/media.js";
@@ -48,7 +49,7 @@ const PUBLIC_PREFIXES = ["/api/webhooks/meta/", "/api/webhooks/motion/"];
 
 /** AI apps: finishes large videos, closes requests whose work was cut off, and deletes messages and files no longer needed. */
 async function aiAppsUpkeep() {
-  for (const [what, job] of [["videos", settleMovies], ["requests", settleLost], ["messages", forgetMessages], ["files", cleanMedia]] as const)
+  for (const [what, job] of [["videos", settleMovies], ["requests", settleLost], ["messages", forgetMessages], ["files", cleanMedia], ["uploads", cleanUploads]] as const)
     await job().catch((e: unknown) => console.warn(`AI apps, ${what}:`, e instanceof Error ? e.message : e));
 }
 

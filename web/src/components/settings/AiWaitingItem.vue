@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, ref } from "vue";
 import { useRouter } from "vue-router";
 import { ago } from "../../format";
 import { ApiError } from "../../api";
-import { aiIntegrationsApi, askOf, clockDay, facebookLink, firstName, wordsOf, type Action, type LoggedAction } from "../../lib/aiIntegrations";
+import { aiIntegrationsApi, askOf, clockDay, firstName, lookAt, picturesOf, platformOf, resultLink, wordsOf, type Action, type LoggedAction } from "../../lib/aiIntegrations";
 import { useAppStore } from "../../stores/app";
 import Icon from "../Icon.vue";
 
@@ -27,8 +27,7 @@ const isReply = computed(() => props.action.tool === "send_message");
 const opened = ref(props.open || (props.primary && isReply.value));
 const whole = computed(() => phone.value || opened.value);
 const ask = computed(() => askOf(props.action));
-/** Videos have no picture to show here. */
-const pictures = computed(() => (["publish_photo", "schedule_post", "update_video_thumbnail"].includes(props.action.tool) ? (props.action.input.media ?? []) : []));
+const pictures = computed(() => picturesOf(props.action));
 
 const missing = ref<number[]>([]);
 
@@ -99,15 +98,16 @@ async function edit() {
   }
 }
 
-const link = computed(() => facebookLink(props.action));
+const link = computed(() => resultLink(props.action));
+const uploading = computed(() => ["youtube_publish_video", "youtube_retry_upload"].includes(props.action.tool));
 const outcome = computed(() => {
   switch (props.action.status) {
     case "done":
-      return { tone: "result-ok", text: isReply.value ? "Sent" : props.action.input.scheduled_for ? "Scheduled" : ask.value.danger ? "Deleted" : "Done" };
+      return { tone: "result-ok", text: isReply.value ? "Sent" : props.action.input.scheduled_for ? "Scheduled" : props.action.tool === "youtube_cancel_upload" ? "Stopped" : ask.value.danger ? "Deleted" : uploading.value ? "On its way to YouTube" : "Done" };
     case "running":
-      return { tone: "text-fg-2", text: "Facebook is still working on it" };
+      return { tone: "text-fg-2", text: `${platformOf(props.action)} is still working on it` };
     case "unknown":
-      return { tone: "text-warn", text: isReply.value ? "May have gone through" : "May have gone through. Check the Page." };
+      return { tone: "text-warn", text: isReply.value ? "May have gone through" : `May have gone through. ${lookAt(props.action).label}.` };
     case "declined":
       return { tone: "text-fg-2", text: "Declined" };
     default:
@@ -127,14 +127,14 @@ const outcome = computed(() => {
       @click="phone || (opened = !opened)"
     >
       <span v-if="pictures.length" class="shrink-0" :class="whole ? 'grid w-full gap-2 md:max-w-[360px]' : ''">
-        <template v-for="(_m, i) in whole ? pictures : pictures.slice(0, 1)" :key="i">
+        <template v-for="(n, i) in whole ? pictures : pictures.slice(0, 1)" :key="i">
           <img
-            v-if="!missing.includes(i)"
-            :src="aiIntegrationsApi.picture(action.id, i)"
-            :alt="pictures.length > 1 ? `Photo ${i + 1} of ${pictures.length}` : 'The photo'"
+            v-if="!missing.includes(n)"
+            :src="aiIntegrationsApi.picture(action.id, n)"
+            :alt="pictures.length > 1 ? `Photo ${i + 1} of ${pictures.length}` : action.tool === 'publish_photo' || action.tool === 'schedule_post' ? 'The photo' : 'The thumbnail'"
             class="rounded-md bg-raised"
             :class="whole ? 'max-h-[70dvh] min-h-[120px] w-full object-contain' : 'size-11 object-cover'"
-            @error="missing.push(i)"
+            @error="missing.push(n)"
           />
           <span v-else class="flex items-center justify-center gap-2 rounded-md bg-raised text-small text-fg-2" :class="whole ? 'min-h-[120px] w-full' : 'size-11'"
             ><Icon name="alert" :size="16" class="text-warn" /><span :class="{ 'sr-only': !whole }">This photo can't be shown</span></span
@@ -190,7 +190,7 @@ const outcome = computed(() => {
     <p v-else-if="action.status !== 'waiting'" role="status" class="flex min-h-8 max-w-[360px] flex-wrap items-center gap-x-4 text-small max-md:max-w-none">
       <span :class="outcome.tone">{{ outcome.text }}</span>
       <button v-if="isReply && action.status === 'done'" type="button" class="font-medium text-accent hover:underline max-md:min-h-[44px]" @click="openChat()">Open in Inbox</button>
-      <a v-if="link" :href="link" target="_blank" rel="noopener noreferrer" class="flex items-center gap-1 font-medium text-accent hover:underline max-md:min-h-11">Open on Facebook <Icon name="arrow-up-right" :size="14" /></a>
+      <a v-if="link" :href="link" target="_blank" rel="noopener noreferrer" class="flex items-center gap-1 font-medium text-accent hover:underline max-md:min-h-11">Open on {{ platformOf(action) }} <Icon name="arrow-up-right" :size="14" /></a>
     </p>
     <p v-if="notice" class="flex basis-full flex-wrap items-start gap-x-2 gap-y-1 text-small text-fg-2 max-md:basis-auto">
       <Icon name="alert" :size="15" class="mt-0.5 text-warn" />

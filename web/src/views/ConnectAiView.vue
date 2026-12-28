@@ -32,9 +32,13 @@ const ABOUT = computed<Record<Scope, string>>(() => ({
   "messages:read": `Private Messenger chats, which ${company(info.value?.app.host ?? "")} then receives`,
   "messages:send": "One reply at a time, sent by you in Page Manager",
   "pages:delete": "Delete posts, approved in Page Manager",
+  "youtube:read": `The channel’s videos, comments and numbers, which ${company(info.value?.app.host ?? "")} then receives`,
+  "youtube:publish": "Send videos to YouTube, after you say yes",
+  "youtube:manage": "Edit videos, change thumbnails, reply to comments",
+  "youtube:delete": "Delete videos, approved in Page Manager",
 }));
 /** Never ticked for the person, even when the app asks. */
-const OWN_CHOICE: Scope[] = ["messages:read", "messages:send", "pages:delete"];
+const OWN_CHOICE: Scope[] = ["messages:read", "messages:send", "pages:delete", "youtube:read", "youtube:publish", "youtube:manage", "youtube:delete"];
 const options = computed(() => info.value?.scopes.filter((s) => s.id !== "pages:read") ?? []);
 
 async function load() {

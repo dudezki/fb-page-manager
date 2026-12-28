@@ -5,7 +5,7 @@ import { getPage } from "../facebook/pages.js";
 import { sameSecret } from "../sameSecret.js";
 import { randomToken, sha256 } from "../security.js";
 import { approvedInApp, decline, getAction, voidReplyCodes, type Action } from "./actions.js";
-import { toolInfo, type ToolName } from "./catalog.js";
+import { onYouTube, platformOf, toolInfo, type ToolName } from "./catalog.js";
 import type { Caller, Connection } from "./connections.js";
 import { AiToolError } from "./facebook.js";
 import { mediaOf } from "./media.js";
@@ -93,10 +93,18 @@ const ASK: Partial<Record<ToolName, [title: string, yes: string]>> = {
   update_post: ["Change a post on", "Change post"],
   update_video_thumbnail: ["Change a thumbnail on", "Change thumbnail"],
   reply_to_comment: ["Reply to a comment on", "Send reply"],
+  youtube_publish_video: ["YouTube video for", "Post to YouTube"],
+  youtube_retry_upload: ["Try a YouTube upload again for", "Try again"],
+  youtube_cancel_upload: ["Stop a YouTube upload for", "Stop upload"],
+  youtube_update_video: ["Change a YouTube video of", "Change video"],
+  youtube_set_thumbnail: ["Change a YouTube thumbnail for", "Change thumbnail"],
+  youtube_reply_to_comment: ["Reply to a YouTube comment for", "Send reply"],
 };
 
 const PICTURE_SECONDS = 3600;
-const withPictures = (a: Action) => (["publish_photo", "schedule_post", "update_video_thumbnail"].includes(a.tool) ? (a.input.media ?? []) : []);
+/** A video's own file can't be shown; its thumbnail can, and `thumbnail_at` says which of the files that is. */
+const withPictures = (a: Action) =>
+  ["publish_photo", "schedule_post", "update_video_thumbnail", "youtube_set_thumbnail"].includes(a.tool) ? (a.input.media ?? []) : typeof a.input.thumbnail_at === "number" ? (a.input.media ?? []).slice(a.input.thumbnail_at, a.input.thumbnail_at + 1) : [];
 
 /** Links to the pictures that wait, each to one file and for an hour. The bucket stays private. */
 async function pictures(a: Action, workspaceId: string): Promise<string[]> {
@@ -120,14 +128,17 @@ function settled(a: Action, page: string): Card {
   const base = { ...head(a, page), settled: true };
   const permalink = typeof a.result?.permalink === "string" ? a.result.permalink : null;
   const post = permalink && URL.canParse(permalink, "https://www.facebook.com") ? new URL(permalink, "https://www.facebook.com") : null;
-  const onFacebook = post?.protocol === "https:" && /(^|\.)facebook\.com$/.test(post.hostname) ? { label: "Open on Facebook", url: post.href } : undefined;
+  const youtube = onYouTube(a.tool);
+  const platform = platformOf(a.tool);
+  const outside = post?.protocol === "https:" && (youtube ? post.hostname === "www.youtube.com" : /(^|\.)facebook\.com$/.test(post.hostname)) ? { label: `Open on ${platform}`, url: post.href } : undefined;
+  const uploading = a.tool === "youtube_publish_video" || a.tool === "youtube_retry_upload";
   switch (a.status) {
     case "running":
-      return { ...base, note: { text: "Facebook is still working on it." }, poll: true, where: chat };
+      return { ...base, note: { text: `${platform} is still working on it.` }, poll: true, where: chat };
     case "done":
-      return { ...base, note: typeof a.input.scheduled_for === "string" ? { strong: "Scheduled. It goes out", at: a.input.scheduled_for, tone: "ok" } : { strong: reply ? "Sent at" : "Done at", at, tone: "ok" }, link: chat ?? onFacebook, tell: "The person approved it on the card, and it went through. Don't send it again." };
+      return { ...base, note: typeof a.input.scheduled_for === "string" ? { strong: "Scheduled. It goes out", at: a.input.scheduled_for, tone: "ok" } : uploading ? { strong: "On its way to YouTube.", text: "It goes up in the background.", tone: "ok" } : { strong: reply ? "Sent at" : "Done at", at, tone: "ok" }, link: chat ?? outside, tell: "The person approved it on the card, and it went through. Don't send it again." };
     case "unknown":
-      return { ...base, note: { strong: "It may have gone through.", text: reply ? "Look at the chat before you write again." : "Look at the Page before you post again.", tone: "warn" }, link: chat ? { ...chat, label: "Look at the chat" } : { label: "Look at the Page", url: `https://www.facebook.com/${a.pageId}` }, tell: "Facebook gave no clear answer. It may have gone through. Don't try again by yourself." };
+      return { ...base, note: { strong: "It may have gone through.", text: reply ? "Look at the chat before you write again." : youtube ? "Look at the channel before you try again." : "Look at the Page before you post again.", tone: "warn" }, link: chat ? { ...chat, label: "Look at the chat" } : lookAt(a), tell: "It gave no clear answer. It may have gone through. Don't try again by yourself." };
     case "failed":
       return { ...base, note: { strong: reply ? "Not sent." : "Nothing was changed.", text: a.error ?? "", tone: "bad" }, link: chat, tell: "It failed. Nothing was sent." };
     default:
@@ -135,10 +146,12 @@ function settled(a: Action, page: string): Card {
   }
 }
 
+const lookAt = (a: Action) => (onYouTube(a.tool) ? { label: "Look at the channel", url: "https://studio.youtube.com/" } : { label: "Look at the Page", url: `https://www.facebook.com/${a.pageId}` });
+
 const head = (a: Action, page: string): Pick<Card, "id" | "title" | "sub"> => {
   if (a.tool === "send_message") return { id: a.id, title: `Reply to ${String(a.input.person ?? "a message")}`, sub: `${page} · Messenger` };
   const ask = ASK[a.tool];
-  return { id: a.id, title: ask ? `${ask[0]} ${page}` : toolInfo(a.tool).title, sub: "Facebook" };
+  return { id: a.id, title: ask ? `${ask[0]} ${page}` : toolInfo(a.tool).title, sub: a.input.youtube ? "Facebook and YouTube" : platformOf(a.tool) };
 };
 
 /** The card for a request as it stands now. A request that waits gets a new code, if this app may answer it. */
@@ -172,7 +185,7 @@ export async function cardOf(a: Action, caller: Caller, problem?: string): Promi
     const own = a.input.message ?? "";
     // For a change or a comment, what is there now comes first: the summary cuts the new text short, so that part is left out.
     const now = a.tool === "update_post" || a.tool === "reply_to_comment" ? before(a) : a.input.title ? `“${String(a.input.title)}”` : a.tool === "update_video_thumbnail" ? a.summary : "";
-    card.words = [now, own].filter(Boolean).join("\n\n");
+    card.words = [now, own, a.input.also].filter(Boolean).join("\n\n");
     card.pictures = await pictures(a, user.workspaceId);
     const missing = withPictures(a).length > card.pictures.length;
     if (typeof a.input.scheduled_for === "string") card.goesOut = a.input.scheduled_for;
@@ -181,8 +194,8 @@ export async function cardOf(a: Action, caller: Caller, problem?: string): Promi
     // A picture that can't be shown here has to be looked at before it is approved.
     if (missing) return { ...card, note: { text: "The pictures can’t be shown here. Look at them in Page Manager." }, link: inApp };
     card.unseen = inApp;
-    card.where = { label: "Look at the Page", url: `https://www.facebook.com/${a.pageId}` };
-    card.buttons = [{ answer: "no", label: "Decline" }, { answer: "yes", label: a.input.scheduled_for ? "Schedule" : (ASK[a.tool]?.[1] ?? "Approve"), kind: "first" }];
+    card.where = lookAt(a);
+    card.buttons = [{ answer: "no", label: "Decline" }, { answer: "yes", label: a.input.scheduled_for ? "Schedule" : a.input.youtube ? "Post to both" : (ASK[a.tool]?.[1] ?? "Approve"), kind: "first" }];
   }
   card.code = await codeFor(a.id);
   if (card.code) return card;

@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useSkeleton } from "../../composables/useSkeleton";
 import { ago } from "../../format";
-import { aiIntegrationsApi, facebookLink, firstName, maker, SCOPE_NAMES, wordsOf, type Action, type Connection, type LoggedAction, type Overview, type Scope } from "../../lib/aiIntegrations";
+import { aiIntegrationsApi, deletes, firstName, lookAt, maker, onYouTube, platformOf, resultLink, SCOPE_NAMES, wordsOf, type Action, type Connection, type LoggedAction, type Overview, type Scope } from "../../lib/aiIntegrations";
 import { useAppStore } from "../../stores/app";
 import { isAway, onBack } from "../../lib/attention";
 import EmptyState from "../EmptyState.vue";
@@ -61,7 +61,7 @@ const waiting = computed(() =>
   [...(data.value?.waiting.filter((a) => !answered.value.some((x) => x.id === a.id)) ?? []), ...answered.value].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
 );
 /** One main action per view: the first that isn't a deletion. */
-const first = computed(() => waiting.value.find((a) => a.status === "waiting" && a.tool !== "delete_post" && (a.tool !== "send_message" || a.chat?.replyUntil))?.id);
+const first = computed(() => waiting.value.find((a) => a.status === "waiting" && !deletes(a) && (a.tool !== "send_message" || a.chat?.replyUntil))?.id);
 function settled(a: LoggedAction, r: Action) {
   answered.value = [...answered.value.filter((x) => x.id !== a.id), keepText(a, r)];
   void load();
@@ -77,7 +77,7 @@ function revoked(id: string) {
 }
 function about(c: Connection) {
   const names = data.value!.pages.filter((p) => c.pageIds.includes(p.id)).map((p) => p.name);
-  const may = (Object.keys(SCOPE_NAMES) as Scope[]).filter((s) => c.scopes.includes(s)).map((s) => SCOPE_NAMES[s].toLowerCase()).join(", ");
+  const may = (Object.keys(SCOPE_NAMES) as Scope[]).filter((s) => c.scopes.includes(s)).map((s) => SCOPE_NAMES[s].charAt(0).toLowerCase() + SCOPE_NAMES[s].slice(1)).join(", ");
   return `${names.length === 1 ? names[0] : `${names.length} Pages`}  ·  ${may.charAt(0).toUpperCase()}${may.slice(1)}`;
 }
 
@@ -193,7 +193,7 @@ const head = "border-b border-line px-4 py-3.5 text-section font-semibold lg:px-
           <span class="truncate text-body">{{ title(a.tool) }}</span>
           <span class="truncate text-body text-fg-2 @max-2xl:col-start-1 @max-2xl:text-small">{{ detail(a) }}</span>
           <span class="text-right text-small whitespace-nowrap @max-2xl:col-start-2 @max-2xl:row-start-1">
-            <a v-if="a.status === 'done' && facebookLink(a)" :href="facebookLink(a)!" target="_blank" rel="noopener noreferrer" class="font-medium text-accent hover:underline">Open on Facebook</a>
+            <a v-if="a.status === 'done' && resultLink(a)" :href="resultLink(a)!" target="_blank" rel="noopener noreferrer" class="font-medium text-accent hover:underline">Open on {{ platformOf(a) }}</a>
             <RouterLink v-else-if="a.status === 'done' && a.tool === 'send_message'" :to="chatOf(a)" class="font-medium text-accent hover:underline" @click="a.pageId && store.selectPage(a.pageId)">Open in Inbox</RouterLink>
             <button v-else-if="a.error && outcome(a)" type="button" class="font-medium hover:underline" :class="outcome(a)!.tone" aria-haspopup="dialog" @click="asked = a">{{ outcome(a)!.text }}</button>
             <span v-else-if="OUTCOME[a.status]" :class="OUTCOME[a.status]!.tone">{{ OUTCOME[a.status]!.text }}</span>
@@ -211,12 +211,12 @@ const head = "border-b border-line px-4 py-3.5 text-section font-semibold lg:px-
       <div v-if="asked" class="p-5">
         <h2 :id="titleId" class="text-section font-semibold">{{ outcome(asked)?.text }}</h2>
         <p class="mt-3 text-small wrap-anywhere text-fg-2">
-          {{ asked.status !== "unknown" ? asked.error : asked.tool === "send_message" ? `Facebook didn’t answer, so ${firstName(asked.input.person ?? "Messenger user")} may have this reply. It is never sent twice by itself.` : "Facebook didn’t answer, so this post may be on the Page. It is never sent twice by itself." }}
+          {{ asked.status !== "unknown" ? asked.error : asked.tool === "send_message" ? `Facebook didn’t answer, so ${firstName(asked.input.person ?? "Messenger user")} may have this reply. It is never sent twice by itself.` : onYouTube(asked) ? "YouTube didn’t answer, so this may have gone through. It is never sent twice by itself." : "Facebook didn’t answer, so this post may be on the Page. It is never sent twice by itself." }}
         </p>
         <div class="mt-4 flex justify-end gap-2">
           <button type="button" class="btn btn-ghost" @click="asked = null">Close</button>
           <RouterLink v-if="asked.status === 'unknown' && asked.tool === 'send_message'" :to="chatOf(asked)" data-autofocus class="btn btn-secondary" @click="asked.pageId && store.selectPage(asked.pageId)">Look at the chat</RouterLink>
-          <a v-else-if="asked.status === 'unknown' && asked.pageId" :href="`https://www.facebook.com/${encodeURIComponent(asked.pageId)}`" target="_blank" rel="noopener noreferrer" data-autofocus class="btn btn-secondary">Look at the Page</a>
+          <a v-else-if="asked.status === 'unknown' && asked.pageId" :href="lookAt(asked).url" target="_blank" rel="noopener noreferrer" data-autofocus class="btn btn-secondary">{{ lookAt(asked).label }}</a>
         </div>
       </div>
     </Modal>

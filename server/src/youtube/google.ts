@@ -264,11 +264,17 @@ export interface VideoChange {
   title: string;
   description: string;
   visibility: "private" | "unlisted" | "public";
-  /** Left out, the video keeps the tags it has. */
+  /** Left out, the video keeps the tags it has. The same goes for all below. */
   tags?: string[];
+  /** When a private video goes public; null takes the time away. */
+  publishAt?: string | null;
+  madeForKids?: boolean;
+  syntheticMedia?: boolean;
 }
+/** The time a video goes public after a change. Only a private video can have one. */
+export const publishTime = (held: HeldVideo, to: VideoChange) => (to.visibility !== "private" ? null : to.publishAt === undefined ? held.publishAt : to.publishAt);
 /**
- * Changes a video's title, description, tags and who can see it. YouTube replaces the whole of each part it is sent and
+ * Changes a video's title, description, tags, who can see it and when, and the two answers. YouTube replaces the whole of each part it is sent and
  * forgets what is left out, so everything else it holds (category, tags, languages, the answers about children and
  * altered content, embedding, licence) goes back as it was read. A time to go public only stays while the video stays
  * private: any other choice takes effect now.
@@ -280,7 +286,7 @@ export async function changeVideo(access: string, id: string, held: HeldVideo, t
   const body = {
     id,
     snippet: { title: to.title, description: to.description, categoryId, tags: to.tags ?? tags, defaultLanguage, defaultAudioLanguage },
-    status: { privacyStatus: to.visibility, publishAt: to.visibility === "private" ? (held.status.publishAt ?? undefined) : undefined, embeddable, license, publicStatsViewable, selfDeclaredMadeForKids, containsSyntheticMedia },
+    status: { privacyStatus: to.visibility, publishAt: publishTime(held, to) ?? undefined, embeddable, license, publicStatsViewable, selfDeclaredMadeForKids: to.madeForKids ?? selfDeclaredMadeForKids, containsSyntheticMedia: to.syntheticMedia ?? containsSyntheticMedia },
   };
   await json(await send(`${API}/videos?part=snippet,status`, { method: "PUT", headers: { ...bearer(access), "content-type": "application/json" }, body: JSON.stringify(body) }));
 }

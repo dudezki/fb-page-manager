@@ -10,6 +10,7 @@ import { approve, messageOf } from "../aiApps/perform.js";
 import { requireOwner, throttle } from "../auth.js";
 import { listPages } from "../facebook/pages.js";
 import { InboxError } from "../inbox/sync.js";
+import { youtubeOpen } from "../youtube/access.js";
 import { errorReply, HttpError, parse } from "./api.js";
 
 /**
@@ -31,6 +32,8 @@ const Request_ = z.object({
 const PageIds = z.array(z.string().max(64)).max(200);
 const Scopes = z.array(z.enum(SCOPES)).max(SCOPES.length);
 const ApproveIn = z.enum(["chat", "app"]);
+/** YouTube's permissions only show where YouTube is switched on. */
+const offered = () => SCOPES.filter((s) => !s.startsWith("youtube:") || youtubeOpen());
 
 export async function aiConnectionRoutes(app: FastifyInstance) {
   const route =
@@ -68,7 +71,7 @@ export async function aiConnectionRoutes(app: FastifyInstance) {
       await throttle(`ai-connect:${user.id}`, 30, 10);
       const client = await checkRequest(r);
       const asked = SCOPES.filter((s) => r.scope?.split(" ").includes(s));
-      return { app: { name: client.name, host: client.host }, scopes: SCOPES.map((id) => ({ id, ...SCOPE_WORDS[id], asked: !asked.length || asked.includes(id) })), pages: await myPages(user.pageIds) };
+      return { app: { name: client.name, host: client.host }, scopes: offered().map((id) => ({ id, ...SCOPE_WORDS[id], asked: !asked.length || asked.includes(id) })), pages: await myPages(user.pageIds) };
     }),
   );
   app.post(
@@ -101,7 +104,7 @@ export async function aiConnectionRoutes(app: FastifyInstance) {
         connections: connections.map(({ workspaceId: _w, userId, ...c }) => ({ ...c, mine: userId === user.id })),
         pages,
         waiting: await Promise.all(waiting.map(async (a) => (a.tool === "send_message" ? { ...a, chat: await waitingChat(a) } : a))),
-        scopes: SCOPES.map((id) => ({ id, ...SCOPE_WORDS[id] })),
+        scopes: offered().map((id) => ({ id, ...SCOPE_WORDS[id] })),
         tools: TOOL_NAMES.map((name) => ({ name, ...TOOLS[name] })),
       };
     }),

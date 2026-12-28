@@ -83,6 +83,8 @@ export type Planned = YouTubeAsk & { ref: string };
 export async function planFor(b: Batch, ask: YouTubeAsk | null): Promise<Planned | null> {
   if (ask === null || !b.pageId) return null;
   mustBeOpen(409, " Turn off “Also post to YouTube” to post to Facebook only.");
+  if (await one(`SELECT 1 FROM youtube_uploads u WHERE u.batch_id = $1 AND u.workspace_id = $2 AND u.alone AND NOT ${MAY_SEND_AFRESH}`, [b.id, currentWorkspace()]))
+    throw new YouTubeError("This movie already went to YouTube, or is on its way. Turn off “Also post to YouTube”.", 409);
   return { ...ask, ref: await channelFor(b.pageId, ask, ", or turn off “Also post to YouTube”") };
 }
 /** The Page's channel, if it is still the one the person saw. */
@@ -93,9 +95,11 @@ export async function channelFor(pageId: string, ask: YouTubeAsk, more = ""): Pr
   return twin.ref;
 }
 
+/** The plan of a movie Facebook never took, which a new one replaces. Never an upload to YouTube alone that is under way. */
+export const OLD_PLAN = "(u.youtube_id IS NULL AND NOT u.last_part_sent AND (NOT u.alone OR u.status IN ('failed','refused','cancelled')))";
 /** Writes the plan down as the Facebook post starts. It replaces the plan of an earlier try that Facebook refused. */
 export async function savePlan(b: Batch, plan: Planned | null, scheduledFor: string | null) {
-  await q("DELETE FROM youtube_uploads WHERE batch_id = $1 AND workspace_id = $2 AND youtube_id IS NULL AND NOT last_part_sent", [b.id, currentWorkspace()]);
+  await q(`DELETE FROM youtube_uploads u WHERE u.batch_id = $1 AND u.workspace_id = $2 AND ${OLD_PLAN}`, [b.id, currentWorkspace()]);
   if (!plan) return;
   await q(
     `INSERT INTO youtube_uploads (workspace_id, channel_ref, batch_id, title, description, visibility, made_for_kids, synthetic_media, publish_at, approved_by, bytes_total, tags, keep_until)
@@ -107,7 +111,7 @@ export async function savePlan(b: Batch, plan: Planned | null, scheduledFor: str
 
 /** Posted early on Facebook: YouTube follows, unless its copy already went up with the old time. */
 export const dropPublishTime = (batchId: string) =>
-  q("UPDATE youtube_uploads SET publish_at = NULL WHERE batch_id = $1 AND workspace_id = $2 AND status IN ('waiting','queued') AND lease_until IS NULL", [batchId, currentWorkspace()]);
+  q("UPDATE youtube_uploads SET publish_at = NULL WHERE batch_id = $1 AND workspace_id = $2 AND NOT alone AND status IN ('waiting','queued') AND lease_until IS NULL", [batchId, currentWorkspace()]);
 
 export async function getCopy(of: CopyOf): Promise<YouTubeCopy | null> {
   const { is, values } = upload(of);

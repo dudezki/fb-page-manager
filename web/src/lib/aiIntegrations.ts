@@ -2,12 +2,14 @@ import { request } from "../api";
 import { when } from "../format";
 
 /** AI apps (ChatGPT, Claude) connected through the MCP endpoint: what each may do, what waits for a yes, and the log. Super admin only. */
-export type Scope = "pages:read" | "pages:publish" | "pages:manage" | "messages:read" | "messages:send" | "pages:delete";
+export type Scope = "pages:read" | "pages:publish" | "pages:manage" | "messages:read" | "messages:send" | "pages:delete" | "youtube:read" | "youtube:publish" | "youtube:manage" | "youtube:delete";
 export type ApproveIn = "chat" | "app";
 export interface Tool {
   name: string;
   title: string;
   scope: Scope;
+  /** This permission is enough too. */
+  or?: Scope;
   limit?: string;
 }
 export interface Connection {
@@ -34,7 +36,8 @@ export interface Action {
   tool: string;
   status: "waiting" | "running" | "done" | "failed" | "unknown" | "refused" | "declined";
   summary: string;
-  input: { message?: string; title?: string; scheduled_for?: string; media?: string[]; chat_id?: string; person?: string };
+  /** `also`: the details for YouTube of a video for both. `thumbnail_at`: which of a video's files is its thumbnail. */
+  input: { message?: string; also?: string; youtube?: object; thumbnail_at?: number; reply?: string; title?: string; scheduled_for?: string; media?: string[]; chat_id?: string; person?: string };
   result: { permalink?: string | null } | null;
   error: string | null;
   createdAt: string;
@@ -58,6 +61,8 @@ export interface Overview {
   connections: Connection[];
   pages: { id: string; name: string }[];
   waiting: LoggedAction[];
+  /** What can be given here: YouTube only where it is switched on. */
+  scopes: { id: Scope }[];
   tools: Tool[];
 }
 export type ConnectionPatch = Partial<Pick<Connection, "pageIds" | "scopes" | "toolsOff" | "approveIn" | "repliesIn">>;
@@ -94,7 +99,7 @@ export const aiIntegrationsApi = {
   deny: (r: ConnectRequest) => request<{ redirectTo: string }>("POST", "/api/ai-connections/deny", { request: r }),
 };
 
-export const SCOPE_NAMES: Record<Scope, string> = { "pages:read": "Read", "pages:publish": "Publish", "pages:manage": "Manage", "messages:read": "Read messages", "messages:send": "Reply to messages", "pages:delete": "Delete" };
+export const SCOPE_NAMES: Record<Scope, string> = { "pages:read": "Read", "pages:publish": "Publish", "pages:manage": "Manage", "messages:read": "Read messages", "messages:send": "Reply to messages", "pages:delete": "Delete", "youtube:read": "Read YouTube", "youtube:publish": "Publish to YouTube", "youtube:manage": "Manage YouTube", "youtube:delete": "Delete from YouTube" };
 
 /** Whose logo to show (ModelLogo), from the address the app is known by. */
 export function maker(address: string): string {
@@ -109,9 +114,10 @@ export function company(address: string): string {
   return m === "openai" ? "OpenAI" : m === "anthropic" ? "Anthropic" : `the maker of ${m.split("/")[0]}`;
 }
 
-/** Turning a permission on or off. Answering messages needs reading them, so those two move together. */
+/** Turning a permission on or off. Answering messages needs reading them, and changing YouTube needs reading it, so those move together. */
+const NEEDS: Partial<Record<Scope, Scope>> = { "messages:send": "messages:read", "youtube:publish": "youtube:read", "youtube:manage": "youtube:read", "youtube:delete": "youtube:read" };
 export function withScope(scopes: Scope[], s: Scope, on: boolean): Scope[] {
-  const also: Scope[] = on && s === "messages:send" ? ["messages:read"] : !on && s === "messages:read" ? ["messages:send"] : [];
+  const also = on ? [NEEDS[s]].filter((x) => !!x) as Scope[] : (Object.keys(NEEDS) as Scope[]).filter((x) => NEEDS[x] === s);
   const rest = scopes.filter((x) => x !== s && !also.includes(x));
   return on ? [...rest, ...also, s] : rest;
 }
@@ -134,7 +140,7 @@ const pictures = (n: number) => (n === 1 ? "1 photo" : `${n} photos`);
 export function askOf(a: LoggedAction): { title: string; yes: string; no: string; danger?: boolean } {
   const page = a.pageName ?? "your Page";
   const at = a.input.scheduled_for;
-  const send = (what: string) => ({ title: `${at ? "Schedule" : "Post"} ${what} on ${page}${at ? ` for ${when(at)}` : ""}`, yes: at ? "Schedule" : "Post now", no: "Decline" });
+  const send = (what: string) => ({ title: `${at ? "Schedule" : "Post"} ${what} on ${page}${a.input.youtube ? " and YouTube" : ""}${at ? ` for ${when(at)}` : ""}`, yes: at ? "Schedule" : "Post now", no: "Decline" });
   switch (a.tool) {
     case "create_text_post":
       return send("a text post");
@@ -155,6 +161,20 @@ export function askOf(a: LoggedAction): { title: string; yes: string; no: string
       return { title: `Reply to a comment on ${page}`, yes: "Send reply", no: "Decline" };
     case "send_message":
       return { title: `Reply to ${a.input.person ?? "a message"} on ${page}`, yes: "Send reply", no: "Decline" };
+    case "youtube_publish_video":
+      return { title: `${at ? "Schedule" : "Post"} a video on the YouTube channel of ${page}${at ? ` for ${when(at)}` : ""}`, yes: at ? "Schedule" : "Post to YouTube", no: "Decline" };
+    case "youtube_retry_upload":
+      return { title: `Try a YouTube upload of ${page} again`, yes: "Try again", no: "Decline" };
+    case "youtube_cancel_upload":
+      return { title: `Stop a YouTube upload of ${page}`, yes: "Stop upload", no: "Keep it", danger: true };
+    case "youtube_update_video":
+      return { title: `Change a YouTube video of ${page}`, yes: "Change video", no: "Decline" };
+    case "youtube_set_thumbnail":
+      return { title: `Change a YouTube thumbnail of ${page}`, yes: "Change thumbnail", no: "Decline" };
+    case "youtube_reply_to_comment":
+      return { title: `Reply to a YouTube comment as the channel of ${page}`, yes: "Send reply", no: "Decline" };
+    case "youtube_delete_video":
+      return { title: `Delete a video from the YouTube channel of ${page}`, yes: "Delete video", no: "Keep it", danger: true };
     default:
       return { title: a.summary, yes: "Approve", no: "Decline" };
   }
@@ -163,7 +183,9 @@ export function askOf(a: LoggedAction): { title: string; yes: string; no: string
 /** The words it is about. A new post shows its own text; for the others the summary also says what is there now. */
 export function wordsOf(a: LoggedAction, whole = false): string {
   const own = a.input.message;
-  if (own && a.tool !== "update_post" && a.tool !== "reply_to_comment") return whole ? own : `“${own.replace(/\s+/g, " ")}”`;
+  // For YouTube the server wrote out what a yes does; its first line says which video.
+  if (own && onYouTube(a) && !whole) return a.input.reply ? `“${a.input.reply.replace(/\s+/g, " ")}”` : own.split("\n")[0]!;
+  if (own && a.tool !== "update_post" && a.tool !== "reply_to_comment") return whole ? [own, a.input.also].filter(Boolean).join("\n\n") : `“${own.replace(/\s+/g, " ")}”`;
   // An edit or reply is judged by its full new text, which the summary cuts short.
   if (own && whole) {
     const at = a.summary.lastIndexOf(`“${own.slice(0, 20)}`); // the new text may hold quotes of its own
@@ -172,10 +194,23 @@ export function wordsOf(a: LoggedAction, whole = false): string {
   return a.summary.slice(Math.max(0, a.summary.indexOf("“")));
 }
 
-/** Only an address on Facebook itself is worth a link. */
-export function facebookLink(a: Action): string | null {
+export const onYouTube = (a: Action) => a.tool.startsWith("youtube_");
+export const platformOf = (a: Action) => (onYouTube(a) ? "YouTube" : "Facebook");
+export const deletes = (a: Action) => a.tool === "delete_post" || a.tool === "youtube_delete_video";
+
+/** Which of the request's files are pictures to show. A video itself can't be shown, its thumbnail can. */
+export function picturesOf(a: Action): number[] {
+  if (a.input.thumbnail_at !== undefined) return [a.input.thumbnail_at];
+  return ["publish_photo", "schedule_post", "update_video_thumbnail", "youtube_set_thumbnail"].includes(a.tool) ? (a.input.media ?? []).map((_m, i) => i) : [];
+}
+
+/** Where to look when nobody knows whether it went through. */
+export const lookAt = (a: Action) => (onYouTube(a) ? { label: "Look at the channel", url: "https://studio.youtube.com/" } : { label: "Look at the Page", url: `https://www.facebook.com/${encodeURIComponent(a.pageId ?? "")}` });
+
+/** Only an address on Facebook or YouTube itself is worth a link. */
+export function resultLink(a: Action): string | null {
   const p = a.result?.permalink;
   if (!p) return null;
   const url = p.startsWith("/") ? `https://www.facebook.com${p}` : p;
-  return URL.canParse(url) && /^https:\/\/([a-z0-9-]+\.)*facebook\.com\//.test(url) ? url : null;
+  return URL.canParse(url) && (onYouTube(a) ? /^https:\/\/www\.youtube\.com\// : /^https:\/\/([a-z0-9-]+\.)*facebook\.com\//).test(url) ? url : null;
 }

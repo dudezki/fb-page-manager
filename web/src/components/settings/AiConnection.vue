@@ -21,8 +21,12 @@ const ABOUT: Record<Scope, string> = {
   "messages:read": `Private Messenger chats: names, text and times. ${clientName}’s maker, ${company(clientId)}, receives what it reads`,
   "messages:send": "Prepares one reply to someone who wrote in the last 24 hours",
   "pages:delete": "Delete posts from Facebook",
+  "youtube:read": `The channel’s videos, comments and numbers. ${company(clientId)} receives what it reads`,
+  "youtube:publish": "Send videos to YouTube, now or scheduled",
+  "youtube:manage": "Edit videos, change thumbnails, reply to comments",
+  "youtube:delete": "Delete videos from the channel",
 };
-const scopes = Object.keys(ABOUT) as Scope[];
+const scopes = (Object.keys(ABOUT) as Scope[]).filter((s) => props.overview.scopes.some((x) => x.id === s));
 
 /** What is on the screen: changes show at once, and go back if the server says no. */
 const now = ref({ ...props.connection });
@@ -68,7 +72,7 @@ function setPage(id: string, box: HTMLInputElement) {
 }
 
 const open = ref<Scope | null>(null);
-const toolsOf = (s: Scope) => props.overview.tools.filter((t) => t.scope === s);
+const toolsOf = (s: Scope) => props.overview.tools.filter((t) => t.scope === s || t.or === s);
 function count(s: Scope) {
   const all = toolsOf(s);
   const on = all.filter((t) => !now.value.toolsOff.includes(t.name)).length;
@@ -221,12 +225,12 @@ const box = "size-[18px] shrink-0 accent-[var(--color-accent)]";
         </span>
       </label>
     </fieldset>
-    <p class="border-b border-line px-4 py-3 text-small text-fg-3 lg:px-6">Deleting a post is always approved here, never in the chat.</p>
+    <p class="border-b border-line px-4 py-3 text-small text-fg-3 lg:px-6">Deleting is always approved here, never in the chat.</p>
 
     <ConfirmDialog
       :open="asking"
       :title="`Revoke ${connection.clientName}’s access?`"
-      :text="`It stops at once.${waiting ? ` ${waiting} ${waiting === 1 ? 'request waiting for your yes is' : 'requests waiting for your yes are'} dropped.` : ''} Posts already on Facebook stay.`"
+      :text="`It stops at once.${waiting ? ` ${waiting} ${waiting === 1 ? 'request waiting for your yes is' : 'requests waiting for your yes are'} dropped.` : ''} What is already posted stays.`"
       :action="`Revoke ${connection.clientName}`"
       danger
       :busy="revoking"
