@@ -9,7 +9,7 @@ import { mustBeOpen, youtubeOpen } from "./access.js";
 import { accessFor, getTwin } from "./channels.js";
 import { facebookFile } from "./facebookFile.js";
 import { GoogleError, setThumbnail, YouTubeError } from "./google.js";
-import { channelFor, getCopy, KEEP_DAYS, MAY_SEND_AFRESH, waitingOriginal, type YouTubeAsk, type YouTubeCopy, type YouTubeStatus } from "./plan.js";
+import { channelFor, getCopy, KEEP_DAYS, MAY_SEND_AFRESH, OLD_PLAN, waitingOriginal, type YouTubeAsk, type YouTubeCopy, type YouTubeStatus } from "./plan.js";
 
 /**
  * "Post to YouTube" for a video that is already on Facebook, posted here or not. One video at a time, each with its own
@@ -76,7 +76,7 @@ export async function uploadsNow() {
     `SELECT u.id, u.title, u.status, u.bytes_total AS total, u.bytes_sent AS sent, u.youtube_id, u.error, u.batch_id, COALESCE(u.page_id, b.page_id) AS page_id, COALESCE(u.fb_video_id, b.fb_video_id) AS video_id
      FROM youtube_uploads u JOIN youtube_channels c ON c.id = u.channel_ref LEFT JOIN batches b ON b.id = u.batch_id
      WHERE u.workspace_id = $1 AND (
-       (u.status IN ('waiting','queued','uploading','processing') AND u.note IS NULL AND u.keep_until > now() AND c.refresh_token_enc IS NOT NULL AND (u.batch_id IS NULL OR b.status IN ('published','scheduled')))
+       (u.status IN ('waiting','queued','uploading','processing') AND u.note IS NULL AND u.keep_until > now() AND c.refresh_token_enc IS NOT NULL AND (u.batch_id IS NULL OR u.alone OR b.status IN ('published','scheduled')))
        OR (u.status IN ('done','failed','refused') AND u.updated_at > now() - interval '15 minutes'))
      ORDER BY u.keep_until DESC, u.id LIMIT 50`, // set once, when it was approved: the newest first
     [currentWorkspace()],
@@ -154,7 +154,7 @@ async function fileFor(v: Posted, movie: Batch | null, source: Source, path: str
  * The time a video sent later goes public, checked (Figma 106). YouTube does the timing: the video goes up right away
  * as private, and YouTube turns it public then. The same window as scheduling anywhere else here, so there is one rule.
  */
-function publicAt(publishAt: string | undefined): Date | null {
+export function publicAt(publishAt: string | undefined): Date | null {
   if (!publishAt) return null;
   const at = new Date(publishAt);
   const ahead = at.getTime() - Date.now();
@@ -186,6 +186,37 @@ export async function sendLater(v: Posted, ask: YouTubeAsk, source: Source, path
     }
   });
   return (await getCopy(v))!;
+}
+
+/**
+ * A movie from Uploads that goes to YouTube without a post on Facebook. upload.ts sends it like any other, with the
+ * movie's own thumbnail. The movie stays in Uploads, so it can still be posted on the Page later. `file`: the one approved.
+ */
+export async function sendAlone(pageId: string, movieId: string, file: string, ask: YouTubeAsk, publishAt?: string): Promise<YouTubeCopy> {
+  mustBeOpen(409);
+  const at = publicAt(publishAt);
+  const ref = await channelFor(pageId, ask);
+  const movie = await getBatch(movieId);
+  const changed = () => new YouTubeError("This movie was changed or posted after it was prepared. Prepare it again.", 409);
+  if (!movie || movie.videoPath !== file) throw changed();
+  const problem = storedFileProblem("video", await blobInfo(file), movie.videoBytes);
+  if (problem) throw new YouTubeError(problem, 409);
+  await tx(async (c) => {
+    // Held until the upload is written down, so nobody posts or changes the movie in between.
+    const held = await c.query(
+      `UPDATE batches SET page_id = $3 WHERE id = $1 AND workspace_id = $2 AND (page_id IS NULL OR page_id = $3) AND video_path = $4 AND status NOT IN ('uploading','scheduled','published','removed') RETURNING id`,
+      [movieId, currentWorkspace(), pageId, file],
+    );
+    if (!held.rowCount) throw changed();
+    await c.query(`DELETE FROM youtube_uploads u WHERE u.workspace_id = $1 AND u.batch_id = $2 AND ${OLD_PLAN}`, [currentWorkspace(), movieId]);
+    const { rowCount } = await c.query(
+      `INSERT INTO youtube_uploads (workspace_id, channel_ref, batch_id, page_id, alone, file_path, title, description, visibility, made_for_kids, synthetic_media, approved_by, status, bytes_total, tags, publish_at, keep_until)
+       VALUES ($1, $2, $3, $4, true, $5, $6, $7, $8, $9, $10, $11, 'queued', $12, $13, $14, now() + ${KEEP_DAYS} * interval '1 day') ON CONFLICT DO NOTHING`,
+      [currentWorkspace(), ref, movieId, pageId, file, ask.title, ask.description, at ? "public" : ask.visibility, ask.madeForKids, ask.syntheticMedia, currentUserId(), movie.videoBytes, ask.tags, at],
+    );
+    if (!rowCount) throw new YouTubeError("This movie is already on YouTube, or on its way.", 409);
+  });
+  return (await getCopy(movieId))!;
 }
 
 // ---- The original, uploaded again -----------------------------------------------------------------

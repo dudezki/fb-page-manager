@@ -89,6 +89,7 @@ async function standIn(input: unknown, init?: RequestInit): Promise<Response> {
     if (method === "POST" && url.searchParams.has("uploads")) return new Response("<UploadId>up-1</UploadId>");
     if (method === "POST") return files.set(key, { bytes: VIDEO, type: "video/mp4" }), new Response("<ok/>");
     if (method === "DELETE") return files.delete(key), new Response(null, { status: 204 });
+    if (method === "PUT") return files.set(key, { bytes: Buffer.from(req ? await req.arrayBuffer() : await new Response(init!.body).arrayBuffer()), type: headers.get("content-type") ?? "" }), new Response(null);
     if (!f) return new Response(null, { status: 404 });
     if (method === "HEAD") return new Response(null, { headers: { "content-length": String(f.bytes.length), "content-type": f.type } });
     const m = /bytes=(\d+)-(\d+)/.exec(headers.get("range") ?? "");
@@ -202,7 +203,7 @@ async function standIn(input: unknown, init?: RequestInit): Promise<Response> {
     const body = JSON.parse(String(init!.body));
     google.changes.push(body);
     const v = google.library.find((x) => x.id === body.id)!;
-    Object.assign(v, { title: body.snippet.title, description: body.snippet.description, privacy: body.status.privacyStatus, publishAt: body.status.publishAt });
+    Object.assign(v, { title: body.snippet.title, description: body.snippet.description, privacy: body.status.privacyStatus, publishAt: body.status.publishAt, kids: body.status.selfDeclaredMadeForKids });
     return Response.json(body);
   }
   if (url.pathname === "/youtube/v3/videos" && url.searchParams.get("part") === "snippet,status") {
@@ -1694,7 +1695,7 @@ test("a channel video is changed or deleted on YouTube only, by a channel that g
 
   // Connected for uploading only: everything can be read, nothing changed.
   const read = await call("owner", "GET", at("mine-1234"));
-  assert.deepEqual(read.body, { title: "Huwag Bumitaw #shorts", description: "A song at night.", tags: ["opm", "ballad"], visibility: "public", publishAt: null, canChange: false, canReconnect: false }, "wider access is off: reconnecting wouldn't help, so it isn't offered");
+  assert.deepEqual(read.body, { title: "Huwag Bumitaw #shorts", description: "A song at night.", tags: ["opm", "ballad"], visibility: "public", publishAt: null, madeForKids: false, syntheticMedia: true, canChange: false, canReconnect: false }, "wider access is off: reconnecting wouldn't help, so it isn't offered");
   assert.match((await change()).body.error, /Reconnect to change or delete/);
   assert.equal((await remove()).status, 409);
   assert.deepEqual([google.changes, google.deleted], [[], []]);
@@ -1720,7 +1721,7 @@ test("a channel video is changed or deleted on YouTube only, by a channel that g
   // A change sends back everything YouTube held, so nothing is lost.
   const changed = await change();
   assert.equal(changed.status, 200, changed.text);
-  assert.deepEqual(changed.body, { ...to, tags: ["opm", "ballad"], publishAt: null, canChange: true, canReconnect: false }, "tags left out are kept");
+  assert.deepEqual(changed.body, { ...to, tags: ["opm", "ballad"], publishAt: null, madeForKids: false, syntheticMedia: true, canChange: true, canReconnect: false }, "tags left out are kept");
   assert.deepEqual(google.changes[0], {
     id: "mine-1234",
     snippet: { title: to.title, description: to.description, categoryId: "10", tags: ["opm", "ballad"], defaultAudioLanguage: "tl" },
@@ -2014,4 +2015,315 @@ test("Home's YouTube band: totals for every channel, the last 28 days for one th
   assert.equal((await numbers()).body.last28, null);
   assert.equal(last28([]), null);
   assert.deepEqual(last28([{ day: "2026-12-20", views: 0, minutesWatched: 0, gained: 0, lost: 2 }])!.views, { value: 0, change: null });
+});
+
+// ---- Through an AI app (aiApps/youtube.ts) ----
+const YOUTUBE_SCOPES = ["pages:read", "pages:publish", "youtube:read", "youtube:publish", "youtube:manage", "youtube:delete"];
+const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(60, 7)]);
+const FILM = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from("ftypisom"), VIDEO.subarray(12)]);
+/** An AI app that is connected already; the sign-in has its own tests in gateway.test.ts. */
+async function aiApp(o: { scopes?: string[]; toolsOff?: string[]; approveIn?: "chat" | "app"; pageIds?: string[] } = {}) {
+  const { sha256 } = await import("../security.js");
+  const token = `pma_test${++made}`;
+  const { id } = (await one<{ id: string }>("INSERT INTO ai_connections (workspace_id, user_id, client_id, client_name, page_ids, scopes, tools_off, approve_in, connected_at) VALUES ($1, $2, 'https://claude.ai/x', 'Claude', $3, $4, $5, $6, now()) RETURNING id", [
+    FIRST_WORKSPACE, OWNER, o.pageIds ?? [PAGE], o.scopes ?? YOUTUBE_SCOPES, o.toolsOff ?? [], o.approveIn ?? "chat",
+  ]))!;
+  await q("INSERT INTO ai_tokens (token_hash, connection_id, kind, expires_at) VALUES ($1, $2, 'access', now() + interval '1 hour')", [sha256(token), id]);
+  const use = async (name: string, args: object = {}) => {
+    const r = await app.inject({
+      method: "POST", url: "/api/mcp", payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: { page_id: PAGE, ...args } } },
+      headers: { authorization: `Bearer ${token}`, accept: "application/json, text/event-stream", "mcp-protocol-version": "2025-06-18" },
+    });
+    assert.equal(r.statusCode, 200, r.body);
+    const { result } = JSON.parse(r.body.includes("data:") ? r.body.split("\n").find((l) => l.startsWith("data:"))!.slice(5) : r.body);
+    assert.ok(result, r.body);
+    const text = result.content[0].text as string;
+    // Anything a test reads out of an answer is up to that test.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    return { error: !!result.isError, text, card: result._meta?.["page-manager/card"] as any, out: (text.startsWith("{") ? JSON.parse(text) : null) as any };
+  };
+  /** Prepares it, then says yes in the chat. */
+  const yes = async (name: string, args: object = {}) => {
+    const p = await use(name, args);
+    assert.equal(p.out?.status, "waiting", p.text);
+    return use("confirm_action", { approval_id: p.out.approval_id, tool: name });
+  };
+  return { id, use, yes };
+}
+/** A channel that gave everything. */
+async function wide() {
+  Object.assign(config.youtube, { fullAccess: true });
+  google.scope = `${SCOPES} https://www.googleapis.com/auth/youtube.force-ssl https://www.googleapis.com/auth/yt-analytics.readonly`;
+  await connect();
+}
+const details = { title: "On YouTube", description: "Hello", tags: ["boat"], visibility: "public", made_for_kids: false, synthetic_media: true };
+
+test("an AI app needs YouTube's own permissions, and reads the channel with them", { skip }, async () => {
+  await wide();
+  google.library = [{ id: "vid-12345", title: "The Last Boat", tags: ["sea"], views: "12" }];
+  const old = await aiApp({ scopes: ["pages:read", "pages:publish", "pages:manage", "pages:delete"] });
+  for (const [name, args] of [["youtube_get_channel", {}], ["youtube_list_videos", {}], ["youtube_publish_video", { upload_id: "x", ...details }], ["youtube_delete_video", { youtube_id: "vid-12345" }]] as const) {
+    const r = await old.use(name, args);
+    assert.ok(r.error && /isn't allowed/.test(r.text), `${name}: ${r.text}`);
+  }
+  assert.deepEqual(google.reads, []);
+
+  const c = await aiApp();
+  const channel = (await c.use("youtube_get_channel")).out;
+  assert.deepEqual([channel.title, channel.can_change_videos_and_comments, channel.can_read_analytics], ["Twin", true, true]);
+  assert.deepEqual((await c.use("youtube_list_videos")).out.videos.map((v: { youtube_id: string; views: number }) => [v.youtube_id, v.views]), [["vid-12345", 12]]);
+  const v = (await c.use("youtube_get_video", { youtube_id: "vid-12345" })).out;
+  assert.deepEqual([v.title, v.tags, v.made_for_kids, v.synthetic_media], ["The Last Boat", ["sea"], false, true]);
+  assert.equal((await c.use("youtube_get_analytics")).out.subscribers, 12400);
+  // Another Page, one without a channel, and a workspace where YouTube is off.
+  assert.match((await c.use("youtube_list_videos", { page_id: PAGE2 })).text, /no such Page/);
+  assert.match((await (await aiApp({ pageIds: [PAGE2] })).use("youtube_list_videos", { page_id: PAGE2 })).text, /no YouTube channel/);
+  config.youtube.workspaces = [];
+  assert.match((await c.use("youtube_list_videos")).text, /isn't switched on/);
+});
+
+test("consent and settings offer YouTube's permissions only where it is switched on, and reading comes first", { skip }, async () => {
+  const offered = async () => (await call("owner", "GET", "/api/ai-connections")).body.scopes.map((s: { id: string }) => s.id).filter((s: string) => s.startsWith("youtube:"));
+  assert.equal((await offered()).length, 4);
+  config.youtube.workspaces = [];
+  assert.deepEqual(await offered(), []);
+  const c = await aiApp({ scopes: ["pages:read"] });
+  const set = async (scopes: string[]) => (await call("owner", "PATCH", `/api/ai-connections/${c.id}`, { scopes })).body.scopes;
+  assert.deepEqual(await set(["youtube:delete", "youtube:manage"]), ["pages:read"]);
+  assert.deepEqual(await set(["youtube:read", "youtube:manage"]), ["pages:read", "youtube:read", "youtube:manage"]);
+});
+
+test("a large file goes up with a signed link, becomes a movie, and goes to YouTube alone after a yes", { skip }, async () => {
+  await connect();
+  const c = await aiApp({ scopes: ["youtube:read", "youtube:publish"] });
+  const start = (await c.use("start_upload", { title: "Big film", file_name: "film.mp4", size_bytes: FILM.length, format: "reel" })).out;
+  const finish = () => c.use("finish_upload", { transfer_id: start.transfer_id });
+  assert.match((await finish()).text, /hasn't arrived/);
+  const put = (bytes: Buffer, type = "video/mp4") => fetch(start.url, { method: start.method, headers: { "content-type": type }, body: new Uint8Array(bytes) });
+  await put(FILM.subarray(0, 100));
+  assert.match((await finish()).text, /isn't complete/);
+  await put(VIDEO);
+  assert.match((await finish()).text, /must be an MP4/);
+  await put(FILM);
+  const other = await aiApp();
+  assert.match((await other.use("finish_upload", { transfer_id: start.transfer_id })).text, /no such upload/);
+  const [a, b] = await Promise.all([finish(), finish()]);
+  assert.equal(a.out.upload_id, b.out.upload_id, "one file, one movie");
+  const id = a.out.upload_id as string;
+  assert.equal((await one<{ n: number }>("SELECT count(*)::int AS n FROM batches"))!.n, 1);
+
+  // Nothing leaves before the yes.
+  const p = await c.use("youtube_publish_video", { upload_id: id, ...details });
+  assert.equal(p.out.status, "waiting", p.text);
+  assert.match(p.card.words, /YouTube only, not to Facebook/);
+  await cron();
+  assert.equal(sessions.length, 0);
+  const done = await c.use("confirm_action", { approval_id: p.out.approval_id, tool: "youtube_publish_video" });
+  assert.deepEqual([done.out.status, done.out.result.status], ["done", "queued"], done.text);
+  assert.match((await c.use("youtube_publish_video", { upload_id: id, ...details })).text, /already on YouTube, or on its way/);
+  // While it goes up, a Facebook post may not take its place.
+  await q("UPDATE batches SET caption = 'A caption' WHERE id = $1", [id]);
+  assert.equal((await post(id, ask())).status, 409);
+  await cron();
+  await cron();
+  assert.deepEqual([sessions.length, sessions[0]!.meta.snippet.title, sessions[0]!.received], [1, "On YouTube", FILM.length]);
+  assert.deepEqual(facebook.posts, []);
+  const status = (await c.use("youtube_get_upload_status", { upload_id: id })).out.copy;
+  assert.deepEqual([status.status, status.url], ["done", "https://www.youtube.com/watch?v=vid0"]);
+  // The movie stays, and can still go to Facebook.
+  assert.ok(files.has([...files.keys()].find((k) => k.startsWith("ai-uploads/"))!));
+  assert.equal((await post(id)).status, 200);
+  assert.equal(facebook.posts.length, 1);
+  assert.equal((await one<{ youtube_id: string }>("SELECT youtube_id FROM youtube_uploads WHERE batch_id = $1", [id]))!.youtube_id, "vid0", "its YouTube copy is still known");
+});
+
+test("a file that was never finished is deleted after a day, and one that became a movie stays", { skip }, async () => {
+  const { cleanUploads } = await import("../aiApps/uploads.js");
+  const c = await aiApp();
+  const send = async () => {
+    const s = (await c.use("start_upload", { title: "Film", file_name: "film.mp4", size_bytes: FILM.length, format: "reel" })).out;
+    await fetch(s.url, { method: "PUT", headers: { "content-type": "video/mp4" }, body: new Uint8Array(FILM) });
+    return s.transfer_id as string;
+  };
+  const [kept] = [await send(), await send()];
+  assert.equal((await c.use("finish_upload", { transfer_id: kept })).error, false);
+  await cleanUploads();
+  assert.equal(files.size, 2);
+  await q("UPDATE ai_uploads SET created_at = now() - interval '25 hours'");
+  await cleanUploads();
+  assert.equal(files.size, 1);
+  assert.deepEqual(await q("SELECT 1 FROM ai_uploads"), []);
+  assert.match((await (await aiApp({ scopes: ["pages:read", "youtube:read"] })).use("start_upload", { title: "F", file_name: "f.mp4", size_bytes: 9, format: "reel" })).text, /isn't allowed/);
+});
+
+test("a movie for YouTube alone can have a time, be stopped, and is refused once it changed", { skip }, async () => {
+  await connect();
+  const c = await aiApp();
+  const id = await movie();
+  assert.match((await c.use("youtube_publish_video", { upload_id: id, ...details, visibility: "unlisted", scheduled_for: inHours(5) })).text, /has to be public/);
+  assert.match((await c.use("youtube_publish_video", { upload_id: id, ...details, scheduled_for: inHours(0.05) })).text, /minutes/);
+  const at = inHours(5);
+  assert.equal((await c.yes("youtube_publish_video", { upload_id: id, ...details, scheduled_for: at })).out.status, "done");
+  google.onPart = () => new Response(null, { status: 503 });
+  await cron();
+  assert.deepEqual([sessions[0]!.meta.status.privacyStatus, sessions[0]!.meta.status.publishAt], ["private", at]);
+  const stop = await c.yes("youtube_cancel_upload", { upload_id: id });
+  assert.equal(stop.out.result.status, "stopped", stop.text);
+  assert.ok(stored(id), "the movie keeps its file: it is still in Uploads");
+  // Sent afresh after the stop; then its file is replaced before the yes.
+  google.onPart = null;
+  const p = await c.use("youtube_publish_video", { upload_id: id, ...details });
+  files.set("batches/other.mp4", { bytes: VIDEO, type: "video/mp4" });
+  await q("UPDATE batches SET video_path = 'batches/other.mp4' WHERE id = $1", [id]);
+  const r = await c.use("confirm_action", { approval_id: p.out.approval_id, tool: "youtube_publish_video" });
+  assert.equal(r.out.status, "failed");
+  assert.match(r.out.error, /changed or posted/);
+  assert.equal(sessions.length, 1);
+});
+
+test("a failed upload of a movie for YouTube alone is tried again through the app", { skip }, async () => {
+  await connect();
+  const c = await aiApp();
+  const id = await movie();
+  await c.yes("youtube_publish_video", { upload_id: id, ...details });
+  assert.match((await c.use("youtube_retry_upload", { upload_id: id })).text, /Only an upload that failed/);
+  await q("UPDATE youtube_uploads SET status = 'failed', error = 'x'");
+  assert.equal((await c.yes("youtube_retry_upload", { upload_id: id })).out.result.status, "queued");
+  await cron();
+  await cron();
+  assert.equal((await c.use("youtube_get_upload_status", { upload_id: id })).out.copy.status, "done");
+});
+
+test("a video on the Page goes to YouTube too, from Facebook's copy", { skip }, async () => {
+  await connect();
+  const c = await aiApp();
+  const p = await c.use("youtube_publish_video", { video_id: "4001", ...details });
+  assert.match(p.card.words, /Facebook's compressed copy/);
+  assert.equal((await c.use("confirm_action", { approval_id: p.out.approval_id, tool: "youtube_publish_video" })).out.status, "done");
+  await cron();
+  await cron();
+  assert.equal(sessions.length, 1);
+  assert.equal((await c.use("youtube_get_upload_status")).out.uploads[0].video_id, "4001");
+  assert.match((await c.use("youtube_publish_video", { video_id: "4001", upload_id: "x", ...details })).text, /either/);
+});
+
+test("publish_reel takes a thumbnail and posts to YouTube too, with both permissions", { skip }, async () => {
+  const { useFetcher } = await import("../aiApps/media.js");
+  useFetcher(async () => PNG);
+  try {
+    await connect();
+    const id = await movie({ thumb: "image/jpeg" });
+    const args = { upload_id: id, title: "Night song", message: "Watch this", thumbnail_url: "https://files.example/t.png", youtube: { tags: ["sea"], visibility: "public", made_for_kids: false, synthetic_media: true } };
+    assert.match((await (await aiApp({ scopes: ["pages:read", "pages:publish"] })).use("publish_reel", args)).text, /may not post to YouTube/);
+    assert.match((await (await aiApp({ toolsOff: ["youtube_publish_video"] })).use("publish_reel", args)).text, /turned posting to YouTube off/);
+    const c = await aiApp();
+    // The permission is taken away between the question and the yes.
+    const p = await c.use("publish_reel", args);
+    assert.equal(p.out.status, "waiting", p.text);
+    assert.equal(p.card.pictures.length, 1);
+    assert.match(p.card.words, /Also on YouTube[\s\S]*Night song/);
+    const confirm = () => c.use("confirm_action", { approval_id: p.out.approval_id, tool: "publish_reel" });
+    await q("UPDATE ai_connections SET tools_off = '{youtube_publish_video}' WHERE id = $1", [c.id]);
+    assert.match((await confirm()).text, /turned posting to YouTube off/);
+    assert.deepEqual(facebook.posts, []);
+    await q("UPDATE ai_connections SET tools_off = '{}' WHERE id = $1", [c.id]);
+    const r = await confirm();
+    assert.equal(r.out.status, "done", r.text);
+    assert.ok(r.out.result.youtube, "the answer says it goes to YouTube too");
+    assert.equal(facebook.posts.length, 1);
+    assert.ok(!files.has(`batches/${id}/t`), "the thumbnail it had is gone");
+    const b = (await one<{ thumb_path: string }>("SELECT thumb_path FROM batches WHERE id = $1", [id]))!;
+    assert.deepEqual(files.get(b.thumb_path)!.bytes, PNG);
+    await cron();
+    await cron();
+    assert.deepEqual([sessions[0]!.meta.snippet.title, sessions[0]!.meta.snippet.tags], ["Night song", ["sea"]]);
+    assert.deepEqual(google.thumbnails, ["vid0"]);
+    // Asked for without YouTube, nothing goes there.
+    const plain = await movie();
+    assert.equal((await c.yes("publish_reel", { upload_id: plain, title: "Plain", message: "Watch this" })).out.status, "done");
+    assert.equal((await one<{ n: number }>("SELECT count(*)::int AS n FROM youtube_uploads WHERE batch_id = $1", [plain]))!.n, 0);
+  } finally {
+    useFetcher(null);
+  }
+});
+
+test("an AI app changes only what was approved on a channel video, its time and answers included", { skip }, async () => {
+  await wide();
+  google.library = [{ id: "vid-12345", title: "Old", description: "Words", privacy: "private", tags: ["sea"] }, { id: "vid-public", title: "Out" }, { id: "vid-theirs", owner: "UC9" }];
+  const c = await aiApp();
+  const at = new Date(Math.ceil((Date.now() + 5 * 3600_000) / 1000) * 1000).toISOString();
+  assert.match((await c.use("youtube_update_video", { youtube_id: "vid-12345" })).text, /Say what to change/);
+  assert.equal((await c.use("youtube_update_video", { youtube_id: "vid-theirs", title: "Mine" })).error, true);
+  assert.match((await c.use("youtube_update_video", { youtube_id: "vid-public", publish_at: at })).text, /already public/);
+  const p = await c.use("youtube_update_video", { youtube_id: "vid-12345", publish_at: at, made_for_kids: true, synthetic_media: false });
+  assert.match(p.card.words, /Goes public[\s\S]*Made for kids: Yes \(now No\)/);
+  assert.equal(google.changes.length, 0);
+  // Someone gives it another title meanwhile: the approved change leaves that alone.
+  google.library[0]!.title = "Newer";
+  assert.equal((await c.use("confirm_action", { approval_id: p.out.approval_id, tool: "youtube_update_video" })).out.status, "done");
+  const sent = google.changes[0]!;
+  assert.deepEqual([sent.snippet.title, sent.snippet.tags, sent.status.privacyStatus, sent.status.publishAt, sent.status.selfDeclaredMadeForKids, sent.status.containsSyntheticMedia], ["Newer", ["sea"], "private", at, true, false]);
+  // The title alone keeps the time; null takes it away.
+  await c.yes("youtube_update_video", { youtube_id: "vid-12345", title: "Third" });
+  assert.equal(google.changes[1]!.status.publishAt, at);
+  await c.yes("youtube_update_video", { youtube_id: "vid-12345", publish_at: null });
+  assert.equal(google.changes[2]!.status.publishAt, undefined);
+  // YouTube says no: nothing changed. No answer: nobody knows, so it isn't called a failure.
+  google.changeError = { status: 400, reason: "invalidPublishAt" };
+  assert.deepEqual((await c.yes("youtube_update_video", { youtube_id: "vid-12345", title: "X" })).out.status, "failed");
+  google.changeError = { status: 503, reason: "backendError" };
+  const r = await c.yes("youtube_update_video", { youtube_id: "vid-12345", title: "Y" });
+  assert.equal(r.out.status, "unknown", r.text);
+  assert.match(r.out.error, /^YouTube didn't confirm/);
+});
+
+test("deleting a channel video is approved in Page Manager only, and the log keeps nothing YouTube told us", { skip }, async () => {
+  await wide();
+  google.library = [{ id: "vid-12345", title: "Secret title" }];
+  const c = await aiApp();
+  const p = await c.use("youtube_delete_video", { youtube_id: "vid-12345" });
+  assert.equal(p.card, undefined, "no card offers it");
+  assert.match(p.out.next_step, /approve\//);
+  assert.ok(!p.out.summary.includes("Secret"));
+  assert.equal((await c.use("confirm_action", { approval_id: p.out.approval_id, tool: "youtube_delete_video" })).out.status, "waiting");
+  assert.deepEqual(google.deleted, []);
+  assert.match((await call("owner", "GET", `/api/ai-actions/${p.out.approval_id}`)).body.input.message, /Secret title/);
+  const r = await call("owner", "POST", `/api/ai-actions/${p.out.approval_id}/approve`, {});
+  assert.equal(r.body.status, "done", r.text);
+  assert.deepEqual(google.deleted, ["vid-12345"]);
+  assert.ok(!(await call("owner", "GET", `/api/ai-actions/${p.out.approval_id}`)).text.includes("Secret"));
+  const { forgetMessages } = await import("../aiApps/actions.js");
+  await forgetMessages();
+  assert.ok(!JSON.stringify(await q("SELECT * FROM ai_actions WHERE id = $1", [p.out.approval_id])).includes("Secret"));
+});
+
+test("an AI app sets a channel video's thumbnail and answers a comment once, after a yes", { skip }, async () => {
+  const { useFetcher } = await import("../aiApps/media.js");
+  await wide();
+  google.library = [{ id: "vid-12345", title: "The Last Boat" }];
+  google.threads = [{ video: "vid-12345", comments: [{ id: "c-new", by: "UC-mara", name: "@mara.films", text: "Is there a part two?", at: new Date(Date.now() - 120_000).toISOString() }] }];
+  const c = await aiApp();
+  try {
+    let picture = Buffer.concat([PNG, Buffer.alloc(3 * 1024 ** 2)]);
+    useFetcher(async () => picture);
+    const image_url = "https://files.example/t.png";
+    assert.match((await c.use("youtube_set_thumbnail", { youtube_id: "vid-12345", image_url })).text, /up to 2 MB/);
+    picture = PNG;
+    assert.equal((await c.yes("youtube_set_thumbnail", { youtube_id: "vid-12345", image_url })).out.status, "done");
+    assert.deepEqual(google.thumbnails, ["vid-12345"]);
+  } finally {
+    useFetcher(null);
+  }
+  const [first] = (await c.use("youtube_get_comments", { waiting_only: true })).out.comments;
+  assert.deepEqual([first.last_text, first.waits_for_reply], ["Is there a part two?", true]);
+  assert.equal((await c.use("youtube_get_comments", { comment_id: first.comment_id })).out.messages.length, 1);
+  const reply = { comment_id: first.comment_id, message: "Yes, in March." };
+  const p = await c.use("youtube_reply_to_comment", reply);
+  assert.match(p.card.words, /Is there a part two\?[\s\S]*Yes, in March\./);
+  assert.deepEqual(google.sent, []);
+  assert.equal((await c.use("confirm_action", { approval_id: p.out.approval_id, tool: "youtube_reply_to_comment" })).out.status, "done");
+  assert.deepEqual(google.sent, [{ parentId: "c-new", text: "Yes, in March." }]);
+  assert.equal((await c.use("youtube_reply_to_comment", reply)).out.status, "done", "the same reply again gives back the first one's result");
+  assert.equal(google.sent.length, 1);
+  assert.deepEqual((await c.use("youtube_get_comments", { waiting_only: true })).out.comments, []);
 });

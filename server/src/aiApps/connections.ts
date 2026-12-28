@@ -110,9 +110,10 @@ export interface Grant {
   approveIn: "chat" | "app";
 }
 
-/** Keeps only what this person can hand out. Reading comes with every permission, and answering messages needs reading them. */
+/** Keeps only what this person can hand out. Reading comes with every permission, and answering messages or changing YouTube needs reading it. */
+const NEEDS: Partial<Record<Scope, Scope>> = { "messages:send": "messages:read", "youtube:publish": "youtube:read", "youtube:manage": "youtube:read", "youtube:delete": "youtube:read" };
 function allowed(user: User, g: Grant): Grant {
-  return { pageIds: user.pageIds.filter((id) => g.pageIds.includes(id)), scopes: SCOPES.filter((s) => s === "pages:read" || (g.scopes.includes(s) && (s !== "messages:send" || g.scopes.includes("messages:read")))), approveIn: g.approveIn };
+  return { pageIds: user.pageIds.filter((id) => g.pageIds.includes(id)), scopes: SCOPES.filter((s) => s === "pages:read" || (g.scopes.includes(s) && (!NEEDS[s] || g.scopes.includes(NEEDS[s])))), approveIn: g.approveIn };
 }
 
 /** The person said yes. Returns the address to go back to, with a code that works once. */

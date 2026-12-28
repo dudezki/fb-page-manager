@@ -1,9 +1,9 @@
 /**
  * What a connected AI app can do, in one place: the permission each tool needs, whether a person has to approve it, and
- * what Facebook doesn't allow. The MCP endpoint, the consent page and Settings all read this list.
+ * what Facebook and YouTube don't allow. The MCP endpoint, the consent page and Settings all read this list.
  */
 
-export const SCOPES = ["pages:read", "pages:publish", "pages:manage", "messages:read", "messages:send", "pages:delete"] as const;
+export const SCOPES = ["pages:read", "pages:publish", "pages:manage", "messages:read", "messages:send", "pages:delete", "youtube:read", "youtube:publish", "youtube:manage", "youtube:delete"] as const;
 export type Scope = (typeof SCOPES)[number];
 
 export const SCOPE_WORDS: Record<Scope, { name: string; about: string }> = {
@@ -13,13 +13,20 @@ export const SCOPE_WORDS: Record<Scope, { name: string; about: string }> = {
   "messages:read": { name: "Read messages", about: "Read private Messenger chats: names, text and times." },
   "messages:send": { name: "Reply to messages", about: "Prepare replies to messages. A person presses send for each one." },
   "pages:delete": { name: "Delete", about: "Delete posts from Facebook." },
+  // Apart from the Pages' own permissions, so an app connected for Facebook never gets the channel along with it.
+  "youtube:read": { name: "Read YouTube", about: "See the Page's YouTube channel: its videos, comments and numbers." },
+  "youtube:publish": { name: "Publish to YouTube", about: "Send videos to YouTube, now or at a set time." },
+  "youtube:manage": { name: "Manage YouTube", about: "Change videos and thumbnails, reply to comments." },
+  "youtube:delete": { name: "Delete from YouTube", about: "Delete videos from the channel." },
 };
 
 export interface ToolInfo {
   title: string;
-  group: "Pages" | "Content" | "Community" | "Messages" | "Analytics";
+  group: "Pages" | "Content" | "Community" | "Messages" | "Analytics" | "YouTube";
   scope: Scope;
-  /** Waits for a person's yes before anything changes on Facebook. */
+  /** Having this one is enough too. */
+  or?: Scope;
+  /** Waits for a person's yes before anything changes on Facebook or YouTube. */
   approval: boolean;
   /** What Facebook limits or refuses, for Settings and for the AI app. */
   limit?: string;
@@ -28,6 +35,7 @@ export interface ToolInfo {
 }
 
 const read = (title: string, group: ToolInfo["group"], limit?: string): ToolInfo => ({ title, group, scope: "pages:read", approval: false, limit });
+const youtube = (title: string, scope: Scope, limit?: string): ToolInfo => ({ title, group: "YouTube", scope, approval: scope !== "youtube:read", limit });
 const publish = (title: string, limit?: string): ToolInfo => ({ title, group: "Content", scope: "pages:publish", approval: true, limit });
 
 export const TOOLS = {
@@ -38,10 +46,12 @@ export const TOOLS = {
 
   create_text_post: publish("Publish a text post"),
   publish_photo: publish("Publish photos", "Up to 10 JPEG or PNG photos, 10 MB each."),
-  publish_video: publish("Publish a video", "A file up to 100 MB, or any size already uploaded in Page Manager."),
+  publish_video: publish("Publish a video", "A file up to 100 MB, or up to 10 GB already uploaded in Page Manager or with start_upload."),
   publish_reel: publish("Publish a Reel", "Vertical 9:16, 3 to 90 seconds, 30 a day per Page."),
   schedule_post: publish("Schedule a post", "Between 11 minutes and 29 days ahead."),
   list_uploads: read("List uploaded movies", "Content"),
+  start_upload: { title: "Upload a large video", group: "Content", scope: "pages:publish", or: "youtube:publish", approval: false, limit: "MP4, up to 4.9 GB. The app has to be able to send files itself." },
+  finish_upload: { title: "Finish an upload", group: "Content", scope: "pages:publish", or: "youtube:publish", approval: false },
   get_posts: read("List posts", "Content"),
   get_post_details: read("Post details", "Content"),
   update_post: { title: "Edit a post", group: "Content", scope: "pages:manage", approval: true, limit: "Facebook only lets this app edit posts it published itself." },
@@ -63,8 +73,27 @@ export const TOOLS = {
   get_reel_insights: read("Reel insights", "Analytics"),
   get_top_performing_content: read("Top content", "Analytics"),
   get_engagement_summary: read("Engagement summary", "Analytics"),
+
+  youtube_get_channel: youtube("YouTube channel", "youtube:read"),
+  youtube_list_videos: youtube("List YouTube videos", "youtube:read"),
+  youtube_get_video: youtube("YouTube video details", "youtube:read"),
+  youtube_get_analytics: youtube("YouTube numbers", "youtube:read", "Totals and the last 28 days of the whole channel."),
+  youtube_get_comments: youtube("Read YouTube comments", "youtube:read", "The newest comments on the channel's videos."),
+  youtube_get_upload_status: youtube("Check YouTube uploads", "youtube:read"),
+  youtube_publish_video: youtube("Publish to YouTube", "youtube:publish", "10 a day. A set time is 11 minutes to 29 days ahead."),
+  youtube_retry_upload: youtube("Try a YouTube upload again", "youtube:publish"),
+  youtube_cancel_upload: youtube("Stop a YouTube upload", "youtube:publish"),
+  youtube_update_video: youtube("Edit a YouTube video", "youtube:manage"),
+  youtube_set_thumbnail: youtube("Change a YouTube thumbnail", "youtube:manage", "JPEG or PNG, up to 2 MB."),
+  youtube_reply_to_comment: youtube("Reply to a YouTube comment", "youtube:manage"),
+  youtube_delete_video: youtube("Delete a YouTube video", "youtube:delete"),
 } satisfies Record<string, ToolInfo>;
 
 export type ToolName = keyof typeof TOOLS;
 export const TOOL_NAMES = Object.keys(TOOLS) as ToolName[];
 export const toolInfo = (name: ToolName): ToolInfo => TOOLS[name];
+export const onYouTube = (name: ToolName) => toolInfo(name).group === "YouTube";
+/** Where a tool's change happens, for the words around it. */
+export const platformOf = (name: ToolName) => (onYouTube(name) ? "YouTube" : "Facebook");
+/** Deleting: approved in Page Manager only, and never offered on a card. */
+export const deletes = (name: ToolName) => ["pages:delete", "youtube:delete"].includes(toolInfo(name).scope);

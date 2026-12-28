@@ -6,7 +6,7 @@ import { accessFor, getTwin } from "./channels.js";
 import { imageMime, type Aspect } from "../facebook/imageModels.js";
 import { artworkImage, generateChannelArtwork, getArtwork, isJpeg, listChannelArtwork, markChannelArtworkUsed, TITLED_MAX_BYTES, type ArtDirection, type Artwork, type VideoKind } from "../facebook/thumbnails.js";
 import type { ArtworkRefs } from "../studio/artworkReference.js";
-import { changeVideo, channelWithTotals, deleteVideo, GoogleError, heldVideo, setThumbnail, uploadsPage, videoWords, videosById, YouTubeError, type ListedVideo, type VideoChange } from "./google.js";
+import { changeVideo, channelWithTotals, deleteVideo, GoogleError, heldVideo, publishTime, setThumbnail, uploadsPage, videoWords, videosById, YouTubeError, type ListedVideo, type VideoChange } from "./google.js";
 import { thumbnailRefusal } from "./later.js";
 import { rewriteWords, type RewriteAsk, type Rewritten } from "./words.js";
 
@@ -99,7 +99,8 @@ async function ownVideo(pageId: string, videoId: string) {
   return { twin, access, words };
 }
 
-async function putThumbnail(pageId: string, videoId: string, image: Buffer, mime: string): Promise<void> {
+/** Takes a JPEG or PNG. The caller checks which it is. */
+export async function putThumbnail(pageId: string, videoId: string, image: Buffer, mime: string): Promise<void> {
   let twin;
   try {
     const own = await ownVideo(pageId, videoId);
@@ -121,6 +122,9 @@ export interface ChannelVideoDetails {
   visibility: "private" | "unlisted" | "public";
   /** Private until this time, then public. */
   publishAt: string | null;
+  /** The channel's own two answers. Null when YouTube holds none. */
+  madeForKids: boolean | null;
+  syntheticMedia: boolean | null;
   /** The channel gave the access that changing and deleting need. Without it the video can only be read. */
   canChange: boolean;
   /** Reconnecting would give that access: connecting asks Google for it, and this channel hasn't given it. False while the wider access is switched off. */
@@ -149,6 +153,7 @@ function changeRefusal(e: unknown, doing: "change" | "delete"): never {
   if (e.status === 404 || e.reason === "videoNotFound") throw new YouTubeError("YouTube no longer has this video.", 404);
   if (e.reason === "insufficientPermissions" || e.reason === "ACCESS_TOKEN_SCOPE_INSUFFICIENT") throw new YouTubeError(NO_ACCESS, 409);
   if (e.status === 403 && !e.outOfQuota) throw new YouTubeError(`YouTube didn't allow this ${doing}.`, 403);
+  if (e.reason === "invalidPublishAt") throw new YouTubeError("YouTube didn't accept this time. A video that was ever public can't be scheduled again.", 400);
   if (e.status === 400) throw new YouTubeError(doing === "change" ? "YouTube didn't accept these words. Check the title and description." : "YouTube didn't accept this.", 400);
   return inWords(e);
 }
@@ -156,19 +161,20 @@ function changeRefusal(e: unknown, doing: "change" | "delete"): never {
 /** What the edit drawer shows: the words and setting as YouTube holds them now, never a copy kept here. */
 export async function channelVideoDetails(pageId: string, videoId: string): Promise<ChannelVideoDetails> {
   const { twin, held } = await heldOwn(pageId, videoId);
-  return { title: held.title, description: held.description, tags: held.snippet.tags ?? [], visibility: held.visibility, publishAt: held.publishAt, canChange: twin.access.manage, canReconnect: !twin.access.manage && twin.canGiveMore };
+  return { title: held.title, description: held.description, tags: held.snippet.tags ?? [], visibility: held.visibility, publishAt: held.publishAt, madeForKids: held.status.selfDeclaredMadeForKids ?? null, syntheticMedia: held.status.containsSyntheticMedia ?? null, canChange: twin.access.manage, canReconnect: !twin.access.manage && twin.canGiveMore };
 }
 
 /** Changes a video on the Page's own channel. Its Facebook post, where it has one, is never touched. */
 export async function changeChannelVideo(pageId: string, videoId: string, to: VideoChange): Promise<ChannelVideoDetails> {
   const { twin, access, held } = await heldOwn(pageId, videoId);
   if (!twin.access.manage) throw new YouTubeError(NO_ACCESS, 409);
+  if (to.publishAt && held.visibility === "public") throw new YouTubeError("This video is already public, so it can't get a time to go public.", 409);
   try {
     await changeVideo(access, videoId, held, to);
   } catch (e) {
     return changeRefusal(e, "change");
   }
-  return { title: to.title, description: to.description, tags: to.tags ?? held.snippet.tags ?? [], visibility: to.visibility, publishAt: to.visibility === "private" ? held.publishAt : null, canChange: true, canReconnect: false };
+  return { title: to.title, description: to.description, tags: to.tags ?? held.snippet.tags ?? [], visibility: to.visibility, publishAt: publishTime(held, to), madeForKids: to.madeForKids ?? held.status.selfDeclaredMadeForKids ?? null, syntheticMedia: to.syntheticMedia ?? held.status.containsSyntheticMedia ?? null, canChange: true, canReconnect: false };
 }
 
 /** AI's rewrite of a channel video's words, for the drawer to show against the old ones. Changes nothing on YouTube. */

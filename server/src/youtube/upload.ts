@@ -37,6 +37,8 @@ interface Row {
   file_path: string | null;
   fingerprint: string | null;
   notify: boolean;
+  /** Sent without a post on Facebook. `file_path` is then the movie's file as it was approved. */
+  alone: boolean;
   title: string;
   description: string;
   tags: string[];
@@ -80,7 +82,7 @@ const claim = () =>
   one<Row>(
     `UPDATE youtube_uploads SET lease_id = $1, lease_until = now() + ${LEASE} WHERE id = (
        SELECT u.id FROM youtube_uploads u LEFT JOIN batches b ON b.id = u.batch_id JOIN youtube_channels c ON c.id = u.channel_ref JOIN workspaces w ON w.id = u.workspace_id
-       WHERE u.status IN ('waiting','queued','uploading','processing') AND (u.batch_id IS NULL OR b.status IN ('published','scheduled','removed')) AND u.next_try_at <= now() AND u.keep_until > now()
+       WHERE u.status IN ('waiting','queued','uploading','processing') AND (u.batch_id IS NULL OR u.alone OR b.status IN ('published','scheduled','removed')) AND u.next_try_at <= now() AND u.keep_until > now()
          AND (u.lease_until IS NULL OR u.lease_until < now()) AND c.refresh_token_enc IS NOT NULL AND w.suspended_at IS NULL
          AND ($2::uuid[] IS NULL OR u.workspace_id = ANY($2)) -- the ones YouTube is switched on for
        ORDER BY u.next_try_at, u.updated_at LIMIT 1 FOR UPDATE OF u SKIP LOCKED) RETURNING *`,
@@ -120,8 +122,9 @@ async function startOrRefund<T>(start: () => Promise<T>): Promise<T> {
 
 const GONE = "The stored video is gone.";
 const NOT_OFFERED = "Facebook doesn't offer this video's file. Send the original instead.";
-/** Where the stored file is, for an upload that has one. */
-const storedAt = (r: Row, b: Batch | null) => (r.source === "upload" ? { path: r.file_path, bytes: Number(r.bytes_total) } : { path: b?.videoPath ?? null, bytes: b?.videoBytes ?? 0 });
+/** Where the stored file is, for an upload that has one. One sent alone stops when the movie got another file since the yes. */
+const storedAt = (r: Row, b: Batch | null) =>
+  r.source === "upload" ? { path: r.file_path, bytes: Number(r.bytes_total) } : { path: r.alone && b?.videoPath !== r.file_path ? null : (b?.videoPath ?? null), bytes: b?.videoBytes ?? 0 };
 
 /** The file as it is now, or an end when there is none to send. */
 async function look(r: Row, b: Batch | null): Promise<{ bytes: number; fingerprint: string | null }> {
@@ -221,7 +224,7 @@ async function step(r: Row, deadline: number) {
   try {
     if (r.batch_id && !b) throw new Stopped();
     if (r.status === "processing") return await followUp(r, b);
-    if (b?.status === "removed") throw new Ends("The post was removed from Facebook, so it wasn't sent to YouTube.", true);
+    if (b?.status === "removed" && !r.alone) throw new Ends("The post was removed from Facebook, so it wasn't sent to YouTube.", true);
     if (!r.upload_url_enc) await open(r, b);
     if (r.status === "uploading") await transfer(r, b, deadline);
   } catch (e) {
@@ -262,7 +265,7 @@ async function expire() {
   const over = await q<{ batch_id: string | null; workspace_id: string }>(
     `UPDATE youtube_uploads SET status = CASE WHEN status = 'processing' THEN 'done' ELSE 'refused' END, upload_url_enc = NULL, ${RELEASE}, updated_at = now(),
        note = CASE WHEN status = 'processing' THEN 'YouTube has the video but hasn''t finished with it. Look in YouTube Studio.' END,
-       error = CASE WHEN last_part_sent AND status = 'uploading' THEN 'YouTube never confirmed the upload. Look in YouTube Studio: the video may be there.' WHEN status <> 'processing' THEN COALESCE(error || ' ', '') || 'It wasn''t sent within 7 days' || CASE WHEN source = 'facebook' THEN '.' ELSE ', so the stored video was deleted.' END END
+       error = CASE WHEN last_part_sent AND status = 'uploading' THEN 'YouTube never confirmed the upload. Look in YouTube Studio: the video may be there.' WHEN status <> 'processing' THEN COALESCE(error || ' ', '') || 'It wasn''t sent within 7 days' || CASE WHEN source = 'facebook' OR alone THEN '.' ELSE ', so the stored video was deleted.' END END
      WHERE status IN ('waiting','queued','uploading','processing','failed') AND keep_until <= now() AND (lease_until IS NULL OR lease_until < now())
        AND NOT EXISTS (SELECT 1 FROM batches b WHERE b.id = batch_id AND b.status = 'uploading') RETURNING batch_id, workspace_id`,
   );

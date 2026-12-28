@@ -28,6 +28,7 @@ import { youtubeMigration } from "./migrations/youtube.js";
 import { youtubeLaterMigration } from "./migrations/youtubeLater.js";
 import { youtubeArtworkMigration } from "./migrations/youtubeArtwork.js";
 import { youtubeScopesMigration } from "./migrations/youtubeScopes.js";
+import { aiUploadsMigration, youtubeAloneMigration } from "./migrations/youtubeAlone.js";
 import { movieWordsMigration } from "./migrations/movieWords.js";
 import { youtubeWordsMigration } from "./migrations/youtubeWords.js";
 import { youtubeCommentsMigration } from "./migrations/youtubeComments.js";
@@ -523,6 +524,9 @@ export const migrations: string[] = [
   instagramProgressMigration,
   // What AI wrote of a movie's words in one go, and a rewrite waiting to be kept. See migrations/movieWords.ts.
   movieWordsMigration,
+  // A movie sent to YouTube alone, and large files from AI apps. See migrations/youtubeAlone.ts.
+  youtubeAloneMigration,
+  aiUploadsMigration,
 ];
 
 let readyPromise: Promise<void> | null = null;
