@@ -13,11 +13,11 @@
     "youtube:remove": "tsx src/scripts/remove-youtube.ts"
   },
   "dependencies": {
-    "@ai-sdk/gateway": "^4.0.177",
-    "@anthropic-ai/sdk": "^1.23.0",
+    "@ai-sdk/gateway": "^4.0.180",
+    "@anthropic-ai/sdk": "^1.25.0",
     "@modelcontextprotocol/server": "^2.6.0",
-    "@vercel/functions": "^4.0.5",
-    "ai": "^7.1.16",
+    "@vercel/functions": "^4.0.8",
+    "ai": "^7.1.20",
     "aws4fetch": "^1.0.20",
     "fastify": "^5.12.10",
     "nodemailer": "^10.6.7",
