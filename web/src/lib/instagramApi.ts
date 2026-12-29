@@ -45,6 +45,11 @@ export interface InstagramAsk {
   caption: string;
   aiGenerated: boolean;
 }
+export interface InstagramChange {
+  caption?: string;
+  aiGenerated?: boolean;
+  publishAt?: string | null;
+}
 export interface InstagramCopy {
   status: "waiting" | "uploading" | "processing" | "done" | "failed" | "refused" | "cancelled";
   /** The account's username, without the @. */
@@ -68,6 +73,8 @@ export interface InstagramCopy {
   later: boolean;
   /** Sent there without a post on Facebook, through an AI app. */
   alone: boolean;
+  /** The Page whose account it goes to. */
+  pageId: string;
   /** It waits for its time, so its words and time can still change. */
   canChange: boolean;
   caption: string;
@@ -76,10 +83,13 @@ export interface InstagramCopy {
   /** Facebook has no file for it any more, so only the original can go. */
   needsOriginal: boolean;
 }
-/** A video already on Facebook that was given a time on Instagram. Mirrors server/src/instagram/schedule.ts. */
+/** A video that was given a time of its own on Instagram. Mirrors server/src/instagram/schedule.ts. */
 export interface PlannedVideo {
-  videoId: string;
+  /** On Facebook. Null for a movie sent to Instagram alone, which `batchId` names. */
+  videoId: string | null;
   batchId: string | null;
+  /** Whether Facebook has it too. */
+  facebook: "posted" | "scheduled" | null;
   title: string;
   /** Its words on Facebook. */
   text: string;
@@ -95,11 +105,16 @@ export interface PlannedPost {
   problem: "reconnect" | "off" | "limit" | null;
 }
 /** Where a planned video is looked at and changed: its movie's page, or the drawer over Content › Scheduled. */
-export const plannedPage = (v: PlannedVideo) => (v.batchId ? { name: "batch", params: { id: v.batchId } } : { name: "content-scheduled", query: { instagram: v.videoId } });
+export const plannedPage = (v: PlannedVideo) => (v.batchId ? { name: "batch", params: { id: v.batchId } } : { name: "content-scheduled", query: { instagram: v.videoId! } });
 /** A video on Facebook, posted here or not. */
 export interface Posted {
   pageId: string;
   videoId: string;
+}
+/** A movie here, for its Reel on Instagram alone. */
+export interface OfMovie {
+  pageId: string;
+  movieId: string;
 }
 export interface InstagramLater {
   copy: InstagramCopy | null;
@@ -208,13 +223,14 @@ export const instagramApi = {
   uploads: () => request<{ uploads: Sending[] }>("GET", "/api/instagram/uploads"),
   copy: (batchId: string) => request<{ copy: InstagramCopy | null }>("GET", movie(batchId)),
   retry: (batchId: string) => request<{ copy: InstagramCopy }>("POST", movie(batchId, "/retry"), {}),
+  /** While it waits for its time. `publishAt: null` sends it now. */
+  changeMovie: (batchId: string, body: InstagramChange) => request<{ copy: InstagramCopy }>("PUT", movie(batchId), body),
   cancel: (batchId: string) => request<{ copy: InstagramCopy }>("DELETE", movie(batchId)),
   /** By Facebook's video id. */
   later: (v: Posted) => request<InstagramLater>("GET", video(v)),
   facebookFile: (v: Posted) => request<{ file: { bytes: number } | null }>("GET", video(v, "/facebook-file")),
   send: (v: Posted, body: InstagramAsk & { source: "stored" | "facebook" | "upload"; file?: string; /** Left out: as soon as possible. */ publishAt?: string }) => request<InstagramLater>("POST", video(v), body),
-  /** While it waits for its time. `publishAt: null` sends it now. */
-  change: (v: Posted, body: { caption?: string; aiGenerated?: boolean; publishAt?: string | null }) => request<InstagramLater>("PUT", video(v), body),
+  change: (v: Posted, body: InstagramChange) => request<InstagramLater>("PUT", video(v), body),
   scheduled: (pageId: string) => request<{ posts: PlannedPost[] }>("GET", page(pageId, "/scheduled")),
   /** The Page's best times on Facebook. */
   times: (pageId: string) => request<Slots>("GET", page(pageId, "/times")),

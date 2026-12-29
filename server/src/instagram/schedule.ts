@@ -47,9 +47,12 @@ export async function changeCopy(of: CopyOf, to: Partial<Pick<InstagramAsk, "cap
 
 /** What the drawer needs to show the video, without asking Facebook. */
 export interface PlannedVideo {
-  videoId: string;
+  /** On Facebook. Null for a movie sent to Instagram alone, which `batchId` names. */
+  videoId: string | null;
   /** The movie, when it was posted from here. */
   batchId: string | null;
+  /** Whether Facebook has it too. */
+  facebook: "posted" | "scheduled" | null;
   title: string;
   /** Its words on Facebook. */
   text: string;
@@ -66,24 +69,25 @@ export interface PlannedPost {
   problem: "reconnect" | "off" | "limit" | null;
 }
 interface Row {
-  id: string; video_id: string; status: InstagramStatus; publish_at: Date; caption: string; permalink: string | null; note: string | null; lost: boolean;
+  id: string; video_id: string | null; movie: string | null; status: InstagramStatus; publish_at: Date; caption: string; permalink: string | null; note: string | null; lost: boolean;
   batch_id: string | null; batch_version: Date | null; title: string | null; words: string | null; thumb: boolean; fb_thumb: string | null; format: "reel" | "video" | null; duration_sec: number | null; posted_at: Date | null;
 }
 const rowsOf = (pageId: string, which: string, more: unknown[] = []) =>
   q<Row>(
-    `SELECT i.id, i.fb_video_id AS video_id, i.status, i.publish_at, i.caption, i.permalink, i.note, (a.lost_at IS NOT NULL OR g.token_enc IS NULL) AS lost,
+    `SELECT i.id, i.fb_video_id AS video_id, b.status AS movie, i.status, i.publish_at, i.caption, i.permalink, i.note, (a.lost_at IS NOT NULL OR g.token_enc IS NULL) AS lost,
        i.batch_id, b.updated_at AS batch_version, COALESCE(NULLIF(btrim(b.title), ''), NULLIF(btrim(p.title), '')) AS title,
        CASE WHEN b.id IS NULL THEN p.caption ELSE concat_ws(E'\\n\\n', NULLIF(btrim(b.caption), ''), (SELECT string_agg(h, ' ') FROM jsonb_array_elements_text(b.hashtags) h)) END AS words,
        b.thumb_path IS NOT NULL AS thumb, p.thumbnail_url AS fb_thumb, COALESCE(b.format, p.format) AS format, COALESCE(b.duration_sec, p.duration_sec) AS duration_sec,
        COALESCE(p.published_at, b.scheduled_for, b.submitted_at) AS posted_at
      FROM instagram_posts i JOIN instagram_accounts a ON a.id = i.account_ref JOIN pages g ON g.id = a.page_id LEFT JOIN batches b ON b.id = i.batch_id LEFT JOIN posts p ON p.id = i.fb_video_id
-     WHERE i.workspace_id = $1 AND i.page_id = $2 AND i.fb_video_id IS NOT NULL AND i.publish_at IS NOT NULL AND ${which} ORDER BY i.publish_at, i.id LIMIT 500`,
+     WHERE i.workspace_id = $1 AND i.page_id = $2 AND (i.fb_video_id IS NOT NULL OR (i.alone AND i.batch_id IS NOT NULL)) AND i.publish_at IS NOT NULL AND ${which} ORDER BY i.publish_at, i.id LIMIT 500`,
     [currentWorkspace(), pageId, ...more],
   );
 const firstLine = (s: string | null) => s?.split("\n").map((l) => l.trim()).find(Boolean)?.slice(0, 120);
 const videoOf = (r: Row): PlannedVideo => ({
   videoId: r.video_id,
   batchId: r.batch_id,
+  facebook: r.video_id || r.movie === "published" ? "posted" : r.movie === "scheduled" || r.movie === "uploading" ? "scheduled" : null,
   title: firstLine(r.title) ?? firstLine(r.words) ?? firstLine(r.caption) ?? "Reel",
   text: r.words ?? "",
   thumbnail: r.thumb ? `/api/batches/${encodeURIComponent(r.batch_id!)}/thumbnail?v=${r.batch_version!.getTime()}` : r.fb_thumb,
@@ -92,7 +96,7 @@ const videoOf = (r: Row): PlannedVideo => ({
   postedAt: r.posted_at?.toISOString() ?? null,
 });
 
-/** The Page's videos that wait for their time on Instagram, soonest first. One held back past its time stays until it goes. */
+/** The Page's videos that wait for their time on Instagram, on Facebook or not, soonest first. One held back past its time stays until it goes. */
 export async function plannedPosts(pageId: string): Promise<PlannedPost[]> {
   const open = instagramOpen();
   return (await rowsOf(pageId, "i.status = 'waiting'")).map((r) => ({

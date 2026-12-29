@@ -877,6 +877,88 @@ test("a round waits for Instagram to prepare a Reel, so it is up without the nex
   assert.ok(waits[0]! > 20_000 && waits[0]! < 31_000 && waits[1]! > 50_000 && waits[1]! < 61_000, String(waits));
 });
 
+test("a Reel for Instagram alone is listed, changed, sent now and stopped from its movie", { skip }, async () => {
+  const { sendAlone } = await import("./alone.js");
+  const { inWorkspace } = await import("../workspace.js");
+  const inHours = (h: number) => new Date(Date.now() + h * 3600_000).toISOString();
+  const planned = async () => (await call("owner", "GET", `/api/pages/${PAGE}/instagram/scheduled`)).body.posts;
+  const calendar = async (who = "owner") =>
+    (await call(who, "GET", `/api/pages/${PAGE}/calendar?${new URLSearchParams({ from: inHours(-24), to: inHours(24 * 35) })}`)).body.items.filter((i: { kind: string }) => i.kind === "instagram");
+  const alone = async (at: string) => {
+    const id = await movie();
+    await inWorkspace(FIRST_WORKSPACE, () => sendAlone(PAGE, id, { file: `batches/${id}/v.mp4`, thumb: null }, ask(), at));
+    return id;
+  };
+  const change = (id: string, o: object, who = "owner") => call(who, "PUT", `/api/batches/${id}/instagram`, o);
+  const at = inHours(48);
+  const id = await alone(at);
+  assert.partialDeepStrictEqual(await copy(id), { alone: true, pageId: PAGE, waitsFor: "time", canChange: true, canStop: true });
+  assert.partialDeepStrictEqual(await planned(), [{ publishAt: at, problem: null, video: { videoId: null, batchId: id, facebook: null, title: "A title" } }]);
+  assert.partialDeepStrictEqual(await calendar(), [{ kind: "instagram", state: "scheduled", at, video: { batchId: id } }]);
+  assert.deepEqual(await calendar("helper"), []);
+
+  // Changed by the super admin only, inside the same window.
+  const moved = inHours(72);
+  assert.partialDeepStrictEqual((await change(id, { publishAt: moved, caption: "New words" })).body.copy, { publishAt: moved, caption: "New words", aiGenerated: true });
+  assert.equal((await change(id, { publishAt: inHours(0.05) })).status, 400);
+  assert.equal((await change(id, { accountId: IG })).status, 400);
+  assert.equal((await change(id, { publishAt: null }, "helper")).status, 403);
+  assert.equal((await call("helper", "DELETE", `/api/batches/${id}/instagram`)).status, 403);
+  assert.notEqual((await change(id, { publishAt: null }, "stranger")).status, 200);
+  assert.equal((await planned())[0].publishAt, moved);
+
+  // Facebook may get it too, and the list says so.
+  await q("UPDATE batches SET status = 'scheduled', scheduled_for = $2 WHERE id = $1", [id, at]);
+  assert.equal((await planned())[0].video.facebook, "scheduled");
+  await q("UPDATE batches SET status = 'new', scheduled_for = NULL WHERE id = $1", [id]);
+
+  // Stopped, also while the Page needs to be reconnected: gone from both lists, and the movie's file stays.
+  await q("UPDATE instagram_accounts SET lost_at = now()");
+  assert.equal((await planned())[0].problem, "reconnect");
+  assert.equal((await call("owner", "DELETE", `/api/batches/${id}/instagram`)).body.copy.status, "cancelled");
+  await q("UPDATE instagram_accounts SET lost_at = NULL");
+  assert.deepEqual([await planned(), await calendar()], [[], []]);
+  assert.ok(stored(id));
+  assert.equal((await change(id, { publishAt: null })).status, 409);
+
+  // Sent now instead.
+  const soon = await alone(at);
+  assert.partialDeepStrictEqual((await change(soon, { publishAt: null })).body.copy, { status: "waiting", publishAt: null, canChange: false });
+  await cron();
+  await cron();
+  assert.deepEqual([meta.published.length, meta.facebookPosts.length, (await copy(soon)).status], [1, 0, "done"]);
+
+  // A deleted movie takes its Reel along.
+  const gone = await alone(at);
+  assert.equal((await call("owner", "DELETE", `/api/batches/${gone}`)).status, 200);
+  assert.deepEqual([await planned(), await row(gone)], [[], null]);
+});
+
+test("another video stops a Reel for Instagram alone at once, and nothing else", { skip }, async () => {
+  const { sendAlone } = await import("./alone.js");
+  const { inWorkspace } = await import("../workspace.js");
+  const at = new Date(Date.now() + 48 * 3600_000).toISOString();
+  const id = await movie();
+  await inWorkspace(FIRST_WORKSPACE, () => sendAlone(PAGE, id, { file: `batches/${id}/v.mp4`, thumb: null }, ask(), at));
+  const give = (pathname: string, kind = "video") => call("owner", "POST", `/api/batches/${id}/files`, { kind, pathname, name: "x", durationSec: 41 });
+  files.set(`batches/${id}/t.png`, { bytes: Buffer.alloc(500, 1), type: "image/png" });
+  assert.equal((await give(`batches/${id}/t.png`, "thumbnail")).status, 200);
+  assert.equal((await give(`batches/${id}/v.mp4`)).status, 200);
+  assert.equal((await copy(id)).status, "waiting", "a new thumbnail, or the same file again, leaves it waiting");
+  files.set(`batches/${id}/new.mp4`, { bytes: VIDEO, type: "video/mp4" });
+  const r = await give(`batches/${id}/new.mp4`);
+  assert.equal(r.status, 200, r.text);
+  assert.partialDeepStrictEqual(await copy(id), { status: "refused", canSend: true, canStop: false });
+  assert.match((await copy(id)).error, /another video after this was approved/);
+  assert.deepEqual((await call("owner", "GET", `/api/pages/${PAGE}/instagram/scheduled`)).body.posts, []);
+  // One that is up stays as it is.
+  await q("UPDATE instagram_posts SET status = 'done', error = NULL, media_id = '95000' WHERE batch_id = $1", [id]);
+  files.set(`batches/${id}/third.mp4`, { bytes: VIDEO, type: "video/mp4" });
+  assert.equal((await give(`batches/${id}/third.mp4`)).status, 200);
+  assert.equal((await copy(id)).status, "done");
+  assert.equal(meta.published.length, 0);
+});
+
 test("a video already on Facebook goes up at the chosen time, and can be changed, sent now or cancelled until then", { skip }, async () => {
   const inHours = (h: number) => new Date(Date.now() + h * 3600_000).toISOString();
   const planned = async () => (await call("owner", "GET", `/api/pages/${PAGE}/instagram/scheduled`)).body.posts;

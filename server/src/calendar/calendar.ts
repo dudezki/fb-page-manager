@@ -2,8 +2,8 @@ import { q } from "../db.js";
 import type { PlannedVideo } from "../instagram/schedule.js";
 
 /**
- * One thing on the calendar, at the time it went out or will: a movie or a photo post made in this app, or a video already
- * on Facebook that was given a time on Instagram (instagram/schedule.ts).
+ * One thing on the calendar, at the time it went out or will: a movie or a photo post made in this app, or a video
+ * that was given its own time on Instagram (instagram/schedule.ts).
  */
 export interface CalendarItem {
   id: string;
@@ -20,7 +20,7 @@ export interface CalendarItem {
   /** How many photos the post holds; 0 for a movie. */
   photos: number;
   permalink: string | null;
-  /** For Instagram alone: the video on Facebook. */
+  /** For `instagram`: the video that goes there. */
   video?: PlannedVideo;
 }
 

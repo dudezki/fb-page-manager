@@ -79,8 +79,9 @@ function phoneNote(b: Batch): { text: string; cls: string; alert?: boolean } {
   return { text: `${b.pageId ? "" : "No Page yet · "}${ago(b.createdAt)}`, cls: "text-fg-3" };
 }
 
-// ---- Videos on Facebook that go to Instagram ---------------------------------------------------------------------
+// ---- Videos with a time of their own on Instagram ---------------------------------------------------------------------
 const reelType = (g: PlannedPost) => `Reel${g.video.durationSec !== null ? ` · ${duration(g.video.durationSec)}` : ""}`;
+const alsoOn = (g: PlannedPost) => (g.video.facebook ? { posted: "Already on Facebook", scheduled: "Also scheduled for Facebook" }[g.video.facebook] : "Instagram only");
 /** What keeps it from going up at its time, in the mark's place. */
 const HELD = { reconnect: "Reconnect the Page", off: "Switched off", limit: "Daily limit reached" } as const;
 
@@ -204,7 +205,7 @@ const empty = computed<Empty>(() => {
                 <span v-else class="grid h-12 shrink-0 place-items-center rounded-sm bg-raised text-fg-3" :class="r.g.video.format === 'video' ? 'w-[85px]' : 'w-[27px]'"><Icon name="film" /></span>
                 <div class="min-w-0 flex-1">
                   <RouterLink :to="plannedPage(r.g.video)" class="block truncate text-body font-medium text-fg after:absolute after:inset-0" :title="r.g.video.title">{{ r.g.video.title }}</RouterLink>
-                  <p class="truncate text-cap text-fg-3">Already on Facebook</p>
+                  <p class="truncate text-cap text-fg-3">{{ alsoOn(r.g) }}</p>
                 </div>
               </div>
               <span class="tnum truncate text-small text-fg-2">{{ reelType(r.g) }}</span>
@@ -276,7 +277,7 @@ const empty = computed<Empty>(() => {
           <span class="min-w-0 flex-1 space-y-1">
             <StatusBadge status="scheduled" />
             <span class="line-clamp-2 block text-body font-semibold text-fg wrap-anywhere">{{ r.g.video.title }}</span>
-            <span class="tnum flex items-center gap-1.5 text-cap text-fg-3"><InstagramIcon /> <span class="sr-only">Instagram, </span>{{ reelType(r.g) }}</span>
+            <span class="tnum flex items-center gap-1.5 text-cap text-fg-3"><InstagramIcon /> <span class="sr-only">Instagram, </span>{{ reelType(r.g) }}{{ r.g.video.facebook ? "" : " · Instagram only" }}</span>
             <span class="tnum block text-cap" :class="r.g.problem ? 'text-warn' : 'text-fg-2'">{{ r.g.problem ? `${HELD[r.g.problem]} · ` : "" }}{{ when(r.g.publishAt) }}</span>
           </span>
           <Icon name="chevron-right" :size="18" class="shrink-0 text-fg-3" />

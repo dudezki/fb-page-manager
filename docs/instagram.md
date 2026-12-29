@@ -81,6 +81,9 @@ Routes, super admin only: `GET /api/pages/:id/instagram/copies` (which videos we
 Only through an AI app a super admin allowed to publish to Instagram, with its own yes each time (`docs/ai-integrations.md`, `server/src/instagram/alone.ts`). The same job sends it; `instagram_posts.alone` marks it, and it doesn't wait for Facebook.
 
 - **A movie from Uploads** as a Reel, now or at a set time. It must not be on Facebook or on its way there. It stays in Uploads; posting it on Facebook later leaves the Reel alone, and "Also post to Instagram" is refused for it.
+  - While it waits it shows in Content › Scheduled ("Instagram only"), on the Calendar and on its movie's page, where a super admin can change it, post it now or cancel it. It is scheduled only through an AI app. Cancelling works without that app and while the Page needs to be reconnected; the movie and its file stay.
+  - It carries the video that was approved. Another video for the movie ends it at once, unless Instagram is already publishing it, and deleting the movie takes it along. Both questions say so first.
+  - Routes, super admin only: `PUT /api/batches/:id/instagram` changes its words or time (`publishAt: null` sends it now); `GET`, `DELETE` and `POST …/retry` are those of any movie.
 - **Photos**, right away. Instagram takes no direct upload for them, so it fetches each through a signed link that lasts an hour. One photo is one container. Several are a container each and one `CAROUSEL` over them, which carries the caption and the AI label. When a round is cut off before the publish request, it starts over with new containers; from that request on it only asks, as for a Reel.
 
 ## Automatic sync

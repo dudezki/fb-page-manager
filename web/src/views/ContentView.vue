@@ -353,5 +353,5 @@ const removed = (id: string) => (posts.value = posts.value.filter((p) => p.id !=
   <ThumbnailResultsPane v-else-if="type === 'thumbnails'" />
   <PublishedPane v-else-if="fromFacebook" :type="type as 'all' | 'videos' | 'reels'" :posts="posts" :posts-loaded="postsLoaded" :query="search" @nothing="nothingPublished = $event" @clear="clearSearch" />
   <ContentList v-else :status="status" :type="bare ? 'all' : (type as 'all' | 'movies')" :posts="foundPosts" :instagram="status === 'scheduled' ? foundPlanned : []" :posts-loaded="postsLoaded && planned.loaded.value" :query="search.trim()" @clear="clearSearch" @deleted="removed" @error="error = $event" />
-  <PostToInstagramDrawer v-if="opened && page" :open="openNow" :video="{ pageId: page.id, videoId: opened.videoId }" :info="infoOf(opened)" @close="closeInstagram" @changed="changedInstagram" />
+  <PostToInstagramDrawer v-if="opened && page" :open="openNow" :video="{ pageId: page.id, videoId: opened.videoId! }" :info="infoOf(opened)" @close="closeInstagram" @changed="changedInstagram" />
 </template>

@@ -116,6 +116,7 @@ import { StudioError } from "../studio/studio.js";
 import { WardrobeError } from "../studio/wardrobe.js";
 import { InstagramError, instagramOpen } from "../instagram/access.js";
 import { accountsByPage } from "../instagram/account.js";
+import { stopForNewVideo } from "../instagram/alone.js";
 import { youtubeOpen } from "../youtube/access.js";
 import { channelsByPage } from "../youtube/channels.js";
 import { YouTubeError } from "../youtube/google.js";
@@ -774,6 +775,7 @@ export async function apiRoutes(app: FastifyInstance) {
           width: body.width ?? null,
           height: body.height ?? null,
         });
+        if (b.videoPath !== body.pathname) await stopForNewVideo(b.id);
         return withPreflight(updated);
       }
       await deleteBlobs([b.thumbPath !== body.pathname ? b.thumbPath : null]);

@@ -191,6 +191,7 @@ const cases = (): Record<string, Case> => ({
   "POST /api/batches/:id/youtube/retry": id("batch", undefined, [409]),
   "DELETE /api/batches/:id/youtube": id("batch", undefined, [409]),
   "GET /api/batches/:id/instagram": id("batch"),
+  "PUT /api/batches/:id/instagram": id("batch", () => ({ publishAt: null }), [409]),
   "POST /api/batches/:id/instagram/retry": id("batch", undefined, [409]),
   "DELETE /api/batches/:id/instagram": id("batch", undefined, [409]),
   "POST /api/pages/:id/instruction-draft": id("page", () => ({ settings: pageSettings, rules: [], withoutInsights: true })),

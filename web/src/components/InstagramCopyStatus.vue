@@ -10,9 +10,10 @@ import Modal from "./Modal.vue";
 /**
  * How a video's Instagram copy is getting on: one line of status and at most one action (Figma 95 D). One that is live on
  * Facebook (`video`) can also be sent from here (Figma 101 C), and changed, sent or cancelled while it waits for its time (Figma 103 C); without that, a movie with no copy shows nothing. `bare`:
- * inside a drawer that already names the account.
+ * inside a drawer that already names the account. `only`: on the page of a movie that isn't on Facebook, where it shows
+ * nothing but a Reel sent to Instagram alone (Figma 108).
  */
-const props = defineProps<{ batchId?: string; batchStatus?: string; pageId: string | null; video?: Posted | null; bare?: boolean; /** What the video is called, for the questions. */ title?: string }>();
+const props = defineProps<{ batchId?: string; batchStatus?: string; pageId: string | null; video?: Posted | null; bare?: boolean; only?: boolean; /** What the video is called, for the questions. */ title?: string }>();
 const emit = defineEmits<{ send: []; change: []; state: [s: InstagramLater] }>();
 const later = ref<InstagramLater | null>(null);
 const copy = ref<InstagramCopy | null>(null);
@@ -26,7 +27,7 @@ const line = computed(() => {
   switch (c.status) {
     case "waiting":
       if (c.waitsFor === "facebook") return "Waits for Facebook to accept the video.";
-      if (c.waitsFor === "time") return `Goes to Instagram ${when(c.publishAt!)}.`;
+      if (c.waitsFor === "time") return `Goes to Instagram${props.only ? " only," : ""} ${when(c.publishAt!)}.`;
       return "Starts within a few minutes.";
     case "uploading":
       return `Uploading to Instagram, ${Math.floor((c.progress ?? 0) * 100)}%.`;
@@ -75,7 +76,9 @@ async function load() {
 }
 watch(key, () => ((copy.value = null), (later.value = null)));
 watch(() => [key.value, props.batchStatus], load, { immediate: true });
-defineExpose({ load });
+/** What is on screen: nothing until there is something to say. */
+const shown = computed(() => (props.only ? !!copy.value?.alone : !!copy.value || offer.value));
+defineExpose({ load, copy, visible: computed(() => shown.value || !!error.value) });
 const stopOnBack = onBack(() => moving.value && void load());
 onUnmounted(() => {
   clearTimeout(timer);
@@ -102,16 +105,16 @@ const askFirst = (what: "now" | "cancel") => (asking.value = asked.value = what)
 const name = computed(() => props.title || "this video");
 async function yes() {
   const what = asked.value;
-  await act(() => ask(what === "now" ? (v) => instagramApi.change(v, { publishAt: null }) : instagramApi.cancelVideo, instagramApi.cancel));
+  await act(() => ask(what === "now" ? (v) => instagramApi.change(v, { publishAt: null }) : instagramApi.cancelVideo, what === "now" ? (id) => instagramApi.changeMovie(id, { publishAt: null }) : instagramApi.cancel));
   asking.value = null;
 }
-const stop = () => planned.value ? void askFirst("cancel") : confirm("Stop posting this video to Instagram? The Facebook post stays as it is.") && void act(() => ask(instagramApi.cancelVideo, instagramApi.cancel));
+const stop = () => planned.value ? void askFirst("cancel") : confirm(`Stop posting this video to Instagram? ${props.only ? "The movie stays in Content." : "The Facebook post stays as it is."}`) && void act(() => ask(instagramApi.cancelVideo, instagramApi.cancel));
 const retry = () => act(() => ask(instagramApi.retryVideo, instagramApi.retry));
 </script>
 
 <template>
-  <section v-if="copy || offer" aria-label="Instagram" class="flex flex-col gap-2" :class="!bare && 'py-4'">
-    <h2 v-if="!bare" class="text-body font-semibold">Instagram <span class="ml-1 text-cap font-normal text-fg-3">@{{ copy?.account ?? later?.account?.username }}</span></h2>
+  <section v-if="shown" aria-label="Instagram" class="flex flex-col" :class="only ? 'panel gap-2.5 p-4' : bare ? 'gap-2' : 'gap-2 py-4'">
+    <h2 v-if="!bare" class="font-semibold wrap-anywhere" :class="only ? 'text-section' : 'text-body'">Instagram <span class="ml-1 text-cap font-normal text-fg-3">@{{ copy?.account ?? later?.account?.username }}</span></h2>
     <div v-if="copy" aria-live="polite" class="max-w-[75ch] space-y-1 text-small">
       <template v-if="copy.error">
         <p class="wrap-anywhere text-bad">{{ copy.error }}</p>
@@ -123,6 +126,7 @@ const retry = () => act(() => ask(instagramApi.retryVideo, instagramApi.retry));
       </p>
       <p v-else-if="!copy.error" class="text-fg-2">{{ copy.note && moving ? copy.note : line }}</p>
       <p v-if="copy.note && !moving" class="text-warn">{{ copy.note }}</p>
+      <p v-if="only && copy.canStop" class="text-cap text-fg-3">Replacing the video stops this Reel.</p>
       <p v-if="error" role="alert" class="text-bad">{{ error }}</p>
     </div>
     <button v-if="offer && copy?.needsOriginal" type="button" class="btn btn-secondary self-start max-md:min-h-[44px]" aria-haspopup="dialog" @click="emit('send')">Upload the original</button>
@@ -138,13 +142,13 @@ const retry = () => act(() => ask(instagramApi.retryVideo, instagramApi.retry));
       </template>
     </template>
     <div v-if="copy && (copy.url || copy.canStop || copy.canRetry)" class="flex flex-wrap items-center gap-2">
-      <RouterLink v-if="copy.hold === 'reconnect' && pageId" :to="{ name: 'settings-page', params: { pageId }, hash: '#instagram' }" class="btn btn-secondary max-md:min-h-[44px]">Open settings</RouterLink>
-      <template v-else-if="copy.canChange && !copy.hold && video">
+      <RouterLink v-if="copy.hold === 'reconnect'" :to="{ name: 'settings-page', params: { pageId: copy.pageId }, hash: '#instagram' }" class="btn btn-secondary max-md:min-h-[44px]">Open settings</RouterLink>
+      <template v-else-if="copy.canChange && !copy.hold">
         <button type="button" class="btn btn-secondary max-md:min-h-[44px]" :disabled="busy" aria-haspopup="dialog" @click="emit('change')">Change</button>
         <button type="button" class="btn btn-secondary max-md:min-h-[44px]" :disabled="busy" aria-haspopup="dialog" @click="askFirst('now')">Post now</button>
       </template>
-      <a v-if="copy.url" :href="copy.url" target="_blank" rel="noopener noreferrer" class="btn btn-secondary">View on Instagram <Icon name="arrow-up-right" /></a>
-      <button v-if="copy.canRetry" type="button" class="btn btn-secondary" :disabled="busy" @click="retry"><Icon name="refresh" /> Try again</button>
+      <a v-if="copy.url" :href="copy.url" target="_blank" rel="noopener noreferrer" class="btn btn-secondary max-md:min-h-[44px]">View on Instagram <Icon name="arrow-up-right" /></a>
+      <button v-if="copy.canRetry" type="button" class="btn btn-secondary max-md:min-h-[44px]" :disabled="busy" @click="retry"><Icon name="refresh" /> Try again</button>
       <button v-else-if="copy.canStop" type="button" class="btn btn-ghost text-bad max-md:min-h-[44px]" :class="{ '-ml-3': !copy.hold && !copy.canChange }" :disabled="busy" @click="stop">{{ planned ? "Cancel post" : "Stop Instagram post" }}</button>
     </div>
     <!-- The button is the confirmation. -->
@@ -152,7 +156,7 @@ const retry = () => act(() => ask(instagramApi.retryVideo, instagramApi.retry));
       <div v-if="copy" class="p-5">
         <h2 :id="titleId" class="text-section font-semibold wrap-anywhere">{{ asked === "now" ? `Post “${name}” to Instagram now?` : `Cancel “${name}” on Instagram?` }}</h2>
         <p v-if="asked === 'now'" class="mt-2 text-small text-fg-2">It goes up on @{{ copy.account }} right away<template v-if="copy.publishAt"> instead of {{ whenShort(copy.publishAt) }}</template>.</p>
-        <p v-else class="mt-2 text-small text-fg-2">It won't go up<template v-if="copy.publishAt"> on {{ whenShort(copy.publishAt) }}</template>. The Facebook post stays.</p>
+        <p v-else class="mt-2 text-small text-fg-2">It won't go up<template v-if="copy.publishAt"> on {{ whenShort(copy.publishAt) }}</template>. {{ only ? "The movie stays in Content." : "The Facebook post stays." }}</p>
         <div class="mt-5 flex justify-end gap-2 max-md:[&>button]:min-h-[44px] max-md:[&>button]:flex-1">
           <template v-if="asked === 'now'">
             <button type="button" class="btn btn-secondary" data-autofocus :disabled="busy" @click="asking = null">Cancel</button>
@@ -166,7 +170,7 @@ const retry = () => act(() => ask(instagramApi.retryVideo, instagramApi.retry));
       </div>
     </Modal>
   </section>
-  <p v-else-if="error" role="alert" class="py-4 text-small text-bad">
-    Couldn't check for an Instagram copy. <button type="button" class="font-medium text-accent hover:underline max-md:min-h-11" @click="load">Try again</button>
+  <p v-else-if="error" role="alert" class="text-small text-bad" :class="!only && 'py-4'">
+    {{ only ? "Couldn't check for a Reel on Instagram." : "Couldn't check for an Instagram copy." }} <button type="button" class="font-medium text-accent hover:underline max-md:min-h-11" @click="load">Try again</button>
   </p>
 </template>
