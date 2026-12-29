@@ -24,8 +24,8 @@ export interface ToolInfo {
   title: string;
   group: "Pages" | "Content" | "Community" | "Messages" | "Analytics" | "YouTube";
   scope: Scope;
-  /** Having this one is enough too. */
-  or?: Scope;
+  /** Having one of these is enough too. */
+  or?: Scope[];
   /** Waits for a person's yes before anything changes on Facebook or YouTube. */
   approval: boolean;
   /** What Facebook limits or refuses, for Settings and for the AI app. */
@@ -37,6 +37,9 @@ export interface ToolInfo {
 const read = (title: string, group: ToolInfo["group"], limit?: string): ToolInfo => ({ title, group, scope: "pages:read", approval: false, limit });
 const youtube = (title: string, scope: Scope, limit?: string): ToolInfo => ({ title, group: "YouTube", scope, approval: scope !== "youtube:read", limit });
 const publish = (title: string, limit?: string): ToolInfo => ({ title, group: "Content", scope: "pages:publish", approval: true, limit });
+
+/** Who may send files besides those who publish: thumbnails belong to managing. */
+const UPLOADERS: Scope[] = ["youtube:publish", "pages:manage", "youtube:manage"];
 
 export const TOOLS = {
   list_pages: read("List Pages", "Pages"),
@@ -50,8 +53,8 @@ export const TOOLS = {
   publish_reel: publish("Publish a Reel", "Vertical 9:16, 3 to 90 seconds, 30 a day per Page."),
   schedule_post: publish("Schedule a post", "Between 11 minutes and 29 days ahead."),
   list_uploads: read("List uploaded movies", "Content"),
-  start_upload: { title: "Upload a large video", group: "Content", scope: "pages:publish", or: "youtube:publish", approval: false, limit: "MP4, up to 4.9 GB. The app has to be able to send files itself." },
-  finish_upload: { title: "Finish an upload", group: "Content", scope: "pages:publish", or: "youtube:publish", approval: false },
+  start_upload: { title: "Upload a file", group: "Content", scope: "pages:publish", or: UPLOADERS, approval: false, limit: "MP4 up to 4.9 GB, JPEG or PNG up to 10 MB. The app has to be able to send files itself." },
+  finish_upload: { title: "Finish an upload", group: "Content", scope: "pages:publish", or: UPLOADERS, approval: false },
   get_posts: read("List posts", "Content"),
   get_post_details: read("Post details", "Content"),
   update_post: { title: "Edit a post", group: "Content", scope: "pages:manage", approval: true, limit: "Facebook only lets this app edit posts it published itself." },

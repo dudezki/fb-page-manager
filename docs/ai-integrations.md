@@ -14,7 +14,7 @@ Lets an AI app (ChatGPT, Claude) work with the Pages a super admin chose. It is 
 | Reading from Facebook | `server/src/aiApps/facebook.ts` |
 | Messenger: reading chats, replies that wait | `server/src/aiApps/messages.ts` |
 | YouTube: what each tool checks, asks and does, on top of `server/src/youtube` | `server/src/aiApps/youtube.ts` |
-| Large files by signed link | `server/src/aiApps/uploads.ts` |
+| Large videos and images by signed link | `server/src/aiApps/uploads.ts` |
 | The question in the chat | `server/src/aiApps/question.ts` |
 | The approval card in the chat | `server/src/aiApps/card.ts` (what it shows, its code), `cardHtml.ts` (the page) |
 | Files from an AI app | `server/src/aiApps/media.ts`, `safeFetch.ts` |
@@ -98,11 +98,15 @@ The tools call the same functions as the app's own screens, so the channel, its 
 ## Files
 ChatGPT passes a file as a temporary link (`openai/fileParams`). The server downloads it at once: https only, public addresses only (checked when connecting, against DNS tricks), up to 3 redirects, type read from the bytes. JPEG or PNG up to 10 MB; MP4 up to 100 MB. Kept in the private bucket under `ai-media/`, deleted once posted or declined, or after 24 hours. A video becomes a movie in Uploads when it is approved: its copy goes once Facebook has it, and stays there to retry or delete if the post failed. For larger videos, upload in Page Manager and use `list_uploads` with `upload_id`, or:
 
-1. `start_upload` returns a signed link for one PUT of an MP4 up to 4.9 GB, good for 6 hours.
+1. `start_upload` returns a signed link for one PUT, good for 6 hours: an MP4 up to 4.9 GB, or with `file_type` `jpeg` or `png` an image up to 10 MB.
 2. The app sends the file there itself. An app that can't send files can't use this.
-3. `finish_upload` checks the size, type and first bytes, makes the movie in Uploads and returns its `upload_id`. Nothing is published.
+3. `finish_upload` checks the size, type and first bytes, makes the movie in Uploads and returns its `upload_id`. An image becomes no movie: it gets an `image_id`. Nothing is published.
 
-A file nobody finished is deleted after a day.
+Images are for apps that can't pass a file from the conversation, such as Claude Code. `publish_photo` and `schedule_post` take `image_ids`; `publish_video` and `publish_reel` take `thumbnail_id`; `update_video_thumbnail` and `youtube_set_thumbnail` take `image_id`. An image works for 23 hours, for the connection and Page it was sent for. Each request gets its own copy when it is prepared, because the link still works then: what the person approves can't be swapped, and one image can serve several requests. Thumbnails belong to managing, so an app that may only manage can send images, but no videos.
+
+`finish_upload` can be called again with the same `transfer_id`; one file never becomes two movies. On 2026-12-28 Claude showed an empty error for it, and that call had never reached Vercel: neither its request log nor ours has it. If storage or the database doesn't answer, the tool says so and says to call again.
+
+A file nobody finished, and every image, is deleted after a day.
 
 ## What Facebook doesn't allow
 - **Who sent Stars**: no documented API. `get_star_senders` says so.
@@ -117,6 +121,6 @@ Facebook permissions on each Page token: `pages_show_list`, `pages_read_engageme
 
 One migration adds five tables (`ai_connections`, `ai_auth_codes`, `ai_tokens`, `ai_actions`, `ai_media`) and changes none.
 
-A second migration (`aiCards.ts`) adds four columns to `ai_connections` and one to `ai_actions`. A third (`youtubeAlone.ts`) adds `youtube_uploads.alone` and the table `ai_uploads`.
+A second migration (`aiCards.ts`) adds four columns to `ai_connections` and one to `ai_actions`. A third (`youtubeAlone.ts`) adds `youtube_uploads.alone` and the table `ai_uploads`; a later one lets that table hold images.
 
 To switch it off: revoke every connection, or set `AI_CLIENT_HOSTS` to a host that doesn't exist to stop new ones.

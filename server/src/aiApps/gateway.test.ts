@@ -1065,6 +1065,44 @@ test("revoking works at once and drops what was waiting; losing the role does to
   assert.equal((await rpc(d.access, "tools/list")).status, 401);
 });
 
+test("images sent with start_upload are posted, in order and once, and serve as thumbnails", { skip }, async () => {
+  const c = await connect();
+  const send = async (last: number) => {
+    const bytes = Buffer.concat([PNG, Buffer.from([last])]);
+    const s = (await use(c.access, "start_upload", { page_id: PAGE, file_type: "png", file_name: "p.png", size_bytes: bytes.length })).out;
+    await fetch(s.url, { method: "PUT", headers: s.headers, body: new Uint8Array(bytes) });
+    const r = await use(c.access, "finish_upload", { page_id: PAGE, transfer_id: s.transfer_id });
+    assert.ok(r.out?.image_id, r.text);
+    return { id: r.out.image_id as string, bytes };
+  };
+  const [one1, two] = [await send(1), await send(2)];
+  const args = { page_id: PAGE, message: "Two from the computer", image_ids: [two.id, one1.id] };
+  assert.match((await use(c.access, "publish_photo", { ...args, images: [image] })).text, /the same way/);
+  const p = (await use(c.access, "publish_photo", args)).out;
+  assert.equal(p.status, "waiting");
+  const kept = async (approval: string) => {
+    const { input } = (await one<{ input: { media: string[] } }>("SELECT input FROM ai_actions WHERE id = $1", [approval]))!;
+    const rows = await q<{ id: string; path: string }>("SELECT id, path FROM ai_media WHERE id = ANY($1::uuid[])", [input.media]);
+    return input.media.map((id) => bucket.get(`/b/${rows.find((r) => r.id === id)!.path}`));
+  };
+  assert.deepEqual(await kept(p.approval_id), [two.bytes, one1.bytes]);
+  const before = posts;
+  assert.equal((await confirm(c.access, p)).out.status, "done");
+  const after = posts;
+  assert.ok(after > before);
+  assert.match((await use(c.access, "publish_photo", args)).out.next_step, /already carried out/);
+  assert.equal(posts, after, "the same images again post nothing");
+
+  // One image serves several requests, each with its own copy.
+  await upload("film-thumb", PAGE, { caption: "x" });
+  const film = await use(c.access, "publish_video", { page_id: PAGE, title: "Film", message: "Watch this", upload_id: "film-thumb", thumbnail_id: one1.id });
+  assert.equal(film.out?.status, "waiting", film.text);
+  assert.deepEqual(await kept(film.out.approval_id), [one1.bytes]);
+  const both = await use(c.access, "publish_video", { page_id: PAGE, title: "Film", message: "Watch this", upload_id: "film-thumb", thumbnail_id: one1.id, thumbnail_url: LINK });
+  assert.match(both.text, /Give one of `thumbnail`/);
+  assert.match((await use(c.access, "update_video_thumbnail", { page_id: PAGE, video_id: "123" })).text, /Give one of `image`/);
+});
+
 test("files go once they are used or have run out", { skip }, async () => {
   const { cleanMedia } = await import("./media.js");
   await q("UPDATE ai_media SET expires_at = now() - interval '1 minute'");
