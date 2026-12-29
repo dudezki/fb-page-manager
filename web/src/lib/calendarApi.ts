@@ -1,4 +1,4 @@
-import { request, type PhotoPost } from "../api";
+import { api, request, type PhotoPost } from "../api";
 import { instagramApi, type PlannedVideo } from "./instagramApi";
 
 /** A movie, a photo post, or a video already on Facebook that goes to Instagram, at the time it went out or will. */
@@ -16,11 +16,25 @@ export interface CalendarItem {
   /** How many photos the post holds; 0 for a movie. */
   photos: number;
   permalink: string | null;
+  /** For a movie: its video on Facebook, and whether this app still has the file. */
+  movie?: { videoId: string | null; stored: boolean };
   /** For Instagram alone: the video on Facebook. */
   video?: PlannedVideo;
 }
 
 export const calendarApi = {
+  /** Where its video plays from, or null when it can't. Facebook's link is the super admin's alone; others get the file this app still has. */
+  play: async (pageId: string, i: CalendarItem, owner: boolean, signal: AbortSignal): Promise<string | null> => {
+    const onPage = owner ? (i.video?.videoId ?? i.movie?.videoId) : null;
+    const file = i.movie?.stored ? `/api/batches/${encodeURIComponent(i.id)}/video` : null;
+    if (!onPage) return file;
+    try {
+      return (await api.videoPlay(pageId, onPage, signal)).url;
+    } catch (e) {
+      if (file && !signal.aborted) return file; // one still waiting for its time may have no link yet
+      throw e;
+    }
+  },
   /** `best`: the best open time on each day that can still be scheduled (super admin only). */
   items: (pageId: string, from: Date, to: Date, signal?: AbortSignal) =>
     request<{ items: CalendarItem[]; best: string[] }>(
