@@ -57,7 +57,7 @@ let files: Map<string, { bytes: Buffer; type: string }>;
 let sessions: Session[];
 type FakeChannel = { id: string; title: string; /** Its settings and banner. */ branding?: Record<string, string>; banner?: string; subscribers?: string; hidesCount?: boolean };
 let google: {
-  scope: string; /** Google can't take a withdrawal just now. */ busy: boolean; refresh: string | null; channel: FakeChannel | null; lost: boolean; /** Tokens Google no longer takes. */ dead: string[]; /** Whose channel a token is for, when there are several. */ owners: Record<string, FakeChannel>; revoked: string[]; exchanged: URLSearchParams[]; thumbnails: string[]; thumbnailStatus: number;
+  scope: string; /** Google can't take a withdrawal just now. */ busy: boolean; refresh: string | null; channel: FakeChannel | null; lost: boolean; /** Tokens Google no longer takes. */ dead: string[]; /** Whose channel a token is for, when there are several. */ owners: Record<string, FakeChannel>; revoked: string[]; exchanged: URLSearchParams[]; thumbnails: string[]; /** The pictures themselves, in the same order. */ pictures: Buffer[]; thumbnailStatus: number;
   /** Called for each part before it is taken: throw, or answer something else. */
   onPart: ((s: Session, from: number) => Response | void) | null;
   /** The part arrives, but its answer is lost. */
@@ -259,6 +259,7 @@ async function standIn(input: unknown, init?: RequestInit): Promise<Response> {
     sessions.push({ notify: url.searchParams.get("notifySubscribers"), meta: JSON.parse(String(init!.body)), received: 0, total: Number(headers.get("x-upload-content-length")), videoId: null, gone: false, by });
     return new Response(null, { headers: { location: `https://www.googleapis.com/session?n=${sessions.length - 1}` } });
   }
+  if (url.pathname.endsWith("/thumbnails/set")) google.pictures.push(Buffer.from(await new Response(init!.body).arrayBuffer()));
   if (url.pathname.endsWith("/thumbnails/set")) return google.thumbnails.push(url.searchParams.get("videoId")!), google.thumbnailStatus === 200 ? Response.json({}) : no(google.thumbnailStatus, google.thumbnailStatus === 429 ? "uploadRateLimitExceeded" : "forbidden");
   if (url.pathname === "/youtube/v3/videos") return Response.json({ items: [{ status: google.state }] });
   throw new Error(`Unknown Google address ${url.href}`);
@@ -333,7 +334,7 @@ before(async () => {
 beforeEach(async () => {
   files = new Map();
   sessions = [];
-  google = { scope: SCOPES, busy: false, refresh: "refresh-token", channel: { id: "UC1", title: "Twin" }, lost: false, dead: [], owners: {}, revoked: [], exchanged: [], thumbnails: [], thumbnailStatus: 200, onPart: null, loseAnswer: false, library: [], readError: null, reads: [], changes: [], deleted: [], changeError: null, threads: [], replies: {}, sent: [], commentError: null, days: [], dayAsks: [], dayError: null, totalsError: null, openError: null, settings: [], banners: [], brandingError: null, state: { uploadStatus: "processed" } };
+  google = { scope: SCOPES, busy: false, refresh: "refresh-token", channel: { id: "UC1", title: "Twin" }, lost: false, dead: [], owners: {}, revoked: [], exchanged: [], thumbnails: [], pictures: [], thumbnailStatus: 200, onPart: null, loseAnswer: false, library: [], readError: null, reads: [], changes: [], deleted: [], changeError: null, threads: [], replies: {}, sent: [], commentError: null, days: [], dayAsks: [], dayError: null, totalsError: null, openError: null, settings: [], banners: [], brandingError: null, state: { uploadStatus: "processed" } };
   facebook = { fail: false, posts: [], onFinish: null, file: Buffer.alloc(PART * 2 + 77, 3), owner: PAGE, reads: 0 };
   Object.assign(config.youtube, { on: true, workspaces: [FIRST_WORKSPACE, OTHER_WORKSPACE], fullAccess: false });
   if (TEST_DB) for (const t of ["youtube_channels", "youtube_connect_attempts", "youtube_daily_use", "youtube_files", "batches", "login_attempts"]) await q(`DELETE FROM ${t}`);
@@ -2296,6 +2297,89 @@ test("a video on the Page goes to YouTube too, from Facebook's copy", { skip }, 
   assert.equal(sessions.length, 1);
   assert.equal((await c.use("youtube_get_upload_status")).out.uploads[0].video_id, "4001");
   assert.match((await c.use("youtube_publish_video", { video_id: "4001", upload_id: "x", ...details })).text, /either/);
+});
+
+test("a video for YouTube brings its thumbnail in the same request, now or at a set time, with one yes", { skip }, async () => {
+  const { cleanMedia, useFetcher } = await import("../aiApps/media.js");
+  let picture = PNG;
+  useFetcher(async () => picture);
+  const thumbnail_url = "https://files.example/t.png";
+  const kept = () => [...files.keys()].filter((k) => k.startsWith("ai-media/"));
+  try {
+    await connect();
+    // Changing thumbnails later is another permission: publishing is enough for the one that comes along.
+    const c = await aiApp({ scopes: ["pages:read", "youtube:read", "youtube:publish"] });
+    const id = await movie({ thumb: "image/jpeg" });
+    const at = inHours(5);
+    const p = await c.use("youtube_publish_video", { upload_id: id, ...details, scheduled_for: at, thumbnail_url });
+    assert.equal(p.out.status, "waiting", p.text);
+    assert.equal(p.card.pictures.length, 1, "the card shows it before the yes");
+    assert.match(p.card.words, /Thumbnail: the picture shown here/);
+    assert.equal((await c.use("confirm_action", { approval_id: p.out.approval_id, tool: "youtube_publish_video" })).out.status, "done");
+    // The request is settled, so its files go, but not the one the upload still needs.
+    await cleanMedia();
+    assert.equal(kept().length, 1);
+    await cron();
+    assert.equal(kept().length, 1);
+    await cron();
+    assert.deepEqual([sessions[0]!.meta.status.publishAt, google.thumbnails, google.pictures[0]], [at, ["vid0"], PNG]);
+    assert.deepEqual([kept(), files.has(`batches/${id}/t`)], [[], true], "it is deleted once used; the movie keeps its own");
+    assert.equal((await q("SELECT 1 FROM ai_actions WHERE connection_id = $1", [c.id])).length, 1, "one request for both");
+
+    // A video that is on the Page already.
+    assert.equal((await c.yes("youtube_publish_video", { video_id: "4001", ...details, thumbnail_url })).out.status, "done");
+    await cron();
+    await cron();
+    assert.deepEqual([google.thumbnails, kept()], [["vid0", "vid1"], []]);
+
+    // Stopped before it is up: the picture goes too.
+    const other = await movie();
+    await c.yes("youtube_publish_video", { upload_id: other, ...details, thumbnail_url });
+    assert.equal(kept().length, 1);
+    await c.yes("youtube_cancel_upload", { upload_id: other });
+    assert.deepEqual(kept(), []);
+    // Tried again after a failure: it is still there.
+    await c.yes("youtube_publish_video", { upload_id: other, ...details, thumbnail_url });
+    await q("UPDATE youtube_uploads SET status = 'failed' WHERE batch_id = $1", [other]);
+    await cron();
+    assert.equal(kept().length, 1);
+    await c.yes("youtube_retry_upload", { upload_id: other });
+    await cron();
+    await cron();
+    assert.deepEqual([google.thumbnails.length, kept()], [3, []]);
+
+    // Without one, what YouTube will show is said.
+    const plain = await c.use("youtube_publish_video", { upload_id: await movie(), ...details });
+    assert.match(plain.card.words, /Thumbnail: a frame YouTube picks\n/);
+    assert.match((await c.use("youtube_publish_video", { upload_id: await movie({ thumb: "image/jpeg" }), ...details })).card.words, /Thumbnail: the video's own/);
+    assert.match((await c.use("youtube_publish_video", { upload_id: await movie(), ...details, thumbnail_url, thumbnail_id: "3f0d3c1e-8a57-4c55-9d0e-2f6b1a7c9e10" })).text, /Give one of `thumbnail`/);
+  } finally {
+    useFetcher(null);
+  }
+});
+
+test("a thumbnail YouTube wouldn't take is refused before the yes, for Facebook and YouTube together too", { skip }, async () => {
+  const { useFetcher } = await import("../aiApps/media.js");
+  useFetcher(async () => Buffer.concat([PNG, Buffer.alloc(3 * 1024 ** 2)]));
+  const thumbnail_url = "https://files.example/t.png";
+  try {
+    await connect();
+    const c = await aiApp();
+    const id = await movie({ thumb: "image/jpeg" });
+    const youtube = { visibility: "public", made_for_kids: false, synthetic_media: false };
+    const both = { upload_id: id, title: "Night song", message: "Watch this" };
+    assert.match((await c.use("youtube_publish_video", { upload_id: id, ...details, thumbnail_url })).text, /up to 2 MB/);
+    assert.match((await c.use("publish_reel", { ...both, thumbnail_url, youtube })).text, /up to 2 MB/);
+    assert.deepEqual(await q("SELECT 1 FROM ai_actions WHERE connection_id = $1 AND status = 'waiting'", [c.id]), []);
+    // Facebook alone takes it.
+    assert.equal((await c.use("publish_reel", { ...both, thumbnail_url })).out.status, "waiting");
+    // The movie's own doesn't stop the post, but the person reads what YouTube will show.
+    assert.match((await c.use("publish_reel", { ...both, youtube })).card.words, /Also on YouTube\nThumbnail: the video's own/);
+    files.set(`batches/${id}/t`, { bytes: Buffer.alloc(3 * 1024 ** 2, 1), type: "image/jpeg" });
+    assert.match((await c.use("publish_reel", { ...both, title: "Night song 2", youtube })).card.words, /a frame YouTube picks, because the video's own isn't a JPEG or PNG up to 2 MB/);
+  } finally {
+    useFetcher(null);
+  }
 });
 
 test("publish_reel takes a thumbnail and posts to YouTube too, with both permissions", { skip }, async () => {

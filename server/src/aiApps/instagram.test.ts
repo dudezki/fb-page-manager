@@ -520,6 +520,53 @@ test("publish_reel posts to Instagram too with one yes, when both permissions ar
   assert.equal((await q("SELECT 1 FROM instagram_posts")).length, 1);
 });
 
+test("one request and one yes put a video with its thumbnail on Facebook, YouTube and Instagram, now or at a set time", { skip }, async () => {
+  const { useFetcher } = await import("./media.js");
+  let picture = PNG;
+  useFetcher(async () => picture);
+  const before = { ...config.youtube };
+  Object.assign(config.youtube, { on: true, workspaces: "all" });
+  await q("INSERT INTO youtube_channels (workspace_id, page_id, channel_id, title, refresh_token_enc) VALUES ($1, $2, 'UC1', 'Twin', 'x')", [FIRST_WORKSPACE, PAGE]);
+  try {
+    const c = await aiApp({ scopes: ["pages:read", "pages:publish", "youtube:read", "youtube:publish", "instagram:read", "instagram:publish"] });
+    const args = (upload_id: string, title: string) => ({
+      upload_id, title, message: "Watch this", thumbnail_url: "https://files.example/t.jpg",
+      youtube: { visibility: "public", made_for_kids: false, synthetic_media: true }, instagram: { ai_generated: true },
+    });
+    const id = await movie();
+    // Instagram takes only JPEG: said before the yes, not noted after the post.
+    assert.match((await c.use("publish_reel", args(id, "Now"))).text, /only JPEG/);
+    picture = JPEG;
+    const p = await c.prepare("publish_reel", args(id, "Now"));
+    assert.equal(p.card.pictures.length, 1);
+    assert.match(p.card.words, /Also on YouTube\nThumbnail: the picture shown here[\s\S]*Also on Instagram[\s\S]*Cover: the picture shown here/);
+    assert.deepEqual([meta.facebookPosts.length, await row()], [0, null], "nothing before the yes");
+    const r = await p.confirm();
+    assert.equal(r.out.status, "done", r.text);
+    const thumb = async (movieId: string) => (await one<{ thumb_path: string }>("SELECT thumb_path FROM batches WHERE id = $1", [movieId]))!.thumb_path;
+    // All three use the movie's thumbnail, which is now the approved picture.
+    assert.deepEqual(files.get(await thumb(id))!.bytes, JPEG);
+    assert.deepEqual(await one("SELECT status, thumb_path FROM youtube_uploads WHERE batch_id = $1", [id]), { status: "waiting", thumb_path: null });
+    await cron();
+    await cron();
+    await cron();
+    assert.deepEqual([meta.facebookPosts.length, meta.published.length], [1, 1]);
+    assert.ok(meta.containers[0]!.params.get("cover_url")!.includes(encodeURI(await thumb(id))));
+
+    const later = await movie();
+    const at = inHours(5);
+    assert.equal((await c.yes("publish_reel", { ...args(later, "Later"), scheduled_for: at })).out.status, "done");
+    const times = await one<{ fb: Date; yt: Date; ig: Date }>("SELECT b.scheduled_for AS fb, y.publish_at AS yt, i.publish_at AS ig FROM batches b JOIN youtube_uploads y ON y.batch_id = b.id JOIN instagram_posts i ON i.batch_id = b.id WHERE b.id = $1", [later]);
+    assert.deepEqual([times!.fb, times!.yt, times!.ig].map((t) => t.toISOString()), [at, at, at]);
+    assert.deepEqual(files.get(await thumb(later))!.bytes, JPEG);
+    assert.equal((await q("SELECT 1 FROM ai_actions WHERE connection_id = $1 AND status = 'done'", [c.id])).length, 2, "two videos, two yeses");
+  } finally {
+    useFetcher(null);
+    Object.assign(config.youtube, before);
+    await q("DELETE FROM youtube_channels");
+  }
+});
+
 // ---- On Instagram only ----
 
 /** The start of a JPEG of this size; `turned` adds the note that it is shown on its side. */

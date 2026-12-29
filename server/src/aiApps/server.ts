@@ -67,12 +67,16 @@ const Images = {
   image_urls: z.array(z.url().max(4000)).max(10).optional().describe("Public https addresses of images, when the app can't pass files."),
   image_ids: z.array(ImageId).max(10).optional().describe("Images sent with start_upload: image_id from finish_upload, in the order they should show."),
 };
+/** Part of the video's own request, so one yes covers both. */
+const Thumbnail = {
+  thumbnail: FileParam.optional().describe("The video's thumbnail: an image from this conversation. JPEG or PNG. Going to YouTube too, up to 2 MB; to Instagram too, JPEG only. A JPEG up to 2 MB suits all three. Give it here, not afterwards."),
+  thumbnail_url: z.url().max(4000).optional().describe("A public https address of the thumbnail, when the app can't pass files."),
+  thumbnail_id: ImageId.optional().describe("The thumbnail as an image sent with start_upload: image_id from finish_upload."),
+};
 const Video = {
   video: FileParam.optional().describe("An MP4 file from this conversation, up to 100 MB."),
   upload_id: z.string().max(120).optional().describe("A movie already in Page Manager, from list_uploads or finish_upload. Use this for large files."),
-  thumbnail: FileParam.optional().describe("The video's thumbnail: an image from this conversation. JPEG or PNG."),
-  thumbnail_url: z.url().max(4000).optional().describe("A public https address of the thumbnail, when the app can't pass files."),
-  thumbnail_id: ImageId.optional(),
+  ...Thumbnail,
 };
 const YouTubeId = z.string().regex(/^[\w-]{5,20}$/).describe("The YouTube video's id: youtube_id in youtube_list_videos.");
 const MovieId = z.string().max(120).describe("A movie in Page Manager, from list_uploads or finish_upload.");
@@ -118,6 +122,7 @@ Some apps show a card with buttons for what waits. If the person already answere
 A YouTube upload goes on in the background after the yes: youtube_get_upload_status shows when it is there. Reels and photos for Instagram do too: instagram_get_upload_status.
 Whether something was made with AI, or is made for kids, is the person's to answer. Ask each time, never guess.
 A caption from instagram_write_caption is a draft: show it in full before you use it.
+Give a video its thumbnail in the same call that publishes or schedules it (thumbnail, thumbnail_url or thumbnail_id), so the person says yes once. One video for Facebook and YouTube or Instagram is one publish_video or publish_reel call with youtube or instagram filled in, not a call per platform. update_video_thumbnail and youtube_set_thumbnail are only for a video that is already up.
 For a video too large to pass along: start_upload, send the file to its url, finish_upload, then use the upload_id. An image from a file on the computer goes the same way, with file_type jpeg or png, and gives an image_id. If finish_upload gives an empty or unclear error, call it again with the same transfer_id. If you can't send files yourself, ask the person to upload it in Page Manager and use list_uploads.
 Before you change how a Page or channel looks, read it with get_page_branding or youtube_get_channel_settings, and show the person what is there now beside what it becomes. A name, username or handle, a YouTube channel's picture, an Instagram account's profile, and an Instagram caption after posting can't be changed from here: give the person the link from that answer. Connecting or disconnecting a channel or account is done in Page Manager's Settings.
 If something isn't supported, say so. Don't guess numbers or names.`;
@@ -165,7 +170,7 @@ const short = (s: string, n = 140) => (s.length > n ? `${s.slice(0, n - 1).trimE
 
 export function buildServer(caller: Caller): McpServer {
   const { connection, user } = caller;
-  const server = new McpServer({ name: "page-manager", title: "Page Manager", version: "1.5.0", websiteUrl: config.appUrl, icons: ICONS }, { instructions: INSTRUCTIONS });
+  const server = new McpServer({ name: "page-manager", title: "Page Manager", version: "1.6.0", websiteUrl: config.appUrl, icons: ICONS }, { instructions: INSTRUCTIONS });
   /** The tool's work belongs to this person, in their workspace. */
   const inside = <T>(fn: () => Promise<T>) => requestContext.run({ userId: user.id, workspaceId: user.workspaceId }, fn);
 
@@ -362,9 +367,12 @@ export function buildServer(caller: Caller): McpServer {
   const onlyOne = (a: { image?: unknown; image_url?: string; image_id?: string }) => {
     if ([a.image, a.image_url, a.image_id].filter(Boolean).length !== 1) throw new fb.AiToolError("Give one of `image`, `image_url` or `image_id`.");
   };
+  const oneThumbnail = (page: Page, a: { thumbnail?: { download_url: string }; thumbnail_url?: string; thumbnail_id?: string }) => {
+    if ([a.thumbnail, a.thumbnail_url, a.thumbnail_id].filter(Boolean).length > 1) throw new fb.AiToolError("Give one of `thumbnail`, `thumbnail_url` or `thumbnail_id`.");
+    return oneImage(page, a.thumbnail, a.thumbnail_url, a.thumbnail_id);
+  };
   const video = (format: "video" | "reel") => async (a: z.output<typeof VideoIn>, page: Page) => {
     if (!a.video === !a.upload_id) throw new fb.AiToolError("Give either `video` or `upload_id`.");
-    if ([a.thumbnail, a.thumbnail_url, a.thumbnail_id].filter(Boolean).length > 1) throw new fb.AiToolError("Give one of `thumbnail`, `thumbnail_url` or `thumbnail_id`.");
     alsoOn(a);
     const at = a.scheduled_for && time(a.scheduled_for);
     let movie: object = {};
@@ -379,12 +387,13 @@ export function buildServer(caller: Caller): McpServer {
       movie = { upload_id: b.id, video_path: b.videoPath, thumb_path: b.thumbPath };
     }
     const copy = a.youtube && (await yt.prepareCopy(page.id, { ...a.youtube, title: a.youtube.title ?? a.title, description: a.youtube.description ?? a.message }, at, a.upload_id));
-    const reel = a.instagram && (await ig.prepareAlso(page.id, { caption: a.instagram.caption ?? a.message, ai_generated: a.instagram.ai_generated }, at, b));
+    const [picture] = await oneThumbnail(page, a);
+    const reel = a.instagram && (await ig.prepareAlso(page.id, { caption: a.instagram.caption ?? a.message, ai_generated: a.instagram.ai_generated }, at, b, picture));
+    const onChannel = copy && (await yt.thumbnailLine(picture, b?.thumbPath));
     const files = a.video ? await filesFrom("video", [a.video]) : [];
-    const picture = await oneImage(page, a.thumbnail, a.thumbnail_url, a.thumbnail_id);
-    const thumbnail = picture.length ? { thumbnail_at: files.length } : {};
-    files.push(...picture);
-    const also = [copy && `Also on YouTube\n${copy.words}`, reel && `Also on Instagram\n${reel.words}`].filter((x) => typeof x === "string");
+    const thumbnail = picture ? { thumbnail_at: files.length } : {};
+    if (picture) files.push(picture);
+    const also = [copy && `Also on YouTube\n${onChannel}\n${copy.words}`, reel && `Also on Instagram\n${reel.words}`].filter((x) => typeof x === "string");
     const places = [page.name, copy && "its YouTube channel", reel && "its Instagram account"].filter(Boolean).join(", ").replace(/, ([^,]+)$/, copy || reel ? " and $1" : ", $1");
     return {
       input: { title: a.title, message: a.message, ai_label: a.ai_label, ...movie, ...thumbnail, ...(copy ? { youtube: copy.ask } : {}), ...(reel ? { instagram: reel.ask } : {}), ...(also.length ? { also: also.join("\n\n") } : {}), ...(at ? { scheduled_for: at } : {}) },
@@ -393,8 +402,8 @@ export function buildServer(caller: Caller): McpServer {
       again: a.allow_duplicate,
     };
   };
-  proposal("publish_video", "Prepares a video for a Page, now or at a set time.", VideoIn, video("video"), ["video", "thumbnail"]);
-  proposal("publish_reel", "Prepares a Reel for a Page, now or at a set time.", VideoIn, video("reel"), ["video", "thumbnail"]);
+  proposal("publish_video", "Prepares a video with its thumbnail for a Page, now or at a set time, and with `youtube` or `instagram` for those too: one request, one yes.", VideoIn, video("video"), ["video", "thumbnail"]);
+  proposal("publish_reel", "Prepares a Reel with its thumbnail for a Page, now or at a set time, and with `youtube` or `instagram` for those too: one request, one yes.", VideoIn, video("reel"), ["video", "thumbnail"]);
   tool("list_uploads", "Movies uploaded in Page Manager that aren't on Facebook yet, for publish_video, publish_reel and youtube_publish_video.", z.object({ page_id: PageId }), async (a) => ({
     uploads: (await listBatches())
       .filter((b) => (b.pageId === a.page_id || !b.pageId) && b.videoPath && !b.fbVideoId && ["new", "in_progress", "failed"].includes(b.status))
@@ -447,7 +456,7 @@ export function buildServer(caller: Caller): McpServer {
   });
   proposal(
     "update_video_thumbnail",
-    "Prepares a new thumbnail for a video on the Page.",
+    "Prepares a new thumbnail for a video that is already on the Page. For a new video, give the thumbnail to publish_video or publish_reel instead.",
     z.object({ page_id: PageId, video_id: VideoId, image: FileParam.optional().describe("An image from this conversation. JPEG or PNG."), image_url: z.url().max(4000).optional().describe("A public https address, when the app can't pass files."), image_id: ImageId.optional() }),
     async (a, page) => {
       onlyOne(a);
@@ -534,9 +543,14 @@ export function buildServer(caller: Caller): McpServer {
   tool("youtube_get_upload_status", "How far an upload to YouTube is, and whether a video can be sent there. Without `video_id` or `upload_id`: every upload of the Page's videos.", z.object({ page_id: PageId, ...Either }), (a) => yt.uploadStatus(a.page_id, a));
   proposal(
     "youtube_publish_video",
-    "Prepares a video for the Page's YouTube channel, now or at a set time. With `upload_id` a movie from Uploads goes to YouTube only; with `video_id` a video that is already on the Page goes there too.",
-    z.object({ page_id: PageId, ...Either, title: z.string().trim().min(1).max(100), description: z.string().max(5000).default(""), ...Copy, scheduled_for: When.optional().describe("When the video turns public, with its offset, such as 2026-12-31T18:00:00+08:00. It is uploaded right away and private until then.") }),
-    (a, page) => yt.prepareSend(page, a, a, a.scheduled_for),
+    "Prepares a video for the Page's YouTube channel, now or at a set time. With `upload_id` a movie from Uploads goes to YouTube only; with `video_id` a video that is already on the Page goes there too. Its thumbnail goes in the same request. For Facebook and YouTube together, use publish_video or publish_reel with `youtube`.",
+    z.object({ page_id: PageId, ...Either, ...Thumbnail, title: z.string().trim().min(1).max(100), description: z.string().max(5000).default(""), ...Copy, scheduled_for: When.optional().describe("When the video turns public, with its offset, such as 2026-12-31T18:00:00+08:00. It is uploaded right away and private until then.") }),
+    async (a, page) => {
+      yt.one(a);
+      const [picture] = await oneThumbnail(page, a);
+      return yt.prepareSend(page, a, a, a.scheduled_for, picture);
+    },
+    ["thumbnail"],
   );
   proposal("youtube_retry_upload", "Prepares sending a failed YouTube upload again.", z.object({ page_id: PageId, ...Either }), (a, page) => yt.prepareRetry(page, a));
   proposal("youtube_cancel_upload", "Prepares stopping a YouTube upload that isn't finished.", z.object({ page_id: PageId, ...Either }), (a, page) => yt.prepareStop(page, a));
@@ -583,7 +597,7 @@ export function buildServer(caller: Caller): McpServer {
   );
   proposal(
     "youtube_set_thumbnail",
-    "Prepares a new thumbnail for a video on the channel.",
+    "Prepares a new thumbnail for a video that is already on the channel. For a new video, give the thumbnail to youtube_publish_video, publish_video or publish_reel instead.",
     z.object({ page_id: PageId, youtube_id: YouTubeId, image: FileParam.optional().describe("An image from this conversation. JPEG or PNG, up to 2 MB."), image_url: z.url().max(4000).optional().describe("A public https address, when the app can't pass files."), image_id: ImageId.optional() }),
     async (a, page) => {
       onlyOne(a);

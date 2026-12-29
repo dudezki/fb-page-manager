@@ -23,7 +23,8 @@ const PART_BYTES = Number(process.env.YOUTUBE_PART_BYTES) || 32 * 1024 ** 2; // 
 const ROUND_BUDGET_MS = 200_000; // leaves room for a last part in the function's 300 s
 const LEASE = "interval '6 minutes'"; // longer than a function can run
 const MAX_TRIES = 10;
-const THUMB_MAX_BYTES = 2 * 1024 ** 2;
+/** What YouTube takes for a thumbnail. */
+export const THUMB_MAX_BYTES = 2 * 1024 ** 2;
 
 interface Row {
   id: string;
@@ -39,6 +40,8 @@ interface Row {
   notify: boolean;
   /** Sent without a post on Facebook. `file_path` is then the movie's file as it was approved. */
   alone: boolean;
+  /** A thumbnail approved with this upload, instead of the movie's own. */
+  thumb_path: string | null;
   title: string;
   description: string;
   tags: string[];
@@ -201,10 +204,11 @@ async function followUp(r: Row, b: Batch | null): Promise<void> {
   if (s.state === "failed") throw new Ends(FAILURES[s.reason] ?? "YouTube couldn't process this video.");
   if (s.state === "rejected") throw new Ends(REJECTIONS[s.reason] ?? "YouTube refused this video.", true);
   if (s.state === "working") return save(r, `attempts = attempts + 1, next_try_at = now() + LEAST(60, 5 * power(2, LEAST(attempts, 6))) * interval '1 minute', ${RELEASE}`);
-  await save(r, `status = 'done', note = $3, ${RELEASE}`, [b?.thumbPath ? await thumbnail(access, r.youtube_id!, b.thumbPath) : null]);
+  const picture = r.thumb_path ?? b?.thumbPath;
+  await save(r, `status = 'done', note = $3, ${RELEASE}`, [picture ? await thumbnail(access, r.youtube_id!, picture) : null]);
 }
 
-/** The movie's own thumbnail. The video is up whatever happens here, so a problem is only noted. */
+/** The video's thumbnail. The video is up whatever happens here, so a problem is only noted. */
 async function thumbnail(access: string, videoId: string, path: string): Promise<string | null> {
   const instead = " YouTube picked a frame instead.";
   try {
@@ -274,13 +278,13 @@ async function expire() {
 }
 
 /**
- * Deletes originals uploaded for YouTube alone once nothing needs them: YouTube is done, the upload ended or is gone, or
+ * Deletes originals and thumbnails stored for YouTube alone once nothing needs them: YouTube is done, the upload ended or is gone, or
  * nobody pressed Upload within a day. One that can't be deleted now keeps its row, and the next pass tries again.
  */
 export async function sweepFiles(limit = 20) {
   const loose = await q<{ path: string; multipart_id: string | null }>(
     `SELECT path, multipart_id FROM youtube_files f WHERE (used_at IS NOT NULL OR created_at < now() - interval '1 day')
-       AND NOT EXISTS (SELECT 1 FROM youtube_uploads u WHERE u.file_path = f.path AND (u.status NOT IN ('done','refused','cancelled') OR u.lease_until > now())) ORDER BY created_at LIMIT $1`,
+       AND NOT EXISTS (SELECT 1 FROM youtube_uploads u WHERE f.path IN (u.file_path, u.thumb_path) AND (u.status NOT IN ('done','refused','cancelled') OR u.lease_until > now())) ORDER BY created_at LIMIT $1`,
     [limit],
   );
   for (const f of loose) {

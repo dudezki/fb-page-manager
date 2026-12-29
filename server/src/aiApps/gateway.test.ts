@@ -280,6 +280,7 @@ test("lists every tool, says which take files, and marks what changes things", {
   assert.deepEqual(tools.map((t) => t.name).sort(), [...TOOL_NAMES, "confirm_action", "get_action_status", "card_answer", "test_card", "press_test_card", "report_test_card"].sort());
   const photo = tools.find((t) => t.name === "publish_photo")!;
   assert.deepEqual(photo._meta["openai/fileParams"], ["images"]);
+  assert.deepEqual(tools.find((t) => t.name === "youtube_publish_video")!._meta["openai/fileParams"], ["thumbnail"]);
   assert.deepEqual(Object.keys(photo.inputSchema.properties.images!.items!.properties).sort(), ["download_url", "file_id", "file_name", "mime_type"]);
   assert.equal(tools.find((t) => t.name === "confirm_action")!.annotations.destructiveHint, true);
   assert.equal(tools.find((t) => t.name === "get_posts")!.annotations.readOnlyHint, true);
