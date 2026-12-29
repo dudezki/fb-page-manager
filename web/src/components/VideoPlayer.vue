@@ -1,16 +1,10 @@
-<script lang="ts">
-import { ref } from "vue";
-
-/** The sound choice, kept for the session across every player. */
-const muted = ref(false);
-</script>
-
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { api } from "../api";
 import { usePlayerStore } from "../stores/player";
 import { duration } from "../format";
+import { muted } from "../lib/sound";
 import Icon from "./Icon.vue";
 
 /**
