@@ -5,7 +5,7 @@ import { imageSize } from "../motion/rules.js";
 import { currentUserId } from "../spend/context.js";
 import { currentWorkspace } from "../workspace.js";
 import { InstagramError, mustBeOpen } from "./access.js";
-import { accountFor, getCopy, KEEP_DAYS, MAY_SEND_AFRESH, unfitLater, type InstagramAsk, type InstagramCopy, type InstagramStatus } from "./plan.js";
+import { accountFor, ANOTHER_VIDEO, getCopy, KEEP_DAYS, MAY_SEND_AFRESH, unfitLater, type InstagramAsk, type InstagramCopy, type InstagramStatus } from "./plan.js";
 import { chosenTime } from "./schedule.js";
 
 /**
@@ -125,6 +125,17 @@ export async function sendAlone(pageId: string, movieId: string, { file, thumb }
   });
   return (await getCopy(movieId))!;
 }
+
+/**
+ * The movie got another video, which nobody approved for Instagram: a Reel of the old one that isn't up yet ends here, and
+ * says why. post.ts checks the file as well, for a round that is already running.
+ */
+export const stopForNewVideo = (movieId: string) =>
+  q(
+    `UPDATE instagram_posts SET status = 'refused', error = $3, container_id = NULL, lease_id = NULL, lease_until = NULL, note = NULL, updated_at = now()
+     WHERE batch_id = $1 AND workspace_id = $2 AND alone AND status IN ('waiting','uploading','processing','failed') AND NOT publishing AND media_id IS NULL`,
+    [movieId, currentWorkspace(), ANOTHER_VIDEO],
+  );
 
 export interface AlonePost {
   /** A Reel is known by its movie, photos by the post itself. */

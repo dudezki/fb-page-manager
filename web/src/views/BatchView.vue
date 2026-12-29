@@ -19,10 +19,12 @@ import { blobBase64 } from "../lib/cropImage";
 import PostedMovie from "../components/PostedMovie.vue";
 import PostedMovieSkeleton from "../components/skeletons/PostedMovieSkeleton.vue";
 import StatusBadge from "../components/StatusBadge.vue";
-import { bytes, duration, toLocalInput, when } from "../format";
+import { bytes, duration, toLocalInput, when, whenShort } from "../format";
 import { useAppStore } from "../stores/app";
 import { useUploadsStore } from "../stores/uploads";
 import ChipsField from "../components/ChipsField.vue";
+import InstagramCopyStatus from "../components/InstagramCopyStatus.vue";
+import PostToInstagramDrawer from "../components/PostToInstagramDrawer.vue";
 import InstagramIcon from "../components/InstagramIcon.vue";
 import PostTo from "../components/PostTo.vue";
 import WordsPlatforms from "../components/WordsPlatforms.vue";
@@ -236,9 +238,22 @@ const youtube = useYouTubeCopy(
 );
 const { ask: youtubeAsk, problem: youtubeProblem, twin: youtubeTwin } = youtube;
 
+// A Reel an AI app sent to Instagram alone (Figma 108). It has a section of its own, and no second one is offered meanwhile.
+const reelPanel = ref<InstanceType<typeof InstagramCopyStatus> | null>(null);
+const reel = computed(() => (reelPanel.value?.copy?.alone ? reelPanel.value.copy : null));
+const changingReel = ref(false);
+/** What stops with the video: nothing once it is up, or when it can't be stopped any more. */
+const reelToStop = computed(() => (reel.value?.canStop ? `the Reel set for Instagram${reel.value.publishAt ? ` on ${whenShort(reel.value.publishAt)}` : ""}` : null));
+const asReel = computed(() => ({
+  title: form.value.title,
+  text: [form.value.caption.trim(), hashtags.value.join(" ")].filter(Boolean).join("\n\n"),
+  about: ["Reel", batch.value?.durationSec != null ? duration(batch.value.durationSec) : "", "Instagram only"].filter(Boolean).join(" · "),
+  thumbnail: batch.value?.thumbPath ? mediaUrl(batch.value, "thumbnail") : null,
+}));
+
 // The Page's Instagram account: this movie can go there too, as a Reel, once Facebook has it (Figma 95 B).
 const instagram = useInstagramCopy(
-  () => (store.isOwner && store.me?.app.instagram && batch.value && !locked.value ? (store.pages.find((p) => p.id === form.value.pageId)?.instagram ?? null) : null),
+  () => (store.isOwner && store.me?.app.instagram && batch.value && !locked.value && (!reel.value || reel.value.canSend) ? (store.pages.find((p) => p.id === form.value.pageId)?.instagram ?? null) : null),
   () => ({
     id: batch.value?.id ?? "",
     failed: batch.value?.status === "failed",
@@ -394,6 +409,13 @@ const storageJob = computed(() => {
 });
 
 // Replace the video or thumbnail after upload.
+function chooseVideo(e: Event) {
+  const input = e.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = ""; // so the same file can be picked again
+  if (file && reelToStop.value && !confirm(`Replace the video? This stops ${reelToStop.value}.`)) return;
+  void replaceFile("video", file);
+}
 const fileBusy = ref<null | "video" | "thumbnail">(null);
 const fileProgress = ref(0);
 async function replaceFile(kind: "video" | "thumbnail", file: File | undefined) {
@@ -407,6 +429,7 @@ async function replaceFile(kind: "video" | "thumbnail", file: File | undefined) 
     batch.value = r.batch;
     preflight.value = r.preflight;
     store.upsertBatch(r.batch);
+    if (kind === "video") void reelPanel.value?.load();
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e);
   } finally {
@@ -463,7 +486,7 @@ async function retryThumb() {
 
 const canEdit = computed(() => !!batch.value && (store.isOwner || batch.value.uploadedBy === store.me?.user.id));
 async function remove() {
-  if (!batch.value || !confirm(`Delete "${batch.value.title}" and its files? This can't be undone.`)) return;
+  if (!batch.value || !confirm(`Delete "${batch.value.title}" and its files? ${reelToStop.value ? `This also stops ${reelToStop.value}, and` : "This"} can't be undone.`)) return;
   try {
     await api.deleteBatch(batch.value.id);
     store.removeBatch(batch.value.id);
@@ -522,9 +545,21 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
     </ul>
 
     <!-- One column below lg, capped at the screen: a long file name truncates instead of widening the page. -->
-    <div class="grid grid-cols-[minmax(0,1fr)] gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
+    <div class="grid grid-cols-[minmax(0,1fr)] gap-6 lg:grid-cols-[minmax(0,1fr)_320px]" :class="{ 'lg:grid-rows-[auto_1fr] lg:gap-y-5': reelPanel?.visible }">
+      <!-- First on phones; the top of the side column otherwise. -->
+      <InstagramCopyStatus
+        v-if="store.isOwner && store.me?.app.instagram"
+        ref="reelPanel"
+        only
+        class="min-w-0 lg:col-start-2 lg:row-start-1"
+        :batch-id="batch.id"
+        :batch-status="batch.status"
+        :page-id="batch.pageId"
+        :title="batch.title"
+        @change="changingReel = true"
+      />
       <!-- Composer -->
-      <form class="min-w-0 space-y-5" @submit.prevent>
+      <form class="min-w-0 space-y-5 lg:col-start-1 lg:row-start-1" :class="{ 'lg:row-span-2': reelPanel?.visible }" @submit.prevent>
         <fieldset class="panel min-w-0 space-y-5 p-5">
           <div class="grid gap-4 sm:grid-cols-[minmax(0,1fr)_auto]">
             <div class="min-w-0">
@@ -693,7 +728,7 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
       </form>
 
       <!-- Side column -->
-      <aside class="min-w-0 space-y-5">
+      <aside class="min-w-0 space-y-5 lg:col-start-2" :class="reelPanel?.visible ? 'lg:row-start-2' : 'lg:row-start-1'">
         <section class="panel p-4" aria-labelledby="files-h">
           <h2 id="files-h" class="mb-3 text-section font-semibold">Files</h2>
           <video
@@ -720,7 +755,7 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
           <div v-if="canEdit" class="mt-3 flex flex-wrap gap-1.5">
             <label class="btn btn-secondary h-8 cursor-pointer text-small" :class="{ 'pointer-events-none opacity-60': fileBusy }">
               <Icon name="film" /> {{ batch.videoPath ? "Replace video" : "Upload video" }}
-              <input type="file" accept="video/mp4,.mp4" class="sr-only" @change="replaceFile('video', ($event.target as HTMLInputElement).files?.[0])" />
+              <input type="file" accept="video/mp4,.mp4" class="sr-only" @change="chooseVideo" />
             </label>
           </div>
           <div v-if="failedThumb && canEdit" role="alert" class="mt-3 text-small">
@@ -821,6 +856,8 @@ const pageName = computed(() => store.pages.find((p) => p.id === form.value.page
         <button v-if="canEdit" type="button" class="btn btn-ghost h-8 text-small text-bad" @click="remove">Delete this movie</button>
       </aside>
     </div>
+
+    <PostToInstagramDrawer v-if="reel" only change :open="changingReel" :video="{ pageId: reel.pageId, movieId: batch.id }" :info="asReel" @close="changingReel = false" @changed="reelPanel?.load()" />
 
     <StatusBar above="nothing">
       <span class="flex-1 max-md:basis-full" aria-live="polite">

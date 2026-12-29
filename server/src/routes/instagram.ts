@@ -22,6 +22,10 @@ import { InstagramAskSchema } from "./instagramAsk.js";
 const Id = z.object({ id: z.string().min(1).max(120) });
 const AccountId = z.string().regex(/^\d{5,30}$/, "Invalid account id");
 
+const At = z.iso.datetime({ offset: true });
+/** What may change until its time comes: its words, its time, or `publishAt: null` to send it now. */
+const Change = InstagramAskSchema.omit({ accountId: true }).partial().extend({ publishAt: At.nullable().optional() }).strict();
+
 export async function instagramRoutes(app: FastifyInstance) {
   const route =
     <T>(fn: (req: FastifyRequest, reply: FastifyReply) => Promise<T>) =>
@@ -150,6 +154,15 @@ export async function instagramRoutes(app: FastifyInstance) {
     "/api/batches/:id/instagram",
     route(async (req) => ({ copy: await getCopy(await movieOf(req)) })),
   );
+  // A Reel for Instagram alone, while it waits for its time.
+  app.put(
+    "/api/batches/:id/instagram",
+    route(async (req) => {
+      const id = await movieOf(req);
+      await changeCopy(id, parse(Change, req.body));
+      return { copy: await getCopy(id) };
+    }),
+  );
   app.post(
     "/api/batches/:id/instagram/retry",
     route(async (req) => {
@@ -246,7 +259,6 @@ export async function instagramRoutes(app: FastifyInstance) {
     }),
   );
   const VIDEO = "/api/pages/:id/videos/:videoId/instagram";
-  const At = z.iso.datetime({ offset: true });
   app.get(
     VIDEO,
     route(async (req) => laterState(await videoOf(req))),
@@ -264,12 +276,11 @@ export async function instagramRoutes(app: FastifyInstance) {
       return laterState(v);
     }),
   );
-  // Until its time comes: its words, its time, or `publishAt: null` to send it now.
   app.put(
     VIDEO,
     route(async (req) => {
       const v = await videoOf(req);
-      await changeCopy(v, parse(InstagramAskSchema.omit({ accountId: true }).partial().extend({ publishAt: At.nullable().optional() }).strict(), req.body));
+      await changeCopy(v, parse(Change, req.body));
       return laterState(v);
     }),
   );

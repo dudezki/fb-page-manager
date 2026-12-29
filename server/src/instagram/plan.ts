@@ -42,6 +42,8 @@ export interface InstagramCopy {
   later: boolean;
   /** On Instagram without a post on Facebook. */
   alone: boolean;
+  /** The Page whose account it goes to: a movie may have been given another Page since. */
+  pageId: string;
   /** How many photos it has; 0 for a Reel. */
   photos: number;
   /** It waits for its time, so its words and time can still change. */
@@ -54,6 +56,7 @@ export interface InstagramCopy {
 }
 /** Facebook's copy was chosen, and there is none when its time comes. */
 export const NOT_ON_FACEBOOK = "Not posted: Facebook no longer has this video.";
+export const ANOTHER_VIDEO = "Not posted: the movie got another video after this was approved.";
 export const NO_FACEBOOK_FILE = "Not posted: Facebook doesn't offer this video's file.";
 
 /** Instagram's limits for a Reel. Every video goes there as a Reel. */
@@ -164,7 +167,7 @@ export const dropPublishTime = (batchId: string) =>
 export async function getCopy(of: CopyOf): Promise<InstagramCopy | null> {
   const { is, values } = find(of);
   const r = await one<Record<string, unknown>>(
-    `SELECT i.*, a.username, (a.lost_at IS NOT NULL OR p.token_enc IS NULL) AS lost, b.status AS movie, ${MAY_SEND_AFRESH} AS afresh
+    `SELECT i.*, a.username, a.page_id AS account_page, (a.lost_at IS NOT NULL OR p.token_enc IS NULL) AS lost, b.status AS movie, ${MAY_SEND_AFRESH} AS afresh
      FROM instagram_posts i JOIN instagram_accounts a ON a.id = i.account_ref JOIN pages p ON p.id = a.page_id LEFT JOIN batches b ON b.id = i.batch_id WHERE ${is}`,
     values,
   );
@@ -189,6 +192,7 @@ export async function getCopy(of: CopyOf): Promise<InstagramCopy | null> {
     canSend: r.afresh as boolean,
     later: r.fb_video_id !== null,
     alone: r.alone as boolean,
+    pageId: r.account_page as string,
     photos: (r.photos as unknown[] | null)?.length ?? 0,
     canChange: status === "waiting" && (r.fb_video_id !== null || r.alone === true) && !!publishAt && publishAt.getTime() > Date.now() && !r.lease_until,
     caption: r.caption as string,

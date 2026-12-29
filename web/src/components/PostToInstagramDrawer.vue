@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useFileToSend } from "../composables/useFileToSend";
 import { useInstagramWords } from "../composables/useInstagramWords";
 import { bytes, toLocalInput, whenShort } from "../format";
-import { captionProblem, instagramApi, MAX_BYTES, type InstagramLater, type Posted } from "../lib/instagramApi";
+import { captionProblem, instagramApi, MAX_BYTES, type InstagramCopy, type InstagramLater, type OfMovie, type Posted } from "../lib/instagramApi";
 import { useInstagramStore } from "../stores/instagram";
 import Drawer from "./Drawer.vue";
 import FileToSend from "./FileToSend.vue";
@@ -15,9 +15,9 @@ import WhenToPost from "./WhenToPost.vue";
 /**
  * A video that is already on Facebook, checked and sent to the Page's Instagram account as a Reel (Figma 101 C). It takes
  * the original while that is kept, otherwise Facebook's copy or the original uploaded again. It goes now or at a chosen
- * time (Figma 103 A); until then `change` opens it again. Once sent, it shows how that goes.
+ * time (Figma 103 A); until then `change` opens it again, also for a movie on Instagram alone. Once sent, it shows how that goes.
  */
-const props = defineProps<{ open: boolean; /** Opened by the button that sends an ended copy afresh: its reason was read there. */ afresh?: boolean; /** Opened to change what waits for its time. */ change?: boolean; video: Posted; info: { title: string; text: string; about: string; thumbnail: string | null } }>();
+const props = defineProps<{ open: boolean; /** Opened by the button that sends an ended copy afresh: its reason was read there. */ afresh?: boolean; /** Opened to change what waits for its time. */ change?: boolean; /** The movie isn't on Facebook. */ only?: boolean; video: Posted | OfMovie; info: { title: string; text: string; about: string; thumbnail: string | null } }>();
 const emit = defineEmits<{ close: []; changed: [] }>();
 
 const state = ref<InstagramLater | null>(null);
@@ -34,7 +34,18 @@ const mode = ref<"now" | "schedule">("now");
 const picked = ref("");
 let run = 0;
 
-const files = useFileToSend(instagramApi, () => props.video, () => state.value?.original ?? null, { bytes: MAX_BYTES, say: "over Instagram's 300 MB" });
+const movieId = computed(() => ("movieId" in props.video ? props.video.movieId : undefined));
+const posted = computed(() => ("videoId" in props.video ? props.video : null));
+/** A movie on Instagram alone is only changed here, never sent. */
+const ofMovie = (copy: InstagramCopy | null): InstagramLater => ({
+  copy,
+  account: copy && { id: "", username: copy.account, needsReconnect: copy.hold === "reconnect", aiGenerated: copy.aiGenerated },
+  original: null,
+  unfit: null,
+  canSend: false,
+});
+
+const files = useFileToSend(instagramApi, () => props.video as Posted, () => state.value?.original ?? null, { bytes: MAX_BYTES, say: "over Instagram's 300 MB" });
 const form = computed(() => {
   const s = state.value;
   if (editing.value) return true;
@@ -44,7 +55,7 @@ const username = computed(() => state.value?.account?.username ?? state.value?.c
 
 /** AI writes the caption when asked (Figma 102 A). */
 const words = useInstagramWords(
-  () => (props.open && form.value ? { pageId: props.video.pageId, video: props.video.videoId } : null),
+  () => (props.open && form.value ? { pageId: props.video.pageId, movie: movieId.value, video: posted.value?.videoId } : null),
   () => ({ title: props.info.title, text: props.info.text, readable: !!props.info.text.trim() }),
   { get: () => caption.value, set: (v) => (caption.value = v), follows: () => caption.value === props.info.text, settled: () => editing.value },
 );
@@ -60,7 +71,7 @@ async function load() {
   caption.value = props.info.text;
   files.reset();
   try {
-    const s = await instagramApi.later(props.video);
+    const s = movieId.value ? ofMovie((await instagramApi.copy(movieId.value)).copy) : await instagramApi.later(posted.value!);
     if (mine !== run) return;
     aiGenerated.value = s.account?.aiGenerated ?? null;
     state.value = s;
@@ -114,9 +125,10 @@ async function send() {
     const said = { caption: caption.value.trim(), aiGenerated: aiGenerated.value! };
     if (editing.value) {
       const kept = mode.value === "schedule" && picked.value === toLocalInput(state.value.copy!.publishAt!);
-      await instagramApi.change(props.video, { ...said, ...(kept ? {} : { publishAt: mode.value === "now" ? null : at.value }) });
+      const to = { ...said, ...(kept ? {} : { publishAt: mode.value === "now" ? null : at.value }) };
+      await (movieId.value ? instagramApi.changeMovie(movieId.value, to) : instagramApi.change(posted.value!, to));
     } else {
-      await instagramApi.send(props.video, { accountId: state.value.account.id, ...said, ...files.chosen(), ...(mode.value === "schedule" ? { publishAt: at.value! } : {}) });
+      await instagramApi.send(posted.value!, { accountId: state.value.account.id, ...said, ...files.chosen(), ...(mode.value === "schedule" ? { publishAt: at.value! } : {}) });
       files.handedOver();
     }
     void useInstagramStore().check();
@@ -156,11 +168,11 @@ onBeforeUnmount(files.drop);
       </p>
       <div v-if="!state && !loadError" class="grid gap-4" aria-hidden="true"><span class="bone h-28" /><span class="bone h-14" /></div>
 
-      <InstagramCopyStatus v-else-if="state && !form" bare :title="info.title" :page-id="video.pageId" :video="video" @state="(s) => ((state = s), emit('changed'))" @send="again = true" @change="edit" />
+      <InstagramCopyStatus v-else-if="state && !form" bare :title="info.title" :page-id="video.pageId" :video="posted" :batch-id="movieId" :only="!posted && only" @state="(s) => ((state = s), emit('changed'))" @send="again = true" @change="edit" />
 
       <template v-else-if="form">
         <FileToSend v-if="!editing" :files="files" />
-        <InstagramCaption :words="words" posted :disabled="sending" />
+        <InstagramCaption :words="words" :posted="!!posted" :disabled="sending" />
         <MadeWithAi :value="aiGenerated" :disabled="sending" @change="aiGenerated = $event" />
         <WhenToPost v-model:mode="mode" v-model:picked="picked" :page-id="video.pageId" :disabled="sending" />
         <p class="text-cap text-fg-3">{{ note }}</p>

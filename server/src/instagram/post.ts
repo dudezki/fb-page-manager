@@ -11,7 +11,7 @@ import { NO_FILE, ThumbError } from "../facebook/thumbnails.js";
 import { facebookFile, readFacebook } from "../youtube/facebookFile.js";
 import { inWorkspace } from "../workspace.js";
 import { PHOTO_MAX_BYTES, type Photo } from "./alone.js";
-import { MAX_BYTES, NO_FACEBOOK_FILE, NOT_ON_FACEBOOK } from "./plan.js";
+import { ANOTHER_VIDEO, MAX_BYTES, NO_FACEBOOK_FILE, NOT_ON_FACEBOOK } from "./plan.js";
 
 /**
  * Posts approved Reels and photos to Instagram, a round at a time, from the 5-minute cron job. A copy starts only once Facebook
@@ -205,7 +205,7 @@ async function look(r: Row, b: Batch | null): Promise<number> {
     }
   } else {
     const path = storedAt(r, b);
-    if (!path && b?.videoPath) throw new Ends("The movie got another video after this was approved, so nothing was sent.", true);
+    if (!path && b?.videoPath) throw new Ends(ANOTHER_VIDEO, true);
     const info = path ? await blobInfo(path) : null;
     const problem = path ? storedFileProblem("video", info, r.source === "stored" ? b?.videoBytes : undefined) : GONE;
     if (problem) throw new Ends(problem.replace(" Upload it again.", ""), true);

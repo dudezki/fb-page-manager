@@ -255,7 +255,7 @@ export async function scheduled(pageId: string) {
   const account = await connected(pageId);
   return {
     account: account.username,
-    scheduled: (await plannedPosts(pageId)).map((p) => ({ video_id: p.video.videoId, title: p.video.title, scheduled_for: p.publishAt, ...(p.problem ? { problem: HELD[p.problem] } : {}) })),
+    scheduled: (await plannedPosts(pageId)).filter((p) => p.video.videoId).map((p) => ({ video_id: p.video.videoId, title: p.video.title, scheduled_for: p.publishAt, ...(p.problem ? { problem: HELD[p.problem] } : {}) })),
     on_instagram_only: (await alonePosts(pageId, true)).map((p) => ({ ...aloneLine(p), scheduled_for: p.publishAt })),
     note: "`scheduled`: Reels of videos that are on Facebook already. `on_instagram_only`: movies from Uploads that don't go to Facebook. A video scheduled for Facebook and Instagram together is in get_posts with status scheduled.",
   };

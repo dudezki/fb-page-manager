@@ -66,6 +66,8 @@ function toInstagram(change: boolean) {
   changingInstagram.value = change;
   sendingToInstagram.value = true;
 }
+/** One sent to Instagram alone can also be changed while Facebook doesn't have the movie yet. */
+const forInstagram = computed(() => live.value ?? { pageId: props.batch.pageId ?? "", movieId: props.batch.id });
 const asVideo = computed(() => ({
   title: props.batch.title,
   text: text.value,
@@ -249,7 +251,7 @@ const count = (n: number | null | undefined, one: string) => (n == null ? [] : [
   </div>
 
   <PostToYouTubeDrawer v-if="live && store.isOwner" afresh :open="sendingToYouTube" :video="live" :info="asVideo" @close="sendingToYouTube = false" @changed="youtube?.load()" />
-  <PostToInstagramDrawer v-if="live && store.isOwner && store.me?.app.instagram" afresh :change="changingInstagram" :open="sendingToInstagram" :video="live" :info="asVideo" @close="sendingToInstagram = false" @changed="instagram?.load()" />
+  <PostToInstagramDrawer v-if="store.isOwner && store.me?.app.instagram" afresh :change="changingInstagram" :open="sendingToInstagram" :video="forInstagram" :info="asVideo" @close="sendingToInstagram = false" @changed="instagram?.load()" />
 
   <template v-if="link">
     <div class="h-20 md:hidden" aria-hidden="true" />
