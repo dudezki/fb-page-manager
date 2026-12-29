@@ -9,14 +9,14 @@ export type Scope = (typeof SCOPES)[number];
 export const SCOPE_WORDS: Record<Scope, { name: string; about: string }> = {
   "pages:read": { name: "Read", about: "See posts, comments, reactions and numbers." },
   "pages:publish": { name: "Publish", about: "Publish and schedule posts, photos, videos and Reels." },
-  "pages:manage": { name: "Manage", about: "Edit posts, change thumbnails, reply to and hide comments." },
+  "pages:manage": { name: "Manage", about: "Edit posts, change thumbnails, reply to and hide comments, change the Page's picture, cover and details." },
   "messages:read": { name: "Read messages", about: "Read private Messenger chats: names, text and times." },
   "messages:send": { name: "Reply to messages", about: "Prepare replies to messages. A person presses send for each one." },
   "pages:delete": { name: "Delete", about: "Delete posts from Facebook." },
   // Apart from the Pages' own permissions, so an app connected for Facebook never gets the channel along with it.
   "youtube:read": { name: "Read YouTube", about: "See the Page's YouTube channel: its videos, comments and numbers." },
   "youtube:publish": { name: "Publish to YouTube", about: "Send videos to YouTube, now or at a set time." },
-  "youtube:manage": { name: "Manage YouTube", about: "Change videos and thumbnails, reply to comments." },
+  "youtube:manage": { name: "Manage YouTube", about: "Change videos and thumbnails, reply to comments, change the channel's banner and details." },
   "youtube:delete": { name: "Delete from YouTube", about: "Delete videos from the channel." },
 };
 
@@ -46,6 +46,10 @@ export const TOOLS = {
   get_page_info: read("Page details", "Pages"),
   check_page_permissions: read("Check Page permissions", "Pages"),
   check_token_status: read("Check Page token", "Pages"),
+  get_page_branding: read("Page picture, cover and details", "Pages", "The Page's name and username can only be changed on Facebook."),
+  update_page_picture: { title: "Change the Page picture", group: "Pages", scope: "pages:manage", approval: true, limit: "JPEG or PNG, up to 10 MB." },
+  update_page_cover: { title: "Change the Page cover", group: "Pages", scope: "pages:manage", approval: true, limit: "JPEG or PNG, up to 10 MB. The Page's token needs pages_manage_metadata and business_management." },
+  update_page_details: { title: "Change the Page details", group: "Pages", scope: "pages:manage", approval: true, limit: "About, description and website. The Page's token needs pages_manage_metadata." },
 
   create_text_post: publish("Publish a text post"),
   publish_photo: publish("Publish photos", "Up to 10 JPEG or PNG photos, 10 MB each."),
@@ -78,6 +82,9 @@ export const TOOLS = {
   get_engagement_summary: read("Engagement summary", "Analytics"),
 
   youtube_get_channel: youtube("YouTube channel", "youtube:read"),
+  youtube_get_channel_settings: youtube("YouTube channel settings", "youtube:read", "The channel's name, handle and picture can only be changed in YouTube Studio."),
+  youtube_update_channel: youtube("Change the YouTube channel", "youtube:manage", "Description, keywords, country and language."),
+  youtube_set_banner: youtube("Change the YouTube banner", "youtube:manage", "JPEG or PNG, 16:9, at least 2048 x 1152 pixels, up to 6 MB."),
   youtube_list_videos: youtube("List YouTube videos", "youtube:read"),
   youtube_get_video: youtube("YouTube video details", "youtube:read"),
   youtube_get_analytics: youtube("YouTube numbers", "youtube:read", "Totals and the last 28 days of the whole channel."),
@@ -98,5 +105,7 @@ export const toolInfo = (name: ToolName): ToolInfo => TOOLS[name];
 export const onYouTube = (name: ToolName) => toolInfo(name).group === "YouTube";
 /** Where a tool's change happens, for the words around it. */
 export const platformOf = (name: ToolName) => (onYouTube(name) ? "YouTube" : "Facebook");
+/** Swaps a picture that is there now: the person sees both. */
+export const comparesPictures = (name: ToolName) => ["update_page_picture", "update_page_cover", "youtube_set_banner"].includes(name);
 /** Deleting: approved in Page Manager only, and never offered on a card. */
 export const deletes = (name: ToolName) => ["pages:delete", "youtube:delete"].includes(toolInfo(name).scope);

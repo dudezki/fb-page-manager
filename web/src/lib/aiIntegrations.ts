@@ -37,7 +37,7 @@ export interface Action {
   status: "waiting" | "running" | "done" | "failed" | "unknown" | "refused" | "declined";
   summary: string;
   /** `also`: the details for YouTube of a video for both. `thumbnail_at`: which of a video's files is its thumbnail. */
-  input: { message?: string; also?: string; youtube?: object; thumbnail_at?: number; reply?: string; title?: string; scheduled_for?: string; media?: string[]; chat_id?: string; person?: string };
+  input: { /** Old beside new, while it waits. */ changes?: { label: string; before: string; after: string }[]; /** Which file is the picture that is there now. */ before_at?: number; /** Why there is no old picture. */ no_before?: string; message?: string; also?: string; youtube?: object; thumbnail_at?: number; reply?: string; title?: string; scheduled_for?: string; media?: string[]; chat_id?: string; person?: string };
   result: { permalink?: string | null } | null;
   error: string | null;
   createdAt: string;
@@ -173,6 +173,16 @@ export function askOf(a: LoggedAction): { title: string; yes: string; no: string
       return { title: `Change a YouTube thumbnail of ${page}`, yes: "Change thumbnail", no: "Decline" };
     case "youtube_reply_to_comment":
       return { title: `Reply to a YouTube comment as the channel of ${page}`, yes: "Send reply", no: "Decline" };
+    case "youtube_update_channel":
+      return { title: `Change the YouTube channel of ${page}`, yes: "Change channel", no: "Decline" };
+    case "youtube_set_banner":
+      return { title: `Change the YouTube banner of ${page}`, yes: "Change banner", no: "Decline" };
+    case "update_page_picture":
+      return { title: `Change the picture of ${page}`, yes: "Change picture", no: "Decline" };
+    case "update_page_cover":
+      return { title: `Change the cover of ${page}`, yes: "Change cover", no: "Decline" };
+    case "update_page_details":
+      return { title: `Change the details of ${page}`, yes: "Change details", no: "Decline" };
     case "youtube_delete_video":
       return { title: `Delete a video from the YouTube channel of ${page}`, yes: "Delete video", no: "Keep it", danger: true };
     default:
@@ -183,6 +193,9 @@ export function askOf(a: LoggedAction): { title: string; yes: string; no: string
 /** The words it is about. A new post shows its own text; for the others the summary also says what is there now. */
 export function wordsOf(a: LoggedAction, whole = false): string {
   const own = a.input.message;
+  // Shown as a table of old and new; the line on top only says which.
+  if (a.input.changes) return whole ? "" : a.input.changes.map((c) => c.label).join(", ");
+  if (comparesPictures(a) && a.status === "waiting") return a.input.no_before ?? (whole ? "" : "The old and the new picture");
   // For YouTube the server wrote out what a yes does; its first line says which video.
   if (own && onYouTube(a) && !whole) return a.input.reply ? `“${a.input.reply.replace(/\s+/g, " ")}”` : own.split("\n")[0]!;
   if (own && a.tool !== "update_post" && a.tool !== "reply_to_comment") return whole ? [own, a.input.also].filter(Boolean).join("\n\n") : `“${own.replace(/\s+/g, " ")}”`;
@@ -198,8 +211,15 @@ export const onYouTube = (a: Action) => a.tool.startsWith("youtube_");
 export const platformOf = (a: Action) => (onYouTube(a) ? "YouTube" : "Facebook");
 export const deletes = (a: Action) => a.tool === "delete_post" || a.tool === "youtube_delete_video";
 
+/** Swaps a picture that is there now: both are shown, the old one first. */
+export const comparesPictures = (a: Action) => ["update_page_picture", "update_page_cover", "youtube_set_banner"].includes(a.tool);
+
 /** Which of the request's files are pictures to show. A video itself can't be shown, its thumbnail can. */
 export function picturesOf(a: Action): number[] {
+  if (comparesPictures(a)) {
+    const all = (a.input.media ?? []).map((_m, i) => i);
+    return a.input.before_at === undefined ? all : [a.input.before_at, ...all.filter((i) => i !== a.input.before_at)];
+  }
   if (a.input.thumbnail_at !== undefined) return [a.input.thumbnail_at];
   return ["publish_photo", "schedule_post", "update_video_thumbnail", "youtube_set_thumbnail"].includes(a.tool) ? (a.input.media ?? []).map((_m, i) => i) : [];
 }

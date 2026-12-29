@@ -29,6 +29,15 @@ h1{font-size:15px;line-height:20px;font-weight:600;overflow-wrap:anywhere}
 .words{white-space:pre-line;overflow-wrap:anywhere;color:var(--fg2)}
 .pics{display:grid;gap:8px;grid-template-columns:repeat(auto-fit,minmax(120px,1fr))}
 .pics img{display:block;width:100%;max-height:320px;object-fit:contain;border-radius:8px;background:var(--raised)}
+.pics figure{min-width:0}
+.pics.two{grid-template-columns:repeat(2,minmax(0,1fr))}
+.change{min-width:0}
+.change h2{font-size:14px;line-height:20px;font-weight:600}
+.two-up{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:4px}
+.two-up .who{margin-bottom:2px}
+.two-up .old{color:var(--fg2)}
+.val{white-space:pre-line;overflow-wrap:anywhere}
+.val.none{color:var(--fg3)}
 #foot{margin-top:12px}
 #note{margin-top:12px;overflow-wrap:anywhere;color:var(--fg2)}
 #note.ok b{color:var(--ok)}#note.warn b{color:var(--warn)}#note.bad b{color:var(--bad)}
@@ -96,6 +105,8 @@ function text(iso){
 }
 function el(tag,cls,words){var e=document.createElement(tag);if(cls)e.className=cls;if(words!==undefined)e.textContent=words;return e}
 function bubble(who,words,mine){var m=el("div","msg"+(mine?" mine":""));m.append(el("p","who",who),el("p","bubble",words));return m}
+function side(name,cls,words){var d=el("div",cls);d.append(el("p","who",name),el("p","val"+(words?"":" none"),words||"Empty"));return d}
+function change(c){var d=el("section","change"),two=el("div","two-up");two.append(side("Now","old",c.before),side("New","",c.after));d.append(el("h2","",c.label),two);return d}
 function button(label,cls,run){var b=el("button",cls);b.type="button";b.append(el("span","",label));b.onclick=function(){run(b)};return b}
 function go(url){ask("ui/open-link",{url:url}).catch(function(){say("Open this address: "+url,"")})}
 function say(words,tone,strong){var n=$("note");n.className=tone||"";n.replaceChildren();if(strong)n.append(el("b","",strong+(words?" ":"")));if(words)n.append(words)}
@@ -104,10 +115,11 @@ function draw(){
   $("sub").textContent=card.sub||"";
   var body=$("body");
   body.replaceChildren();
-  (card.pictures||[]).length&&body.append((function(){var p=el("div","pics");card.pictures.forEach(function(src,i){var im=el("img");im.alt="Photo "+(i+1)+" of "+card.pictures.length;im.onerror=function(){unseen(im)};im.src=src;p.append(im)});return p})());
+  (card.pictures||[]).length&&body.append((function(){var names=card.captions||[],p=el("div","pics"+(names.length===2?" two":""));card.pictures.forEach(function(src,i){var im=el("img"),f=el("figure");im.alt=names[i]?(names[i]==="Now"?"The picture that is there now":"The new picture"):"Photo "+(i+1)+" of "+card.pictures.length;im.onerror=function(){unseen(im)};im.src=src;if(names[i])f.append(el("figcaption","who",names[i]));f.append(im);p.append(f)});return p})());
   (card.messages||[]).forEach(function(m){body.append(bubble(m.who+", "+text(m.at),m.text,m.mine))});
   if(card.reply)body.append(bubble("The reply",card.reply,true));
-  if(card.words)body.append(el("p","words",card.words));
+  (card.changes||[]).forEach(function(c){body.append(change(c))});
+  if(card.words&&!card.changes)body.append(el("p","words",card.words));
   $("foot").textContent=card.until?"Facebook delivers it until "+text(card.until)+".":card.goesOut?"Goes out "+text(card.goesOut)+".":card.more||"";
   var n=card.note;
   n?say(n.text,n.tone,n.strong&&n.at?n.strong+" "+text(n.at)+".":n.strong):say("");
@@ -138,7 +150,7 @@ function show(result){
   var next=meta[KEY]||alt[KEY]||alt._meta&&alt._meta[KEY];
   if(next){
     // Once it is settled the server has forgotten the words; the card keeps them on the screen.
-    if(card&&next.settled)["messages","reply","words","pictures","code"].forEach(function(k){if(!next[k])next[k]=card[k]});
+    if(card&&next.settled)["messages","reply","words","changes","pictures","captions","code"].forEach(function(k){if(!next[k])next[k]=card[k]});
     card=next;
   }else{
     var out=result&&result.structuredContent, first=result&&result.content&&result.content[0], url=/https:\/\/\S+?\/approve\/[0-9a-f-]+/.exec(out&&out.next_step||"");

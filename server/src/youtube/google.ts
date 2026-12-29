@@ -296,6 +296,47 @@ export async function deleteVideo(access: string, id: string): Promise<void> {
   if (!res.ok) throw await problem(res);
 }
 
+// ---- The channel's own settings (reading: youtube.readonly, changing: youtube.force-ssl) --------------
+
+/** Every setting YouTube lets an update write. One that is left out of an update is cleared, except the language, which becomes "en". */
+const SETTINGS = ["description", "keywords", "country", "defaultLanguage", "trackingAnalyticsAccountId", "unsubscribedTrailer"] as const;
+export type BrandingSettings = Partial<Record<(typeof SETTINGS)[number], string>>;
+export interface HeldBranding {
+  id: string;
+  title: string;
+  handle: string | null;
+  picture: string | null;
+  banner: string | null;
+  settings: BrandingSettings;
+}
+/** The channel this permission is for, with its settings. One quota unit. */
+export async function channelBranding(access: string): Promise<HeldBranding | null> {
+  type Reply = { items?: { id: string; snippet?: { title?: string; customUrl?: string; thumbnails?: Record<string, { url?: string }> }; brandingSettings?: { channel?: Record<string, unknown>; image?: { bannerExternalUrl?: string } } }[] };
+  const c = (await json<Reply>(await send(`${API}/channels?part=snippet,brandingSettings&mine=true`, { headers: bearer(access) }))).items?.[0];
+  if (!c) return null;
+  const held = c.brandingSettings?.channel ?? {};
+  return {
+    id: c.id,
+    title: c.snippet?.title || "Untitled channel",
+    handle: c.snippet?.customUrl ?? null,
+    picture: httpsOnly(c.snippet?.thumbnails?.high?.url ?? c.snippet?.thumbnails?.medium?.url ?? c.snippet?.thumbnails?.default?.url),
+    banner: httpsOnly(c.brandingSettings?.image?.bannerExternalUrl),
+    settings: Object.fromEntries(SETTINGS.flatMap((k) => (typeof held[k] === "string" && held[k] ? [[k, held[k]]] : []))),
+  };
+}
+/** Replaces all of the channel's settings: `settings` has to hold every one that should stay. 50 quota units. */
+export async function updateBranding(access: string, id: string, settings: BrandingSettings): Promise<void> {
+  const channel = Object.fromEntries(Object.entries(settings).filter(([, v]) => v)); // an empty one is cleared by leaving it out
+  await json(await send(`${API}/channels?part=brandingSettings`, { method: "PUT", headers: { ...bearer(access), "content-type": "application/json" }, body: JSON.stringify({ id, brandingSettings: { channel } }) }));
+}
+/**
+ * Uploads a banner, which also puts it on the channel: since the reference of 2026-12-03 no second call is needed, and
+ * `channels.update` no longer takes a banner. 50 quota units.
+ */
+export async function putBanner(access: string, image: Blob): Promise<void> {
+  await json(await send(`${UPLOAD}/channelBanners/insert?uploadType=media`, { method: "POST", headers: { ...bearer(access), "content-type": image.type }, body: image }, 60_000));
+}
+
 // ---- Comments (youtube.force-ssl) --------------------------------------------------------------
 
 export interface YouTubeComment {

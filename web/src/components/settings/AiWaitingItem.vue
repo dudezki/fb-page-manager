@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, ref } from "vue";
 import { useRouter } from "vue-router";
 import { ago } from "../../format";
 import { ApiError } from "../../api";
-import { aiIntegrationsApi, askOf, clockDay, firstName, lookAt, picturesOf, platformOf, resultLink, wordsOf, type Action, type LoggedAction } from "../../lib/aiIntegrations";
+import { aiIntegrationsApi, askOf, clockDay, comparesPictures, firstName, lookAt, picturesOf, platformOf, resultLink, wordsOf, type Action, type LoggedAction } from "../../lib/aiIntegrations";
 import { useAppStore } from "../../stores/app";
 import Icon from "../Icon.vue";
 
@@ -28,6 +28,15 @@ const opened = ref(props.open || (props.primary && isReply.value));
 const whole = computed(() => phone.value || opened.value);
 const ask = computed(() => askOf(props.action));
 const pictures = computed(() => picturesOf(props.action));
+/** Two pictures to compare: the one there now, then the new one. */
+const compared = computed(() => comparesPictures(props.action) && pictures.value.length === 2);
+const words = computed(() => wordsOf(props.action, true));
+function altOf(i: number) {
+  if (compared.value) return whole.value && i === 0 ? "The picture that is there now" : "The new picture";
+  if (comparesPictures(props.action)) return "The new picture";
+  if (pictures.value.length > 1) return `Photo ${i + 1} of ${pictures.value.length}`;
+  return props.action.tool === "publish_photo" || props.action.tool === "schedule_post" ? "The photo" : "The thumbnail";
+}
 
 const missing = ref<number[]>([]);
 
@@ -126,12 +135,13 @@ const outcome = computed(() => {
       :class="whole ? 'flex-col items-start' : 'items-center'"
       @click="phone || (opened = !opened)"
     >
-      <span v-if="pictures.length" class="shrink-0" :class="whole ? 'grid w-full gap-2 md:max-w-[360px]' : ''">
-        <template v-for="(n, i) in whole ? pictures : pictures.slice(0, 1)" :key="i">
+      <span v-if="pictures.length" class="shrink-0" :class="whole ? (compared ? 'grid w-full grid-cols-2 gap-4 md:max-w-[640px]' : 'grid w-full gap-2 md:max-w-[360px]') : ''">
+        <span v-for="(n, i) in whole ? pictures : compared ? pictures.slice(-1) : pictures.slice(0, 1)" :key="n" class="block min-w-0">
+          <span v-if="whole && compared" class="mb-1 block text-small text-fg-3">{{ i === 0 ? "Now" : "New" }}</span>
           <img
             v-if="!missing.includes(n)"
             :src="aiIntegrationsApi.picture(action.id, n)"
-            :alt="pictures.length > 1 ? `Photo ${i + 1} of ${pictures.length}` : action.tool === 'publish_photo' || action.tool === 'schedule_post' ? 'The photo' : 'The thumbnail'"
+            :alt="altOf(i)"
             class="rounded-md bg-raised"
             :class="whole ? 'max-h-[70dvh] min-h-[120px] w-full object-contain' : 'size-11 object-cover'"
             @error="missing.push(n)"
@@ -139,7 +149,7 @@ const outcome = computed(() => {
           <span v-else class="flex items-center justify-center gap-2 rounded-md bg-raised text-small text-fg-2" :class="whole ? 'min-h-[120px] w-full' : 'size-11'"
             ><Icon name="alert" :size="16" class="text-warn" /><span :class="{ 'sr-only': !whole }">This photo can't be shown</span></span
           >
-        </template>
+        </span>
       </span>
       <span class="min-w-0" :class="whole ? 'w-full max-w-[65ch]' : 'flex-1'">
         <span class="tnum block text-body font-medium text-fg max-md:text-[17px] max-md:leading-[22px]" :class="{ truncate: !whole }">{{ ask.title }}</span>
@@ -158,7 +168,16 @@ const outcome = computed(() => {
           <span class="mt-3 block text-small text-fg-3 md:hidden">From {{ from }}.{{ until && ` ${until}.` }}</span>
         </template>
         <template v-else-if="whole">
-          <span class="mt-2 block text-body wrap-anywhere whitespace-pre-line text-fg-2 max-md:mt-3 max-md:text-[15px]">{{ wordsOf(action, true) }}</span>
+          <span v-if="words" class="mt-2 block text-body wrap-anywhere whitespace-pre-line text-fg-2 max-md:mt-3 max-md:text-[15px]">{{ words }}</span>
+          <span v-for="c in action.input.changes ?? []" :key="c.label" class="mt-3 block max-md:text-[15px]">
+            <span class="block text-body font-medium text-fg">{{ c.label }}</span>
+            <span class="mt-1 grid grid-cols-2 gap-4 text-body">
+              <span v-for="side in [{ name: 'Now', text: c.before }, { name: 'New', text: c.after }]" :key="side.name" class="min-w-0">
+                <span class="block text-small text-fg-3">{{ side.name }}</span>
+                <span class="block wrap-anywhere whitespace-pre-line" :class="!side.text ? 'text-fg-3' : side.name === 'New' ? 'text-fg' : 'text-fg-2'">{{ side.text || "Empty" }}</span>
+              </span>
+            </span>
+          </span>
           <span class="mt-2 block text-small text-fg-3 max-md:mt-3">From {{ action.app }}, {{ ago(action.createdAt) }}</span>
         </template>
         <span v-else class="mt-0.5 flex text-small text-fg-3">

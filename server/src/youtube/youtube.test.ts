@@ -55,7 +55,7 @@ const SCOPES = "https://www.googleapis.com/auth/youtube.upload https://www.googl
 interface Session { notify: string | null; meta: { snippet: { title: string; description: string; tags?: string[] }; status: Record<string, unknown> }; received: number; total: number; videoId: string | null; gone: boolean; by: string }
 let files: Map<string, { bytes: Buffer; type: string }>;
 let sessions: Session[];
-type FakeChannel = { id: string; title: string; subscribers?: string; hidesCount?: boolean };
+type FakeChannel = { id: string; title: string; /** Its settings and banner. */ branding?: Record<string, string>; banner?: string; subscribers?: string; hidesCount?: boolean };
 let google: {
   scope: string; /** Google can't take a withdrawal just now. */ busy: boolean; refresh: string | null; channel: FakeChannel | null; lost: boolean; /** Tokens Google no longer takes. */ dead: string[]; /** Whose channel a token is for, when there are several. */ owners: Record<string, FakeChannel>; revoked: string[]; exchanged: URLSearchParams[]; thumbnails: string[]; thumbnailStatus: number;
   /** Called for each part before it is taken: throw, or answer something else. */
@@ -72,6 +72,8 @@ let google: {
   threads: { video: string; total?: number; comments: { id: string; by: string; name?: string; text: string; at: string }[] }[]; replies: Record<string, { id: string; by: string; text: string; at: string }[]>; sent: { parentId: string; text: string }[]; commentError: { status: number; reason: string } | null;
   /** Changes and deletions YouTube was asked for, and what it answers instead of doing them. */
   changes: { id: string; snippet: Record<string, unknown>; status: Record<string, unknown> }[]; deleted: string[]; changeError: { status: number; reason: string } | null;
+  /** What the channel was asked to become, banners included, and what YouTube answers instead. */
+  settings: { id: string; brandingSettings: { channel: Record<string, string> } }[]; banners: Buffer[]; brandingError: { status: number; reason: string } | null;
   openError: { status: number; reason: string } | null; state: { uploadStatus: string; failureReason?: string; rejectionReason?: string };
 };
 let facebook: { fail: boolean; posts: string[]; onFinish: (() => void) | null; /** The file Facebook gives for a published video; null for none. */ file: Buffer | null; owner: string; reads: number };
@@ -160,6 +162,22 @@ async function standIn(input: unknown, init?: RequestInit): Promise<Response> {
   const by = /^Bearer access (.+)$/.exec(headers.get("authorization") ?? "")?.[1];
   assert.ok(by);
   const channel = google.owners[by] ?? google.channel;
+  if (url.pathname === "/upload/youtube/v3/channelBanners/insert") {
+    if (google.brandingError) return no(google.brandingError.status, google.brandingError.reason);
+    google.banners.push(Buffer.from(await (init!.body as Blob).arrayBuffer()));
+    channel!.banner = `https://yt3.test/banner-${google.banners.length}`;
+    return Response.json({ url: channel!.banner });
+  }
+  if (url.pathname === "/youtube/v3/channels" && method === "PUT") {
+    assert.equal(url.searchParams.get("part"), "brandingSettings");
+    if (google.brandingError) return no(google.brandingError.status, google.brandingError.reason);
+    const body = JSON.parse(String(init!.body));
+    google.settings.push(body);
+    channel!.branding = body.brandingSettings.channel; // what was left out is gone
+    return Response.json(body);
+  }
+  if (url.pathname === "/youtube/v3/channels" && url.searchParams.get("part") === "snippet,brandingSettings")
+    return Response.json({ items: channel ? [{ id: channel.id, snippet: { title: channel.title, customUrl: "@twin", thumbnails: { high: { url: "https://yt3.test/p.jpg" } } }, brandingSettings: { channel: { title: channel.title, ...channel.branding }, ...(channel.banner ? { image: { bannerExternalUrl: channel.banner } } : {}) } }] : [] });
   if (url.pathname.endsWith("/channels") && google.totalsError) return no(google.totalsError.status, google.totalsError.reason);
   if (url.pathname.endsWith("/channels"))
     return channel
@@ -315,7 +333,7 @@ before(async () => {
 beforeEach(async () => {
   files = new Map();
   sessions = [];
-  google = { scope: SCOPES, busy: false, refresh: "refresh-token", channel: { id: "UC1", title: "Twin" }, lost: false, dead: [], owners: {}, revoked: [], exchanged: [], thumbnails: [], thumbnailStatus: 200, onPart: null, loseAnswer: false, library: [], readError: null, reads: [], changes: [], deleted: [], changeError: null, threads: [], replies: {}, sent: [], commentError: null, days: [], dayAsks: [], dayError: null, totalsError: null, openError: null, state: { uploadStatus: "processed" } };
+  google = { scope: SCOPES, busy: false, refresh: "refresh-token", channel: { id: "UC1", title: "Twin" }, lost: false, dead: [], owners: {}, revoked: [], exchanged: [], thumbnails: [], thumbnailStatus: 200, onPart: null, loseAnswer: false, library: [], readError: null, reads: [], changes: [], deleted: [], changeError: null, threads: [], replies: {}, sent: [], commentError: null, days: [], dayAsks: [], dayError: null, totalsError: null, openError: null, settings: [], banners: [], brandingError: null, state: { uploadStatus: "processed" } };
   facebook = { fail: false, posts: [], onFinish: null, file: Buffer.alloc(PART * 2 + 77, 3), owner: PAGE, reads: 0 };
   Object.assign(config.youtube, { on: true, workspaces: [FIRST_WORKSPACE, OTHER_WORKSPACE], fullAccess: false });
   if (TEST_DB) for (const t of ["youtube_channels", "youtube_connect_attempts", "youtube_daily_use", "youtube_files", "batches", "login_attempts"]) await q(`DELETE FROM ${t}`);
@@ -2399,4 +2417,105 @@ test("an AI app sets a channel video's thumbnail and answers a comment once, aft
   assert.equal((await c.use("youtube_reply_to_comment", reply)).out.status, "done", "the same reply again gives back the first one's result");
   assert.equal(google.sent.length, 1);
   assert.deepEqual((await c.use("youtube_get_comments", { waiting_only: true })).out.comments, []);
+});
+
+test("an AI app changes the channel's settings without losing the others, old beside new", { skip }, async () => {
+  await wide();
+  const held = { description: "Old words", keywords: 'sea "night boat"', defaultLanguage: "fil", country: "PH", unsubscribedTrailer: "vid-trailer", trackingAnalyticsAccountId: "UA-1" };
+  google.channel = { id: "UC1", title: "Twin", branding: { ...held }, banner: "https://yt3.test/old" };
+  assert.match((await (await aiApp({ scopes: ["pages:read"] })).use("youtube_get_channel_settings")).text, /isn't allowed/);
+  assert.match((await (await aiApp({ scopes: ["pages:read", "youtube:read"] })).use("youtube_update_channel", { description: "x" })).text, /isn't allowed/);
+  assert.match((await (await aiApp({ toolsOff: ["youtube_update_channel"] })).use("youtube_update_channel", { description: "x" })).text, /turned this tool off/);
+  const c = await aiApp();
+  const now = (await c.use("youtube_get_channel_settings")).out;
+  assert.deepEqual([now.name, now.description, now.keywords, now.country, now.language, now.banner_url], ["Twin", "Old words", ["sea", "night boat"], "PH", "fil", "https://yt3.test/old"]);
+  assert.equal(now.only_on_youtube.url, "https://studio.youtube.com/channel/UC1/editing");
+  assert.match((await c.use("youtube_update_channel", { page_id: PAGE2, description: "x" })).text, /no such Page/);
+  assert.match((await c.use("youtube_update_channel", { description: "Old words", keywords: ["sea", "night boat"] })).text, /nothing to change/);
+  assert.match((await c.use("youtube_update_channel", { country: "ZZ" })).text, /two-letter/);
+  assert.match((await c.use("youtube_update_channel", { keywords: Array.from({ length: 9 }, (_, i) => `${i}${"k".repeat(70)}`) })).text, /up to 500/);
+
+  const p = await c.use("youtube_update_channel", { description: "New words", keywords: ["sea", "big wave"] });
+  assert.deepEqual(p.out.changes, [{ label: "Description", before: "Old words", after: "New words" }, { label: "Keywords", before: "sea, night boat", after: "sea, big wave" }]);
+  assert.ok(!/Old|New/.test(p.out.summary));
+  assert.deepEqual(google.settings, []);
+  // Someone changes the country meanwhile: that stays.
+  google.channel.branding!.country = "US";
+  const r = await c.use("confirm_action", { approval_id: p.out.approval_id, tool: "youtube_update_channel" });
+  assert.deepEqual([r.out.status, r.out.result.permalink], ["done", "https://www.youtube.com/channel/UC1"], r.text);
+  assert.deepEqual(google.settings, [{ id: "UC1", brandingSettings: { channel: { ...held, country: "US", description: "New words", keywords: 'sea "big wave"' } } }]);
+  const log = JSON.stringify((await call("owner", "GET", `/api/ai-actions/${p.out.approval_id}`)).body);
+  assert.ok(!log.includes("Old words"), "what YouTube told us isn't kept");
+  const { forgetMessages } = await import("../aiApps/actions.js");
+  await forgetMessages();
+  assert.ok(!JSON.stringify(await q("SELECT * FROM ai_actions WHERE id = $1", [p.out.approval_id])).includes("Old words"));
+
+  // An empty value is taken away; a language that was never set is said to become English.
+  await c.yes("youtube_update_channel", { country: null });
+  assert.ok(!("country" in google.settings[1]!.brandingSettings.channel));
+  google.channel.branding = {};
+  const lang = (await c.use("youtube_update_channel", { description: "First" })).out.changes;
+  assert.match(lang[1].after, /English \(en\)/);
+});
+
+test("a change to the channel stops for another channel, and an unclear answer isn't called a failure", { skip }, async () => {
+  await connect();
+  const c = await aiApp();
+  assert.match((await c.use("youtube_update_channel", { description: "x" })).text, /connected for uploading only[\s\S]*Settings/);
+  await wide();
+  const prepare = async (description: string) => (await c.use("youtube_update_channel", { description })).out.approval_id;
+  const confirm = async (id: string) => (await c.use("confirm_action", { approval_id: id, tool: "youtube_update_channel" })).out;
+  const [first, second, third, fourth] = [await prepare("1"), await prepare("2"), await prepare("3"), await prepare("4")];
+  google.brandingError = { status: 400, reason: "brandingValidationError" };
+  assert.equal((await confirm(first)).status, "failed");
+  google.brandingError = { status: 503, reason: "backendError" };
+  const lost = await confirm(second);
+  assert.deepEqual([lost.status, /^YouTube didn't confirm/.test(lost.error)], ["unknown", true]);
+  google.brandingError = null;
+  // The permission is for another channel by now.
+  google.channel = { id: "UC2", title: "Other" };
+  assert.equal((await confirm(third)).status, "failed");
+  // And the Page has another one connected.
+  await q("UPDATE youtube_channels SET channel_id = 'UC2'");
+  assert.match((await confirm(fourth)).error, /Another channel is connected/);
+  assert.deepEqual(google.settings, []);
+});
+
+test("a banner is checked, shown beside the old one, and set once", { skip }, async () => {
+  const { useFetcher } = await import("../aiApps/media.js");
+  await wide();
+  google.channel = { id: "UC1", title: "Twin", banner: "https://yt3.test/old" };
+  const png = (width: number, height: number, size = 100) => {
+    const b = Buffer.concat([PNG, Buffer.alloc(size)]);
+    b.writeUInt32BE(width, 16);
+    b.writeUInt32BE(height, 20);
+    return b;
+  };
+  let picture = png(1280, 720);
+  const old = png(2048, 1152, 50);
+  useFetcher(async (address) => (String(address).includes("yt3.test") ? old : picture));
+  try {
+    const c = await aiApp();
+    const image_url = "https://files.example/b.png";
+    assert.match((await c.use("youtube_set_banner", { image_url })).text, /This picture is 1280 x 720/);
+    picture = png(2560, 1600);
+    assert.match((await c.use("youtube_set_banner", { image_url })).text, /16:9/);
+    picture = png(2560, 1440, 6 * 1024 ** 2);
+    assert.match((await c.use("youtube_set_banner", { image_url })).text, /up to 6 MB/);
+    picture = png(2560, 1440);
+    const p = await c.use("youtube_set_banner", { image_url });
+    assert.equal(p.out?.status, "waiting", p.text);
+    assert.deepEqual([p.card.captions, p.card.pictures.length], [["Now", "New"], 2]);
+    assert.deepEqual(google.banners, []);
+    const confirm = () => c.use("confirm_action", { approval_id: p.out.approval_id, tool: "youtube_set_banner" });
+    const r = await confirm();
+    assert.deepEqual([r.out.status, r.out.result.note], ["done", undefined], r.text);
+    await confirm();
+    assert.deepEqual(google.banners, [picture], "the new one, once");
+    google.brandingError = { status: 400, reason: "bannerValidationError" };
+    picture = png(2560, 1440, 200);
+    assert.match((await c.yes("youtube_set_banner", { image_url })).out.error, /at least 2048 x 1152/);
+  } finally {
+    useFetcher(null);
+  }
 });

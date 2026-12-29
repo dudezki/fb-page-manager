@@ -141,7 +141,7 @@ export async function aiConnectionRoutes(app: FastifyInstance) {
           pages.map(async (p) => {
             try {
               const token = await tokenStatus(p);
-              return { id: p.id, name: p.name, token, permissions: token.status === "working" ? await permissions(p.id, c.scopes.includes("messages:read")) : null };
+              return { id: p.id, name: p.name, token, permissions: token.status === "working" ? await permissions(p.id, c.scopes) : null };
             } catch (e) {
               return { id: p.id, name: p.name, token: { status: "unreachable", detail: messageOf(e) }, permissions: null };
             }

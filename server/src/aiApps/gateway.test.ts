@@ -55,10 +55,17 @@ let changes: string[] = [];
 const bucket = new Map<string, Buffer>();
 /** How the next publish goes: works, is refused, or gets no answer. */
 let publishing: "ok" | "refused" | "silent" = "ok";
+/** What Facebook answers when a cover is set, after taking the photo. */
+let coverError: { status: number; code: number } | null = null;
 let posts = 0;
 let downloads = 0;
 /** What was sent in Messenger, as Facebook got it. */
 let messages: string[] = [];
+/** What Facebook says the token may do; null when it won't say. */
+let tokenScopes: string[] | null = ["pages_manage_posts", "read_insights"];
+/** How the Page looks on Facebook, and what it was sent to change that. */
+let look: Record<string, string> = {};
+let looks: Record<string, string>[] = [];
 /** What the app's download link leads to. */
 let file = PNG;
 
@@ -85,7 +92,7 @@ async function outside(input: unknown, init?: RequestInit): Promise<Response> {
   assert.ok(!req.url.includes(TOKEN), "the token must not be in an address");
   assert.ok(req.headers.get("authorization")?.endsWith(TOKEN));
   const path = url.pathname.replace(/^\/v[\d.]+\//, "");
-  if (path === "debug_token") return Response.json({ data: { is_valid: true, expires_at: 0, scopes: ["pages_manage_posts", "read_insights"] } });
+  if (path === "debug_token") return Response.json({ data: { is_valid: true, expires_at: 0, ...(tokenScopes ? { scopes: tokenScopes } : {}) } });
   if (req.method !== "GET") {
     if (/\/(videos|video_reels)$/.test(path)) {
       const sent = Object.fromEntries(await req.formData());
@@ -101,10 +108,15 @@ async function outside(input: unknown, init?: RequestInit): Promise<Response> {
     }
     if (path.endsWith("/messages")) messages.push(decodeURIComponent((await req.clone().text()).replaceAll("+", " ")));
     changes.push(`${req.method} ${path}`);
+    const plain = path === PAGE || path === `${PAGE}/picture` ? Object.fromEntries(new URLSearchParams(await req.clone().text())) : null;
+    if (plain) looks.push(plain);
+    if (plain?.cover && coverError) return Response.json({ error: { message: "Something went wrong", code: coverError.code } }, { status: coverError.status });
+    if (plain && publishing === "ok") Object.assign(look, plain);
     if (publishing === "silent") throw new TypeError("fetch failed");
     if (publishing === "refused") return Response.json({ error: { message: `No, ${TOKEN}`, code: 200 } }, { status: 403 });
     return Response.json({ id: `${PAGE}_${++posts}`, post_id: `${PAGE}_${posts}`, success: true, ...(path.endsWith("/messages") ? { message_id: `m_${posts}` } : {}) });
   }
+  if (path === PAGE && /cover|^picture/.test(url.searchParams.get("fields") ?? "")) return Response.json({ id: PAGE, name: "Page One", username: "pageone", about: look.about, description: look.description, website: look.website, ...(look.cover ? { cover: { source: "https://scontent.fbcdn.test/cover.jpg" } } : {}), picture: { data: { url: "https://scontent.fbcdn.test/picture.jpg", is_silhouette: !look.picture } } });
   if (path.endsWith("/conversations")) return Response.json({ data: [] });
   if (path.endsWith("/published_posts")) return Response.json({ data: [{ id: `${PAGE}_5`, message: "Hello", created_time: new Date().toISOString().replace("Z", "+0000"), reactions: { summary: { total_count: 4 } } }] });
   if (path === `${OTHER}_1`) return Response.json({ id: path, message: "not yours", from: { id: OTHER } });
@@ -1112,3 +1124,131 @@ test("files go once they are used or have run out", { skip }, async () => {
   const movies = (await q<{ video_path: string }>("SELECT video_path FROM batches WHERE video_path IS NOT NULL")).map((b) => `/b/${b.video_path}`);
   assert.deepEqual([...bucket.keys()].filter((k) => k.includes("ai-media")).sort(), movies.filter((k) => k.includes("ai-media")).sort());
 });
+
+// ---- How the Page looks (branding.ts) ----
+const OLD_PICTURE = Buffer.concat([PNG, Buffer.from("old")]);
+async function branding(run: (c: Awaited<ReturnType<typeof connect>>) => Promise<void>, grant: Partial<Grant> = {}) {
+  look = { about: "Songs", website: "https://old.example/", picture: "1", cover: "1" };
+  [looks, changes, tokenScopes, publishing] = [[], [], ["pages_manage_metadata", "business_management"], "ok"];
+  useFetcher(async (address) => (String(address).includes("fbcdn") ? OLD_PICTURE : file));
+  try {
+    await run(await connect(grant));
+  } finally {
+    [tokenScopes, publishing] = [["pages_manage_posts", "read_insights"], "ok"];
+  }
+}
+const stored = async (approval: string) => {
+  const { input } = (await one<{ input: { media: string[] } }>("SELECT input FROM ai_actions WHERE id = $1", [approval]))!;
+  const rows = await q<{ id: string; path: string }>("SELECT id, path FROM ai_media WHERE id = ANY($1::uuid[])", [input.media]);
+  return input.media.map((id) => bucket.get(`/b/${rows.find((r) => r.id === id)!.path}`));
+};
+
+test("a Page's details are read, compared old and new, and changed only as approved", { skip }, () =>
+  branding(async (c) => {
+    const now = (await use(c.access, "get_page_branding", { page_id: PAGE })).out;
+    assert.deepEqual([now.name, now.username, now.about, now.description, now.website], ["Page One", "pageone", "Songs", "", "https://old.example/"]);
+    assert.match(now.only_on_facebook.url, /^https:\/\/www\.facebook\.com\/settings/);
+    assert.ok((await use(c.access, "get_page_branding", { page_id: OTHER })).error);
+
+    const args = { page_id: PAGE, about: "New songs", website: "https://old.example/" };
+    assert.ok((await use(c.access, "update_page_details", { ...args, page_id: OTHER })).error);
+    assert.match((await use(c.access, "update_page_details", { page_id: PAGE })).text, /Say what to change/);
+    assert.match((await use(c.access, "update_page_details", { page_id: PAGE, about: "Songs" })).text, /nothing to change/);
+    assert.ok((await use(c.access, "update_page_details", { page_id: PAGE, about: "x".repeat(101) })).error);
+    assert.ok((await use(c.access, "update_page_details", { page_id: PAGE, website: "javascript:alert(1)" })).error);
+
+    const p = await use(c.access, "update_page_details", args);
+    const change = { label: "About", before: "Songs", after: "New songs" };
+    assert.deepEqual([p.out.status, p.out.changes], ["waiting", [change]], "what stays the same isn't part of it");
+    assert.match(p.out.next_step, /old and the new side by side/);
+    const k = cardIn(p) as unknown as { changes: object[]; words: string };
+    assert.deepEqual(k.changes, [change]);
+    assert.match(k.words, /Now: Songs\nNew: New songs/, "an older card page shows it in words");
+    assert.deepEqual(looks, [], "nothing changes before the yes");
+    assert.deepEqual((await http("GET", `/api/ai-actions/${p.out.approval_id}`, undefined, as("owner"))).body.input.changes, [change]);
+
+    const done = await confirm(c.access, p.out);
+    assert.deepEqual([done.out.status, done.out.result.permalink, done.out.changes], ["done", `https://www.facebook.com/${PAGE}`, undefined]);
+    assert.deepEqual(looks, [{ about: "New songs" }]);
+    assert.equal((await confirm(c.access, p.out)).out.status, "done");
+    assert.equal(looks.length, 1, "a second yes changes nothing");
+    const { forgetMessages } = await import("./actions.js");
+    await forgetMessages();
+    assert.equal((await one<{ held: boolean }>("SELECT input ? 'changes' AS held FROM ai_actions WHERE id = $1", [p.out.approval_id]))!.held, false);
+  }),
+);
+
+test("changing how a Page looks needs Manage, the tool's switch and the token's permissions, which are named", { skip }, () =>
+  branding(async (c) => {
+    const reader = await connect({ scopes: ["pages:publish"] });
+    for (const [name, args] of [["update_page_details", { about: "x" }], ["update_page_picture", { image }], ["update_page_cover", { image }]] as const)
+      assert.match((await use(reader.access, name, { page_id: PAGE, ...args })).text, /isn't allowed/, name);
+    c = await connect();
+    await q("UPDATE ai_connections SET tools_off = '{update_page_cover}' WHERE id = $1", [c.id]);
+    assert.match((await use(c.access, "update_page_cover", { page_id: PAGE, image })).text, /turned this tool off/);
+    await q("UPDATE ai_connections SET tools_off = '{}' WHERE id = $1", [c.id]);
+
+    tokenScopes = ["pages_manage_metadata"];
+    const cover = await use(c.access, "update_page_cover", { page_id: PAGE, image });
+    assert.match(cover.text, /missing business_management, which[\s\S]*new Page token[\s\S]*Settings/);
+    tokenScopes = [];
+    assert.match((await use(c.access, "update_page_details", { page_id: PAGE, about: "x" })).text, /missing pages_manage_metadata/);
+    const rows = (await use(c.access, "check_page_permissions", { page_id: PAGE })).out.permissions as { permission: string; granted: boolean }[];
+    assert.deepEqual(rows.filter((r) => /metadata|business/.test(r.permission)).map((r) => r.granted), [false, false]);
+    // Facebook won't say what the token has: its refusal then names it, and nothing changed for certain.
+    tokenScopes = null;
+    const p = await use(c.access, "update_page_details", { page_id: PAGE, about: "Refused" });
+    publishing = "refused";
+    const r = await confirm(c.access, p.out);
+    assert.equal(r.out.status, "failed", r.text);
+    assert.match(r.out.error, /pages_manage_metadata[\s\S]*new Page token/);
+  }),
+);
+
+test("a new Page picture or cover shows the old one beside it, and only the new one goes to Facebook", { skip }, () =>
+  branding(async (c) => {
+    assert.match((await use(c.access, "update_page_picture", { page_id: PAGE })).text, /Give one of/);
+    const s = (await use(c.access, "start_upload", { page_id: PAGE, file_type: "png", file_name: "p.png", size_bytes: PNG.length })).out;
+    await fetch(s.url, { method: "PUT", headers: s.headers, body: new Uint8Array(PNG) });
+    const { image_id } = (await use(c.access, "finish_upload", { page_id: PAGE, transfer_id: s.transfer_id })).out;
+
+    const p = await use(c.access, "update_page_picture", { page_id: PAGE, image_id });
+    assert.equal(p.out?.status, "waiting", p.text);
+    assert.match(p.out.next_step, /side by side here: https:\/\/pages\.test\/approve\//);
+    assert.deepEqual(await stored(p.out.approval_id), [PNG, OLD_PICTURE]);
+    const k = cardIn(p) as unknown as { pictures: string[]; captions: string[] };
+    assert.deepEqual(k.captions, ["Now", "New"]);
+    assert.deepEqual(k.pictures.map((u) => bucket.get(new URL(u).pathname)), [OLD_PICTURE, PNG], "the old one first");
+    assert.deepEqual((await app.inject({ url: `/api/ai-actions/${p.out.approval_id}/media/1`, headers: as("owner") })).rawPayload, OLD_PICTURE);
+    assert.equal((await confirm(c.access, p.out)).out.status, "done");
+    assert.deepEqual(bucket.get(new URL(looks[0]!.picture!).pathname), PNG, "Facebook fetches the new one");
+    assert.equal((await one<{ u: string }>("SELECT picture_url AS u FROM pages WHERE id = $1", [PAGE]))!.u, "https://scontent.fbcdn.test/picture.jpg");
+
+    // A cover goes up as a photo nobody sees, then becomes the cover. Without one there is nothing to compare.
+    look = {};
+    [looks, changes] = [[], []];
+    const q1 = await use(c.access, "update_page_cover", { page_id: PAGE, image });
+    assert.match(String(cardIn(q1).words), /There is no cover now/);
+    assert.equal((await confirm(c.access, q1.out)).out.status, "done");
+    assert.deepEqual(changes, [`POST ${PAGE}/photos`, `POST ${PAGE}`]);
+    assert.deepEqual(looks, [{ cover: `${PAGE}_${posts - 1}`, no_feed_story: "true" }]);
+
+    // Refused, the photo nobody sees goes again. Without a clear answer it stays: it may be the cover by now.
+    for (const [error, status, left] of [[{ status: 400, code: 100 }, "failed", false], [{ status: 400, code: 1 }, "unknown", true]] as const) {
+      const asked = await use(c.access, "update_page_cover", { page_id: PAGE, image, allow_duplicate: true });
+      [coverError, changes] = [error, []];
+      assert.equal((await confirm(c.access, asked.out)).out.status, status);
+      coverError = null;
+      assert.equal(!changes.some((x) => x.startsWith("DELETE")), left);
+    }
+
+    // No answer: nobody knows, and it isn't tried again.
+    const q2 = await use(c.access, "update_page_picture", { page_id: PAGE, image });
+    publishing = "silent";
+    const lost = await confirm(c.access, q2.out);
+    assert.equal(lost.out.status, "unknown", lost.text);
+    const tries = changes.length;
+    assert.equal((await confirm(c.access, q2.out)).out.status, "unknown");
+    assert.equal(changes.length, tries);
+  }),
+);

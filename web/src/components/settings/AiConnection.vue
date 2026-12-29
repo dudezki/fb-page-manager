@@ -17,13 +17,13 @@ const { clientName, clientId } = props.connection;
 const ABOUT: Record<Scope, string> = {
   "pages:read": "Posts, comments, reactions and numbers",
   "pages:publish": "Posts, photos, videos and Reels, now or scheduled",
-  "pages:manage": "Edit posts, change thumbnails, reply to and hide comments",
+  "pages:manage": "Edit posts, change thumbnails, reply to and hide comments, change the Page’s picture, cover and details",
   "messages:read": `Private Messenger chats: names, text and times. ${clientName}’s maker, ${company(clientId)}, receives what it reads`,
   "messages:send": "Prepares one reply to someone who wrote in the last 24 hours",
   "pages:delete": "Delete posts from Facebook",
   "youtube:read": `The channel’s videos, comments and numbers. ${company(clientId)} receives what it reads`,
   "youtube:publish": "Send videos to YouTube, now or scheduled",
-  "youtube:manage": "Edit videos, change thumbnails, reply to comments",
+  "youtube:manage": "Edit videos, change thumbnails, reply to comments, change the channel’s banner and details",
   "youtube:delete": "Delete videos from the channel",
 };
 const scopes = (Object.keys(ABOUT) as Scope[]).filter((s) => props.overview.scopes.some((x) => x.id === s));

@@ -32,7 +32,7 @@ const lines = (...l: (string | false | null | undefined)[]) => l.filter((x) => t
 /** YouTube takes thumbnails up to 2 MB. */
 const THUMBNAIL_MAX = 2 * 1024 ** 2;
 
-async function connected(pageId: string) {
+export async function connected(pageId: string) {
   if (!youtubeOpen()) throw new AiToolError("YouTube isn't switched on for this workspace.");
   const twin = await getTwin(pageId);
   if (!twin) throw new AiToolError("This Page has no YouTube channel. The person can connect one in Page Manager: Settings, the Page, YouTube.");
