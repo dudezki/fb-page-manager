@@ -291,12 +291,15 @@ async function askFor(pageId: string, d: ReelDetails): Promise<{ ask: InstagramA
 }
 const about = (ask: InstagramAsk, account: LinkedAccount) => [`Instagram account: @${account.username}`, `Instagram's AI label: ${onOff(ask.aiGenerated)}`];
 
-/** The Instagram part of a Facebook post, approved together with it. `movie`: the one from Uploads, if it is known. */
-export async function prepareAlso(pageId: string, d: ReelDetails, at?: string, movie?: Batch | null): Promise<{ ask: InstagramAsk; words: string }> {
+/** The Instagram part of a Facebook post, approved together with it. `movie`: the one from Uploads, if it is known. `picture`: the thumbnail that came with the request. */
+export async function prepareAlso(pageId: string, d: ReelDetails, at?: string, movie?: Batch | null, picture?: Media): Promise<{ ask: InstagramAsk; words: string }> {
   const { ask, account } = await askFor(pageId, d);
   const problem = movie && unfit(movie);
   if (problem) throw new AiToolError(`${problem.replace(", so it goes to Facebook only.", ".")} Leave \`instagram\` out to post it without Instagram.`);
-  return { ask, words: lines(...about(ask, account), at && "Goes up at the same time as on Facebook", ask.caption && `\n${ask.caption}`) };
+  if (picture) checkCover(picture);
+  const own = !picture && movie?.thumbPath ? await usableThumb(movie.thumbPath) : null;
+  const cover = `Cover: ${picture ? "the picture shown here" : own ? "the video's thumbnail" : movie?.thumbPath ? "a frame Instagram picks, because the video's thumbnail isn't a JPEG up to 8 MB" : "a frame Instagram picks"}`;
+  return { ask, words: lines(...about(ask, account), cover, at && "Goes up at the same time as on Facebook", ask.caption && `\n${ask.caption}`) };
 }
 
 export function checkCover(m: Media) {

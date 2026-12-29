@@ -1,4 +1,5 @@
 import { throttle, type User } from "../auth.js";
+import { blobInfo } from "../batches/media.js";
 import { getBatch } from "../batches/repository.js";
 import type { Page } from "../facebook/pages.js";
 import { getThread, listItems, listThreads, type Thread } from "../inbox/store.js";
@@ -8,14 +9,14 @@ import { youtubeOpen } from "../youtube/access.js";
 import { channelNumbers } from "../youtube/analytics.js";
 import { getTwin, type Visibility } from "../youtube/channels.js";
 import { replyOnYouTube, syncYouTubeComments, youtubeInbox } from "../youtube/comments.js";
-import { copiesOn, facebookCopy, laterState, publicAt, sendAlone, sendLater, type Source } from "../youtube/later.js";
+import { copiesOn, facebookCopy, laterState, movieOf, publicAt, sendAlone, sendLater, type Source } from "../youtube/later.js";
 import { changeChannelVideo, channelVideoDetails, channelVideos, deleteChannelVideo, putThumbnail } from "../youtube/library.js";
 import { cancelCopy, getCopy, retryCopy, type YouTubeAsk, type YouTubeCopy } from "../youtube/plan.js";
-import { releaseCopy, sweepFiles } from "../youtube/upload.js";
+import { releaseCopy, sweepFiles, THUMB_MAX_BYTES } from "../youtube/upload.js";
 import type { Action } from "./actions.js";
 import type { ToolName } from "./catalog.js";
 import { AiToolError } from "./facebook.js";
-import { mediaBytes, mediaOf } from "./media.js";
+import { handOver, mediaBytes, mediaOf, type Media } from "./media.js";
 
 /**
  * A Page's YouTube channel for AI apps. Nothing here talks to Google: it turns what an app asks for into calls to the
@@ -29,8 +30,6 @@ const watch = (id: string) => `https://www.youtube.com/watch?v=${encodeURICompon
 const SEEN_BY: Record<Visibility, string> = { private: "Private", unlisted: "Unlisted", public: "Public" };
 const yesNo = (b: boolean | null) => (b === null ? "Not answered" : b ? "Yes" : "No");
 const lines = (...l: (string | false | null | undefined)[]) => l.filter((x) => typeof x === "string").join("\n");
-/** YouTube takes thumbnails up to 2 MB. */
-const THUMBNAIL_MAX = 2 * 1024 ** 2;
 
 export async function connected(pageId: string) {
   if (!youtubeOpen()) throw new AiToolError("YouTube isn't switched on for this workspace.");
@@ -228,26 +227,39 @@ export async function prepareCopy(pageId: string, d: CopyDetails, at?: string, m
   return { ask, words };
 }
 
-export async function prepareSend(page: Page, w: Which, d: CopyDetails, when?: string) {
+/**
+ * What the video will show on YouTube, said before the yes. `given`: a picture that came with this request. YouTube
+ * refuses one over 2 MB: a given one is refused here, while the movie's own only means that YouTube picks a frame.
+ */
+export async function thumbnailLine(given: Media | undefined, own: string | null | undefined) {
+  if (given) checkThumbnailSize(given.bytes);
+  const info = !given && own ? await blobInfo(own) : null;
+  const fits = info && ["image/jpeg", "image/png"].includes(info.contentType ?? "") && info.size <= THUMB_MAX_BYTES;
+  return `Thumbnail: ${given ? "the picture shown here" : fits ? "the video's own" : info ? "a frame YouTube picks, because the video's own isn't a JPEG or PNG up to 2 MB" : "a frame YouTube picks"}`;
+}
+
+export async function prepareSend(page: Page, w: Which, d: CopyDetails, when?: string, picture?: Media) {
   one(w);
   const at = publicAt(when)?.toISOString();
   if (at && d.visibility !== "public") throw new AiToolError("A video with a set time turns public at that time, so its visibility has to be public.");
   const { ask, words } = await prepareCopy(page.id, d, at);
   const summary = `${at ? "Schedule" : "Post"} “${ask.title}” on the YouTube channel of ${page.name}${at ? ` for ${at}` : ""}`;
   const timed = at ? { scheduled_for: at } : {};
+  const files = picture ? [picture] : [];
+  const shown = picture ? { thumbnail_at: 0 } : {};
   if (w.upload_id) {
     const b = await movieFor(page.id, w.upload_id);
     if (["uploading", "scheduled"].includes(b.status)) throw new AiToolError("This movie is on its way to Facebook. Send it to YouTube once it is on the Page.");
     if (["published", "removed"].includes(b.status)) throw new AiToolError("This movie was already posted on Facebook. Use its video_id from get_posts instead.");
     if (!b.videoPath) throw new AiToolError("This movie has no video file yet.");
     await notThereYet(b.id);
-    return { input: { upload_id: b.id, video_path: b.videoPath, ask, message: lines(words, "\nGoes to YouTube only, not to Facebook."), ...timed }, summary };
+    return { input: { upload_id: b.id, video_path: b.videoPath, ask, message: lines(words, `\n${await thumbnailLine(picture, b.thumbPath)}`, "Goes to YouTube only, not to Facebook."), ...timed, ...shown }, summary, files };
   }
   const s = await videoState(page.id, w.video_id!);
   if (!s.can_send) throw new AiToolError(s.copy ? "This video is already on YouTube, or on its way. Use youtube_get_upload_status." : "This video isn't live on Facebook, so it can't go to YouTube from there.");
   if (!s.file) throw new AiToolError("Facebook doesn't offer this video's file. Upload the original with start_upload and use its upload_id, or the person can choose it in Page Manager: Content, Published, Post to YouTube.");
   const source: Source = s.file === "original" ? "stored" : "facebook";
-  return { input: { video_id: w.video_id, ask, source, message: lines(words, `\nSends ${source === "stored" ? "the original file" : "Facebook's compressed copy"}. Subscribers aren't notified.`), ...timed }, summary };
+  return { input: { video_id: w.video_id, ask, source, message: lines(words, `\n${await thumbnailLine(picture, (await movieOf({ pageId: page.id, videoId: w.video_id! }))?.thumbPath)}`, `Sends ${source === "stored" ? "the original file" : "Facebook's compressed copy"}. Subscribers aren't notified.`), ...timed, ...shown }, summary, files };
 }
 
 const copyOf = async (pageId: string, w: Which) => {
@@ -322,7 +334,7 @@ export async function prepareThumbnail(page: Page, id: string) {
   return { input: { youtube_id: id, message: lines(`New thumbnail for “${v.title}”`, watch(id)) }, summary: `Change the thumbnail of YouTube video ${id} of ${page.name}` };
 }
 export function checkThumbnailSize(bytes: number) {
-  if (bytes > THUMBNAIL_MAX) throw new AiToolError("YouTube takes thumbnails up to 2 MB. Use a smaller JPEG or PNG.");
+  if (bytes > THUMB_MAX_BYTES) throw new AiToolError("YouTube takes thumbnails up to 2 MB. Use a smaller JPEG or PNG.");
 }
 
 export async function prepareCommentReply(page: Page, id: string, reply: string) {
@@ -345,12 +357,15 @@ const which = (a: Action) => target(a.input as Which);
 const sending = "It goes up in the background, in a few minutes or longer for a large file. youtube_get_upload_status shows how far it is.";
 
 export const YOUTUBE_WORK: Partial<Record<ToolName, Work>> = {
-  youtube_publish_video: async (a) => {
+  youtube_publish_video: async (a, user) => {
     const at = typeof a.input.scheduled_for === "string" ? a.input.scheduled_for : undefined;
     const ask = a.input.ask as YouTubeAsk;
+    const [thumb] = await mediaOf(user.workspaceId, a.input.media ?? []);
     const c = typeof a.input.upload_id === "string"
-      ? await sendAlone(a.input.page_id, a.input.upload_id, String(a.input.video_path), ask, at)
-      : await sendLater({ pageId: a.input.page_id, videoId: String(a.input.video_id) }, ask, a.input.source as Source, undefined, at);
+      ? await sendAlone(a.input.page_id, a.input.upload_id, String(a.input.video_path), ask, at, thumb?.path)
+      : await sendLater({ pageId: a.input.page_id, videoId: String(a.input.video_id) }, ask, a.input.source as Source, undefined, at, thumb?.path);
+    // The upload is written down by now and looks after the picture, so a failure here must not look like a failed upload.
+    if (thumb) await handOver(thumb).catch((e: unknown) => console.error("[ai apps] file not handed over:", e instanceof Error ? e.message : e));
     return { status: c.status, ...which(a), ...(at ? { scheduled_for: at } : {}), note: sending };
   },
   youtube_retry_upload: async (a) => {
