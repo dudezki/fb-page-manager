@@ -71,11 +71,11 @@ async function finish(c: Connection, pageId: string, transferId: string, userId:
   const find = () => findUpload(c, pageId, transferId);
   const f = await find();
   if (!f) throw new AiToolError("There is no such upload, or it is more than a day old. Start again with start_upload.");
-  const said = (id: string) => ({ upload_id: id, title: f.title, format: f.format, next_step: "Use upload_id in publish_video, publish_reel or youtube_publish_video. The movie is also in Page Manager, under Uploads." });
+  const said = (id: string) => ({ upload_id: id, title: f.title, format: f.format, next_step: "Use upload_id in publish_video, publish_reel, youtube_publish_video or instagram_publish_upload. The movie is also in Page Manager, under Uploads." });
   if (f.batch_id) return said(f.batch_id);
   if (f.format === "image") {
     const { mime, bytes } = await readImage(f);
-    return { image_id: f.id, title: f.title, type: mime, bytes: bytes.length, works_for_hours: KEEP_HOURS - 1, next_step: "Use image_id where a tool takes one: publish_photo and schedule_post (image_ids), publish_video and publish_reel (thumbnail_id), update_video_thumbnail and youtube_set_thumbnail (image_id), instagram_publish_reel (cover_id, JPEG). Only for this Page." };
+    return { image_id: f.id, title: f.title, type: mime, bytes: bytes.length, works_for_hours: KEEP_HOURS - 1, next_step: "Use image_id where a tool takes one: publish_photo and schedule_post (image_ids), instagram_publish_photo (image_ids, JPEG), publish_video and publish_reel (thumbnail_id), update_video_thumbnail and youtube_set_thumbnail (image_id), instagram_publish_reel and instagram_publish_upload (cover_id, JPEG). Only for this Page." };
   }
   const { format } = f;
 

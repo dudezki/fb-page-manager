@@ -37,7 +37,7 @@ const ABOUT = computed<Record<Scope, string>>(() => ({
   "youtube:manage": "Edit videos, change thumbnails, reply to comments, change the channel’s banner and details",
   "youtube:delete": "Delete videos, approved in Page Manager",
   "instagram:read": `The account’s posts, comments and numbers, which ${company(info.value?.app.host ?? "")} then receives`,
-  "instagram:publish": "Post Reels to Instagram, after you say yes, and draft captions with AI",
+  "instagram:publish": "Post Reels and photos to Instagram, after you say yes, and draft captions with AI",
   "instagram:manage": "Reply to and hide comments, turn them on or off, change the defaults for new posts",
   "instagram:delete": "Delete posts, approved in Page Manager",
 }));

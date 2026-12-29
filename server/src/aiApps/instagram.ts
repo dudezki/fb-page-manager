@@ -4,12 +4,13 @@ import { inspectToken } from "../facebook/graph.js";
 import { getPageToken, type Page } from "../facebook/pages.js";
 import { getThread, listItems, listThreads, type Thread } from "../inbox/store.js";
 import { instagramOpen } from "../instagram/access.js";
+import { alonePosts, ALT_MAX, photoProblem, PHOTOS_MAX, sendAlone, sendPhotos, usableThumb, type AlonePost } from "../instagram/alone.js";
 import { getAccount, lookUp, refresh, saveSettings, type LinkedAccount } from "../instagram/account.js";
 import { writeCaption } from "../instagram/captions.js";
 import { hideOnInstagram, instagramInbox, replyOnInstagram, syncInstagramComments } from "../instagram/comments.js";
 import { copiesOn, facebookCopy, laterState, sendLater, type Posted, type Source } from "../instagram/later.js";
 import { accountPosts, deletePost, postDetails, setComments, type AccountPost, type Rights } from "../instagram/library.js";
-import { cancelCopy, getCopy, retryCopy, unfit, unfitLater, type InstagramAsk, type InstagramCopy } from "../instagram/plan.js";
+import { cancelCopy, getCopy, retryCopy, unfit, unfitLater, type CopyOf, type InstagramAsk, type InstagramCopy } from "../instagram/plan.js";
 import { COVER_MAX_BYTES, releaseCopy, sweepFiles } from "../instagram/post.js";
 import { changeCopy, plannedPosts, timeProblem } from "../instagram/schedule.js";
 import { timezoneFor } from "../pageSettings.js";
@@ -17,8 +18,8 @@ import { InstagramAskSchema } from "../routes/instagramAsk.js";
 import type { Action, Change } from "./actions.js";
 import type { ToolName } from "./catalog.js";
 import { AiToolError, pageVideo } from "./facebook.js";
-import { handOver, mediaOf, type Media } from "./media.js";
-import { movieFor, one, target, type Which } from "./youtube.js";
+import { handOver, mediaBytes, mediaOf, type Media } from "./media.js";
+import { movieFor, one, type Which as Video } from "./youtube.js";
 
 /**
  * A Page's Instagram account for AI apps. Nothing here talks to Instagram: it turns what an app asks for into calls to
@@ -215,9 +216,15 @@ const copyLine = (c: InstagramCopy) => ({
   can_stop: c.canStop,
 });
 
-const NOT_THERE = "This movie isn't on Facebook yet, and a post on Instagram alone isn't possible from here. Use publish_reel or publish_video with `instagram` to post it on both.";
+/** Photos have no video, so they go by the post's own id. */
+export interface Which extends Video {
+  photo_post_id?: string;
+}
+const target = (w: Which) => (w.photo_post_id ? { photo_post_id: w.photo_post_id } : w.upload_id ? { upload_id: w.upload_id } : { video_id: w.video_id });
+
+const NOT_THERE = "This movie isn't on Facebook. Use publish_reel or publish_video with `instagram` to post it on both, or instagram_publish_upload to post it on Instagram only. Ask the person which they want.";
 /** Which video on the Page is meant. A movie from Uploads counts once it was posted on Facebook. */
-async function posted(pageId: string, w: Which): Promise<{ v: Posted; movie: Batch | null }> {
+async function posted(pageId: string, w: Video): Promise<{ v: Posted; movie: Batch | null }> {
   one(w);
   if (w.video_id) return { v: { pageId, videoId: w.video_id }, movie: null };
   const movie = await movieFor(pageId, w.upload_id!);
@@ -226,29 +233,36 @@ async function posted(pageId: string, w: Which): Promise<{ v: Posted; movie: Bat
 }
 /** Its copy, whichever way it was asked for: a movie has one before Facebook gave it an id. */
 async function copyOf(pageId: string, w: Which) {
-  one(w);
+  if ([w.video_id, w.upload_id, w.photo_post_id].filter(Boolean).length !== 1) throw new AiToolError("Give one of `video_id`, `upload_id` or `photo_post_id`.");
   if (w.upload_id) await movieFor(pageId, w.upload_id);
-  return getCopy(w.upload_id ?? { pageId, videoId: w.video_id! });
+  return getCopy(w.photo_post_id ? { pageId, photoPostId: w.photo_post_id } : (w.upload_id ?? { pageId, videoId: w.video_id! }));
 }
+const aloneLine = (p: AlonePost) => ({ ...(p.photoPostId ? { photo_post_id: p.photoPostId, photos: p.photos } : { upload_id: p.movieId, title: p.title }), caption: short(p.caption) });
 
 export async function uploadStatus(pageId: string, w: Which) {
   await connected(pageId);
-  if (!w.video_id && !w.upload_id) return { uploads: Object.entries(await copiesOn(pageId)).map(([id, c]) => ({ video_id: id, status: c.status })) };
+  if (!w.video_id && !w.upload_id && !w.photo_post_id)
+    return {
+      uploads: Object.entries(await copiesOn(pageId)).map(([id, c]) => ({ video_id: id, status: c.status })),
+      on_instagram_only: (await alonePosts(pageId)).map((p) => ({ ...aloneLine(p), status: p.status === "waiting" && p.publishAt && Date.parse(p.publishAt) > Date.now() ? "scheduled" : p.status, url: p.url })),
+    };
   const c = await copyOf(pageId, w);
-  return { ...target(w), copy: c && copyLine(c), ...(c ? {} : { note: "This video wasn't sent to Instagram from Page Manager." }) };
+  return { ...target(w), copy: c && copyLine(c), ...(c ? {} : { note: w.photo_post_id ? "There is no such photo post on this Page's account." : "This video wasn't sent to Instagram from Page Manager." }) };
 }
 
 const HELD = { off: "Instagram is switched off.", reconnect: "The account can't be reached. Call instagram_check_account.", limit: "Instagram's daily limit is reached. It goes up when there is room." } as const;
 export async function scheduled(pageId: string) {
-  await connected(pageId);
+  const account = await connected(pageId);
   return {
+    account: account.username,
     scheduled: (await plannedPosts(pageId)).map((p) => ({ video_id: p.video.videoId, title: p.video.title, scheduled_for: p.publishAt, ...(p.problem ? { problem: HELD[p.problem] } : {}) })),
-    note: "Reels of videos that are on Facebook already. A video scheduled for Facebook and Instagram together is in get_posts with status scheduled.",
+    on_instagram_only: (await alonePosts(pageId, true)).map((p) => ({ ...aloneLine(p), scheduled_for: p.publishAt })),
+    note: "`scheduled`: Reels of videos that are on Facebook already. `on_instagram_only`: movies from Uploads that don't go to Facebook. A video scheduled for Facebook and Instagram together is in get_posts with status scheduled.",
   };
 }
 
 /** A draft by AI. It is only given back: nothing uses it until the person has seen it. */
-export async function draftCaption(page: Page, user: User, w: Which, o: { title?: string; text?: string; change?: string; current?: string }) {
+export async function draftCaption(page: Page, user: User, w: Video, o: { title?: string; text?: string; change?: string; current?: string }) {
   await connected(page.id);
   one(w);
   const movie = w.upload_id ? await movieFor(page.id, w.upload_id) : null;
@@ -290,7 +304,7 @@ export function checkCover(m: Media) {
   if (m.bytes > COVER_MAX_BYTES) throw new AiToolError("Instagram takes covers up to 8 MB. Use a smaller JPEG.");
 }
 
-export async function prepareReel(page: Page, w: Which, d: ReelDetails, when: string | undefined, cover: boolean) {
+export async function prepareReel(page: Page, w: Video, d: ReelDetails, when: string | undefined, cover: boolean) {
   const { ask, account } = await askFor(page.id, d);
   const problem = when && timeProblem(new Date(when));
   if (problem) throw new AiToolError(problem);
@@ -318,14 +332,75 @@ export async function prepareReel(page: Page, w: Which, d: ReelDetails, when: st
   };
 }
 
+const ONLY = "Goes to Instagram only, not to Facebook.";
+/** A movie from Uploads, without a post on Facebook. */
+export async function prepareUpload(page: Page, id: string, d: ReelDetails, when: string | undefined, cover: boolean) {
+  const { ask, account } = await askFor(page.id, d);
+  const problem = when && timeProblem(new Date(when));
+  if (problem) throw new AiToolError(problem);
+  const at = when && new Date(when).toISOString();
+  const b = await movieFor(page.id, id);
+  if (["uploading", "scheduled"].includes(b.status)) throw new AiToolError("This movie is on its way to Facebook. Send it to Instagram with instagram_publish_reel once it is on the Page.");
+  if (["published", "removed"].includes(b.status)) throw new AiToolError("This movie was already posted on Facebook. Use instagram_publish_reel.");
+  if (!b.videoPath) throw new AiToolError("This movie has no video file yet.");
+  const c = await getCopy(b.id);
+  // The plan of a post Facebook never took doesn't count: a new one replaces it.
+  if (c && !c.canSend && c.waitsFor !== "facebook") throw new AiToolError("This movie is already on Instagram, or on its way. Use instagram_get_upload_status.");
+  const tooBig = unfitLater(b);
+  if (tooBig) throw new AiToolError(tooBig);
+  const thumb = cover ? null : await usableThumb(b.thumbPath);
+  const title = short(b.title || "a video", 80);
+  return {
+    input: {
+      upload_id: b.id,
+      video_path: b.videoPath,
+      thumb_path: thumb,
+      ask,
+      message: lines(`Video: “${title}”`, ONLY, ...about(ask, account), `Cover: ${cover ? "the picture shown here" : thumb ? "the video's thumbnail" : "a frame Instagram picks"}`, ask.caption ? `\n${ask.caption}` : "\nNo caption"),
+      ...(at ? { scheduled_for: at } : {}),
+    },
+    summary: `${at ? "Schedule" : "Post"} “${title}” as a Reel only on the Instagram account of ${page.name}${at ? ` for ${at}` : ""}`,
+  };
+}
+
+/** One photo, or an album of them, right away. `files` are checked as they are, since that is what goes up. */
+export async function preparePhotos(page: Page, d: ReelDetails & { alt_texts?: string[] }, files: Media[]) {
+  const { ask, account } = await askFor(page.id, d);
+  if (!files.length) throw new AiToolError("No image arrived. Pass it in `images`, a public address in `image_urls`, or an uploaded one in `image_ids`.");
+  if (files.length > PHOTOS_MAX) throw new AiToolError(`A post holds up to ${PHOTOS_MAX} photos.`);
+  const alts = (d.alt_texts ?? []).map((t) => t.trim());
+  if (alts.length && alts.length !== files.length) throw new AiToolError(`Give one alt text for each photo, in the same order: ${files.length} here. An empty one means none.`);
+  if (alts.some((t) => t.length > ALT_MAX)) throw new AiToolError(`An alt text holds up to ${ALT_MAX} characters.`);
+  const many = files.length > 1;
+  for (const [i, f] of files.entries()) {
+    const problem = photoProblem(await mediaBytes(f));
+    if (problem) throw new AiToolError(many ? `Photo ${i + 1}: ${problem}` : problem);
+  }
+  const what = many ? `${files.length} photos` : "a photo";
+  return {
+    input: {
+      ask,
+      alt_texts: files.map((_f, i) => alts[i] ?? ""),
+      message: lines(
+        many ? `${files.length} photos in one post` : "One photo",
+        ONLY,
+        ...about(ask, account),
+        many && "Instagram crops all of them to the shape of the first",
+        ...files.map((_f, i) => alts[i] && `Alt text${many ? ` of photo ${i + 1}` : ""}: ${alts[i]}`),
+        ask.caption ? `\n${ask.caption}` : "\nNo caption",
+      ),
+    },
+    summary: `Post ${what} only on the Instagram account of ${page.name}`,
+  };
+}
+
 const timeIn = async (pageId: string) => {
   const zone = await timezoneFor(pageId);
   return (iso: string) => `${new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeStyle: "short", timeZone: zone }).format(new Date(iso))} (${zone})`;
 };
 export async function prepareChange(page: Page, w: Which, given: { caption?: string; ai_generated?: boolean; scheduled_for?: string | null }) {
   const account = await connected(page.id);
-  const { v } = await posted(page.id, w);
-  const now = await getCopy(v);
+  const now = await copyOf(page.id, w);
   if (!now?.canChange) throw new AiToolError("This video has no Reel waiting for its time, so there is nothing to change. Instagram doesn't let apps change a post that is up. Use instagram_list_scheduled.");
   const problem = given.scheduled_for && timeProblem(new Date(given.scheduled_for));
   if (problem) throw new AiToolError(problem);
@@ -349,10 +424,10 @@ export async function prepareChange(page: Page, w: Which, given: { caption?: str
     patch.publishAt = at || null;
   }
   if (!changes.length) throw new AiToolError("It already has exactly this. There is nothing to change.");
-  return { input: { video_id: v.videoId, account_id: account.id, patch, changes, message: `“${nameOf(now)}”\nWaits for its time on @${now.account}` }, summary: `Change a scheduled Reel of ${page.name} on Instagram: ${changes.map((c) => c.label).join(", ")}` };
+  return { input: { ...target(w), account_id: account.id, patch, changes, message: `“${nameOf(now)}”\nWaits for its time on @${now.account}` }, summary: `Change a scheduled Reel of ${page.name} on Instagram: ${changes.map((c) => c.label).join(", ")}` };
 }
 
-const nameOf = (c: InstagramCopy) => short(c.caption.split("\n").find((l) => l.trim()) ?? "a Reel without a caption", 80);
+const nameOf = (c: InstagramCopy) => short(c.caption.split("\n").find((l) => l.trim()) ?? `${c.photos ? "photos" : "a Reel"} without a caption`, 80);
 export async function prepareRetry(page: Page, w: Which) {
   const account = await connected(page.id);
   await need(page.id, "instagram_content_publish");
@@ -364,8 +439,8 @@ export async function prepareRetry(page: Page, w: Which) {
 /** Works without an account that answers, as in Page Manager itself: stopping never depends on Instagram. */
 export async function prepareStop(page: Page, w: Which) {
   const c = await copyOf(page.id, w);
-  if (!c?.canStop) throw new AiToolError("There is no Instagram post of this video that can still be stopped. Use instagram_get_upload_status.");
-  return { input: { ...target(w), message: `Stop “${nameOf(c)}” from going to @${c.account}. Nothing of it stays on Instagram. The Facebook post stays.` }, summary: `Stop an Instagram post of ${page.name}` };
+  if (!c?.canStop) throw new AiToolError("There is no such Instagram post that can still be stopped. Use instagram_get_upload_status.");
+  return { input: { ...target(w), message: `Stop “${nameOf(c)}” from going to @${c.account}. Nothing of it stays on Instagram.${c.alone ? "" : " The Facebook post stays."}` }, summary: `Stop an Instagram post of ${page.name}` };
 }
 
 export async function prepareCommentReply(page: Page, id: string, reply: string) {
@@ -437,7 +512,8 @@ export async function prepareSettings(page: Page, given: { ai_generated?: boolea
 
 type Work = (a: Action, user: User) => Promise<Record<string, unknown>>;
 const text = (a: Action, key: string) => String(a.input[key]);
-const copy = (a: Action) => (typeof a.input.upload_id === "string" ? a.input.upload_id : { pageId: a.input.page_id, videoId: text(a, "video_id") });
+const copy = (a: Action): CopyOf =>
+  typeof a.input.photo_post_id === "string" ? { pageId: a.input.page_id, photoPostId: a.input.photo_post_id } : typeof a.input.upload_id === "string" ? a.input.upload_id : { pageId: a.input.page_id, videoId: text(a, "video_id") };
 const which = (a: Action) => target(a.input as Which);
 const sending = "It goes up in the background, usually within some minutes. instagram_get_upload_status shows how far it is, and its link once it is up.";
 /** What was approved was for one account. */
@@ -447,19 +523,30 @@ async function sameAccount(a: Action): Promise<LinkedAccount> {
   return now;
 }
 
+/** The post is queued by now and looks after its file, so a failure here must not look like a failed post. */
+const keepFor = (f: Media) => handOver(f).catch((e: unknown) => console.error("[ai apps] file not handed over:", e instanceof Error ? e.message : e));
+async function reel(a: Action, user: User, send: (at?: string, cover?: string) => Promise<unknown>) {
+  const at = typeof a.input.scheduled_for === "string" ? a.input.scheduled_for : undefined;
+  const [cover] = await mediaOf(user.workspaceId, a.input.media ?? []);
+  await send(at, cover?.path);
+  if (cover) await keepFor(cover);
+  return { status: at ? "scheduled" : "queued", ...which(a), ...(at ? { scheduled_for: at } : {}), note: at ? "It goes up by itself at its time. instagram_change_scheduled changes it until then." : sending };
+}
+
 export const INSTAGRAM_WORK: Partial<Record<ToolName, Work>> = {
-  instagram_publish_reel: async (a, user) => {
-    const at = typeof a.input.scheduled_for === "string" ? a.input.scheduled_for : undefined;
-    const [cover] = await mediaOf(user.workspaceId, a.input.media ?? []);
-    await sendLater({ pageId: a.input.page_id, videoId: text(a, "video_id") }, a.input.ask as InstagramAsk, a.input.source as Source, undefined, at, cover?.path);
-    // The Reel is queued by now, so this must not look like a failure.
-    if (cover) await handOver(cover).catch((e: unknown) => console.error("[ai apps] cover not handed over:", e instanceof Error ? e.message : e));
-    return { status: at ? "scheduled" : "queued", ...which(a), ...(at ? { scheduled_for: at } : {}), note: at ? "It goes up by itself at its time. instagram_change_scheduled changes it until then." : sending };
+  instagram_publish_reel: (a, user) => reel(a, user, (at, cover) => sendLater({ pageId: a.input.page_id, videoId: text(a, "video_id") }, a.input.ask as InstagramAsk, a.input.source as Source, undefined, at, cover)),
+  instagram_publish_upload: (a, user) => reel(a, user, (at, cover) => sendAlone(a.input.page_id, text(a, "upload_id"), { file: text(a, "video_path"), thumb: (a.input.thumb_path as string | null) ?? null }, a.input.ask as InstagramAsk, at, cover)),
+  instagram_publish_photo: async (a, user) => {
+    const files = await mediaOf(user.workspaceId, a.input.media ?? []);
+    const alts = a.input.alt_texts as string[];
+    const { id } = await sendPhotos(a.input.page_id, a.input.ask as InstagramAsk, files.map((f, i) => ({ path: f.path, alt: alts[i] ?? "" })));
+    for (const f of files) await keepFor(f);
+    return { status: "queued", photo_post_id: id, note: sending };
   },
   instagram_change_scheduled: async (a) => {
     await sameAccount(a);
     const patch = a.input.patch as Parameters<typeof changeCopy>[1];
-    await changeCopy({ pageId: a.input.page_id, videoId: text(a, "video_id") }, patch);
+    await changeCopy(copy(a), patch);
     return { status: "updated", ...which(a), ...(patch.publishAt ? { scheduled_for: patch.publishAt } : {}), ...(patch.publishAt === null ? { note: sending } : {}) };
   },
   instagram_retry_post: async (a) => {

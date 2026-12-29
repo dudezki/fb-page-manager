@@ -103,11 +103,13 @@ Same rule as YouTube: the tools call the functions the app's own screens use. Co
 | Permission | Tools |
 |---|---|
 | Read Instagram | `instagram_get_account`, `instagram_check_account`, `instagram_list_posts`, `instagram_get_post`, `instagram_get_comments`, `instagram_get_upload_status`, `instagram_list_scheduled` |
-| Publish to Instagram | `instagram_publish_reel`, `instagram_change_scheduled`, `instagram_retry_post`, `instagram_cancel_post`, `instagram_write_caption` |
+| Publish to Instagram | `instagram_publish_reel`, `instagram_publish_upload`, `instagram_publish_photo`, `instagram_change_scheduled`, `instagram_retry_post`, `instagram_cancel_post`, `instagram_write_caption` |
 | Manage Instagram | `instagram_reply_to_comment`, `instagram_hide_comment`, `instagram_set_comments`, `instagram_update_settings` |
 | Delete from Instagram | `instagram_delete_post`, approved in Page Manager only |
 
-- **`instagram_publish_reel`** sends a video that is on the Page, now or at a set time: the original while it is kept, else Facebook's compressed copy. `upload_id` works once that movie was posted on Facebook. A post on Instagram alone isn't possible yet. It takes a JPEG cover of its own.
+- **`instagram_publish_reel`** sends a video that is on the Page, now or at a set time: the original while it is kept, else Facebook's compressed copy. `upload_id` works once that movie was posted on Facebook. It takes a JPEG cover of its own.
+- **`instagram_publish_upload`** sends a movie from Uploads to Instagram only, now or at a set time (`server/src/instagram/alone.ts`). The movie stays in Uploads and can go to Facebook later. When its file changes after the yes, nothing is sent; its cover is a copy of the thumbnail that was approved. Such a Reel shows in `instagram_get_upload_status` and `instagram_list_scheduled`, and once it is up in Content › Published › Instagram; the calendar and the movie's page don't show it yet.
+- **`instagram_publish_photo`** posts 1 to 10 photos on Instagram only, right away: JPEG, up to 8 MB, 4:5 to 1.91:1, all checked before the approval. Several become one album, which Instagram crops to the shape of the first; the approval says so. `alt_texts` gives each photo its own. Status, retry and stop take its `photo_post_id`.
 - **`publish_video` and `publish_reel`** take `instagram` beside `youtube`. One yes covers every place, and each place's own permission and tool switch is checked again at that yes.
 - **The AI answer has no default.** `ai_generated` is required on every post; the account's own default is never used for it.
 - **The yes is for one account.** With another one connected since, nothing happens.
@@ -115,7 +117,7 @@ Same rule as YouTube: the tools call the functions the app's own screens use. Co
 - **`instagram_change_scheduled` and `instagram_update_settings`** show old beside new. The settings are refused when they were changed meanwhile.
 - **`instagram_cancel_post`** also works while the account can't be reached or Instagram is switched off.
 - **A missing permission is named** before anything is prepared. The person grants it to Page Manager's app on Facebook and checks again; the Page needs a new token only when Facebook refuses the one it has. `instagram_check_account` lists all of them.
-- **Never twice:** a video goes to Instagram once. When a change gets no answer, or a fault of Instagram's own, the request ends as unknown and is not repeated.
+- **Never twice:** a video goes to Instagram once. The same photos with the same words within 24 hours return the first result, unless `allow_duplicate` is set. When a change gets no answer, or a fault of Instagram's own, the request ends as unknown and is not repeated.
 - Captions, comments and names from Instagram are kept only while a request waits.
 - **Not possible through the API:** the account's picture, name, username, bio and website, and a caption after posting. The tools say so and return the link.
 
@@ -152,7 +154,7 @@ ChatGPT passes a file as a temporary link (`openai/fileParams`). The server down
 2. The app sends the file there itself. An app that can't send files can't use this.
 3. `finish_upload` checks the size, type and first bytes, makes the movie in Uploads and returns its `upload_id`. An image becomes no movie: it gets an `image_id`. Nothing is published.
 
-Images are for apps that can't pass a file from the conversation, such as Claude Code. `publish_photo` and `schedule_post` take `image_ids`; `publish_video` and `publish_reel` take `thumbnail_id`; `instagram_publish_reel` takes `cover_id`; `update_video_thumbnail`, `youtube_set_thumbnail`, `youtube_set_banner`, `update_page_picture` and `update_page_cover` take `image_id`. An image works for 23 hours, for the connection and Page it was sent for. Each request gets its own copy when it is prepared, because the link still works then: what the person approves can't be swapped, and one image can serve several requests. Thumbnails belong to managing, so an app that may only manage can send images, but no videos.
+Images are for apps that can't pass a file from the conversation, such as Claude Code. `publish_photo` and `schedule_post` take `image_ids`; `publish_video` and `publish_reel` take `thumbnail_id`; `instagram_publish_photo` takes `image_ids` (JPEG); `instagram_publish_reel` and `instagram_publish_upload` take `cover_id`; `update_video_thumbnail`, `youtube_set_thumbnail`, `youtube_set_banner`, `update_page_picture` and `update_page_cover` take `image_id`. An image works for 23 hours, for the connection and Page it was sent for. Each request gets its own copy when it is prepared, because the link still works then: what the person approves can't be swapped, and one image can serve several requests. Thumbnails belong to managing, so an app that may only manage can send images, but no videos.
 
 `finish_upload` can be called again with the same `transfer_id`; one file never becomes two movies. On 2026-12-28 Claude showed an empty error for it, and that call had never reached Vercel: neither its request log nor ours has it. If storage or the database doesn't answer, the tool says so and says to call again.
 
@@ -173,6 +175,6 @@ Facebook permissions on each Page token: `pages_show_list`, `pages_read_engageme
 
 One migration adds five tables (`ai_connections`, `ai_auth_codes`, `ai_tokens`, `ai_actions`, `ai_media`) and changes none.
 
-A second migration (`aiCards.ts`) adds four columns to `ai_connections` and one to `ai_actions`. A third (`youtubeAlone.ts`) adds `youtube_uploads.alone` and the table `ai_uploads`; a later one lets that table hold images. `instagramCover.ts` adds `instagram_posts.cover_path`.
+A second migration (`aiCards.ts`) adds four columns to `ai_connections` and one to `ai_actions`. A third (`youtubeAlone.ts`) adds `youtube_uploads.alone` and the table `ai_uploads`; a later one lets that table hold images. `instagramCover.ts` adds `instagram_posts.cover_path`; `instagramAlone.ts` adds `alone` and `photos` there.
 
 To switch it off: revoke every connection, or set `AI_CLIENT_HOSTS` to a host that doesn't exist to stop new ones.

@@ -88,8 +88,8 @@ const sorted = (v: unknown): unknown =>
 /** The same request gives the same hash. A name is only for show, and so is the comment shown above a YouTube or Instagram reply. Files count by content: the app sends a new link each time. */
 export const hashOf = (tool: ToolName, input: ActionInput, files: string[]) => createHash("sha256").update(JSON.stringify(sorted({ tool, ...input, person: undefined, ...(["youtube_reply_to_comment", "instagram_reply_to_comment"].includes(tool) ? { message: undefined } : {}), media: files }))).digest("hex");
 
-/** Tools where doing the same thing twice puts something on the Page twice. Uploads to YouTube and Instagram guard themselves: a video goes there once, unless it was stopped or failed. */
-const repeats = (tool: ToolName) => toolInfo(tool).scope === "pages:publish" || ["reply_to_comment", "send_message", "youtube_reply_to_comment", "instagram_reply_to_comment"].includes(tool);
+/** Tools where doing the same thing twice puts something on the Page twice. Videos for YouTube and Instagram guard themselves: a video goes there once, unless it was stopped or failed. */
+const repeats = (tool: ToolName) => toolInfo(tool).scope === "pages:publish" || ["reply_to_comment", "send_message", "youtube_reply_to_comment", "instagram_reply_to_comment", "instagram_publish_photo"].includes(tool);
 
 /** Writes a request down to wait for a yes. The same request again gives back the one already there. */
 export async function propose(c: Connection, tool: ToolName, input: ActionInput, summary: string, o: { files?: string[]; allowDuplicate?: boolean } = {}): Promise<{ action: Action; existing: boolean }> {

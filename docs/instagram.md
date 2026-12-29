@@ -77,6 +77,12 @@ Routes, super admin only, 60 an hour per person: `GET` and `POST /api/pages/:id/
 
 Routes, super admin only: `GET /api/pages/:id/instagram/copies` (which videos went, or are on their way), and under `/api/pages/:id/videos/:videoId/instagram`: `GET`, `POST`, `DELETE`, `POST /retry`, `GET /facebook-file`, `POST /file`, `/file/complete`, `/file/drop`.
 
+## On Instagram alone
+Only through an AI app a super admin allowed to publish to Instagram, with its own yes each time (`docs/ai-integrations.md`, `server/src/instagram/alone.ts`). The same job sends it; `instagram_posts.alone` marks it, and it doesn't wait for Facebook.
+
+- **A movie from Uploads** as a Reel, now or at a set time. It must not be on Facebook or on its way there. It stays in Uploads; posting it on Facebook later leaves the Reel alone, and "Also post to Instagram" is refused for it.
+- **Photos**, right away. Instagram takes no direct upload for them, so it fetches each through a signed link that lasts an hour. One photo is one container. Several are a container each and one `CAROUSEL` over them, which carries the caption and the AI label. When a round is cut off before the publish request, it starts over with new containers; from that request on it only asks, as for a Reel.
+
 ## Automatic sync
 In Settings › a Page › Instagram. The person first answers "Are your movies made or changed with AI?", then turns it on in a dialog that says what will happen. From then on **Instagram** starts on for each new movie, with that answer filled in. It posts nothing by itself: every post still has its own confirmation, and the server sends only what that request names.
 
@@ -119,6 +125,7 @@ The routes are the Inbox's own (`server/src/routes/inbox.ts`).
 | A movie's Reel: caption, AI answer, time, who approved it, status, Instagram's ids and link (`instagram_posts`) | Until the movie is deleted or the account is disconnected; for a video not posted from here, until the account is disconnected or the Page is removed |
 | The movie's video, while Instagram still needs it | Until Instagram has it, 7 days past its posting time at most |
 | The movie's video, when it didn't go to Instagram | 7 days after going live, so it can still be sent |
+| Photos for Instagram alone (`instagram_files`) | Until Instagram has them or they are stopped, a day at most |
 | An original uploaded again for Instagram (`instagram_files`) | Until Instagram has it or it is stopped, 7 days past its posting time at most (so up to 36 days for a scheduled one); a day if it was never sent |
 | The caption AI wrote for a video, and the prompt it came from (`instagram_captions`; nothing from Instagram) | With the movie or the Page, also after disconnecting |
 | The answer about AI | Until the account is disconnected, or a different one is connected |
@@ -139,4 +146,5 @@ The daily job (`/api/cron/sync`) reads each linked account again, at most 20 a r
 - The account's posts are tested against a stand-in only (`server/src/instagram/library.test.ts`). Not confirmed with the real Instagram: listing, numbers, turning comments on or off and deleting with the Page's token, that the average watch time comes in milliseconds, and that its pictures and videos load under the site's rules (`media-src` in `vercel.json` allows `*.cdninstagram.com`).
 - Posting at a chosen time is tested against a stand-in only; no scheduled post has gone to the real Instagram yet.
 - Comments are tested against a stand-in only (`server/src/instagram/comments.test.ts`). Not confirmed with the real Instagram: that usernames of people outside the app come through, and that replying and hiding work with the Page's token.
-- Posting photos and Instagram's messages are not built. Messages would need Meta's App Review to reach people without a role on the app (`docs/instagram-plan.md` is kept outside the repository).
+- Photos and Reels on Instagram alone (below) are tested against a stand-in only (`server/src/aiApps/instagram.test.ts`). Not confirmed with the real one: that Instagram fetches the photos through the signed links, and that it takes `alt_text` and `is_ai_generated` as documented.
+- Instagram's messages are not built. They would need Meta's App Review to reach people without a role on the app (`docs/instagram-plan.md` is kept outside the repository).
