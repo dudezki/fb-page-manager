@@ -877,6 +877,19 @@ test("a round waits for Instagram to prepare a Reel, so it is up without the nex
   assert.ok(waits[0]! > 20_000 && waits[0]! < 31_000 && waits[1]! > 50_000 && waits[1]! < 61_000, String(waits));
 });
 
+test("the calendar says how each movie plays: its video on Facebook, and the file while it is kept", { skip }, async () => {
+  const kept = await movie();
+  const gone = await movie();
+  await q("UPDATE batches SET status = 'published', submitted_at = now(), fb_video_id = 'v-' || id WHERE id = ANY($1)", [[kept, gone]]);
+  await q("UPDATE batches SET video_path = NULL, video_removed_at = now() WHERE id = $1", [gone]);
+  const from = new Date(Date.now() - 86400_000).toISOString();
+  const to = new Date(Date.now() + 86400_000).toISOString();
+  const items: { id: string; movie?: object }[] = (await call("owner", "GET", `/api/pages/${PAGE}/calendar?${new URLSearchParams({ from, to })}`)).body.items;
+  const plays = (id: string) => items.find((i) => i.id === id)?.movie;
+  assert.deepEqual(plays(kept), { videoId: `v-${kept}`, stored: true });
+  assert.deepEqual(plays(gone), { videoId: `v-${gone}`, stored: false });
+});
+
 test("a video already on Facebook goes up at the chosen time, and can be changed, sent now or cancelled until then", { skip }, async () => {
   const inHours = (h: number) => new Date(Date.now() + h * 3600_000).toISOString();
   const planned = async () => (await call("owner", "GET", `/api/pages/${PAGE}/instagram/scheduled`)).body.posts;
