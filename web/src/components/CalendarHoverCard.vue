@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import type { CalendarItem } from "../lib/calendarApi";
+import { muted } from "../lib/sound";
+import { usePlayerStore } from "../stores/player";
 
 /**
  * A calendar entry up close: its whole picture (or its photos as a gallery, the way Facebook lays them out) and the
- * start of the caption. Staying on a video plays it over its picture, without sound. Informational only (no controls) and hidden from assistive tech: the entry itself carries the
+ * start of the caption. Staying on a video plays it over its picture, with sound where the browser allows it. Informational only (no controls) and hidden from assistive tech: the entry itself carries the
  * same facts.
  */
 const props = defineProps<{ item: CalendarItem | null; anchor: HTMLElement | null; open: boolean; meta: string; /** Asks where a video plays from; null when it can't. */ play?: (item: CalendarItem, signal: AbortSignal) => Promise<string | null> }>();
@@ -53,11 +55,14 @@ function drop() {
 const PLAY_AFTER_MS = 700; // on top of the wait before the card opens
 const src = ref<string | null>(null);
 const playing = ref(false);
+const video = ref<HTMLVideoElement | null>(null);
+const player = usePlayerStore();
 let timer: ReturnType<typeof setTimeout> | undefined;
 let asking: AbortController | null = null;
 function stop() {
   clearTimeout(timer);
   asking?.abort();
+  video.value?.pause(); // at once: the card itself takes a moment to fade
   src.value = null;
   playing.value = false;
 }
@@ -70,7 +75,21 @@ watch(
     timer = setTimeout(async () => {
       const mine = (asking = new AbortController());
       const url = await props.play!(item, mine.signal).catch(() => null); // no video to play: the picture stays
-      if (!mine.signal.aborted) src.value = url;
+      if (mine.signal.aborted) return;
+      src.value = url;
+      await nextTick();
+      const v = video.value;
+      if (!v) return;
+      // The sound choice of the other players; silent beside the floating player, so two never talk at once.
+      v.muted = muted.value || !!player.floating;
+      try {
+        await v.play();
+      } catch (e) {
+        // Browsers refuse sound until the person has clicked something on the page.
+        if (mine.signal.aborted || (e as Error).name !== "NotAllowedError") return;
+        v.muted = true;
+        await v.play().catch(() => undefined);
+      }
     }, PLAY_AFTER_MS);
   },
 );
@@ -118,7 +137,7 @@ const caption = computed(() => {
         <div v-else-if="picture || src" class="relative grid place-items-center bg-black" :class="{ 'min-h-24': picture && !shape }">
           <img v-if="picture" :key="item.id" :src="picture" alt="" class="max-h-[min(400px,60vh)] max-w-[318px] object-cover" :style="shape ?? undefined" @load="fit" @error="drop" />
           <div v-else-if="shape" :style="shape" />
-          <video v-if="src" :key="src" :src="src" muted autoplay loop playsinline class="absolute inset-0 size-full object-contain transition-opacity duration-200 motion-reduce:transition-none" :class="{ 'opacity-0': !playing }" @playing="started" @error="stop" />
+          <video v-if="src" ref="video" :key="src" :src="src" loop playsinline class="absolute inset-0 size-full object-contain transition-opacity duration-200 motion-reduce:transition-none" :class="{ 'opacity-0': !playing }" @playing="started" @error="stop" />
         </div>
         <div class="p-3" :class="{ 'w-0 min-w-full': gallery.length || picture || (src && shape) }">
           <p v-if="item.kind !== 'photo'" class="truncate text-small font-semibold text-fg">{{ item.title }}</p>
