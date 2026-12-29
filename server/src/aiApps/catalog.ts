@@ -19,7 +19,7 @@ export const SCOPE_WORDS: Record<Scope, { name: string; about: string }> = {
   "youtube:manage": { name: "Manage YouTube", about: "Change videos and thumbnails, reply to comments, change the channel's banner and details." },
   "youtube:delete": { name: "Delete from YouTube", about: "Delete videos from the channel." },
   "instagram:read": { name: "Read Instagram", about: "See the Page's Instagram account: its posts, comments and numbers." },
-  "instagram:publish": { name: "Publish to Instagram", about: "Post Reels to Instagram, now or at a set time, and draft captions with AI." },
+  "instagram:publish": { name: "Publish to Instagram", about: "Post Reels and photos to Instagram, Reels also at a set time, and draft captions with AI." },
   "instagram:manage": { name: "Manage Instagram", about: "Reply to and hide comments, turn them on or off, change the defaults for new posts." },
   "instagram:delete": { name: "Delete from Instagram", about: "Delete posts from the account." },
 };
@@ -111,6 +111,8 @@ export const TOOLS = {
   instagram_get_upload_status: instagram("Check Instagram uploads", "instagram:read"),
   instagram_list_scheduled: instagram("List scheduled Reels", "instagram:read"),
   instagram_publish_reel: instagram("Post a Reel", "instagram:publish", "A video that is on the Page: 3 seconds to 15 minutes, up to 300 MB. A set time is 11 minutes to 29 days ahead."),
+  instagram_publish_upload: instagram("Post a Reel only on Instagram", "instagram:publish", "A movie from Uploads: 3 seconds to 15 minutes, up to 300 MB. A set time is 11 minutes to 29 days ahead."),
+  instagram_publish_photo: instagram("Post photos only on Instagram", "instagram:publish", "1 to 10 JPEG photos, up to 8 MB each, between 4:5 (tall) and 1.91:1 (wide). Right away only."),
   instagram_change_scheduled: instagram("Change a scheduled Reel", "instagram:publish"),
   instagram_retry_post: instagram("Try an Instagram post again", "instagram:publish"),
   instagram_cancel_post: instagram("Stop an Instagram post", "instagram:publish"),

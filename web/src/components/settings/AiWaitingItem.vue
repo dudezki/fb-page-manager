@@ -35,7 +35,7 @@ function altOf(i: number) {
   if (compared.value) return whole.value && i === 0 ? "The picture that is there now" : "The new picture";
   if (comparesPictures(props.action)) return "The new picture";
   if (pictures.value.length > 1) return `Photo ${i + 1} of ${pictures.value.length}`;
-  return props.action.tool === "publish_photo" || props.action.tool === "schedule_post" ? "The photo" : props.action.tool === "instagram_publish_reel" ? "The cover" : "The thumbnail";
+  return ["publish_photo", "schedule_post", "instagram_publish_photo"].includes(props.action.tool) ? "The photo" : ["instagram_publish_reel", "instagram_publish_upload"].includes(props.action.tool) ? "The cover" : "The thumbnail";
 }
 
 const missing = ref<number[]>([]);
@@ -108,7 +108,7 @@ async function edit() {
 }
 
 const link = computed(() => resultLink(props.action));
-const uploading = computed(() => ["youtube_publish_video", "youtube_retry_upload", "instagram_publish_reel", "instagram_retry_post"].includes(props.action.tool));
+const uploading = computed(() => ["youtube_publish_video", "youtube_retry_upload", "instagram_publish_reel", "instagram_publish_upload", "instagram_publish_photo", "instagram_retry_post"].includes(props.action.tool));
 const outcome = computed(() => {
   switch (props.action.status) {
     case "done":

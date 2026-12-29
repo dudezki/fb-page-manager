@@ -109,6 +109,8 @@ const ASK: Partial<Record<ToolName, [title: string, yes: string]>> = {
   update_page_cover: ["Change the cover of", "Change cover"],
   update_page_details: ["Change the details of", "Change details"],
   instagram_publish_reel: ["Instagram Reel for", "Post to Instagram"],
+  instagram_publish_upload: ["Instagram Reel for", "Post to Instagram"],
+  instagram_publish_photo: ["Instagram photos for", "Post to Instagram"],
   instagram_change_scheduled: ["Change a scheduled Reel for", "Change Reel"],
   instagram_retry_post: ["Try an Instagram post again for", "Try again"],
   instagram_cancel_post: ["Stop an Instagram post for", "Stop post"],
@@ -119,6 +121,7 @@ const ASK: Partial<Record<ToolName, [title: string, yes: string]>> = {
 function askOf(a: Action): [title: string, yes: string] | undefined {
   if (a.tool === "instagram_hide_comment") return a.input.hidden ? ["Hide an Instagram comment of", "Hide comment"] : ["Show an Instagram comment of", "Show comment"];
   if (a.tool === "instagram_set_comments") return a.input.on ? ["Turn comments on for an Instagram post of", "Turn on"] : ["Turn comments off for an Instagram post of", "Turn off"];
+  if (a.tool === "instagram_publish_photo" && a.input.media?.length === 1) return ["Instagram photo for", "Post to Instagram"];
   // A card with old beside new shows no other words, so the title says which Reel it is.
   if (a.tool === "instagram_change_scheduled" && typeof a.input.message === "string") return [`Change the scheduled Reel ${a.input.message.split("\n")[0]} for`, "Change Reel"];
   return ASK[a.tool];
@@ -130,7 +133,7 @@ const inOrder = ({ input: { media = [], before_at } }: Action) => (before_at ===
 /** A video's own file can't be shown; its thumbnail can, and `thumbnail_at` says which of the files that is. */
 const withPictures = (a: Action) =>
   comparesPictures(a.tool) ? inOrder(a) :
-  ["publish_photo", "schedule_post", "update_video_thumbnail", "youtube_set_thumbnail", "instagram_publish_reel"].includes(a.tool) ? (a.input.media ?? []) : typeof a.input.thumbnail_at === "number" ? (a.input.media ?? []).slice(a.input.thumbnail_at, a.input.thumbnail_at + 1) : [];
+  ["publish_photo", "schedule_post", "update_video_thumbnail", "youtube_set_thumbnail", "instagram_publish_reel", "instagram_publish_upload", "instagram_publish_photo"].includes(a.tool) ? (a.input.media ?? []) : typeof a.input.thumbnail_at === "number" ? (a.input.media ?? []).slice(a.input.thumbnail_at, a.input.thumbnail_at + 1) : [];
 
 /** Links to the pictures that wait, each to one file and for an hour. The bucket stays private. */
 async function pictures(a: Action, workspaceId: string): Promise<string[]> {
@@ -157,7 +160,7 @@ function settled(a: Action, page: string): Card {
   const platform = platformOf(a.tool);
   const theirs = { YouTube: /^www\.youtube\.com$/, Instagram: /^(www\.)?instagram\.com$/, Facebook: /(^|\.)facebook\.com$/ }[platform];
   const outside = post?.protocol === "https:" && theirs.test(post.hostname) ? { label: `Open on ${platform}`, url: post.href } : undefined;
-  const uploading = ["youtube_publish_video", "youtube_retry_upload", "instagram_publish_reel", "instagram_retry_post"].includes(a.tool);
+  const uploading = ["youtube_publish_video", "youtube_retry_upload", "instagram_publish_reel", "instagram_publish_upload", "instagram_publish_photo", "instagram_retry_post"].includes(a.tool);
   switch (a.status) {
     case "running":
       return { ...base, note: { text: `${platform} is still working on it.` }, poll: true, where: chat };

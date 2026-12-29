@@ -40,6 +40,10 @@ export interface InstagramCopy {
   canSend: boolean;
   /** Sent for a video already on Facebook, rather than together with its Facebook post. */
   later: boolean;
+  /** On Instagram without a post on Facebook. */
+  alone: boolean;
+  /** How many photos it has; 0 for a Reel. */
+  photos: number;
   /** It waits for its time, so its words and time can still change. */
   canChange: boolean;
   caption: string;
@@ -102,11 +106,12 @@ export const instagramNeedsFile = async (batchId: string) => !!(await one(`SELEC
 export const waitingOriginal = (batchId: string) =>
   one<{ bytes: string; until: Date }>(`SELECT b.video_bytes AS bytes, ${KEPT_UNTIL} AS until FROM batches b WHERE b.id = $1 AND b.workspace_id = $2 AND b.status = 'published' AND b.video_path IS NOT NULL AND ${KEPT_UNTIL} > now()`, [batchId, currentWorkspace()]);
 
-/** Whose copy is meant: a movie's by its id, or that of any video on a Page. */
-export type CopyOf = string | { pageId: string; videoId: string };
+/** Whose copy is meant: a movie's by its id, that of any video on a Page, or photos by the post's own id. */
+export type CopyOf = string | { pageId: string; videoId: string } | { pageId: string; photoPostId: string };
 /** Finds the copy `i`. $1 and $3 say which, $2 is the workspace; `values` holds them in that order. */
-function find(of: CopyOf) {
+export function find(of: CopyOf) {
   if (typeof of === "string") return { is: "i.batch_id = $1 AND i.workspace_id = $2", values: [of, currentWorkspace()] };
+  if ("photoPostId" in of) return { is: "i.id::text = $1 AND i.workspace_id = $2 AND i.page_id = $3 AND i.photos IS NOT NULL", values: [of.photoPostId, currentWorkspace(), of.pageId] };
   return {
     is: "i.workspace_id = $2 AND ((i.page_id = $3 AND i.fb_video_id = $1) OR i.batch_id IN (SELECT id FROM batches WHERE fb_video_id = $1 AND page_id = $3 AND workspace_id = $2))",
     values: [of.videoId, currentWorkspace(), of.pageId],
@@ -122,6 +127,7 @@ const OFF = " Turn off “Also post to Instagram” to post to Facebook only.";
 export async function planFor(b: Batch, ask: InstagramAsk | null): Promise<Planned | null> {
   if (ask === null || !b.pageId) return null;
   mustBeOpen(409, OFF);
+  if (await one(`SELECT 1 FROM instagram_posts i WHERE i.batch_id = $1 AND i.workspace_id = $2 AND i.alone AND NOT ${MAY_SEND_AFRESH}`, [b.id, currentWorkspace()])) throw new InstagramError(`This movie already went to Instagram, or is on its way.${OFF}`, 409);
   const problem = unfit(b);
   if (problem) throw new InstagramError(problem.replace(", so it goes to Facebook only.", ".") + OFF, 409);
   return { ...ask, ref: await accountFor(b.pageId, ask, OFF) };
@@ -137,9 +143,12 @@ export async function accountFor(pageId: string, ask: InstagramAsk, more = ""): 
   return a.id;
 }
 
-/** Writes the plan down as the Facebook post starts. It replaces the plan of an earlier try that Facebook refused. */
+/**
+ * Writes the plan down as the Facebook post starts. It replaces the plan of an earlier try that Facebook refused, never a
+ * post on Instagram alone that is under way or up.
+ */
 export async function savePlan(b: Batch, plan: Planned | null, scheduledFor: string | null) {
-  await q("DELETE FROM instagram_posts WHERE batch_id = $1 AND workspace_id = $2 AND media_id IS NULL AND NOT publishing", [b.id, currentWorkspace()]);
+  await q("DELETE FROM instagram_posts WHERE batch_id = $1 AND workspace_id = $2 AND media_id IS NULL AND NOT publishing AND (NOT alone OR status IN ('failed','refused','cancelled'))", [b.id, currentWorkspace()]);
   if (!plan) return;
   await q(
     `INSERT INTO instagram_posts (workspace_id, account_ref, batch_id, caption, ai_generated, publish_at, approved_by, keep_until)
@@ -150,7 +159,7 @@ export async function savePlan(b: Batch, plan: Planned | null, scheduledFor: str
 
 /** Posted early on Facebook: Instagram follows, unless its copy is already on its way. */
 export const dropPublishTime = (batchId: string) =>
-  q("UPDATE instagram_posts SET publish_at = NULL, next_try_at = now() WHERE batch_id = $1 AND workspace_id = $2 AND status = 'waiting' AND lease_until IS NULL", [batchId, currentWorkspace()]);
+  q("UPDATE instagram_posts SET publish_at = NULL, next_try_at = now() WHERE batch_id = $1 AND workspace_id = $2 AND NOT alone AND status = 'waiting' AND lease_until IS NULL", [batchId, currentWorkspace()]);
 
 export async function getCopy(of: CopyOf): Promise<InstagramCopy | null> {
   const { is, values } = find(of);
@@ -167,7 +176,7 @@ export async function getCopy(of: CopyOf): Promise<InstagramCopy | null> {
     status,
     account: r.username as string,
     publishAt: publishAt?.toISOString() ?? null,
-    waitsFor: status !== "waiting" ? null : r.batch_id && !["published", "scheduled", "removed"].includes(r.movie as string) ? "facebook" : publishAt && publishAt.getTime() > Date.now() ? "time" : null,
+    waitsFor: status !== "waiting" ? null : r.batch_id && !r.alone && !["published", "scheduled", "removed"].includes(r.movie as string) ? "facebook" : publishAt && publishAt.getTime() > Date.now() ? "time" : null,
     url: (r.permalink as string) ?? null,
     note: (r.note as string) ?? null,
     error: (r.error as string) ?? null,
@@ -179,7 +188,9 @@ export async function getCopy(of: CopyOf): Promise<InstagramCopy | null> {
     canRetry: status === "failed" && !r.publishing && !r.media_id && (r.keep_until as Date).getTime() > Date.now(),
     canSend: r.afresh as boolean,
     later: r.fb_video_id !== null,
-    canChange: status === "waiting" && r.fb_video_id !== null && !!publishAt && publishAt.getTime() > Date.now() && !r.lease_until,
+    alone: r.alone as boolean,
+    photos: (r.photos as unknown[] | null)?.length ?? 0,
+    canChange: status === "waiting" && (r.fb_video_id !== null || r.alone === true) && !!publishAt && publishAt.getTime() > Date.now() && !r.lease_until,
     caption: r.caption as string,
     aiGenerated: r.ai_generated as boolean,
     source: r.source as InstagramCopy["source"],

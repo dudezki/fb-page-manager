@@ -10,11 +10,13 @@ import { chosenThumbnail, THUMBNAILS, type RemoteThumbnail } from "../facebook/s
 import { NO_FILE, ThumbError } from "../facebook/thumbnails.js";
 import { facebookFile, readFacebook } from "../youtube/facebookFile.js";
 import { inWorkspace } from "../workspace.js";
+import { PHOTO_MAX_BYTES, type Photo } from "./alone.js";
 import { MAX_BYTES, NO_FACEBOOK_FILE, NOT_ON_FACEBOOK } from "./plan.js";
 
 /**
- * Posts approved Reels to Instagram, a round at a time, from the 5-minute cron job. A copy starts only once Facebook has
- * the movie and its time has come: Instagram has no "post later", so the app posts it then. The steps are Instagram's:
+ * Posts approved Reels and photos to Instagram, a round at a time, from the 5-minute cron job. A copy starts only once Facebook
+ * has the movie (one for Instagram alone doesn't wait for that) and its time has come: Instagram has no "post later", so the
+ * app posts it then. The steps are Instagram's:
  * make a container, send the file to it, wait until it is prepared, publish. Each is saved before the next, so a round
  * that is cut off goes on where it stopped and never posts twice. Nothing here changes the Facebook post.
  */
@@ -38,6 +40,10 @@ interface Row {
   /** The video on Facebook, for one sent after it was posted. */
   fb_video_id: string | null;
   source: "stored" | "facebook" | "upload";
+  /** On Instagram without a post on Facebook. */
+  alone: boolean;
+  /** The photos, for a post without a video. */
+  photos: Photo[] | null;
   file_path: string | null;
   /** A cover chosen for Instagram alone. */
   cover_path: string | null;
@@ -95,7 +101,7 @@ const claim = () =>
   one<Row>(
     `UPDATE instagram_posts SET lease_id = $1, lease_until = now() + ${LEASE} WHERE id = (
        SELECT i.id FROM instagram_posts i LEFT JOIN batches b ON b.id = i.batch_id JOIN instagram_accounts a ON a.id = i.account_ref JOIN pages p ON p.id = a.page_id JOIN workspaces w ON w.id = i.workspace_id
-       WHERE i.status IN ('waiting','uploading','processing') AND (i.batch_id IS NULL OR b.status IN ('published','scheduled','removed')) AND (i.publish_at IS NULL OR i.publish_at <= now())
+       WHERE i.status IN ('waiting','uploading','processing') AND (i.batch_id IS NULL OR i.alone OR b.status IN ('published','scheduled','removed')) AND (i.publish_at IS NULL OR i.publish_at <= now())
          AND i.next_try_at <= now() AND i.keep_until > now() AND (i.lease_until IS NULL OR i.lease_until < now())
          AND a.lost_at IS NULL AND p.token_enc IS NOT NULL AND w.suspended_at IS NULL
          AND ($2::uuid[] IS NULL OR i.workspace_id = ANY($2)) -- the ones Instagram is switched on for
@@ -116,7 +122,21 @@ const REASONS: Record<string, { say: string; final?: boolean }> = {
   "2207053": { say: "Instagram couldn't take the upload." },
   "2207052": { say: "Instagram couldn't fetch the cover image." },
 };
-const reasonIn = (text: string) => REASONS[text.match(/2207\d{3}/)?.[0] ?? ""];
+/** The same codes in words that fit photos, and those only photos get. */
+const PHOTO_REASONS: typeof REASONS = {
+  "2207003": { say: "Instagram took too long to read a photo." },
+  "2207004": { say: "Instagram says a photo is too large. It takes up to 8 MB.", final: true },
+  "2207005": { say: "Instagram can't read a photo's format. It takes JPEG.", final: true },
+  "2207009": { say: "Instagram doesn't take a photo's shape. It takes 4:5 to 1.91:1.", final: true },
+  "2207032": { say: "Instagram couldn't prepare the photos." },
+  "2207052": { say: "Instagram couldn't fetch a photo." },
+};
+const reasonIn = (r: Row, text: string) => {
+  const code = text.match(/2207\d{3}/)?.[0] ?? "";
+  return (r.photos && PHOTO_REASONS[code]) || REASONS[code];
+};
+/** What it is, in words for the person. */
+const thing = (r: Row) => (r.photos ? "the photos" : "the video");
 
 const tokenFor = async (r: Row) => {
   const token = await getPageToken(r.page);
@@ -168,8 +188,8 @@ const waitForLimit = (r: Row) =>
   save(r, `status = 'waiting', container_id = NULL, ${LATER("60")}, note = $3, error = NULL, ${RELEASE}`, ["Waiting: Instagram's limit for today is reached. It goes up when there is room."]);
 
 const GONE = "The stored video is gone.";
-/** Where the stored file is, for a copy that has one. */
-const storedAt = (r: Row, b: Batch | null) => (r.source === "upload" ? r.file_path : (b?.videoPath ?? null));
+/** Where the stored file is, for a copy that has one. A movie for Instagram alone stops when it got another file since the yes. */
+const storedAt = (r: Row, b: Batch | null) => (r.source === "upload" ? r.file_path : r.alone && b?.videoPath !== r.file_path ? null : (b?.videoPath ?? null));
 
 /** How big the file is now, or an end when there is none Instagram can take. */
 async function look(r: Row, b: Batch | null): Promise<number> {
@@ -183,6 +203,7 @@ async function look(r: Row, b: Batch | null): Promise<number> {
     }
   } else {
     const path = storedAt(r, b);
+    if (!path && b?.videoPath) throw new Ends("The movie got another video after this was approved, so nothing was sent.", true);
     const info = path ? await blobInfo(path) : null;
     const problem = path ? storedFileProblem("video", info, r.source === "stored" ? b?.videoBytes : undefined) : GONE;
     if (problem) throw new Ends(problem.replace(" Upload it again.", ""), true);
@@ -211,6 +232,53 @@ async function open(r: Row, b: Batch | null): Promise<void> {
   Object.assign(r, { status: "uploading", container_id: made.id });
 }
 
+const CHILD_CHECKS = 10;
+/** One photo of an album. Instagram fetches it through the link; the album can be made once all are prepared. */
+async function child(r: Row, token: string, image: { image_url: string; alt_text?: string }): Promise<string> {
+  const { id } = await graphPost<{ id?: string }>(`${r.ig_id}/media`, token, { ...image, is_carousel_item: true });
+  if (!id || !/^\d+$/.test(id)) throw new GraphError("Instagram didn't name a container.", null, null, 502);
+  for (let n = 0; n < CHILD_CHECKS; n++) {
+    const c = await graphGet<{ status_code?: string; status?: string }>(id, token, { fields: "status_code,status" });
+    if (c.status_code === "FINISHED") return id;
+    if (c.status_code === "ERROR") {
+      const why = reasonIn(r, c.status ?? "");
+      throw new Ends(why?.say ?? "Instagram couldn't prepare a photo.", why?.final ?? false);
+    }
+    await waiting.sleep(2_000);
+  }
+  throw new GraphError("Instagram didn't prepare the photos in time.", null, null, 502);
+}
+
+/** All of them at once, in their order. Ends only when none is still being asked about. */
+async function album(r: Row, token: string, images: Parameters<typeof child>[2][]): Promise<string[]> {
+  const made = await Promise.allSettled(images.map((i) => child(r, token, i)));
+  return made.map((m) => {
+    if (m.status === "rejected") throw m.reason;
+    return m.value;
+  });
+}
+
+/** Makes Instagram's container for one photo, or for an album of them. Nothing is on Instagram yet, so a cut-off round starts over. */
+async function openPhotos(r: Row, photos: Photo[]): Promise<void> {
+  for (const p of photos) {
+    const info = await blobInfo(p.path);
+    if (!info) throw new Ends("A stored photo is gone.", true);
+    if (info.contentType !== "image/jpeg" || info.size > PHOTO_MAX_BYTES) throw new Ends("A stored photo isn't a JPEG Instagram takes.", true);
+  }
+  const token = await tokenFor(r);
+  if (await limitReached(r, token)) return waitForLimit(r);
+  const images = await Promise.all(photos.map(async (p) => ({ image_url: await signedGet(p.path, COVER_LINK_SECONDS), alt_text: p.alt || undefined })));
+  const post = { caption: r.caption, is_ai_generated: r.ai_generated ? true : undefined };
+  const made = await graphPost<{ id?: string }>(
+    `${r.ig_id}/media`,
+    token,
+    images.length === 1 ? { ...images[0]!, ...post } : { media_type: "CAROUSEL", children: (await album(r, token, images)).join(","), ...post },
+  );
+  if (!made.id || !/^\d+$/.test(made.id)) throw new GraphError("Instagram didn't name a container.", null, null, 502);
+  // The next look, in this same round, publishes it if Instagram is done.
+  await save(r, `status = 'processing', container_id = $3, attempts = 0, next_try_at = now(), note = NULL, error = NULL, ${RELEASE}`, [made.id]);
+}
+
 /** Sends the whole file to the container. Instagram offers no way to go on with half a file, so a cut-off send starts over. */
 async function transfer(r: Row, b: Batch | null, deadline: number): Promise<void> {
   // Too little of this round is left for a whole file: the next round sends it.
@@ -236,9 +304,10 @@ async function transfer(r: Row, b: Batch | null, deadline: number): Promise<void
  * failed, not retriable", although it has the file and often prepares it all the same. Meta doesn't document it; other
  * developers found it in October to December 2026, and so did we. Sending again only repeats it, so the container is asked instead.
  */
-const mayHaveArrived = (e: unknown): e is GraphError => e instanceof GraphError && e.httpStatus === 400 && e.code === null && e.upload?.type === "ProcessingFailedError" && !reasonIn(e.message);
+const mayHaveArrived = (e: unknown): e is GraphError => e instanceof GraphError && e.httpStatus === 400 && e.code === null && e.upload?.type === "ProcessingFailedError" && !REASONS[e.message.match(/2207\d{3}/)?.[0] ?? ""];
+const nameOf = (r: Row) => r.batch_id ?? r.fb_video_id ?? r.id;
 const report = (r: Row, e: GraphError) =>
-  console.warn(JSON.stringify({ event: "instagram_post_problem", batch: r.batch_id ?? r.fb_video_id, at: r.status, status: e.httpStatus, code: e.code, subcode: e.subcode, ...e.upload, said: e.message.slice(0, 200) }));
+  console.warn(JSON.stringify({ event: "instagram_post_problem", batch: nameOf(r), at: r.status, status: e.httpStatus, code: e.code, subcode: e.subcode, ...e.upload, said: e.message.slice(0, 200) }));
 
 async function send(r: Row, token: string, video: ArrayBuffer | Blob, onSent: (bytes: number) => void) {
   const size = video instanceof Blob ? video.size : video.byteLength;
@@ -261,12 +330,12 @@ async function followUp(r: Row): Promise<void> {
   const c = await graphGet<{ status_code?: string; status?: string }>(r.container_id!, token, { fields: "status_code,status" });
   if (c.status_code === "PUBLISHED") return save(r, `status = 'done', note = 'It''s on Instagram, but Instagram didn''t send its link.', ${RELEASE}`);
   if (c.status_code === "ERROR") {
-    const why = reasonIn(c.status ?? "");
-    throw new Ends(why?.say ?? "Instagram couldn't prepare this video.", why?.final ?? false);
+    const why = reasonIn(r, c.status ?? "");
+    throw new Ends(why?.say ?? `Instagram couldn't prepare ${r.photos ? "the photos" : "this video"}.`, why?.final ?? false);
   }
-  if (c.status_code === "EXPIRED") throw new Ends("Instagram didn't finish preparing the video in time.");
+  if (c.status_code === "EXPIRED") throw new Ends(`Instagram didn't finish preparing ${thing(r)} in time.`);
   // About two hours of asking. Nothing was published, so trying again can't post twice.
-  if (c.status_code !== "FINISHED" && r.attempts >= MAX_CHECKS) throw new Ends("Instagram didn't finish preparing the video in time.");
+  if (c.status_code !== "FINISHED" && r.attempts >= MAX_CHECKS) throw new Ends(`Instagram didn't finish preparing ${thing(r)} in time.`);
   if (c.status_code !== "FINISHED") return save(r, `attempts = attempts + 1, next_try_at = now() + LEAST(10, 1 + attempts) * interval '1 minute', ${RELEASE}`);
 
   // From here on the Reel may be up even if no answer comes, so it is never simply started over.
@@ -305,7 +374,8 @@ async function step(r: Row, deadline: number) {
   try {
     if (r.batch_id && !b) throw new Stopped();
     if (r.status === "processing") return await followUp(r);
-    if (b?.status === "removed") throw new Ends("The post was removed from Facebook, so it wasn't sent to Instagram.", true);
+    if (r.photos) return await openPhotos(r, r.photos);
+    if (b?.status === "removed" && !r.alone) throw new Ends("The post was removed from Facebook, so it wasn't sent to Instagram.", true);
     if (!r.container_id) await open(r, b);
     if (r.status === "uploading" && r.container_id) await transfer(r, b, deadline);
   } catch (e) {
@@ -322,7 +392,7 @@ async function saidByContainer(r: Row): Promise<{ say: string; final: boolean } 
   const token = r.container_id ? await getPageToken(r.page) : null;
   if (!token) return null;
   const c = await graphGet<{ status?: string }>(r.container_id!, token, { fields: "status_code,status" }).catch(() => null);
-  const known = reasonIn(c?.status ?? "");
+  const known = reasonIn(r, c?.status ?? "");
   return known ? { say: known.say, final: known.final ?? false } : null;
 }
 
@@ -334,9 +404,9 @@ async function whyNot(r: Row, e: unknown): Promise<{ say: string; final: boolean
   if (!(e instanceof GraphError)) return (await saidByContainer(r)) ?? plain(e instanceof Error && e.name === "TimeoutError" ? "Sending it took too long." : "Sending it was interrupted.");
   if (e.isRateLimit) return plain("Instagram asked to wait before sending more.");
   if (e.httpStatus < 400 || e.httpStatus >= 500 || e.code === 1 || e.code === 2) return plain("Instagram had a problem on its side.");
-  const known = reasonIn(`${e.subcode ?? ""} ${e.message}`);
+  const known = reasonIn(r, `${e.subcode ?? ""} ${e.message}`);
   if (known) return { say: known.say, final: known.final ?? false };
-  return (await saidByContainer(r)) ?? plain(`Instagram refused the file: ${e.message.replace(/[\s.]+$/, "")}.`);
+  return (await saidByContainer(r)) ?? plain(`Instagram refused ${r.photos ? "the photos" : "the file"}: ${e.message.replace(/[\s.]+$/, "")}.`);
 }
 
 /** Decides what a problem means for the copy: wait, try again later, or end. */
@@ -353,11 +423,11 @@ async function settle(r: Row, problem: unknown): Promise<void> {
       return save(r, `note = NULL, error = NULL, ${RELEASE}`);
     }
     if (e.subcode === 2207042) return waitForLimit(r);
-    const reason = reasonIn(`${e.subcode ?? ""} ${e.message}`);
+    const reason = reasonIn(r, `${e.subcode ?? ""} ${e.message}`);
     // Instagram said no to this very request, and nothing may be published: the person decides what happens next.
     if (!r.publishing && !e.isRateLimit && e.code !== null && e.httpStatus >= 400 && e.httpStatus < 500 && e.code > 2)
       return save(r, `status = $3, error = $4, container_id = NULL, note = NULL, ${RELEASE}`, [reason?.final ? "refused" : "failed", reason?.say ?? `Instagram refused it: ${e.message}`]);
-  } else console.warn(`Instagram copy of ${r.batch_id ?? r.fb_video_id}:`, e instanceof Error ? e.message : e);
+  } else console.warn(`Instagram copy of ${nameOf(r)}:`, e instanceof Error ? e.message : e);
   // Once Instagram was asked to publish, it is only asked how it stands, so that never turns into "try again".
   if (r.publishing || r.media_id) return save(r, `attempts = attempts + 1, next_try_at = now() + LEAST(30, 1 + attempts) * interval '1 minute', ${RELEASE}`);
   const reason = r.status === "processing" ? null : await whyNot(r, e);
@@ -382,7 +452,7 @@ async function expire() {
   const over = await q<{ batch_id: string | null; workspace_id: string }>(
     `UPDATE instagram_posts SET status = CASE WHEN publishing OR media_id IS NOT NULL THEN 'done' ELSE 'refused' END, container_id = NULL, ${RELEASE}, updated_at = now(),
        note = CASE WHEN publishing OR media_id IS NOT NULL THEN 'Instagram never confirmed the post. Look on Instagram: it may be there.' END,
-       error = CASE WHEN NOT (publishing OR media_id IS NOT NULL) THEN COALESCE(error || ' ', '') || 'It wasn''t sent in time' || CASE WHEN source = 'facebook' THEN '.' ELSE ', so the stored video was deleted.' END END
+       error = CASE WHEN NOT (publishing OR media_id IS NOT NULL) THEN COALESCE(error || ' ', '') || 'It wasn''t sent in time' || CASE WHEN source = 'facebook' OR alone THEN '.' ELSE ', so the stored video was deleted.' END END
      WHERE status IN ('waiting','uploading','processing','failed') AND keep_until <= now() AND (lease_until IS NULL OR lease_until < now())
        AND NOT EXISTS (SELECT 1 FROM batches b WHERE b.id = batch_id AND b.status = 'uploading') RETURNING batch_id, workspace_id`,
   );
@@ -391,13 +461,13 @@ async function expire() {
 }
 
 /**
- * Deletes originals and covers sent for Instagram alone once nothing needs them: Instagram has it, the copy ended or is gone, or
+ * Deletes originals, covers and photos sent for Instagram alone once nothing needs them: Instagram has it, the copy ended or is gone, or
  * nobody pressed Post within a day. One that can't be deleted now keeps its row, and the next pass tries again.
  */
 export async function sweepFiles(limit = 20) {
   const loose = await q<{ path: string; multipart_id: string | null }>(
     `SELECT path, multipart_id FROM instagram_files f WHERE (used_at IS NOT NULL OR created_at < now() - interval '1 day')
-       AND NOT EXISTS (SELECT 1 FROM instagram_posts i WHERE f.path IN (i.file_path, i.cover_path) AND (i.status NOT IN ('done','refused','cancelled') OR i.lease_until > now())) ORDER BY created_at LIMIT $1`,
+       AND NOT EXISTS (SELECT 1 FROM instagram_posts i WHERE (f.path IN (i.file_path, i.cover_path) OR i.photos @> jsonb_build_array(jsonb_build_object('path', f.path))) AND (i.status NOT IN ('done','refused','cancelled') OR i.lease_until > now())) ORDER BY created_at LIMIT $1`,
     [limit],
   );
   for (const f of loose) {

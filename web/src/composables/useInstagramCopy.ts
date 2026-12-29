@@ -35,7 +35,7 @@ export function useInstagramCopy(
     aiGenerated.value = mine?.aiGenerated ?? a?.aiGenerated ?? null;
     if (!a || mine || !movie().failed || !movie().id) return;
     const last = await instagramApi.copy(movie().id).catch(() => null);
-    if (k === key.value && last?.copy && !a.needsReconnect) on.value = true;
+    if (k === key.value && last?.copy && !last.copy.alone && !a.needsReconnect) on.value = true;
   }
   watch(key, load, { immediate: true });
 

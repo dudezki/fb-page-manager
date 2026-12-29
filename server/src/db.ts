@@ -44,6 +44,7 @@ import { instagramCommentsMigration } from "./migrations/instagramComments.js";
 import { youtubeNotesMigration } from "./migrations/youtubeNotes.js";
 import { contentItemsMigration } from "./migrations/contentItems.js";
 import { instagramCoverMigration } from "./migrations/instagramCover.js";
+import { instagramAloneMigration } from "./migrations/instagramAlone.js";
 import { instagramProgressMigration } from "./migrations/instagramProgress.js";
 
 export const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 5, idleTimeoutMillis: 10_000, connectionTimeoutMillis: 10_000 });
@@ -531,6 +532,8 @@ export const migrations: string[] = [
   aiImageUploadsMigration,
   // A cover of its own for a Reel on Instagram. See migrations/instagramCover.ts.
   instagramCoverMigration,
+  // Reels and photos on Instagram without a post on Facebook. See migrations/instagramAlone.ts.
+  instagramAloneMigration,
 ];
 
 let readyPromise: Promise<void> | null = null;

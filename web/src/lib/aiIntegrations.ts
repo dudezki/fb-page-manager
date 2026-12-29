@@ -187,6 +187,12 @@ export function askOf(a: LoggedAction): { title: string; yes: string; no: string
       return { title: `Delete a video from the YouTube channel of ${page}`, yes: "Delete video", no: "Keep it", danger: true };
     case "instagram_publish_reel":
       return { title: `${at ? "Schedule" : "Post"} a Reel on the Instagram account of ${page}${at ? ` for ${when(at)}` : ""}`, yes: at ? "Schedule" : "Post to Instagram", no: "Decline" };
+    case "instagram_publish_upload":
+      return { title: `${at ? "Schedule" : "Post"} a Reel only on the Instagram account of ${page}${at ? ` for ${when(at)}` : ""}`, yes: at ? "Schedule" : "Post to Instagram", no: "Decline" };
+    case "instagram_publish_photo": {
+      const n = a.input.media?.length ?? 1;
+      return { title: `Post ${n === 1 ? "a photo" : `${n} photos`} only on the Instagram account of ${page}`, yes: "Post to Instagram", no: "Decline" };
+    }
     case "instagram_change_scheduled":
       return { title: `Change a scheduled Reel of ${page} on Instagram`, yes: "Change Reel", no: "Decline" };
     case "instagram_retry_post":
@@ -240,7 +246,7 @@ export function picturesOf(a: Action): number[] {
     return a.input.before_at === undefined ? all : [a.input.before_at, ...all.filter((i) => i !== a.input.before_at)];
   }
   if (a.input.thumbnail_at !== undefined) return [a.input.thumbnail_at];
-  return ["publish_photo", "schedule_post", "update_video_thumbnail", "youtube_set_thumbnail", "instagram_publish_reel"].includes(a.tool) ? (a.input.media ?? []).map((_m, i) => i) : [];
+  return ["publish_photo", "schedule_post", "update_video_thumbnail", "youtube_set_thumbnail", "instagram_publish_reel", "instagram_publish_upload", "instagram_publish_photo"].includes(a.tool) ? (a.input.media ?? []).map((_m, i) => i) : [];
 }
 
 /** Where to look when nobody knows whether it went through. */

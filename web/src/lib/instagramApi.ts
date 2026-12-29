@@ -66,6 +66,8 @@ export interface InstagramCopy {
   canSend: boolean;
   /** Sent for a video already on Facebook, rather than together with its Facebook post. */
   later: boolean;
+  /** Sent there without a post on Facebook, through an AI app. */
+  alone: boolean;
   /** It waits for its time, so its words and time can still change. */
   canChange: boolean;
   caption: string;

@@ -116,7 +116,7 @@ function toPost(m: GraphMedia, twin: Twin | undefined): AccountPost {
     comments: whole(m.comments_count),
     commentsOn: m.is_comment_enabled !== false,
     durationSec: twin?.durationSec ?? null,
-    facebook: twin ? { videoId: twin.videoId, batchId: twin.batchId } : null,
+    facebook: twin?.videoId ? { videoId: twin.videoId, batchId: twin.batchId } : null,
   };
 }
 

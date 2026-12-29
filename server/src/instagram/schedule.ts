@@ -4,11 +4,10 @@ import { MAX_AHEAD_MS, MIN_LEAD_MS } from "../facebook/scheduleWindow.js";
 import { currentUserId } from "../spend/context.js";
 import { currentWorkspace } from "../workspace.js";
 import { InstagramError, instagramOpen, mustBeOpen } from "./access.js";
-import { KEEP_DAYS, type InstagramAsk, type InstagramStatus } from "./plan.js";
-import type { Posted } from "./later.js";
+import { find, KEEP_DAYS, type CopyOf, type InstagramAsk, type InstagramStatus } from "./plan.js";
 
 /**
- * A video already on Facebook that goes to Instagram at a time the person chose. Instagram has no "post later", so the
+ * A video already on Facebook, or one for Instagram alone, that goes up at a time the person chose. Instagram has no "post later", so the
  * copy waits here (`publish_at`) and post.ts sends it then. Until that time it can be changed, sent now or cancelled.
  */
 
@@ -30,16 +29,18 @@ export function chosenTime(publishAt: string | null | undefined): Date | null {
 }
 
 /** Changes what waits for its time. `publishAt: null` sends it now; what is left out stays. */
-export async function changeCopy(v: Posted, to: Partial<Pick<InstagramAsk, "caption" | "aiGenerated">> & { publishAt?: string | null }) {
+export async function changeCopy(of: CopyOf, to: Partial<Pick<InstagramAsk, "caption" | "aiGenerated">> & { publishAt?: string | null }) {
   mustBeOpen(409);
   const at = chosenTime(to.publishAt);
+  const { is, values } = find(of);
+  const $ = (n: number) => `$${values.length + n}`;
   const changed = await q(
-    `UPDATE instagram_posts SET caption = COALESCE($4, caption), ai_generated = COALESCE($5, ai_generated),
-       publish_at = CASE WHEN $6 THEN $7::timestamptz ELSE publish_at END,
-       keep_until = CASE WHEN $6 THEN COALESCE($7::timestamptz, now()) + ${KEEP_DAYS} * interval '1 day' ELSE keep_until END,
-       next_try_at = now(), approved_by = $8, approved_at = now(), updated_at = now()
-     WHERE workspace_id = $1 AND page_id = $2 AND fb_video_id = $3 AND status = 'waiting' AND publish_at > now() AND lease_until IS NULL RETURNING id`,
-    [currentWorkspace(), v.pageId, v.videoId, to.caption ?? null, to.aiGenerated ?? null, to.publishAt !== undefined, at, currentUserId()],
+    `UPDATE instagram_posts i SET caption = COALESCE(${$(1)}, caption), ai_generated = COALESCE(${$(2)}, ai_generated),
+       publish_at = CASE WHEN ${$(3)} THEN ${$(4)}::timestamptz ELSE publish_at END,
+       keep_until = CASE WHEN ${$(3)} THEN COALESCE(${$(4)}::timestamptz, now()) + ${KEEP_DAYS} * interval '1 day' ELSE keep_until END,
+       next_try_at = now(), approved_by = ${$(5)}, approved_at = now(), updated_at = now()
+     WHERE ${is} AND (i.alone OR i.fb_video_id IS NOT NULL) AND i.status = 'waiting' AND i.publish_at > now() AND i.lease_until IS NULL RETURNING i.id`,
+    [...values, to.caption ?? null, to.aiGenerated ?? null, to.publishAt !== undefined, at, currentUserId()],
   );
   if (!changed.length) throw new InstagramError("This is no longer waiting for its time, so it can't be changed. Reload the page.", 409);
 }
