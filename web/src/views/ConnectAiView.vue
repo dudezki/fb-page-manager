@@ -36,9 +36,13 @@ const ABOUT = computed<Record<Scope, string>>(() => ({
   "youtube:publish": "Send videos to YouTube, after you say yes",
   "youtube:manage": "Edit videos, change thumbnails, reply to comments, change the channel’s banner and details",
   "youtube:delete": "Delete videos, approved in Page Manager",
+  "instagram:read": `The account’s posts, comments and numbers, which ${company(info.value?.app.host ?? "")} then receives`,
+  "instagram:publish": "Post Reels to Instagram, after you say yes, and draft captions with AI",
+  "instagram:manage": "Reply to and hide comments, turn them on or off, change the defaults for new posts",
+  "instagram:delete": "Delete posts, approved in Page Manager",
 }));
 /** Never ticked for the person, even when the app asks. */
-const OWN_CHOICE: Scope[] = ["messages:read", "messages:send", "pages:delete", "youtube:read", "youtube:publish", "youtube:manage", "youtube:delete"];
+const OWN_CHOICE: Scope[] = ["messages:read", "messages:send", "pages:delete", "youtube:read", "youtube:publish", "youtube:manage", "youtube:delete", "instagram:read", "instagram:publish", "instagram:manage", "instagram:delete"];
 const options = computed(() => info.value?.scopes.filter((s) => s.id !== "pages:read") ?? []);
 
 async function load() {

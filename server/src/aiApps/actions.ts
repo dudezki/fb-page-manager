@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { one, q, tx } from "../db.js";
 import { currentWorkspace } from "../workspace.js";
-import { deletes, onYouTube, toolInfo, TOOLS, type ToolName } from "./catalog.js";
+import { deletes, onInstagram, onYouTube, toolInfo, TOOLS, type ToolName } from "./catalog.js";
 import type { Connection } from "./connections.js";
 
 /**
@@ -52,10 +52,10 @@ const COLS = "a.id, a.connection_id, a.page_id, a.tool, a.status, a.summary, a.i
 const iso = (d: unknown) => (d instanceof Date ? d.toISOString() : null);
 /**
  * A private message is only kept while it waits: the log says who was answered, never what was said. The same goes for
- * what YouTube told us (titles, comments), which `message`, `also` and `changes` hold: YouTube doesn't let apps keep it for long.
+ * what YouTube and Instagram told us (titles, comments), which `message`, `also` and `changes` hold: YouTube doesn't let apps keep it for long.
  */
 const wordless = ({ message, also: _a, changes: _c, ...input }: ActionInput, tool: ToolName): ActionInput => (forgets(tool) ? input : { ...input, ...(message === undefined ? {} : { message }) });
-const forgets = (tool: ToolName) => tool === "send_message" || onYouTube(tool);
+const forgets = (tool: ToolName) => tool === "send_message" || onYouTube(tool) || onInstagram(tool);
 const fromRow = (r: Record<string, unknown>): Action => {
   const expired = r.status === "waiting" && (r.expires_at as Date) < new Date();
   return {
@@ -85,11 +85,11 @@ export const approvedInApp = (c: Pick<Connection, "approveIn">, tool: ToolName) 
 
 const sorted = (v: unknown): unknown =>
   Array.isArray(v) ? v.map(sorted) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).filter(([, x]) => x !== undefined).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, x]) => [k, sorted(x)])) : v;
-/** The same request gives the same hash. A name is only for show, and so is the comment shown above a YouTube reply. Files count by content: the app sends a new link each time. */
-export const hashOf = (tool: ToolName, input: ActionInput, files: string[]) => createHash("sha256").update(JSON.stringify(sorted({ tool, ...input, person: undefined, ...(tool === "youtube_reply_to_comment" ? { message: undefined } : {}), media: files }))).digest("hex");
+/** The same request gives the same hash. A name is only for show, and so is the comment shown above a YouTube or Instagram reply. Files count by content: the app sends a new link each time. */
+export const hashOf = (tool: ToolName, input: ActionInput, files: string[]) => createHash("sha256").update(JSON.stringify(sorted({ tool, ...input, person: undefined, ...(["youtube_reply_to_comment", "instagram_reply_to_comment"].includes(tool) ? { message: undefined } : {}), media: files }))).digest("hex");
 
-/** Tools where doing the same thing twice puts something on the Page twice. Uploads to YouTube guard themselves: a video goes there once, unless it was stopped or failed. */
-const repeats = (tool: ToolName) => toolInfo(tool).scope === "pages:publish" || ["reply_to_comment", "send_message", "youtube_reply_to_comment"].includes(tool);
+/** Tools where doing the same thing twice puts something on the Page twice. Uploads to YouTube and Instagram guard themselves: a video goes there once, unless it was stopped or failed. */
+const repeats = (tool: ToolName) => toolInfo(tool).scope === "pages:publish" || ["reply_to_comment", "send_message", "youtube_reply_to_comment", "instagram_reply_to_comment"].includes(tool);
 
 /** Writes a request down to wait for a yes. The same request again gives back the one already there. */
 export async function propose(c: Connection, tool: ToolName, input: ActionInput, summary: string, o: { files?: string[]; allowDuplicate?: boolean } = {}): Promise<{ action: Action; existing: boolean }> {
@@ -198,11 +198,11 @@ export async function listActions(o: { id?: string; waiting?: boolean; before?: 
 
 /** Running for so long that its function is gone. Facebook may or may not have it, so it is never tried again. */
 export async function settleLost() {
-  await q("UPDATE ai_actions SET status = 'unknown', error = CASE WHEN tool LIKE 'youtube\\_%' THEN 'It stopped before YouTube answered. Check the channel before trying again.' ELSE 'It stopped before Facebook answered. Check the Page before trying again.' END, finished_at = now() WHERE status = 'running' AND started_at < now() - interval '10 minutes' AND NOT COALESCE(result, '{}') ? 'upload_id'");
+  await q("UPDATE ai_actions SET status = 'unknown', error = CASE WHEN tool LIKE 'youtube\\_%' THEN 'It stopped before YouTube answered. Check the channel before trying again.' WHEN tool LIKE 'instagram\\_%' THEN 'It stopped before Instagram answered. Check the account before trying again.' ELSE 'It stopped before Facebook answered. Check the Page before trying again.' END, finished_at = now() WHERE status = 'running' AND started_at < now() - interval '10 minutes' AND NOT COALESCE(result, '{}') ? 'upload_id'");
 }
 
-/** Removes the text of messages, and what YouTube told us, from requests that no longer wait. `fromRow` hides it until this has run. */
+/** Removes the text of messages, and what YouTube and Instagram told us, from requests that no longer wait. `fromRow` hides it until this has run. */
 export const forgetMessages = () =>
-  q("UPDATE ai_actions SET input = CASE WHEN tool = 'send_message' OR tool LIKE 'youtube\\_%' THEN input - 'message' - 'also' - 'changes' ELSE input - 'also' - 'changes' END WHERE (input ?| '{also,changes}' OR ((tool = 'send_message' OR tool LIKE 'youtube\\_%') AND input ? 'message')) AND (status NOT IN ('waiting','running') OR (status = 'waiting' AND expires_at < now()))");
+  q("UPDATE ai_actions SET input = CASE WHEN tool = 'send_message' OR tool ~ '^(youtube|instagram)_' THEN input - 'message' - 'also' - 'changes' ELSE input - 'also' - 'changes' END WHERE (input ?| '{also,changes}' OR ((tool = 'send_message' OR tool ~ '^(youtube|instagram)_') AND input ? 'message')) AND (status NOT IN ('waiting','running') OR (status = 'waiting' AND expires_at < now()))");
 
 export const cleanActions = () => q("DELETE FROM ai_actions WHERE created_at < now() - interval '90 days'");

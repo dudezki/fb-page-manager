@@ -161,10 +161,10 @@ async function addViews(posts: AccountPost[], token: string): Promise<boolean> {
 /** Instagram's fault in words for the person. */
 function inWords(e: unknown, asked: "list" | "read" | "change" | "delete" = "read", permission?: string): never {
   if (e instanceof InstagramError) throw e;
-  if (!(e instanceof GraphError)) {
-    // It may have arrived even though no answer came back.
-    throw new InstagramError(asked === "list" || asked === "read" ? "Couldn't reach Instagram." : "Instagram didn't answer, so it may have been done. Reload the list to see.", 502);
-  }
+  const changes = asked === "change" || asked === "delete";
+  // No answer, or a fault of Instagram's own: the change may have arrived all the same.
+  if (changes && (!(e instanceof GraphError) || e.httpStatus >= 500 || e.code === 1 || e.code === 2)) throw new InstagramError("Instagram didn't answer, so it may have been done. Reload the list to see.", 502, e);
+  if (!(e instanceof GraphError)) throw new InstagramError("Couldn't reach Instagram.", 502);
   console.warn(JSON.stringify({ event: "instagram_library_failed", asked, code: e.code, subcode: e.subcode }));
   if (e.isTokenProblem) throw new InstagramError("Instagram needs the Page reconnected.", 409);
   if (e.isRateLimit) throw new InstagramError("Instagram's limit for this app is reached. Wait a while and try again.", 503);
@@ -172,7 +172,7 @@ function inWords(e: unknown, asked: "list" | "read" | "change" | "delete" = "rea
   if (e.code === 100 && e.subcode === 33) throw new InstagramError("Instagram no longer has this post.", 404);
   if (e.isPermission) throw new InstagramError(permission ? `Page Manager isn't allowed to do this yet. It needs ${permission}.` : "Page Manager isn't allowed to read this account. Check its permissions in Settings.", 409);
   if (asked === "list") throw new InstagramError("Couldn't load the account's posts.", 502);
-  throw new InstagramError(asked === "read" ? "Couldn't load this from Instagram." : `Instagram didn't accept this${asked === "delete" ? "" : " change"}. Try again.`, 502);
+  throw new InstagramError(asked === "read" ? "Couldn't load this from Instagram." : `Instagram didn't accept this${asked === "delete" ? "" : " change"}. Try again.`, 502, changes ? e : undefined);
 }
 
 /** The Page's account and token. `lost`: it can't be reached until the Page is reconnected. */

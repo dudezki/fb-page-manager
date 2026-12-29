@@ -75,7 +75,7 @@ async function finish(c: Connection, pageId: string, transferId: string, userId:
   if (f.batch_id) return said(f.batch_id);
   if (f.format === "image") {
     const { mime, bytes } = await readImage(f);
-    return { image_id: f.id, title: f.title, type: mime, bytes: bytes.length, works_for_hours: KEEP_HOURS - 1, next_step: "Use image_id where a tool takes one: publish_photo and schedule_post (image_ids), publish_video and publish_reel (thumbnail_id), update_video_thumbnail and youtube_set_thumbnail (image_id). Only for this Page." };
+    return { image_id: f.id, title: f.title, type: mime, bytes: bytes.length, works_for_hours: KEEP_HOURS - 1, next_step: "Use image_id where a tool takes one: publish_photo and schedule_post (image_ids), publish_video and publish_reel (thumbnail_id), update_video_thumbnail and youtube_set_thumbnail (image_id), instagram_publish_reel (cover_id, JPEG). Only for this Page." };
   }
   const { format } = f;
 

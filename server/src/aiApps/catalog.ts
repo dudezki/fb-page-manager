@@ -1,9 +1,9 @@
 /**
  * What a connected AI app can do, in one place: the permission each tool needs, whether a person has to approve it, and
- * what Facebook and YouTube don't allow. The MCP endpoint, the consent page and Settings all read this list.
+ * what Facebook, YouTube and Instagram don't allow. The MCP endpoint, the consent page and Settings all read this list.
  */
 
-export const SCOPES = ["pages:read", "pages:publish", "pages:manage", "messages:read", "messages:send", "pages:delete", "youtube:read", "youtube:publish", "youtube:manage", "youtube:delete"] as const;
+export const SCOPES = ["pages:read", "pages:publish", "pages:manage", "messages:read", "messages:send", "pages:delete", "youtube:read", "youtube:publish", "youtube:manage", "youtube:delete", "instagram:read", "instagram:publish", "instagram:manage", "instagram:delete"] as const;
 export type Scope = (typeof SCOPES)[number];
 
 export const SCOPE_WORDS: Record<Scope, { name: string; about: string }> = {
@@ -18,15 +18,19 @@ export const SCOPE_WORDS: Record<Scope, { name: string; about: string }> = {
   "youtube:publish": { name: "Publish to YouTube", about: "Send videos to YouTube, now or at a set time." },
   "youtube:manage": { name: "Manage YouTube", about: "Change videos and thumbnails, reply to comments, change the channel's banner and details." },
   "youtube:delete": { name: "Delete from YouTube", about: "Delete videos from the channel." },
+  "instagram:read": { name: "Read Instagram", about: "See the Page's Instagram account: its posts, comments and numbers." },
+  "instagram:publish": { name: "Publish to Instagram", about: "Post Reels to Instagram, now or at a set time, and draft captions with AI." },
+  "instagram:manage": { name: "Manage Instagram", about: "Reply to and hide comments, turn them on or off, change the defaults for new posts." },
+  "instagram:delete": { name: "Delete from Instagram", about: "Delete posts from the account." },
 };
 
 export interface ToolInfo {
   title: string;
-  group: "Pages" | "Content" | "Community" | "Messages" | "Analytics" | "YouTube";
+  group: "Pages" | "Content" | "Community" | "Messages" | "Analytics" | "YouTube" | "Instagram";
   scope: Scope;
   /** Having one of these is enough too. */
   or?: Scope[];
-  /** Waits for a person's yes before anything changes on Facebook or YouTube. */
+  /** Waits for a person's yes before anything changes on Facebook, YouTube or Instagram. */
   approval: boolean;
   /** What Facebook limits or refuses, for Settings and for the AI app. */
   limit?: string;
@@ -36,10 +40,11 @@ export interface ToolInfo {
 
 const read = (title: string, group: ToolInfo["group"], limit?: string): ToolInfo => ({ title, group, scope: "pages:read", approval: false, limit });
 const youtube = (title: string, scope: Scope, limit?: string): ToolInfo => ({ title, group: "YouTube", scope, approval: scope !== "youtube:read", limit });
+const instagram = (title: string, scope: Scope, limit?: string): ToolInfo => ({ title, group: "Instagram", scope, approval: scope !== "instagram:read", limit });
 const publish = (title: string, limit?: string): ToolInfo => ({ title, group: "Content", scope: "pages:publish", approval: true, limit });
 
-/** Who may send files besides those who publish: thumbnails belong to managing. */
-const UPLOADERS: Scope[] = ["youtube:publish", "pages:manage", "youtube:manage"];
+/** Who may send files besides those who publish: thumbnails belong to managing, a Reel's cover to publishing it. */
+const UPLOADERS: Scope[] = ["youtube:publish", "pages:manage", "youtube:manage", "instagram:publish"];
 
 export const TOOLS = {
   list_pages: read("List Pages", "Pages"),
@@ -97,15 +102,37 @@ export const TOOLS = {
   youtube_set_thumbnail: youtube("Change a YouTube thumbnail", "youtube:manage", "JPEG or PNG, up to 2 MB."),
   youtube_reply_to_comment: youtube("Reply to a YouTube comment", "youtube:manage"),
   youtube_delete_video: youtube("Delete a YouTube video", "youtube:delete"),
+
+  instagram_get_account: instagram("Instagram account", "instagram:read", "The account's picture, name, username, bio and website can only be changed on Instagram."),
+  instagram_check_account: instagram("Check the Instagram account", "instagram:read"),
+  instagram_list_posts: instagram("List Instagram posts", "instagram:read"),
+  instagram_get_post: instagram("Instagram post details", "instagram:read", "A caption can't be changed after posting."),
+  instagram_get_comments: instagram("Read Instagram comments", "instagram:read", "The last 30 days, on the 50 newest posts."),
+  instagram_get_upload_status: instagram("Check Instagram uploads", "instagram:read"),
+  instagram_list_scheduled: instagram("List scheduled Reels", "instagram:read"),
+  instagram_publish_reel: instagram("Post a Reel", "instagram:publish", "A video that is on the Page: 3 seconds to 15 minutes, up to 300 MB. A set time is 11 minutes to 29 days ahead."),
+  instagram_change_scheduled: instagram("Change a scheduled Reel", "instagram:publish"),
+  instagram_retry_post: instagram("Try an Instagram post again", "instagram:publish"),
+  instagram_cancel_post: instagram("Stop an Instagram post", "instagram:publish"),
+  // It posts nothing and gives back a draft, so there is nothing to approve yet.
+  instagram_write_caption: { ...instagram("Draft a caption with AI", "instagram:publish", "Uses the AI budget."), approval: false },
+  instagram_reply_to_comment: instagram("Reply to an Instagram comment", "instagram:manage"),
+  instagram_hide_comment: instagram("Hide or show an Instagram comment", "instagram:manage"),
+  instagram_set_comments: instagram("Turn comments on or off", "instagram:manage"),
+  instagram_update_settings: instagram("Change the Instagram settings", "instagram:manage", "Automatic sync and the default AI answer."),
+  instagram_delete_post: instagram("Delete an Instagram post", "instagram:delete"),
 } satisfies Record<string, ToolInfo>;
 
 export type ToolName = keyof typeof TOOLS;
 export const TOOL_NAMES = Object.keys(TOOLS) as ToolName[];
 export const toolInfo = (name: ToolName): ToolInfo => TOOLS[name];
 export const onYouTube = (name: ToolName) => toolInfo(name).group === "YouTube";
+export const onInstagram = (name: ToolName) => toolInfo(name).group === "Instagram";
 /** Where a tool's change happens, for the words around it. */
-export const platformOf = (name: ToolName) => (onYouTube(name) ? "YouTube" : "Facebook");
+export const platformOf = (name: ToolName) => (onYouTube(name) ? "YouTube" : onInstagram(name) ? "Instagram" : "Facebook");
+/** What a person calls the place there. */
+export const placeOf = (name: ToolName) => (onYouTube(name) ? "channel" : onInstagram(name) ? "account" : "Page");
 /** Swaps a picture that is there now: the person sees both. */
 export const comparesPictures = (name: ToolName) => ["update_page_picture", "update_page_cover", "youtube_set_banner"].includes(name);
 /** Deleting: approved in Page Manager only, and never offered on a card. */
-export const deletes = (name: ToolName) => ["pages:delete", "youtube:delete"].includes(toolInfo(name).scope);
+export const deletes = (name: ToolName) => ["pages:delete", "youtube:delete", "instagram:delete"].includes(toolInfo(name).scope);

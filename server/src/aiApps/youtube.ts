@@ -121,13 +121,13 @@ export interface Which {
   video_id?: string;
   upload_id?: string;
 }
-function one(w: Which): Which {
+export function one(w: Which): Which {
   if (!w.video_id === !w.upload_id) throw new AiToolError("Give either `video_id` or `upload_id`.");
   return w;
 }
 const NO_MOVIE = "There is no such movie for this Page. Use list_uploads.";
 /** A movie of this Page, or of none yet. */
-async function movieFor(pageId: string, id: string) {
+export async function movieFor(pageId: string, id: string) {
   const b = await getBatch(id);
   if (!b || (b.pageId && b.pageId !== pageId)) throw new AiToolError(NO_MOVIE);
   return b;
@@ -256,7 +256,7 @@ const copyOf = async (pageId: string, w: Which) => {
   if (w.upload_id) await movieFor(pageId, w.upload_id);
   return getCopy(w.upload_id ?? { pageId, videoId: w.video_id! });
 };
-const target = (w: Which) => (w.upload_id ? { upload_id: w.upload_id } : { video_id: w.video_id });
+export const target = (w: Which) => (w.upload_id ? { upload_id: w.upload_id } : { video_id: w.video_id });
 export async function prepareRetry(page: Page, w: Which) {
   const copy = await copyOf(page.id, w);
   if (copy?.status !== "failed") throw new AiToolError("Only an upload that failed can be tried again. Use youtube_get_upload_status.");
