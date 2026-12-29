@@ -10,6 +10,7 @@ import { approve, messageOf } from "../aiApps/perform.js";
 import { requireOwner, throttle } from "../auth.js";
 import { listPages } from "../facebook/pages.js";
 import { InboxError } from "../inbox/sync.js";
+import { instagramOpen } from "../instagram/access.js";
 import { youtubeOpen } from "../youtube/access.js";
 import { errorReply, HttpError, parse } from "./api.js";
 
@@ -32,8 +33,8 @@ const Request_ = z.object({
 const PageIds = z.array(z.string().max(64)).max(200);
 const Scopes = z.array(z.enum(SCOPES)).max(SCOPES.length);
 const ApproveIn = z.enum(["chat", "app"]);
-/** YouTube's permissions only show where YouTube is switched on. */
-const offered = () => SCOPES.filter((s) => !s.startsWith("youtube:") || youtubeOpen());
+/** YouTube's and Instagram's permissions only show where each is switched on. */
+const offered = () => SCOPES.filter((s) => (!s.startsWith("youtube:") || youtubeOpen()) && (!s.startsWith("instagram:") || instagramOpen()));
 
 export async function aiConnectionRoutes(app: FastifyInstance) {
   const route =

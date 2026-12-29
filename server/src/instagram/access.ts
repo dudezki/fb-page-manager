@@ -6,8 +6,10 @@ export class InstagramError extends Error {
   constructor(
     message: string,
     readonly status = 400,
+    /** What Instagram answered, for a change that may have been made all the same. */
+    cause?: unknown,
   ) {
-    super(message);
+    super(message, { cause });
   }
 }
 

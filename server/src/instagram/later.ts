@@ -125,7 +125,8 @@ async function lengthOf(v: Posted, source: Source): Promise<number | null> {
   }
 }
 
-export async function sendLater(v: Posted, ask: InstagramAsk, source: Source, path?: string, publishAt?: string): Promise<InstagramCopy> {
+/** `cover`: a stored JPEG to show instead of the video's thumbnail. It belongs to the copy from here on. */
+export async function sendLater(v: Posted, ask: InstagramAsk, source: Source, path?: string, publishAt?: string, cover?: string): Promise<InstagramCopy> {
   mustBeOpen(409);
   const at = chosenTime(publishAt);
   const [ref, movie] = [await accountFor(v.pageId, ask), await movieOf(v)];
@@ -139,15 +140,16 @@ export async function sendLater(v: Posted, ask: InstagramAsk, source: Source, pa
     // One that ended without a Reel makes room for this one; any other stays.
     await c.query(`DELETE FROM instagram_posts i WHERE i.workspace_id = $1 AND ((i.page_id = $2 AND i.fb_video_id = $3) OR i.batch_id = $4) AND ${MAY_SEND_AFRESH}`, [currentWorkspace(), v.pageId, v.videoId, movie?.id ?? null]);
     const { rowCount } = await c.query(
-      `INSERT INTO instagram_posts (workspace_id, account_ref, batch_id, page_id, fb_video_id, source, file_path, caption, ai_generated, approved_by, publish_at, keep_until)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, COALESCE($11::timestamptz, now()) + ${KEEP_DAYS} * interval '1 day') ON CONFLICT DO NOTHING`,
-      [currentWorkspace(), ref, movie?.id ?? null, v.pageId, v.videoId, source, file.path, ask.caption, ask.aiGenerated, currentUserId(), at],
+      `INSERT INTO instagram_posts (workspace_id, account_ref, batch_id, page_id, fb_video_id, source, file_path, caption, ai_generated, approved_by, publish_at, cover_path, keep_until)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, COALESCE($11::timestamptz, now()) + ${KEEP_DAYS} * interval '1 day') ON CONFLICT DO NOTHING`,
+      [currentWorkspace(), ref, movie?.id ?? null, v.pageId, v.videoId, source, file.path, ask.caption, ask.aiGenerated, currentUserId(), at, cover ?? null],
     );
     if (!rowCount) throw new InstagramError("This video is already on Instagram, or on its way. Reload the page.", 409);
     if (file.path) {
       const used = await c.query("UPDATE instagram_files SET used_at = now(), multipart_id = NULL WHERE path = $1 AND used_at IS NULL", [file.path]);
       if (!used.rowCount) throw new InstagramError("Choose the original video again.", 409);
     }
+    if (cover) await c.query("INSERT INTO instagram_files (path, workspace_id, page_id, fb_video_id, used_at) VALUES ($1, $2, $3, $4, now())", [cover, currentWorkspace(), v.pageId, v.videoId]);
   });
   return (await getCopy(v))!;
 }

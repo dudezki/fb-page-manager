@@ -25,6 +25,10 @@ const ABOUT: Record<Scope, string> = {
   "youtube:publish": "Send videos to YouTube, now or scheduled",
   "youtube:manage": "Edit videos, change thumbnails, reply to comments, change the channel’s banner and details",
   "youtube:delete": "Delete videos from the channel",
+  "instagram:read": `The account’s posts, comments and numbers. ${company(clientId)} receives what it reads`,
+  "instagram:publish": "Post Reels to Instagram, now or scheduled, and draft captions with AI",
+  "instagram:manage": "Reply to and hide comments, turn them on or off, change the defaults for new posts",
+  "instagram:delete": "Delete posts from the account",
 };
 const scopes = (Object.keys(ABOUT) as Scope[]).filter((s) => props.overview.scopes.some((x) => x.id === s));
 

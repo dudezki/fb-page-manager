@@ -25,7 +25,7 @@ const UPLOAD_TIMEOUT_MS = 200_000;
 const LEASE = "interval '6 minutes'"; // longer than a function can run
 const MAX_TRIES = 8;
 const MAX_CHECKS = 16;
-const COVER_MAX_BYTES = 8 * 1024 ** 2;
+export const COVER_MAX_BYTES = 8 * 1024 ** 2;
 const COVER_LINK_SECONDS = 60 * 60;
 
 interface Row {
@@ -39,6 +39,8 @@ interface Row {
   fb_video_id: string | null;
   source: "stored" | "facebook" | "upload";
   file_path: string | null;
+  /** A cover chosen for Instagram alone. */
+  cover_path: string | null;
   ig_id: string;
   caption: string;
   ai_generated: boolean;
@@ -133,6 +135,10 @@ async function facebookCover(r: Row, token: string): Promise<string | null> {
  * Facebook since. Instagram takes JPEG only.
  */
 async function cover(r: Row, b: Batch | null, token: string): Promise<{ url: string | null; note: string | null }> {
+  if (r.cover_path) {
+    const own = await blobInfo(r.cover_path);
+    return own ? { url: await signedGet(r.cover_path, COVER_LINK_SECONDS), note: null } : { url: null, note: "The cover chosen for it is gone. Instagram picked a frame instead." };
+  }
   const changed = r.fb_video_id && b?.thumbPath && (await one("SELECT 1 FROM thumbnail_changes WHERE page_id = $1 AND video_id = $2 LIMIT 1", [r.page, r.fb_video_id]));
   if (r.fb_video_id && (changed || !b?.thumbPath)) {
     const url = await facebookCover(r, token);
@@ -385,13 +391,13 @@ async function expire() {
 }
 
 /**
- * Deletes originals uploaded for Instagram alone once nothing needs them: Instagram has it, the copy ended or is gone, or
+ * Deletes originals and covers sent for Instagram alone once nothing needs them: Instagram has it, the copy ended or is gone, or
  * nobody pressed Post within a day. One that can't be deleted now keeps its row, and the next pass tries again.
  */
 export async function sweepFiles(limit = 20) {
   const loose = await q<{ path: string; multipart_id: string | null }>(
     `SELECT path, multipart_id FROM instagram_files f WHERE (used_at IS NOT NULL OR created_at < now() - interval '1 day')
-       AND NOT EXISTS (SELECT 1 FROM instagram_posts i WHERE i.file_path = f.path AND (i.status NOT IN ('done','refused','cancelled') OR i.lease_until > now())) ORDER BY created_at LIMIT $1`,
+       AND NOT EXISTS (SELECT 1 FROM instagram_posts i WHERE f.path IN (i.file_path, i.cover_path) AND (i.status NOT IN ('done','refused','cancelled') OR i.lease_until > now())) ORDER BY created_at LIMIT $1`,
     [limit],
   );
   for (const f of loose) {

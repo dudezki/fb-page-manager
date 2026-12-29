@@ -11,14 +11,17 @@ import { addSentItem, setItemFlags } from "../inbox/store.js";
 import { InboxError } from "../inbox/sync.js";
 import { cancelSchedule, createDraft, getPhotoPost, publishDraft, scheduleDraft, updateDraft } from "../studio/photoPosts.js";
 import { addPostPhoto, StudioError } from "../studio/studio.js";
+import { InstagramError } from "../instagram/access.js";
+import { getCopy as getInstagramCopy, type InstagramAsk } from "../instagram/plan.js";
 import { inWorkspace } from "../workspace.js";
 import { GoogleError, YouTubeError } from "../youtube/google.js";
 import { getCopy, type YouTubeAsk } from "../youtube/plan.js";
 import { claim, finish, getAction, note, type Action } from "./actions.js";
 import { AiToolError, commentOnPage, onPage, pageToken } from "./facebook.js";
 import { sendReply } from "./messages.js";
-import { onYouTube } from "./catalog.js";
+import { placeOf, platformOf } from "./catalog.js";
 import { BRANDING_WORK } from "./branding.js";
+import { INSTAGRAM_WORK } from "./instagram.js";
 import { YOUTUBE_WORK } from "./youtube.js";
 import { handOver, mediaBytes, MediaError, mediaOf } from "./media.js";
 
@@ -45,9 +48,9 @@ const feedPost: Work = async (a, user) => {
 
 const VIDEO_BUDGET_MS = 130_000; // the last round may take 150 s more, inside the function's 300 s
 async function movieResult(b: Batch): Promise<Result> {
-  // It is posted either way: YouTube's part is only added where it can be read.
-  const copy = await getCopy(b.id).catch(() => null);
-  return { ...postedMovie(b), ...(copy ? { youtube: { status: copy.status, url: copy.url, note: copy.note ?? "It goes up by itself once Facebook has the video. youtube_get_upload_status shows how far it is." } } : {}) };
+  // It is posted either way: the parts for YouTube and Instagram are only added where they can be read.
+  const [copy, reel] = await Promise.all([getCopy(b.id).catch(() => null), getInstagramCopy(b.id).catch(() => null)]);
+  return { ...postedMovie(b), ...(copy ? { youtube: { status: copy.status, url: copy.url, note: copy.note ?? "It goes up by itself once Facebook has the video. youtube_get_upload_status shows how far it is." } } : {}), ...(reel ? { instagram: { status: reel.status, account: reel.account, url: reel.url, note: reel.note ?? "It goes up by itself once Facebook has the video. instagram_get_upload_status shows how far it is." } } : {}) };
 }
 const postedMovie = (b: Batch): Result => ({
   status: b.status === "scheduled" ? "scheduled" : "published",
@@ -102,7 +105,7 @@ const movie: Work = async (a, user) => {
   }
   await note(a.id, { upload_id: id });
   const started = Date.now();
-  let b = await publish(id, at, { pageId, format, videoPath, thumbPath, title, caption }, (a.input.youtube as YouTubeAsk | undefined) ?? null);
+  let b = await publish(id, at, { pageId, format, videoPath, thumbPath, title, caption }, (a.input.youtube as YouTubeAsk | undefined) ?? null, (a.input.instagram as InstagramAsk | undefined) ?? null);
   try {
     while (b.status === "uploading" && Date.now() - started < VIDEO_BUDGET_MS) {
       const next = await continueUpload(id);
@@ -164,6 +167,7 @@ const WORK: Partial<Record<Action["tool"], Work>> = {
   send_message: sendReply,
   ...YOUTUBE_WORK,
   ...BRANDING_WORK,
+  ...INSTAGRAM_WORK,
 };
 
 export async function hideComment(pageId: string, id: string, hidden: boolean) {
@@ -174,7 +178,7 @@ export async function hideComment(pageId: string, id: string, hidden: boolean) {
 }
 
 /**
- * Whether nothing was posted, for certain: Facebook or YouTube said no, or one of our own checks stopped it first. Anything else may
+ * Whether nothing was posted, for certain: Facebook, YouTube or Instagram said no, or one of our own checks stopped it first. Anything else may
  * have gone through, such as no answer, or our database failing just after Facebook took the post.
  */
 function refused(e: unknown): boolean {
@@ -184,6 +188,7 @@ function refused(e: unknown): boolean {
     if (x instanceof GraphError) return x.httpStatus < 500 && x.code !== 1 && x.code !== 2; // 1 and 2: Facebook had a problem of its own
     if (x instanceof GoogleError) return x.outOfQuota || (x.status >= 400 && x.status < 500);
     if (x instanceof YouTubeError) return x.status !== 502; // 502: YouTube gave no answer
+    if (x instanceof InstagramError && !x.cause) return true; // with a cause, what Instagram answered decides
     if (x.name === "TimeoutError" || x.name === "AbortError" || x instanceof TypeError) return false;
   }
   return [AiToolError, MediaError, StudioError, PublishError, ThumbError, InboxError].some((known) => root instanceof known);
@@ -200,7 +205,7 @@ async function work(a: Action, user: User) {
     if (e instanceof StillSending) return;
     const known = refused(e);
     console.warn(JSON.stringify({ event: "ai_action_failed", action: a.id, tool: a.tool, known, error: messageOf(e) }));
-    await finish(a.id, known ? "failed" : "unknown", { error: known ? messageOf(e) : `${onYouTube(a.tool) ? "YouTube didn't confirm this, so it may have gone through. Check the channel" : "Facebook didn't confirm this, so it may have gone through. Check the Page"} before trying again. (${messageOf(e)})` });
+    await finish(a.id, known ? "failed" : "unknown", { error: known ? messageOf(e) : `${platformOf(a.tool)} didn't confirm this, so it may have gone through. Check the ${placeOf(a.tool)} before trying again. (${messageOf(e)})` });
     return;
   }
   // Outside the try: if this can't be written down, the request stays "running" and settleLost() calls it unclear.

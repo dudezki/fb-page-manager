@@ -14,6 +14,7 @@ Lets an AI app (ChatGPT, Claude) work with the Pages a super admin chose. It is 
 | Reading from Facebook | `server/src/aiApps/facebook.ts` |
 | Messenger: reading chats, replies that wait | `server/src/aiApps/messages.ts` |
 | YouTube: what each tool checks, asks and does, on top of `server/src/youtube` | `server/src/aiApps/youtube.ts` |
+| Instagram: the same, on top of `server/src/instagram` | `server/src/aiApps/instagram.ts` |
 | How a Page and a channel look: old beside new, and what changes it | `server/src/aiApps/branding.ts`, on top of `server/src/facebook/branding.ts` and `server/src/youtube/branding.ts` |
 | Large videos and images by signed link | `server/src/aiApps/uploads.ts` |
 | The question in the chat | `server/src/aiApps/question.ts` |
@@ -29,13 +30,13 @@ Nothing in it is specific to ChatGPT except two pieces of metadata other apps ig
 1. The app calls, for example, `publish_photo`. The picture is fetched and stored, the request is written down as **waiting**, and an `approval_id` comes back. Nothing reaches Facebook.
 2. After the person says yes, the app calls `confirm_action`. What runs is what was written down in step 1, not anything sent later. A movie that was changed, moved or posted in between is refused.
 
-With "Only in Page Manager", step 2 is a button in the app instead. Deleting a post or a YouTube video always is.
+With "Only in Page Manager", step 2 is a button in the app instead. Deleting a post, a YouTube video or an Instagram post always is.
 
 The link an app hands over opens that one request: `/approve/<id>`.
 
 **What approval in the chat rests on:** the server can't see the conversation. It relies on the AI app to ask, and on ChatGPT's own confirmation for tools marked as changing things. To not depend on that, choose "Only in Page Manager".
 
-**Never twice.** Only one caller can move a request from waiting to running, and it never goes back. Repeating a request, also from another AI app, returns the first one's result for 24 hours unless `allow_duplicate` is set. If Facebook gives no clear answer the request ends as **unknown** and is never retried.
+**Never twice.** Only one caller can move a request from waiting to running, and it never goes back. Repeating a request, also from another AI app, returns the first one's result for 24 hours unless `allow_duplicate` is set. If Facebook, YouTube or Instagram gives no clear answer the request ends as **unknown** and is never retried.
 
 ## Messages
 Off until the super admin turns on **Read messages** (`list_chats`, `read_chat`) and **Reply to messages** (`send_message`) for that app. What the app reads goes to its maker (OpenAI, Anthropic): names, text and times. Photos appear only as "Photo"; notes, AI insights and comments are not included.
@@ -76,7 +77,7 @@ The test shows that the card works in that app, and catches an app that openly s
 After the page changes, give it a new address (`card-v3`): apps keep a copy, so earlier addresses still answer (`OLD_CARD_URIS`). An app that was connected before the card existed has to refresh its tool list, or connect again.
 
 ## Permissions
-`pages:read` (always), `pages:publish`, `pages:manage`, `messages:read`, `messages:send` (needs `messages:read`), `pages:delete`, `youtube:read`, and `youtube:publish`, `youtube:manage`, `youtube:delete` (which need `youtube:read`). YouTube's are never ticked beforehand, are offered only where YouTube is switched on, and an app connected earlier has none of them until they are turned on. Each call checks: the token, the connection isn't revoked, the person is still an active super admin, the workspace isn't suspended, the permission, the tool's own switch, and the Page. Tokens are stored as hashes; access lasts 1 hour, refresh 60 days and changes on each use. A code or an old refresh token used twice ends the connection.
+`pages:read` (always), `pages:publish`, `pages:manage`, `messages:read`, `messages:send` (needs `messages:read`), `pages:delete`, `youtube:read`, and `youtube:publish`, `youtube:manage`, `youtube:delete` (which need `youtube:read`), `instagram:read`, and `instagram:publish`, `instagram:manage`, `instagram:delete` (which need `instagram:read`). YouTube's and Instagram's are never ticked beforehand, are offered only where each is switched on, and an app connected earlier has none of them until they are turned on. Each call checks: the token, the connection isn't revoked, the person is still an active super admin, the workspace isn't suspended, the permission, the tool's own switch, and the Page. Tokens are stored as hashes; access lasts 1 hour, refresh 60 days and changes on each use. A code or an old refresh token used twice ends the connection.
 
 Limits per connection: 120 calls a minute, 40 prepared posts an hour, 20 upload links an hour.
 
@@ -95,6 +96,36 @@ The tools call the same functions as the app's own screens, so the channel, its 
 - **`youtube_update_video`** changes only what was approved. The rest is read again just before, so an edit made meanwhile stays.
 - What YouTube told us (titles, comments) is kept only while a request waits, because YouTube limits how long it may be stored.
 - The channel must have given the wider access (`YOUTUBE_ACCESS=full`) for changes, comments and analytics.
+
+## Instagram
+Same rule as YouTube: the tools call the functions the app's own screens use. Connecting and disconnecting an account stay in Settings.
+
+| Permission | Tools |
+|---|---|
+| Read Instagram | `instagram_get_account`, `instagram_check_account`, `instagram_list_posts`, `instagram_get_post`, `instagram_get_comments`, `instagram_get_upload_status`, `instagram_list_scheduled` |
+| Publish to Instagram | `instagram_publish_reel`, `instagram_change_scheduled`, `instagram_retry_post`, `instagram_cancel_post`, `instagram_write_caption` |
+| Manage Instagram | `instagram_reply_to_comment`, `instagram_hide_comment`, `instagram_set_comments`, `instagram_update_settings` |
+| Delete from Instagram | `instagram_delete_post`, approved in Page Manager only |
+
+- **`instagram_publish_reel`** sends a video that is on the Page, now or at a set time: the original while it is kept, else Facebook's compressed copy. `upload_id` works once that movie was posted on Facebook. A post on Instagram alone isn't possible yet. It takes a JPEG cover of its own.
+- **`publish_video` and `publish_reel`** take `instagram` beside `youtube`. One yes covers every place, and each place's own permission and tool switch is checked again at that yes.
+- **The AI answer has no default.** `ai_generated` is required on every post; the account's own default is never used for it.
+- **The yes is for one account.** With another one connected since, nothing happens.
+- **`instagram_write_caption`** only returns a draft, with the model and its cost. It counts against the AI budget and needs no approval, because nothing uses it.
+- **`instagram_change_scheduled` and `instagram_update_settings`** show old beside new. The settings are refused when they were changed meanwhile.
+- **`instagram_cancel_post`** also works while the account can't be reached or Instagram is switched off.
+- **A missing permission is named** before anything is prepared. The person grants it to Page Manager's app on Facebook and checks again; the Page needs a new token only when Facebook refuses the one it has. `instagram_check_account` lists all of them.
+- **Never twice:** a video goes to Instagram once. When a change gets no answer, or a fault of Instagram's own, the request ends as unknown and is not repeated.
+- Captions, comments and names from Instagram are kept only while a request waits.
+- **Not possible through the API:** the account's picture, name, username, bio and website, and a caption after posting. The tools say so and return the link.
+
+| Facebook permission on the Page token | For |
+|---|---|
+| `instagram_basic`, `pages_read_engagement` | Reading the account |
+| `instagram_content_publish` | Posting, today's count |
+| `instagram_manage_insights` | Views, reach, saves, watch time |
+| `instagram_manage_comments` | Comments: read, reply, hide, on or off |
+| `instagram_manage_contents` | Deleting posts |
 
 ## How a Page and a channel look
 | Tool | Permission | Changes | The Page token needs |
@@ -121,7 +152,7 @@ ChatGPT passes a file as a temporary link (`openai/fileParams`). The server down
 2. The app sends the file there itself. An app that can't send files can't use this.
 3. `finish_upload` checks the size, type and first bytes, makes the movie in Uploads and returns its `upload_id`. An image becomes no movie: it gets an `image_id`. Nothing is published.
 
-Images are for apps that can't pass a file from the conversation, such as Claude Code. `publish_photo` and `schedule_post` take `image_ids`; `publish_video` and `publish_reel` take `thumbnail_id`; `update_video_thumbnail`, `youtube_set_thumbnail`, `youtube_set_banner`, `update_page_picture` and `update_page_cover` take `image_id`. An image works for 23 hours, for the connection and Page it was sent for. Each request gets its own copy when it is prepared, because the link still works then: what the person approves can't be swapped, and one image can serve several requests. Thumbnails belong to managing, so an app that may only manage can send images, but no videos.
+Images are for apps that can't pass a file from the conversation, such as Claude Code. `publish_photo` and `schedule_post` take `image_ids`; `publish_video` and `publish_reel` take `thumbnail_id`; `instagram_publish_reel` takes `cover_id`; `update_video_thumbnail`, `youtube_set_thumbnail`, `youtube_set_banner`, `update_page_picture` and `update_page_cover` take `image_id`. An image works for 23 hours, for the connection and Page it was sent for. Each request gets its own copy when it is prepared, because the link still works then: what the person approves can't be swapped, and one image can serve several requests. Thumbnails belong to managing, so an app that may only manage can send images, but no videos.
 
 `finish_upload` can be called again with the same `transfer_id`; one file never becomes two movies. On 2026-12-28 Claude showed an empty error for it, and that call had never reached Vercel: neither its request log nor ours has it. If storage or the database doesn't answer, the tool says so and says to call again.
 
@@ -133,6 +164,7 @@ A file nobody finished, and every image, is deleted after a day.
 - **Editing posts**: only ones this app published.
 - **Names on comments**: some are withheld.
 - **A Page's name and username**: only on Facebook.
+- **Instagram's profile, and a caption after posting**: only on Instagram.
 
 ## Setup
 No new variable is required. `APP_URL` must be the public address (it is the sign-in server's identity). Optional: `AI_CLIENT_HOSTS`, the hosts of AI apps that may connect (default `chatgpt.com,claude.ai`).
@@ -141,6 +173,6 @@ Facebook permissions on each Page token: `pages_show_list`, `pages_read_engageme
 
 One migration adds five tables (`ai_connections`, `ai_auth_codes`, `ai_tokens`, `ai_actions`, `ai_media`) and changes none.
 
-A second migration (`aiCards.ts`) adds four columns to `ai_connections` and one to `ai_actions`. A third (`youtubeAlone.ts`) adds `youtube_uploads.alone` and the table `ai_uploads`; a later one lets that table hold images.
+A second migration (`aiCards.ts`) adds four columns to `ai_connections` and one to `ai_actions`. A third (`youtubeAlone.ts`) adds `youtube_uploads.alone` and the table `ai_uploads`; a later one lets that table hold images. `instagramCover.ts` adds `instagram_posts.cover_path`.
 
 To switch it off: revoke every connection, or set `AI_CLIENT_HOSTS` to a host that doesn't exist to stop new ones.

@@ -35,7 +35,7 @@ function altOf(i: number) {
   if (compared.value) return whole.value && i === 0 ? "The picture that is there now" : "The new picture";
   if (comparesPictures(props.action)) return "The new picture";
   if (pictures.value.length > 1) return `Photo ${i + 1} of ${pictures.value.length}`;
-  return props.action.tool === "publish_photo" || props.action.tool === "schedule_post" ? "The photo" : "The thumbnail";
+  return props.action.tool === "publish_photo" || props.action.tool === "schedule_post" ? "The photo" : props.action.tool === "instagram_publish_reel" ? "The cover" : "The thumbnail";
 }
 
 const missing = ref<number[]>([]);
@@ -108,11 +108,11 @@ async function edit() {
 }
 
 const link = computed(() => resultLink(props.action));
-const uploading = computed(() => ["youtube_publish_video", "youtube_retry_upload"].includes(props.action.tool));
+const uploading = computed(() => ["youtube_publish_video", "youtube_retry_upload", "instagram_publish_reel", "instagram_retry_post"].includes(props.action.tool));
 const outcome = computed(() => {
   switch (props.action.status) {
     case "done":
-      return { tone: "result-ok", text: isReply.value ? "Sent" : props.action.input.scheduled_for ? "Scheduled" : props.action.tool === "youtube_cancel_upload" ? "Stopped" : ask.value.danger ? "Deleted" : uploading.value ? "On its way to YouTube" : "Done" };
+      return { tone: "result-ok", text: isReply.value ? "Sent" : props.action.input.scheduled_for ? "Scheduled" : ["youtube_cancel_upload", "instagram_cancel_post"].includes(props.action.tool) ? "Stopped" : ask.value.danger ? "Deleted" : uploading.value ? `On its way to ${platformOf(props.action)}` : "Done" };
     case "running":
       return { tone: "text-fg-2", text: `${platformOf(props.action)} is still working on it` };
     case "unknown":

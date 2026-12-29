@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useSkeleton } from "../../composables/useSkeleton";
 import { ago } from "../../format";
-import { aiIntegrationsApi, deletes, firstName, lookAt, maker, onYouTube, platformOf, resultLink, SCOPE_NAMES, wordsOf, type Action, type Connection, type LoggedAction, type Overview, type Scope } from "../../lib/aiIntegrations";
+import { aiIntegrationsApi, deletes, firstName, lookAt, maker, platformOf, resultLink, SCOPE_NAMES, wordsOf, type Action, type Connection, type LoggedAction, type Overview, type Scope } from "../../lib/aiIntegrations";
 import { useAppStore } from "../../stores/app";
 import { isAway, onBack } from "../../lib/attention";
 import EmptyState from "../EmptyState.vue";
@@ -211,7 +211,7 @@ const head = "border-b border-line px-4 py-3.5 text-section font-semibold lg:px-
       <div v-if="asked" class="p-5">
         <h2 :id="titleId" class="text-section font-semibold">{{ outcome(asked)?.text }}</h2>
         <p class="mt-3 text-small wrap-anywhere text-fg-2">
-          {{ asked.status !== "unknown" ? asked.error : asked.tool === "send_message" ? `Facebook didn’t answer, so ${firstName(asked.input.person ?? "Messenger user")} may have this reply. It is never sent twice by itself.` : onYouTube(asked) ? "YouTube didn’t answer, so this may have gone through. It is never sent twice by itself." : "Facebook didn’t answer, so this post may be on the Page. It is never sent twice by itself." }}
+          {{ asked.status !== "unknown" ? asked.error : asked.tool === "send_message" ? `Facebook didn’t answer, so ${firstName(asked.input.person ?? "Messenger user")} may have this reply. It is never sent twice by itself.` : platformOf(asked) !== "Facebook" ? `${platformOf(asked)} didn’t answer, so this may have gone through. It is never sent twice by itself.` : "Facebook didn’t answer, so this post may be on the Page. It is never sent twice by itself." }}
         </p>
         <div class="mt-4 flex justify-end gap-2">
           <button type="button" class="btn btn-ghost" @click="asked = null">Close</button>
