@@ -136,6 +136,7 @@ const tone = (i: CalendarItem) => (i.state === "failed" ? "text-bad" : i.state =
 
 // ---- An entry up close, on hover or focus ----
 const peek = useHoverCard<CalendarItem>();
+const play = (i: CalendarItem, signal: AbortSignal) => calendarApi.play(page.value!.id, i, store.isOwner, signal);
 watch([items, view, () => route.query.date], peek.close); // the entry under the pointer may be gone
 
 // ---- New post on a day ----
@@ -434,7 +435,7 @@ const phoneMonth = computed({
     <button type="button" class="btn btn-primary min-w-0 flex-1" @click="planning = true">Plan a week</button>
   </div>
 
-  <CalendarHoverCard :item="peek.item.value" :anchor="peek.anchor.value" :open="peek.open.value" :meta="peek.item.value ? meta(peek.item.value) : ''" />
+  <CalendarHoverCard :item="peek.item.value" :anchor="peek.anchor.value" :open="peek.open.value" :meta="peek.item.value ? meta(peek.item.value) : ''" :play="play" />
 
   <Drawer :open="!!openDay" :title="openDay ? dayTitle(openDay) : ''" @close="openDay = null">
     <ul v-if="openDay" class="-mt-2 divide-y divide-line">

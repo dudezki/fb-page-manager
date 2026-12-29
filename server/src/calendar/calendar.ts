@@ -20,6 +20,8 @@ export interface CalendarItem {
   /** How many photos the post holds; 0 for a movie. */
   photos: number;
   permalink: string | null;
+  /** For a movie: its video on Facebook, and whether this app still has the file. */
+  movie?: { videoId: string | null; stored: boolean };
   /** For `instagram`: the video that goes there. */
   video?: PlannedVideo;
 }
@@ -39,6 +41,8 @@ interface Row {
   fb_thumb: string | null;
   version: Date;
   permalink: string | null;
+  fb_video_id: string | null;
+  stored: boolean;
 }
 
 /** First line of a caption or prompt: photo posts have no title of their own. */
@@ -57,7 +61,8 @@ export async function calendarItems(pageId: string, from: Date, to: Date): Promi
          CASE WHEN b.status = 'published' THEN COALESCE(p.published_at, b.scheduled_for, b.submitted_at)
               ELSE COALESCE(b.scheduled_for, b.submitted_at) END AS at,
          CASE b.status WHEN 'published' THEN 'posted' WHEN 'uploading' THEN 'sending' ELSE b.status END AS state,
-         b.thumb_path IS NOT NULL AS has_thumb, COALESCE(fc.thumbnail_url, p.thumbnail_url) AS fb_thumb, b.updated_at AS version, b.fb_permalink AS permalink
+         b.thumb_path IS NOT NULL AS has_thumb, COALESCE(fc.thumbnail_url, p.thumbnail_url) AS fb_thumb, b.updated_at AS version, b.fb_permalink AS permalink,
+         b.fb_video_id, b.video_path IS NOT NULL AS stored
        FROM batches b LEFT JOIN posts p ON p.id = b.fb_video_id
          -- Read every few minutes, \`posts\` once a day: a new movie has its picture here first.
          LEFT JOIN content_copies fc ON fc.workspace_id = b.workspace_id AND fc.page_id = b.page_id AND fc.platform = 'facebook' AND fc.external_id = b.fb_video_id AND fc.gone_at IS NULL
@@ -66,7 +71,7 @@ export async function calendarItems(pageId: string, from: Date, to: Date): Promi
        SELECT id::text, 'photo', COALESCE(NULLIF(btrim(caption), ''), prompt), left(btrim(caption), 300),
          CASE WHEN image_id IS NULL THEN 0 ELSE greatest(cardinality(image_ids), 1) END,
          CASE WHEN status = 'scheduled' THEN scheduled_for ELSE COALESCE(posted_at, created_at) END,
-         status, image_id IS NOT NULL, NULL, updated_at, permalink
+         status, image_id IS NOT NULL, NULL, updated_at, permalink, NULL, false
        FROM photo_posts WHERE page_id = $1 AND status IN ('scheduled','posted')
      ) x WHERE at >= $2 AND at < $3 ORDER BY at, id LIMIT 1000`,
     [pageId, from, to],
@@ -87,6 +92,7 @@ export async function calendarItems(pageId: string, from: Date, to: Date): Promi
       images: r.photos > 1 ? Array.from({ length: Math.min(r.photos, GALLERY) }, (_, n) => (n ? `${own}&n=${n}` : own)) : thumb ? [thumb] : [],
       photos: r.photos,
       permalink: r.permalink,
+      ...(r.kind === "movie" ? { movie: { videoId: r.fb_video_id, stored: r.stored } } : {}),
     };
   });
 }

@@ -1,13 +1,13 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import type { CalendarItem } from "../lib/calendarApi";
 
 /**
  * A calendar entry up close: its whole picture (or its photos as a gallery, the way Facebook lays them out) and the
- * start of the caption. Informational only (no controls) and hidden from assistive tech: the entry itself carries the
+ * start of the caption. Staying on a video plays it over its picture, without sound. Informational only (no controls) and hidden from assistive tech: the entry itself carries the
  * same facts.
  */
-const props = defineProps<{ item: CalendarItem | null; anchor: HTMLElement | null; open: boolean; meta: string }>();
+const props = defineProps<{ item: CalendarItem | null; anchor: HTMLElement | null; open: boolean; meta: string; /** Asks where a video plays from; null when it can't. */ play?: (item: CalendarItem, signal: AbortSignal) => Promise<string | null> }>();
 
 /** The widest it gets. One picture sets its own width, and the caption wraps to it; without one, the text does. */
 const W = 320;
@@ -33,17 +33,53 @@ watch(() => [props.open, props.anchor, props.item], place, { flush: "post" });
 const shape = ref<{ width: string; aspectRatio: string } | null>(null);
 const broken = ref(false);
 const picture = computed(() => (props.item?.images.length === 1 && !broken.value ? props.item.images[0] : null));
-watch(() => props.item?.images[0], () => {
+watch(() => props.item, () => {
   shape.value = null;
   broken.value = false;
 });
+const shapeOf = (w: number, h: number) =>
+  w && h ? { width: `${Math.round(Math.min(W - 2, (Math.min(400, window.innerHeight * 0.6) * w) / h))}px`, aspectRatio: `${w} / ${h}` } : null;
 function fit(e: Event) {
   const { naturalWidth: w, naturalHeight: h } = e.target as HTMLImageElement;
-  if (w && h) shape.value = { width: `${Math.round(Math.min(W - 2, (Math.min(400, window.innerHeight * 0.6) * w) / h))}px`, aspectRatio: `${w} / ${h}` };
+  shape.value = shapeOf(w, h);
   void place();
 }
 function drop() {
   broken.value = true;
+  void place();
+}
+
+// ---- Staying longer plays the video ----
+const PLAY_AFTER_MS = 700; // on top of the wait before the card opens
+const src = ref<string | null>(null);
+const playing = ref(false);
+let timer: ReturnType<typeof setTimeout> | undefined;
+let asking: AbortController | null = null;
+function stop() {
+  clearTimeout(timer);
+  asking?.abort();
+  src.value = null;
+  playing.value = false;
+}
+watch(
+  () => [props.open, props.item] as const,
+  ([open, item]) => {
+    stop();
+    const saving = (navigator as { connection?: { saveData?: boolean } }).connection?.saveData;
+    if (!open || !item || item.kind === "photo" || !props.play || saving || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    timer = setTimeout(async () => {
+      const mine = (asking = new AbortController());
+      const url = await props.play!(item, mine.signal).catch(() => null); // no video to play: the picture stays
+      if (!mine.signal.aborted) src.value = url;
+    }, PLAY_AFTER_MS);
+  },
+);
+onBeforeUnmount(stop);
+/** The box takes the video's shape: its picture can have another one, or be missing. */
+function started(e: Event) {
+  const v = e.target as HTMLVideoElement;
+  shape.value = shapeOf(v.videoWidth, v.videoHeight) ?? shape.value;
+  playing.value = true;
   void place();
 }
 
@@ -79,10 +115,12 @@ const caption = computed(() => {
             <span v-if="n === gallery.length - 1 && item.photos > gallery.length" class="tnum absolute inset-0 grid place-items-center bg-black/55 text-section font-semibold text-white">+{{ item.photos - gallery.length }}</span>
           </div>
         </div>
-        <div v-else-if="picture" class="grid place-items-center bg-black" :class="{ 'min-h-24': !shape }">
-          <img :key="picture" :src="picture" alt="" class="max-h-[min(400px,60vh)] max-w-[318px]" :style="shape ?? undefined" @load="fit" @error="drop" />
+        <div v-else-if="picture || src" class="relative grid place-items-center bg-black" :class="{ 'min-h-24': picture && !shape }">
+          <img v-if="picture" :key="item.id" :src="picture" alt="" class="max-h-[min(400px,60vh)] max-w-[318px] object-cover" :style="shape ?? undefined" @load="fit" @error="drop" />
+          <div v-else-if="shape" :style="shape" />
+          <video v-if="src" :key="src" :src="src" muted autoplay loop playsinline class="absolute inset-0 size-full object-contain transition-opacity duration-200 motion-reduce:transition-none" :class="{ 'opacity-0': !playing }" @playing="started" @error="stop" />
         </div>
-        <div class="p-3" :class="{ 'w-0 min-w-full': gallery.length || picture }">
+        <div class="p-3" :class="{ 'w-0 min-w-full': gallery.length || picture || (src && shape) }">
           <p v-if="item.kind !== 'photo'" class="truncate text-small font-semibold text-fg">{{ item.title }}</p>
           <p v-if="caption" class="line-clamp-3 text-small wrap-anywhere text-fg">{{ caption }}</p>
           <p class="tnum mt-1.5 text-cap" :class="item.state === 'failed' ? 'text-bad' : 'text-fg-3'">{{ meta }}{{ item.photos > 1 ? ` · ${item.photos} photos` : "" }}</p>
