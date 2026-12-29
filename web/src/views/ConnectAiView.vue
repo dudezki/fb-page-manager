@@ -28,13 +28,13 @@ const chosen = reactive({ pageIds: [] as string[], scopes: [] as Scope[], approv
 const ABOUT = computed<Record<Scope, string>>(() => ({
   "pages:read": "See posts, comments, reactions and numbers",
   "pages:publish": "Post and schedule, after you say yes",
-  "pages:manage": "Edit posts, reply to and hide comments",
+  "pages:manage": "Edit posts, reply to and hide comments, change the Page’s picture, cover and details",
   "messages:read": `Private Messenger chats, which ${company(info.value?.app.host ?? "")} then receives`,
   "messages:send": "One reply at a time, sent by you in Page Manager",
   "pages:delete": "Delete posts, approved in Page Manager",
   "youtube:read": `The channel’s videos, comments and numbers, which ${company(info.value?.app.host ?? "")} then receives`,
   "youtube:publish": "Send videos to YouTube, after you say yes",
-  "youtube:manage": "Edit videos, change thumbnails, reply to comments",
+  "youtube:manage": "Edit videos, change thumbnails, reply to comments, change the channel’s banner and details",
   "youtube:delete": "Delete videos, approved in Page Manager",
 }));
 /** Never ticked for the person, even when the app asks. */

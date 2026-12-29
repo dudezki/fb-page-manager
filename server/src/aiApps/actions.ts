@@ -12,10 +12,22 @@ import type { Connection } from "./connections.js";
 
 export type ActionStatus = "waiting" | "running" | "done" | "failed" | "unknown" | "refused" | "declined";
 
+export interface Change {
+  label: string;
+  /** Empty when there is nothing. */
+  before: string;
+  after: string;
+}
 export interface ActionInput {
   page_id: string;
   /** Ids in ai_media. */
   media?: string[];
+  /** Old beside new, for the person to compare. Kept only while the request waits. */
+  changes?: Change[];
+  /** Which of `media` is the picture that is there now. It is only shown, never sent anywhere. */
+  before_at?: number;
+  /** Why there is no old picture to compare with. */
+  no_before?: string;
   [key: string]: unknown;
 }
 
@@ -40,9 +52,9 @@ const COLS = "a.id, a.connection_id, a.page_id, a.tool, a.status, a.summary, a.i
 const iso = (d: unknown) => (d instanceof Date ? d.toISOString() : null);
 /**
  * A private message is only kept while it waits: the log says who was answered, never what was said. The same goes for
- * what YouTube told us (titles, comments), which `message` and `also` hold: YouTube doesn't let apps keep it for long.
+ * what YouTube told us (titles, comments), which `message`, `also` and `changes` hold: YouTube doesn't let apps keep it for long.
  */
-const wordless = ({ message, also: _a, ...input }: ActionInput, tool: ToolName): ActionInput => (forgets(tool) ? input : { ...input, ...(message === undefined ? {} : { message }) });
+const wordless = ({ message, also: _a, changes: _c, ...input }: ActionInput, tool: ToolName): ActionInput => (forgets(tool) ? input : { ...input, ...(message === undefined ? {} : { message }) });
 const forgets = (tool: ToolName) => tool === "send_message" || onYouTube(tool);
 const fromRow = (r: Record<string, unknown>): Action => {
   const expired = r.status === "waiting" && (r.expires_at as Date) < new Date();
@@ -191,6 +203,6 @@ export async function settleLost() {
 
 /** Removes the text of messages, and what YouTube told us, from requests that no longer wait. `fromRow` hides it until this has run. */
 export const forgetMessages = () =>
-  q("UPDATE ai_actions SET input = CASE WHEN tool = 'send_message' OR tool LIKE 'youtube\\_%' THEN input - 'message' - 'also' ELSE input - 'also' END WHERE (input ? 'also' OR ((tool = 'send_message' OR tool LIKE 'youtube\\_%') AND input ? 'message')) AND (status NOT IN ('waiting','running') OR (status = 'waiting' AND expires_at < now()))");
+  q("UPDATE ai_actions SET input = CASE WHEN tool = 'send_message' OR tool LIKE 'youtube\\_%' THEN input - 'message' - 'also' - 'changes' ELSE input - 'also' - 'changes' END WHERE (input ?| '{also,changes}' OR ((tool = 'send_message' OR tool LIKE 'youtube\\_%') AND input ? 'message')) AND (status NOT IN ('waiting','running') OR (status = 'waiting' AND expires_at < now()))");
 
 export const cleanActions = () => q("DELETE FROM ai_actions WHERE created_at < now() - interval '90 days'");

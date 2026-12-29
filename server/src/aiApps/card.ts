@@ -4,8 +4,8 @@ import { one, q } from "../db.js";
 import { getPage } from "../facebook/pages.js";
 import { sameSecret } from "../sameSecret.js";
 import { randomToken, sha256 } from "../security.js";
-import { approvedInApp, decline, getAction, voidReplyCodes, type Action } from "./actions.js";
-import { onYouTube, platformOf, toolInfo, type ToolName } from "./catalog.js";
+import { approvedInApp, decline, getAction, voidReplyCodes, type Action, type Change } from "./actions.js";
+import { comparesPictures, onYouTube, platformOf, toolInfo, type ToolName } from "./catalog.js";
 import type { Caller, Connection } from "./connections.js";
 import { AiToolError } from "./facebook.js";
 import { mediaOf } from "./media.js";
@@ -21,8 +21,8 @@ import { InboxError } from "../inbox/sync.js";
  */
 
 /** Apps keep the page they once fetched, so a changed card gets a new address. Old ones still answer. */
-export const CARD_URI = "ui://page-manager/card-v2.html";
-export const OLD_CARD_URIS = ["ui://page-manager/card-v1.html"];
+export const CARD_URI = "ui://page-manager/card-v3.html";
+export const OLD_CARD_URIS = ["ui://page-manager/card-v1.html", "ui://page-manager/card-v2.html"];
 /** Points a tool at the card. The flat key is the older spelling, which some apps still read. */
 export const CARD_UI = { ui: { resourceUri: CARD_URI }, "ui/resourceUri": CARD_URI };
 export const CARD_META = "page-manager/card";
@@ -40,7 +40,11 @@ export interface Card {
   messages?: { who: string; text: string; at: string; mine: boolean }[];
   reply?: string;
   words?: string;
+  /** Old beside new. `words` says the same for a card page an app kept from before this. */
+  changes?: Change[];
   pictures?: string[];
+  /** What each picture is, when they are to be compared. */
+  captions?: string[];
   /** A line under the content that isn't a problem. */
   more?: string;
   until?: string | null;
@@ -99,11 +103,19 @@ const ASK: Partial<Record<ToolName, [title: string, yes: string]>> = {
   youtube_update_video: ["Change a YouTube video of", "Change video"],
   youtube_set_thumbnail: ["Change a YouTube thumbnail for", "Change thumbnail"],
   youtube_reply_to_comment: ["Reply to a YouTube comment for", "Send reply"],
+  youtube_update_channel: ["Change the YouTube channel of", "Change channel"],
+  youtube_set_banner: ["Change the YouTube banner of", "Change banner"],
+  update_page_picture: ["Change the picture of", "Change picture"],
+  update_page_cover: ["Change the cover of", "Change cover"],
+  update_page_details: ["Change the details of", "Change details"],
 };
 
 const PICTURE_SECONDS = 3600;
+/** The picture that is there now comes first, as people read. In the request the new one does. */
+const inOrder = ({ input: { media = [], before_at } }: Action) => (before_at === undefined ? media : [media[before_at]!, ...media.filter((_m, i) => i !== before_at)]);
 /** A video's own file can't be shown; its thumbnail can, and `thumbnail_at` says which of the files that is. */
 const withPictures = (a: Action) =>
+  comparesPictures(a.tool) ? inOrder(a) :
   ["publish_photo", "schedule_post", "update_video_thumbnail", "youtube_set_thumbnail"].includes(a.tool) ? (a.input.media ?? []) : typeof a.input.thumbnail_at === "number" ? (a.input.media ?? []).slice(a.input.thumbnail_at, a.input.thumbnail_at + 1) : [];
 
 /** Links to the pictures that wait, each to one file and for an hour. The bucket stays private. */
@@ -185,7 +197,10 @@ export async function cardOf(a: Action, caller: Caller, problem?: string): Promi
     const own = a.input.message ?? "";
     // For a change or a comment, what is there now comes first: the summary cuts the new text short, so that part is left out.
     const now = a.tool === "update_post" || a.tool === "reply_to_comment" ? before(a) : a.input.title ? `“${String(a.input.title)}”` : a.tool === "update_video_thumbnail" ? a.summary : "";
-    card.words = [now, own, a.input.also].filter(Boolean).join("\n\n");
+    if (a.input.changes) card.changes = a.input.changes;
+    if (a.input.before_at !== undefined) card.captions = ["Now", "New"];
+    const compared = a.input.changes?.map((c) => `${c.label}\nNow: ${c.before || "(empty)"}\nNew: ${c.after || "(empty)"}`).join("\n\n");
+    card.words = [now, own, a.input.also, compared, a.input.no_before].filter(Boolean).join("\n\n");
     card.pictures = await pictures(a, user.workspaceId);
     const missing = withPictures(a).length > card.pictures.length;
     if (typeof a.input.scheduled_for === "string") card.goesOut = a.input.scheduled_for;

@@ -5,6 +5,7 @@ import { getPageToken, type Page } from "../facebook/pages.js";
 import { videoOnPage } from "../facebook/thumbnails.js";
 import { timezoneFor } from "../pageSettings.js";
 import { postInsight } from "../studio/postStats.js";
+import type { Scope } from "./catalog.js";
 
 /** What AI apps read from Facebook and from the numbers already synced. Every id is checked to belong to the Page first. */
 
@@ -176,6 +177,7 @@ const NEEDED: Record<string, string> = {
   read_insights: "Read numbers",
 };
 const FOR_MESSAGES = { pages_messaging: "Read and reply to messages" };
+const FOR_BRANDING = { pages_manage_metadata: "Change the Page's cover, about text, description and website", business_management: "Change the Page's cover" };
 
 const day = (s?: number) => (s ? new Date(s * 1000).toISOString() : null);
 
@@ -193,10 +195,11 @@ export async function tokenStatus(page: Page) {
   }
 }
 
-export async function permissions(pageId: string, messages: boolean) {
+/** `scopes`: what the connection may do, which decides what the token needs. */
+export async function permissions(pageId: string, scopes: Scope[]) {
   const t = await inspectToken(await pageToken(pageId));
   if (!t?.scopes) return { page_id: pageId, known: false, detail: "Facebook didn't say which permissions this token has. A refused request will name the missing one." };
-  return { page_id: pageId, known: true, permissions: Object.entries({ ...NEEDED, ...(messages ? FOR_MESSAGES : {}) }).map(([permission, needed_for]) => ({ permission, granted: t.scopes!.includes(permission), needed_for })) };
+  return { page_id: pageId, known: true, permissions: Object.entries({ ...NEEDED, ...(scopes.includes("messages:read") ? FOR_MESSAGES : {}), ...(scopes.includes("pages:manage") ? FOR_BRANDING : {}) }).map(([permission, needed_for]) => ({ permission, granted: t.scopes!.includes(permission), needed_for })) };
 }
 
 // ---- Numbers -------------------------------------------------------------------------------------

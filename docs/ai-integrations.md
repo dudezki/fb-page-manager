@@ -14,6 +14,7 @@ Lets an AI app (ChatGPT, Claude) work with the Pages a super admin chose. It is 
 | Reading from Facebook | `server/src/aiApps/facebook.ts` |
 | Messenger: reading chats, replies that wait | `server/src/aiApps/messages.ts` |
 | YouTube: what each tool checks, asks and does, on top of `server/src/youtube` | `server/src/aiApps/youtube.ts` |
+| How a Page and a channel look: old beside new, and what changes it | `server/src/aiApps/branding.ts`, on top of `server/src/facebook/branding.ts` and `server/src/youtube/branding.ts` |
 | Large videos and images by signed link | `server/src/aiApps/uploads.ts` |
 | The question in the chat | `server/src/aiApps/question.ts` |
 | The approval card in the chat | `server/src/aiApps/card.ts` (what it shows, its code), `cardHtml.ts` (the page) |
@@ -56,7 +57,7 @@ With "Where you send replies" on "In the chat too" (off for every app until the 
 - What this rests on: the app showing the question to the person and not answering it itself. We can't see that from here. To not depend on it, leave replies on "Only in Page Manager".
 
 ## The card in the chat
-Apps that support [MCP Apps](https://modelcontextprotocol.io) (Claude, ChatGPT) can show what waits on a card with buttons. The page is `ui://page-manager/card-v2.html`; it loads nothing except the pictures that wait, through links to one file each that last an hour.
+Apps that support [MCP Apps](https://modelcontextprotocol.io) (Claude, ChatGPT) can show what waits on a card with buttons. The page is `ui://page-manager/card-v3.html`; it loads nothing except the pictures that wait, through links to one file each that last an hour.
 
 - **Posts**: the card follows "Where you approve posts". Deleting has no card.
 - **Replies**: only with "Where you send replies" on "In the chat too" and after a passed card test. An app that can ask shows its question instead.
@@ -72,7 +73,7 @@ A first pass also puts replies back to "Only in Page Manager": the app reports o
 
 The test shows that the card works in that app, and catches an app that openly shows the code to its AI. It relies on the AI answering truthfully, so it is a check and not proof. To not depend on it, leave replies on "Only in Page Manager".
 
-After the page changes, give it a new address (`card-v2`): apps keep a copy. An app that was connected before the card existed has to refresh its tool list, or connect again.
+After the page changes, give it a new address (`card-v3`): apps keep a copy, so earlier addresses still answer (`OLD_CARD_URIS`). An app that was connected before the card existed has to refresh its tool list, or connect again.
 
 ## Permissions
 `pages:read` (always), `pages:publish`, `pages:manage`, `messages:read`, `messages:send` (needs `messages:read`), `pages:delete`, `youtube:read`, and `youtube:publish`, `youtube:manage`, `youtube:delete` (which need `youtube:read`). YouTube's are never ticked beforehand, are offered only where YouTube is switched on, and an app connected earlier has none of them until they are turned on. Each call checks: the token, the connection isn't revoked, the person is still an active super admin, the workspace isn't suspended, the permission, the tool's own switch, and the Page. Tokens are stored as hashes; access lasts 1 hour, refresh 60 days and changes on each use. A code or an old refresh token used twice ends the connection.
@@ -84,9 +85,9 @@ The tools call the same functions as the app's own screens, so the channel, its 
 
 | Permission | Tools |
 |---|---|
-| Read YouTube | `youtube_get_channel`, `youtube_list_videos`, `youtube_get_video`, `youtube_get_analytics`, `youtube_get_comments`, `youtube_get_upload_status` |
+| Read YouTube | `youtube_get_channel`, `youtube_list_videos`, `youtube_get_video`, `youtube_get_analytics`, `youtube_get_comments`, `youtube_get_upload_status`, `youtube_get_channel_settings` |
 | Publish to YouTube | `youtube_publish_video`, `youtube_retry_upload`, `youtube_cancel_upload` |
-| Manage YouTube | `youtube_update_video`, `youtube_set_thumbnail`, `youtube_reply_to_comment` |
+| Manage YouTube | `youtube_update_video`, `youtube_set_thumbnail`, `youtube_reply_to_comment`, `youtube_update_channel`, `youtube_set_banner` |
 | Delete from YouTube | `youtube_delete_video`, approved in Page Manager only |
 
 - **`youtube_publish_video`** with `video_id` sends a video that is on the Page, from the original while it is kept or else Facebook's copy. With `upload_id` it sends a movie from Uploads to **YouTube only**. That movie stays in Uploads and can still be posted on Facebook. What was approved is one file: replaced before its turn, it isn't sent.
@@ -95,6 +96,24 @@ The tools call the same functions as the app's own screens, so the channel, its 
 - What YouTube told us (titles, comments) is kept only while a request waits, because YouTube limits how long it may be stored.
 - The channel must have given the wider access (`YOUTUBE_ACCESS=full`) for changes, comments and analytics.
 
+## How a Page and a channel look
+| Tool | Permission | Changes | The Page token needs |
+|---|---|---|---|
+| `get_page_branding` | Read | – | |
+| `update_page_picture` | Manage | Profile picture | |
+| `update_page_cover` | Manage | Cover photo | `pages_manage_metadata`, `business_management` |
+| `update_page_details` | Manage | About, description, website | `pages_manage_metadata` |
+| `youtube_get_channel_settings` | Read YouTube | – | |
+| `youtube_update_channel` | Manage YouTube | Description, keywords, country, language | |
+| `youtube_set_banner` | Manage YouTube | Banner: 16:9, at least 2048 x 1152, up to 6 MB | |
+
+- **Old beside new.** Preparing a change reads what is there now. Words travel as `input.changes`; the old picture is copied beside the new one (`input.before_at`). The card, the approval in Page Manager and the tool's own answer show both. Both are dropped once the request is answered. If the old picture can't be loaded, the request says so.
+- **A missing permission is named** before anything is prepared, with how to fix it: a new Page token in Settings. `check_page_permissions` lists it too, for apps that may manage. When Facebook won't say what the token has, its refusal names the likely ones.
+- **YouTube clears every channel setting left out of a change.** So all of them are read again just before and sent back with the change, and a change made meanwhile stays. The change is for the channel that was approved: with another one connected since, nothing happens. YouTube also sets a language when there is none, so the request shows that as a change.
+- **The cover** goes up as an unpublished photo first, then becomes the cover. Refused, that photo is deleted again.
+- **After a change it is read back.** What doesn't show yet is said in the result, not called done.
+- **Not possible through the APIs:** a Page's name and username; a channel's name, handle and picture. The two read tools return the link to where a person can change them.
+
 ## Files
 ChatGPT passes a file as a temporary link (`openai/fileParams`). The server downloads it at once: https only, public addresses only (checked when connecting, against DNS tricks), up to 3 redirects, type read from the bytes. JPEG or PNG up to 10 MB; MP4 up to 100 MB. Kept in the private bucket under `ai-media/`, deleted once posted or declined, or after 24 hours. A video becomes a movie in Uploads when it is approved: its copy goes once Facebook has it, and stays there to retry or delete if the post failed. For larger videos, upload in Page Manager and use `list_uploads` with `upload_id`, or:
 
@@ -102,7 +121,7 @@ ChatGPT passes a file as a temporary link (`openai/fileParams`). The server down
 2. The app sends the file there itself. An app that can't send files can't use this.
 3. `finish_upload` checks the size, type and first bytes, makes the movie in Uploads and returns its `upload_id`. An image becomes no movie: it gets an `image_id`. Nothing is published.
 
-Images are for apps that can't pass a file from the conversation, such as Claude Code. `publish_photo` and `schedule_post` take `image_ids`; `publish_video` and `publish_reel` take `thumbnail_id`; `update_video_thumbnail` and `youtube_set_thumbnail` take `image_id`. An image works for 23 hours, for the connection and Page it was sent for. Each request gets its own copy when it is prepared, because the link still works then: what the person approves can't be swapped, and one image can serve several requests. Thumbnails belong to managing, so an app that may only manage can send images, but no videos.
+Images are for apps that can't pass a file from the conversation, such as Claude Code. `publish_photo` and `schedule_post` take `image_ids`; `publish_video` and `publish_reel` take `thumbnail_id`; `update_video_thumbnail`, `youtube_set_thumbnail`, `youtube_set_banner`, `update_page_picture` and `update_page_cover` take `image_id`. An image works for 23 hours, for the connection and Page it was sent for. Each request gets its own copy when it is prepared, because the link still works then: what the person approves can't be swapped, and one image can serve several requests. Thumbnails belong to managing, so an app that may only manage can send images, but no videos.
 
 `finish_upload` can be called again with the same `transfer_id`; one file never becomes two movies. On 2026-12-28 Claude showed an empty error for it, and that call had never reached Vercel: neither its request log nor ours has it. If storage or the database doesn't answer, the tool says so and says to call again.
 
@@ -113,11 +132,12 @@ A file nobody finished, and every image, is deleted after a day.
 - **Who reacted**: totals by type only.
 - **Editing posts**: only ones this app published.
 - **Names on comments**: some are withheld.
+- **A Page's name and username**: only on Facebook.
 
 ## Setup
 No new variable is required. `APP_URL` must be the public address (it is the sign-in server's identity). Optional: `AI_CLIENT_HOSTS`, the hosts of AI apps that may connect (default `chatgpt.com,claude.ai`).
 
-Facebook permissions on each Page token: `pages_show_list`, `pages_read_engagement`, `pages_read_user_content`, `pages_manage_posts`, `pages_manage_engagement`, `read_insights`; for messages also `pages_messaging`.
+Facebook permissions on each Page token: `pages_show_list`, `pages_read_engagement`, `pages_read_user_content`, `pages_manage_posts`, `pages_manage_engagement`, `read_insights`; for messages also `pages_messaging`; for the cover and details `pages_manage_metadata`, and for the cover `business_management`. A Page whose token lacks one needs a new token in Settings.
 
 One migration adds five tables (`ai_connections`, `ai_auth_codes`, `ai_tokens`, `ai_actions`, `ai_media`) and changes none.
 

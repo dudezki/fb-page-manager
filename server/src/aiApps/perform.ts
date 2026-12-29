@@ -18,6 +18,7 @@ import { claim, finish, getAction, note, type Action } from "./actions.js";
 import { AiToolError, commentOnPage, onPage, pageToken } from "./facebook.js";
 import { sendReply } from "./messages.js";
 import { onYouTube } from "./catalog.js";
+import { BRANDING_WORK } from "./branding.js";
 import { YOUTUBE_WORK } from "./youtube.js";
 import { handOver, mediaBytes, MediaError, mediaOf } from "./media.js";
 
@@ -162,6 +163,7 @@ const WORK: Partial<Record<Action["tool"], Work>> = {
   },
   send_message: sendReply,
   ...YOUTUBE_WORK,
+  ...BRANDING_WORK,
 };
 
 export async function hideComment(pageId: string, id: string, hidden: boolean) {

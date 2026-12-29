@@ -82,6 +82,16 @@ export async function keep(c: Connection, kind: "image" | "video", bytes: Buffer
   return fromRow(r!);
 }
 
+/** A copy of the picture that is there now, to show beside the new one. Null when it can't be had: that never stops a change. */
+export async function pictureNow(c: Connection, address: string): Promise<Media | null> {
+  try {
+    return await saveMedia(c, "image", address);
+  } catch (e) {
+    console.warn("[ai apps] no copy of the current picture:", e instanceof Error ? e.message : e);
+    return null;
+  }
+}
+
 /** Files of one workspace, in the order asked for. Throws when one is gone. */
 export async function mediaOf(workspaceId: string, ids: string[]): Promise<Media[]> {
   const rows = (await q<Record<string, unknown>>("SELECT * FROM ai_media WHERE id = ANY($1::uuid[]) AND workspace_id = $2 AND expires_at > now()", [ids, workspaceId])).map(fromRow);
