@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useSkeleton } from "../../composables/useSkeleton";
-import { duration, num } from "../../format";
-import { instagramApi, postTitle, type AccountPost, type AccountPosts, type Rights } from "../../lib/instagramApi";
+import { duration, num, whenShort } from "../../format";
+import { instagramApi, plannedPage, postTitle, type AccountPost, type AccountPosts, type PlannedPost, type Rights } from "../../lib/instagramApi";
 import { matches, wordsOf } from "../../lib/search";
 import { useAppStore } from "../../stores/app";
+import { useInstagramStore } from "../../stores/instagram";
 import EmptyState from "../EmptyState.vue";
 import FacebookIcon from "../FacebookIcon.vue";
 import Icon, { type IconName } from "../Icon.vue";
@@ -23,8 +24,8 @@ import InstagramPostDrawer from "./InstagramPostDrawer.vue";
  * comments are turned on or off and it can be deleted. A list or masonry cards, by the same choice as the other places.
  * Super admin only: the host shows this where the Page has an account, and draws the chips and the search box.
  */
-const props = defineProps<{ query: string; type: "all" | "reels" | "photos" }>();
-const emit = defineEmits<{ clear: [] }>();
+const props = defineProps<{ query: string; type: "all" | "reels" | "photos"; /** Videos that wait for their time on Instagram, soonest first, already narrowed to the search. */ planned: PlannedPost[] }>();
+const emit = defineEmits<{ clear: []; /** One was sent early, so what waits has changed. */ sent: [] }>();
 const store = useAppStore();
 const page = computed(() => store.selectedPage);
 
@@ -106,6 +107,76 @@ watch([narrowed, () => props.type, () => fresh.value], () => narrowed.value && !
 // Another type deals the cards again, which would cut a playing video off.
 watch(() => props.type, () => (playingId.value = null));
 
+// ---- Waiting for their time: on top, with Post now (as on the Facebook side, Figma 71) --------------------
+/** Sent from here just now. The server uploads it in the background, so it keeps its place until Instagram has it. */
+const sending = ref<PlannedPost[]>([]);
+const problems = ref<Record<string, string>>({});
+const waiting = computed(() => {
+  if (props.type === "photos") return [];
+  const mine = new Set(sending.value.map((p) => p.id));
+  return [...sending.value, ...props.planned.filter((p) => !mine.has(p.id))];
+});
+const HELD = { reconnect: "Reconnect the Page", off: "Instagram is switched off", limit: "Daily limit reached" } as const;
+const now = ref(Date.now());
+const clock = setInterval(() => (now.value = Date.now()), 20_000);
+onBeforeUnmount(() => clearInterval(clock));
+const isSending = (p: PlannedPost) => sending.value.some((x) => x.id === p.id);
+/** "held": nothing to press, because the server wouldn't send it, or it is going up by itself. One that failed on its way can be tried again. */
+const stateOf = (p: PlannedPost) => (isSending(p) ? (problems.value[p.id] ? "ready" : "posting") : p.problem || Date.parse(p.publishAt) <= now.value ? "held" : "ready");
+const note = (p: PlannedPost) => (isSending(p) ? (problems.value[p.id] ? "Not posted" : "Sending to Instagram") : p.problem ? `${HELD[p.problem]} · ${whenShort(p.publishAt)}` : `Goes live ${whenShort(p.publishAt)}`);
+/** What the question is about, still drawn while it closes. */
+const postAsk = ref<PlannedPost | null>(null);
+const postOpen = ref(false);
+const busy = ref(false);
+function askPost(p: PlannedPost) {
+  postAsk.value = p;
+  postOpen.value = true;
+}
+const uploads = useInstagramStore();
+async function postNow() {
+  const p = postAsk.value;
+  const pageId = page.value?.id;
+  if (!p || !pageId || busy.value) return;
+  const again = isSending(p);
+  const { videoId, batchId } = p.video;
+  busy.value = true;
+  try {
+    if (videoId) await (again ? instagramApi.retryVideo({ pageId, videoId }) : instagramApi.change({ pageId, videoId }, { publishAt: null }));
+    else await (again ? instagramApi.retry(batchId!) : instagramApi.changeMovie(batchId!, { publishAt: null }));
+    delete problems.value[p.id];
+    if (!again && page.value?.id === pageId) sending.value = [...sending.value, p];
+    void uploads.check();
+    emit("sent");
+  } catch (e) {
+    problems.value[p.id] = e instanceof Error ? e.message : String(e);
+  } finally {
+    busy.value = false;
+    postOpen.value = false;
+  }
+}
+watch(
+  () => uploads.uploads,
+  (list) => {
+    for (const p of [...sending.value]) {
+      const u = list.find((x) => x.id === p.id);
+      if (u?.status === "done") {
+        sending.value = sending.value.filter((x) => x.id !== p.id);
+        void addNewest();
+      } else if (u && ["failed", "refused", "cancelled"].includes(u.status)) problems.value[p.id] = u.error ?? "It didn’t go up. Open it to see why.";
+    }
+  },
+);
+/** The Reel that just went up, put on top without emptying the list. */
+async function addNewest() {
+  const id = page.value?.id;
+  const mine = run;
+  const r = id ? await instagramApi.posts(id).catch(() => null) : null;
+  if (!r || mine !== run) return;
+  const have = new Set(posts.value.map((p) => p.id));
+  posts.value = [...r.posts.filter((p) => !have.has(p.id)), ...posts.value];
+  if (r.account) account.value = r.account;
+}
+
 // ---- Layout: the same choice as the other places, remembered on this device ------------------------------
 type Layout = "list" | "cards";
 const LAYOUTS: { v: Layout; l: string; icon: IconName }[] = [
@@ -132,8 +203,8 @@ watch(
   { flush: "post" },
 );
 const columns = computed(() => {
-  const out: AccountPost[][] = Array.from({ length: cols.value }, () => []);
-  shown.value.forEach((p, i) => out[i % cols.value]!.push(p));
+  const out: (AccountPost | PlannedPost)[][] = Array.from({ length: cols.value }, () => []);
+  [...waiting.value, ...shown.value].forEach((p, i) => out[i % cols.value]!.push(p));
   return out;
 });
 /** Reels stand upright; a photo keeps its own shape, known once its picture is here. */
@@ -217,7 +288,7 @@ onBeforeUnmount(() => {
   gridObserver?.disconnect();
   clearTimeout(goneTimer);
 });
-watch(() => page.value?.id, () => void load(), { immediate: true });
+watch(() => page.value?.id, () => ((sending.value = []), (problems.value = {}), (postOpen.value = false), void load()), { immediate: true });
 
 const checked = computed(() => `${posts.value.length.toLocaleString()} ${posts.value.length === 1 ? "post" : "posts"}`);
 const matchCount = computed(() => `${shown.value.length.toLocaleString()} ${shown.value.length === 1 ? "match" : "matches"}`);
@@ -285,7 +356,7 @@ const COLS = computed(() =>
         <RouterLink :to="settingsTo" class="inline-flex items-center font-medium text-accent hover:underline max-md:min-h-[44px]">Open Settings</RouterLink>
       </p>
 
-      <template v-if="shown.length && layout === 'list'">
+      <template v-if="(shown.length || waiting.length) && layout === 'list'">
         <div class="hidden border-b border-line py-2 text-cap text-fg-3" :class="COLS" aria-hidden="true">
           <span />
           <span>Post</span>
@@ -296,6 +367,23 @@ const COLS = computed(() =>
           <span />
         </div>
         <ul>
+          <!-- Waiting for their time: on top, soonest first, as on the Facebook side. -->
+          <li v-for="p in waiting" :key="p.id" class="relative items-center gap-4 border-b border-line py-2.5 hover:bg-surface max-md:flex max-md:flex-wrap max-md:gap-3 md:grid md:grid-cols-[56px_minmax(0,1fr)_auto]">
+            <span class="grid h-[70px] w-14 shrink-0 place-items-center overflow-hidden rounded-md bg-raised text-fg-3">
+              <img v-if="p.video.thumbnail" :src="p.video.thumbnail" alt="" loading="lazy" referrerpolicy="no-referrer" class="size-full object-cover" />
+              <Icon v-else name="image" />
+            </span>
+            <div class="min-w-0 flex-1">
+              <RouterLink :to="plannedPage(p.video)" class="block truncate text-small font-medium text-fg outline-offset-2 after:absolute after:inset-0 after:content-[''] max-md:line-clamp-2 max-md:text-body max-md:whitespace-normal max-md:wrap-anywhere">{{ p.video.title }}</RouterLink>
+              <p class="tnum mt-0.5 text-cap font-medium text-warn">{{ note(p) }}</p>
+              <p v-if="problems[p.id]" role="alert" class="mt-0.5 text-cap text-bad">{{ problems[p.id] }}</p>
+            </div>
+            <div class="relative z-10 flex shrink-0 items-center gap-4 pr-2 max-md:w-full max-md:justify-between max-md:pr-0">
+              <span class="scheduled-tag"><Icon name="clock" :size="14" /> Scheduled</span>
+                <p v-if="stateOf(p) === 'posting'" class="flex h-8 items-center gap-2 text-small text-fg-2" role="status"><span class="spinner" aria-hidden="true" /> Posting…</p>
+                <button v-else-if="stateOf(p) === 'ready'" type="button" class="btn btn-secondary h-8 text-small max-md:h-[44px]" :disabled="busy" aria-haspopup="dialog" :aria-label="`${problems[p.id] ? 'Try again' : 'Post now'}: ${p.video.title}`" @click="askPost(p)">{{ problems[p.id] ? "Try again" : "Post now" }}</button>
+            </div>
+          </li>
           <li v-for="p in shown" :key="p.id" class="group relative border-b border-line py-2.5 hover:bg-surface max-md:flex max-md:gap-3" :class="COLS">
             <span class="relative block h-[70px] w-14 shrink-0 overflow-hidden rounded-md bg-raised">
               <img v-if="p.thumbnail" :src="p.thumbnail" alt="" loading="lazy" referrerpolicy="no-referrer" class="size-full object-cover" />
@@ -332,9 +420,28 @@ const COLS = computed(() =>
       </template>
 
       <!-- Masonry cards, as on the Facebook side (Figma 74): the picture is the card and its details lie over its foot. -->
-      <div v-else-if="shown.length" ref="gridEl" role="list" class="fade-in flex items-start gap-4 max-md:gap-2.5">
+      <div v-else-if="shown.length || waiting.length" ref="gridEl" role="list" class="fade-in flex items-start gap-4 max-md:gap-2.5">
         <div v-for="(col, ci) in columns" :key="ci" role="presentation" class="flex min-w-0 flex-1 flex-col gap-4 max-md:gap-2.5">
-          <article v-for="p in col" :key="p.id" role="listitem" class="panel relative">
+          <template v-for="p in col" :key="p.id">
+          <article v-if="'publishAt' in p" role="listitem" class="panel relative">
+            <div class="relative w-full overflow-hidden rounded-[9px] bg-black" :class="problems[p.id] ? 'min-h-72' : 'min-h-[204px]'" :style="{ aspectRatio: p.video.format === 'video' ? 16 / 9 : 9 / 16 }">
+              <img v-if="p.video.thumbnail" :src="p.video.thumbnail" alt="" loading="lazy" referrerpolicy="no-referrer" class="absolute inset-0 size-full object-cover" />
+              <span v-else class="absolute inset-x-0 top-1/4 flex flex-col items-center gap-1 text-cap text-fg-3"><Icon name="image" /> No picture</span>
+              <RouterLink :to="plannedPage(p.video)" tabindex="-1" aria-hidden="true" class="absolute inset-0" />
+              <span class="scheduled-tag pointer-events-none absolute top-2 left-2"><Icon name="clock" :size="14" /> Scheduled</span>
+              <div class="pointer-events-none absolute inset-x-0 bottom-0 bg-linear-to-t from-black/85 via-black/55 via-60% to-transparent px-3 pt-10 pb-2.5 max-md:px-2.5">
+                <p class="text-body font-medium text-white"><RouterLink :to="plannedPage(p.video)" class="pointer-events-auto line-clamp-2 wrap-anywhere hover:underline">{{ p.video.title }}</RouterLink></p>
+                <p class="tnum mt-0.5 text-cap font-medium text-warn">{{ note(p) }}</p>
+                <p v-if="problems[p.id]" role="alert" class="mt-0.5 text-cap text-bad wrap-anywhere">{{ problems[p.id] }}</p>
+                <div class="mt-1.5 flex items-center gap-3 text-cap text-fg-2">
+                <span v-if="p.video.durationSec !== null" class="tnum">{{ duration(p.video.durationSec) }}</span>
+                <p v-if="stateOf(p) === 'posting'" class="ml-auto flex h-8 items-center gap-2 max-md:h-[44px]" role="status"><span class="spinner" aria-hidden="true" /> Posting…</p>
+                <button v-else-if="stateOf(p) === 'ready'" type="button" class="btn btn-secondary pointer-events-auto ml-auto h-8 text-small max-md:h-[44px]" :disabled="busy" aria-haspopup="dialog" :aria-label="`${problems[p.id] ? 'Try again' : 'Post now'}: ${p.video.title}`" @click="askPost(p)">{{ problems[p.id] ? "Try again" : "Post now" }}</button>
+                </div>
+              </div>
+            </div>
+          </article>
+          <article v-else role="listitem" class="panel relative">
             <div class="relative min-h-[168px] w-full overflow-hidden rounded-[9px] bg-black" :style="{ aspectRatio: shapeOf(p) }">
               <img v-if="p.thumbnail" :src="p.thumbnail" alt="" loading="lazy" referrerpolicy="no-referrer" class="absolute inset-0 size-full object-cover" @load="onShape(p, $event)" />
               <span v-else class="absolute inset-x-0 top-1/4 flex flex-col items-center gap-1 text-cap text-fg-3"><Icon name="image" /> No picture</span>
@@ -374,6 +481,7 @@ const COLS = computed(() =>
               </div>
             </div>
           </article>
+          </template>
         </div>
       </div>
 
@@ -387,7 +495,7 @@ const COLS = computed(() =>
       <EmptyState v-else graphic="images" title="No posts on this account yet" text="Reels you also post to Instagram will appear here." />
 
       <p v-if="moreFailed && shown.length" role="alert" class="mt-3 text-center text-small text-bad">{{ error }}</p>
-      <div v-if="next && shown.length && !searching" class="mt-4 flex justify-center">
+      <div v-if="next && (shown.length || waiting.length) && !searching" class="mt-4 flex justify-center">
         <button type="button" class="btn btn-secondary max-md:h-[44px]" :disabled="loading" @click="load(true)">{{ loading ? "Loading…" : moreFailed ? "Try again" : "Load more" }}</button>
       </div>
 
@@ -417,6 +525,19 @@ const COLS = computed(() =>
       @remove="askDelete"
     />
     <VideoDialog v-if="dialogFor && page" :key="dialogFor.id" :page-id="page.id" :video-id="dialogFor.id" :label="postTitle(dialogFor)" :length-sec="dialogFor.durationSec" :thumbnail="dialogFor.thumbnail" :load="playLink(dialogFor)" @close="dialogFor = null" />
+
+    <Modal :open="postOpen" :title="postAsk ? `Post “${postAsk.video.title}” to Instagram now?` : ''" width="440px" :locked="busy" @close="postOpen = false">
+      <template #default="{ titleId }">
+        <div v-if="postAsk" class="p-5">
+          <h2 :id="titleId" class="text-section font-semibold wrap-anywhere">Post “{{ postAsk.video.title }}” to Instagram now?</h2>
+          <p class="mt-2 text-small text-fg-2">It goes up on @{{ account?.username }} right away<template v-if="!isSending(postAsk)"> instead of {{ whenShort(postAsk.publishAt) }}</template>.</p>
+          <div class="mt-5 flex justify-end gap-2 max-md:[&>button]:min-h-[44px] max-md:[&>button]:flex-1">
+            <button type="button" class="btn btn-secondary" data-autofocus :disabled="busy" @click="postOpen = false">Cancel</button>
+            <button type="button" class="btn btn-primary" :disabled="busy" @click="postNow">Post now</button>
+          </div>
+        </div>
+      </template>
+    </Modal>
 
     <!-- The button names what goes. No extra checkbox. -->
     <Modal :open="!!asking" :title="goner ? `Delete this ${nameOf(goner)} from Instagram?` : ''" width="440px" :locked="deleting" @close="asking = null">

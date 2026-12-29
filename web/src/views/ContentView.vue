@@ -348,7 +348,7 @@ const removed = (id: string) => (posts.value = posts.value.filter((p) => p.id !=
   <!-- Movies can be uploaded before a Page is connected, so their list still shows. -->
   <NoPage v-if="!page && store.isOwner && (fromFacebook || type === 'photos')" />
   <YouTubeVideosPane v-else-if="onYouTube" :type="type === 'videos' || type === 'shorts' ? type : 'all'" :query="search" @clear="clearSearch" />
-  <InstagramPostsPane v-else-if="onInstagram" :type="type === 'reels' || type === 'photos' ? type : 'all'" :query="search" @clear="clearSearch" />
+  <InstagramPostsPane v-else-if="onInstagram" :type="type === 'reels' || type === 'photos' ? type : 'all'" :query="search" :planned="foundPlanned" @clear="clearSearch" @sent="planned.load" />
   <PhotosPane v-else-if="type === 'photos' && !bare" :key="`photos-${status}`" :status="status" :posts="foundPosts" :loaded="postsLoaded" :query="search.trim()" @clear="clearSearch" @deleted="removed" @error="error = $event" />
   <ThumbnailResultsPane v-else-if="type === 'thumbnails'" />
   <PublishedPane v-else-if="fromFacebook" :type="type as 'all' | 'videos' | 'reels'" :posts="posts" :posts-loaded="postsLoaded" :query="search" @nothing="nothingPublished = $event" @clear="clearSearch" />
