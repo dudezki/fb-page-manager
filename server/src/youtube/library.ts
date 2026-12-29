@@ -177,6 +177,24 @@ export async function changeChannelVideo(pageId: string, videoId: string, to: Vi
   return { title: to.title, description: to.description, tags: to.tags ?? held.snippet.tags ?? [], visibility: to.visibility, publishAt: publishTime(held, to), madeForKids: to.madeForKids ?? held.status.selfDeclaredMadeForKids ?? null, syntheticMedia: to.syntheticMedia ?? held.status.containsSyntheticMedia ?? null, canChange: true, canReconnect: false };
 }
 
+/**
+ * Turns a video that waits for its time public now. Its words and answers stay as YouTube holds them at this moment.
+ * One that went public by itself meanwhile is already what was asked for.
+ */
+export async function publishChannelVideoNow(pageId: string, videoId: string): Promise<void> {
+  const { twin, access, held } = await heldOwn(pageId, videoId);
+  if (held.visibility !== "public") {
+    if (held.visibility !== "private" || !held.publishAt) throw new YouTubeError("This video is no longer scheduled. Reload the list.", 409);
+    if (!twin.access.manage) throw new YouTubeError(NO_ACCESS, 409);
+    try {
+      await changeVideo(access, videoId, held, { title: held.title, description: held.description, visibility: "public" });
+    } catch (e) {
+      return changeRefusal(e, "change");
+    }
+  }
+  await q("UPDATE youtube_uploads SET publish_at = NULL WHERE workspace_id = $1 AND channel_ref = $2 AND youtube_id = $3", [currentWorkspace(), twin.ref, videoId]);
+}
+
 /** AI's rewrite of a channel video's words, for the drawer to show against the old ones. Changes nothing on YouTube. */
 export async function rewriteChannelVideoWords(pageId: string, videoId: string, ask: RewriteAsk, stop?: AbortSignal): Promise<Rewritten> {
   const { twin } = await heldOwn(pageId, videoId);

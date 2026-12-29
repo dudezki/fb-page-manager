@@ -5,13 +5,14 @@ import { blobBase64 } from "../../lib/cropImage";
 import ArtworkDrawer, { type ArtworkHost } from "../ArtworkDrawer.vue";
 import ThumbnailMaker from "../ThumbnailMaker.vue";
 import { useSkeleton } from "../../composables/useSkeleton";
-import { duration, num } from "../../format";
+import { duration, num, whenShort } from "../../format";
 import { matches, wordsOf } from "../../lib/search";
 import { loadStill, STILL_COUNT, stillPreview } from "../../lib/youtubeStills";
 import { youtubeApi, type ChannelSummary, type ChannelVideo, type ChannelVideoDetails } from "../../lib/youtubeApi";
 import { useAppStore } from "../../stores/app";
 import EmptyState from "../EmptyState.vue";
 import Icon, { type IconName } from "../Icon.vue";
+import Modal from "../Modal.vue";
 import SkeletonRegion from "../SkeletonRegion.vue";
 import StatusBar from "../StatusBar.vue";
 import YouTubeDialog from "../YouTubeDialog.vue";
@@ -189,7 +190,34 @@ const day = (iso: string | null) => {
 const dateTime = (iso: string) => `${day(iso)}, ${new Date(iso).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`;
 /** Hours too, for long videos. */
 const length = (sec: number | null) => (sec === null ? "" : sec >= 3600 ? `${Math.floor(sec / 3600)}:${duration(sec % 3600).padStart(5, "0")}` : duration(sec));
-const isScheduled = (v: ChannelVideo) => !!v.publishAt && Date.parse(v.publishAt) > Date.now() && v.visibility === "private";
+const isScheduled = (v: ChannelVideo) => !!v.publishAt && Date.parse(v.publishAt) > Date.now() && v.visibility === "private" && v.state !== "failed" && v.state !== "rejected";
+// ---- Post now, as on the Facebook side (Figma 71): a video that waits for its time goes public at once ------
+/** The video the question is about (kept while the dialog closes), the one being posted, and why each was refused. */
+const asking = ref<ChannelVideo | null>(null);
+const askOpen = ref(false);
+const posting = ref<string | null>(null);
+const refused = ref<Record<string, string>>({});
+const postLabel = (v: ChannelVideo) => (posting.value === v.id ? "Posting…" : refused.value[v.id] ? "Try again" : "Post now");
+function askPost(v: ChannelVideo) {
+  asking.value = v;
+  askOpen.value = true;
+}
+async function postNow() {
+  const v = asking.value;
+  if (!v || posting.value || !page.value) return;
+  askOpen.value = false;
+  posting.value = v.id;
+  delete refused.value[v.id];
+  try {
+    await youtubeApi.publishNow(page.value.id, v.id);
+    videos.value = videos.value.map((x) => (x.id === v.id ? { ...x, visibility: "public", publishAt: null, publishedAt: new Date().toISOString() } : x));
+    say(v.id, "Posted on YouTube");
+  } catch (e) {
+    refused.value[v.id] = e instanceof Error ? e.message : String(e);
+  } finally {
+    posting.value = null;
+  }
+}
 /** YouTube gives no number: likes hidden, comments off, or not live yet. */
 const figure = (n: number | null) => (n === null ? "–" : num(n));
 // ---- Thumbnails: an image, or a frame where the app can reach the video ----------------------------------
@@ -471,7 +499,9 @@ const COLS = "md:grid md:grid-cols-[88px_minmax(0,1fr)_72px_72px] lg:grid-cols-[
               <p v-if="numbersLine(v)" class="tnum mt-1 text-small text-fg-3 md:hidden">{{ numbersLine(v) }}</p>
               <p v-if="mark(v)" class="mt-1 truncate text-cap max-md:text-small max-md:whitespace-normal xl:hidden" :class="mark(v)!.tone">{{ mark(v)!.text }}</p>
               <p v-if="done?.id === v.id" class="mt-1 text-cap text-ok" role="status">{{ done.text }}</p>
+              <p v-if="refused[v.id]" class="mt-1 text-cap text-bad" role="alert">{{ refused[v.id] }}</p>
               <div class="relative z-10 mt-2 flex flex-wrap gap-1.5 md:hidden">
+                <button v-if="isScheduled(v)" type="button" class="btn btn-secondary h-8 text-small max-md:h-[44px]" :disabled="!!posting" aria-haspopup="dialog" :aria-label="`${refused[v.id] ? 'Try again' : 'Post now'}: ${v.title}`" @click="askPost(v)"><span v-if="posting === v.id" class="spinner" aria-hidden="true" />{{ postLabel(v) }}</button>
                 <button type="button" class="btn btn-secondary h-8 text-small max-md:h-[44px]" aria-haspopup="dialog" :aria-label="`Edit ${v.title} on YouTube`" @click="editing = v"><Icon name="edit" /> Edit</button>
                 <button type="button" class="btn btn-secondary h-8 text-small max-md:h-[44px]" aria-haspopup="dialog" :aria-label="`Generate artwork for ${v.title}`" @click="openArt(v)"><Icon name="sparkles" /> Generate</button>
                 <button type="button" class="btn btn-secondary h-8 text-small max-md:h-[44px]" aria-haspopup="dialog" :aria-label="`Upload a thumbnail for ${v.title}`" @click="chooseImage(v)"><Icon name="upload" /> Upload</button>
@@ -481,10 +511,13 @@ const COLS = "md:grid md:grid-cols-[88px_minmax(0,1fr)_72px_72px] lg:grid-cols-[
             </div>
             <span class="truncate text-cap max-xl:hidden" :class="mark(v)?.tone">{{ mark(v)?.text }}</span>
             <span class="tnum text-small text-fg max-xl:hidden">{{ isScheduled(v) ? "–" : day(v.publishedAt) }}</span>
+            <!-- Not out yet, so no numbers: the Facebook link moves there and leaves the row's end to Post now. -->
+            <template v-if="!isScheduled(v)">
             <span class="tnum text-right text-small max-md:hidden" :class="v.views === null ? 'text-fg-3' : 'text-fg'">{{ figure(v.views) }}</span>
             <span class="tnum text-right text-small max-lg:hidden" :class="v.likes === null ? 'text-fg-3' : 'text-fg'">{{ figure(v.likes) }}</span>
             <span class="tnum text-right text-small max-lg:hidden" :class="v.comments === null ? 'text-fg-3' : 'text-fg'">{{ figure(v.comments) }}</span>
-            <span class="flex justify-end max-md:absolute max-md:top-2 max-md:right-2">
+            </template>
+            <span class="flex justify-end max-md:absolute max-md:top-2 max-md:right-2" :class="isScheduled(v) && 'lg:col-span-3'">
               <component
                 :is="facebookTo(v)!.is"
                 v-if="facebookTo(v)"
@@ -500,12 +533,21 @@ const COLS = "md:grid md:grid-cols-[88px_minmax(0,1fr)_72px_72px] lg:grid-cols-[
               </component>
             </span>
             <!-- With a mouse the tools lie over the row's right edge and wait for hover or keyboard focus. Touch screens of that width keep them visible. -->
-            <div class="absolute inset-y-0 right-0 z-10 flex items-center gap-1.5 bg-[linear-gradient(to_right,transparent,var(--color-surface)_2.5rem)] pr-2 pl-14 transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100 max-md:hidden hoverable:opacity-0" :class="drawerId === v.id && 'opacity-100!'">
+            <div
+              class="absolute inset-y-0 right-0 z-10 flex items-center gap-1.5 pr-2 max-md:hidden"
+              :class="[
+                isScheduled(v)
+                  ? 'hoverable:not-group-hover:not-group-focus-within:[&>:not([data-post-now])]:hidden group-hover:bg-surface group-focus-within:bg-surface'
+                  : 'bg-[linear-gradient(to_right,transparent,var(--color-surface)_2.5rem)] pl-14 transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100 hoverable:opacity-0',
+                drawerId === v.id && 'opacity-100!',
+              ]"
+            >
               <button type="button" class="btn btn-secondary h-8 text-small max-md:h-[44px]" aria-haspopup="dialog" :aria-label="`Edit ${v.title} on YouTube`" @click="editing = v"><Icon name="edit" /> Edit</button>
                 <button type="button" class="btn btn-secondary h-8 text-small max-md:h-[44px]" aria-haspopup="dialog" :aria-label="`Generate artwork for ${v.title}`" @click="openArt(v)"><Icon name="sparkles" /> Generate</button>
                 <button type="button" class="btn btn-secondary h-8 text-small max-md:h-[44px]" aria-haspopup="dialog" :aria-label="`Upload a thumbnail for ${v.title}`" @click="chooseImage(v)"><Icon name="upload" /> Upload</button>
                 <button type="button" class="btn btn-secondary h-8 text-small max-md:h-[44px]" aria-haspopup="dialog" :aria-label="`Take a frame as the thumbnail for ${v.title}`" @click="takeFrame(v)"><Icon name="film" /> Take a frame</button>
                 <RouterLink v-if="!v.facebook" :to="toFacebook(v)" class="btn btn-secondary h-8 text-small max-md:h-[44px]" :aria-label="`Post ${v.title} to Facebook`"><Icon name="send" /> Post to Facebook</RouterLink>
+              <button data-post-now v-if="isScheduled(v)" type="button" class="btn btn-secondary h-8 text-small max-md:h-[44px]" :disabled="!!posting" aria-haspopup="dialog" :aria-label="`${refused[v.id] ? 'Try again' : 'Post now'}: ${v.title}`" @click="askPost(v)"><span v-if="posting === v.id" class="spinner" aria-hidden="true" />{{ postLabel(v) }}</button>
             </div>
           </li>
         </ul>
@@ -530,7 +572,7 @@ const COLS = "md:grid md:grid-cols-[88px_minmax(0,1fr)_72px_72px] lg:grid-cols-[
                 </button>
               </div>
             </div>
-            <div v-else class="relative min-h-[168px] w-full overflow-hidden rounded-[9px] bg-black" :style="{ aspectRatio: shapeOf(v) }">
+            <div v-else class="relative w-full overflow-hidden rounded-[9px] bg-black" :class="refused[v.id] ? 'min-h-72' : 'min-h-[168px]'" :style="{ aspectRatio: shapeOf(v) }">
               <template v-if="true">
                 <img v-if="thumb(v, true)" :src="thumb(v, true)!" alt="" loading="lazy" referrerpolicy="no-referrer" class="absolute inset-0 size-full object-cover" />
                 <span v-else class="absolute inset-x-0 top-1/4 flex flex-col items-center gap-1 text-cap text-fg-3"><Icon name="image" /> No thumbnail</span>
@@ -570,6 +612,7 @@ const COLS = "md:grid md:grid-cols-[88px_minmax(0,1fr)_72px_72px] lg:grid-cols-[
                     ><template v-if="v.publishedAt && !isScheduled(v)"><template v-if="mark(v) || (v.short && type === 'all')"> · </template>{{ day(v.publishedAt) }}</template>
                   </p>
                   <p v-if="done?.id === v.id" class="mt-0.5 text-cap text-ok" role="status">{{ done.text }}</p>
+                  <p v-if="refused[v.id]" class="mt-0.5 text-cap text-bad [overflow-wrap:anywhere]" role="alert">{{ refused[v.id] }}</p>
                   <div class="mt-1.5 flex items-center gap-3">
                     <button
                       v-if="canPlay(v)"
@@ -582,7 +625,8 @@ const COLS = "md:grid md:grid-cols-[88px_minmax(0,1fr)_72px_72px] lg:grid-cols-[
                       <Icon name="play" :size="14" /> {{ length(v.durationSec) }}
                     </button>
                     <span v-else class="tnum text-cap text-fg-2">{{ length(v.durationSec) }}</span>
-                    <span class="tnum ml-auto flex min-w-0 items-center gap-2.5 text-cap text-fg-2">
+                    <button v-if="isScheduled(v)" type="button" class="btn btn-secondary ml-auto h-8 text-small max-md:h-[44px]" :disabled="!!posting" aria-haspopup="dialog" :aria-label="`${refused[v.id] ? 'Try again' : 'Post now'}: ${v.title}`" @click="askPost(v)"><span v-if="posting === v.id" class="spinner" aria-hidden="true" />{{ postLabel(v) }}</button>
+                    <span v-else class="tnum ml-auto flex min-w-0 items-center gap-2.5 text-cap text-fg-2">
                       <template v-for="n in NUMBERS" :key="n.key">
                         <span v-if="v[n.key] !== null" class="inline-flex items-center gap-1" :class="n.key !== 'views' && 'max-md:hidden'" :title="`${v[n.key]!.toLocaleString()} ${n.label.toLowerCase()}`">
                           <Icon :name="n.icon" :size="14" class="text-fg-3" />{{ num(v[n.key]) }}<span class="sr-only"> {{ n.label.toLowerCase() }}</span>
@@ -677,6 +721,18 @@ const COLS = "md:grid md:grid-cols-[88px_minmax(0,1fr)_72px_72px] lg:grid-cols-[
       @deleted="videoDeleted"
       @thumbnail="changeThumbnail"
     />
+    <Modal :open="askOpen" :title="asking ? `Post “${asking.title}” to YouTube now?` : ''" width="440px" @close="askOpen = false">
+      <template #default="{ titleId }">
+        <div v-if="asking" class="p-5">
+          <h2 :id="titleId" class="text-section font-semibold wrap-anywhere">Post “{{ asking.title }}” to YouTube now?</h2>
+          <p class="mt-2 text-small text-fg-2">It goes public on {{ channel?.title ?? "the channel" }} right away<template v-if="asking.publishAt"> instead of {{ whenShort(asking.publishAt) }}</template>.</p>
+          <div class="mt-5 flex justify-end gap-2 max-md:[&>button]:h-11 max-md:[&>button]:flex-1">
+            <button type="button" class="btn btn-secondary" data-autofocus @click="askOpen = false">Cancel</button>
+            <button type="button" class="btn btn-primary" @click="postNow">Post now</button>
+          </div>
+        </div>
+      </template>
+    </Modal>
     <YouTubeDialog v-if="dialogFor" :key="dialogFor.id" :video-id="dialogFor.id" :label="dialogFor.title" :aspect="shapeOf(dialogFor)" :url="dialogFor.url" @close="dialogFor = null" />
   </div>
 </template>

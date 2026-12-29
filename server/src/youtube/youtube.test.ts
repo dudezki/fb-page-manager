@@ -1711,11 +1711,13 @@ test("a channel video is changed or deleted on YouTube only, by a channel that g
   const to = { title: "Huwag Bumitaw", description: "A song at night.\n#opm", visibility: "unlisted" };
   const change = (who = "owner", video = "mine-1234", body: object = to, page = PAGE) => call(who, "PUT", at(video, page), body);
   const remove = (who = "owner", video = "mine-1234", page = PAGE) => call(who, "DELETE", at(video, page));
+  const postNow = (who = "owner", video = "timed-1234") => call(who, "POST", `${at(video)}/publish`, {});
 
   // Connected for uploading only: everything can be read, nothing changed.
   const read = await call("owner", "GET", at("mine-1234"));
   assert.deepEqual(read.body, { title: "Huwag Bumitaw #shorts", description: "A song at night.", tags: ["opm", "ballad"], visibility: "public", publishAt: null, madeForKids: false, syntheticMedia: true, canChange: false, canReconnect: false }, "wider access is off: reconnecting wouldn't help, so it isn't offered");
   assert.match((await change()).body.error, /Reconnect to change or delete/);
+  assert.match((await postNow()).body.error, /Reconnect to change or delete/);
   assert.equal((await remove()).status, 409);
   assert.deepEqual([google.changes, google.deleted], [[], []]);
 
@@ -1773,6 +1775,19 @@ test("a channel video is changed or deleted on YouTube only, by a channel that g
   assert.equal(google.changes[1]!.status.publishAt, later);
   assert.equal((await change("owner", "timed-1234", { title: "Out now", description: "", visibility: "public" })).body.publishAt, null);
   assert.equal("publishAt" in google.changes[2]!.status, false);
+
+  // Post now: public at once, with everything else as YouTube holds it.
+  google.library.push({ id: "early-1234", title: "Out next week", description: "Its words.", tags: ["opm"], privacy: "private", publishAt: later, kids: false }, { id: "private-12", title: "Just private", privacy: "private" });
+  const soFar = google.changes.length;
+  for (const who of ["helper", "stranger"]) assert.ok([403, 404].includes((await postNow(who, "early-1234")).status), who);
+  assert.equal((await postNow("owner", "theirs-123")).status, 404);
+  assert.match((await postNow("owner", "private-12")).body.error, /no longer scheduled/, "a private video nobody gave a time is never made public");
+  assert.equal(google.changes.length, soFar);
+  assert.equal((await postNow("owner", "early-1234")).status, 200);
+  const early = google.changes[soFar]!;
+  assert.deepEqual([early.snippet.title, early.snippet.description, early.snippet.tags, early.status.privacyStatus, "publishAt" in early.status, early.status.selfDeclaredMadeForKids], ["Out next week", "Its words.", ["opm"], "public", false, false]);
+  assert.equal((await postNow("owner", "early-1234")).status, 200, "already public is what was asked for");
+  assert.equal(google.changes.length, soFar + 1);
 
   for (const [error, why] of [[{ status: 403, reason: "forbidden" }, /didn't allow/], [{ status: 403, reason: "quotaExceeded" }, /daily limit/], [{ status: 400, reason: "invalidTitle" }, /didn't accept/], [{ status: 403, reason: "insufficientPermissions" }, /Reconnect/]] as const) {
     google.changeError = error;

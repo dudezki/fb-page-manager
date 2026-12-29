@@ -169,6 +169,7 @@ const cases = (): Record<string, Case> => ({
   "POST /api/pages/:id/youtube/videos/:videoId/thumbnail": at((x) => `/api/pages/${x.page}/youtube/videos/abcdef12345/thumbnail`, () => ({ jpeg: "/9j/4AAQ" }), [409]),
   "GET /api/pages/:id/youtube/videos/:videoId": at((x) => `/api/pages/${x.page}/youtube/videos/abcdef12345`, undefined, [409]),
   "PUT /api/pages/:id/youtube/videos/:videoId": at((x) => `/api/pages/${x.page}/youtube/videos/abcdef12345`, () => ({ title: "t", description: "", visibility: "private" }), [409]),
+  "POST /api/pages/:id/youtube/videos/:videoId/publish": at((x) => `/api/pages/${x.page}/youtube/videos/abcdef12345/publish`, () => ({}), [409]),
   "DELETE /api/pages/:id/youtube/videos/:videoId": at((x) => `/api/pages/${x.page}/youtube/videos/abcdef12345`, undefined, [409]),
   "GET /api/pages/:id/youtube/videos/:videoId/artwork": at((x) => `/api/pages/${x.page}/youtube/videos/abcdef12345/artwork`, undefined, [409]),
   "POST /api/pages/:id/youtube/videos/:videoId/artwork": at((x) => `/api/pages/${x.page}/youtube/videos/abcdef12345/artwork`, () => ({ kind: "video" }), [409]),

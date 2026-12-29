@@ -213,6 +213,8 @@ export const youtubeApi = {
   /** One video's words and setting as YouTube holds them now, and whether this channel may change them. */
   video: (pageId: string, videoId: string) => request<ChannelVideoDetails>("GET", page(pageId, `/videos/${encodeURIComponent(videoId)}`)),
   changeVideo: (pageId: string, videoId: string, to: Pick<ChannelVideoDetails, "title" | "description" | "visibility" | "tags">) => request<ChannelVideoDetails>("PUT", page(pageId, `/videos/${encodeURIComponent(videoId)}`), to),
+  /** Public now instead of at its time. Its words stay. */
+  publishNow: (pageId: string, videoId: string) => request<{ ok: true }>("POST", page(pageId, `/videos/${encodeURIComponent(videoId)}/publish`), {}),
   /** AI's rewrite of the video's words for search: a draft. Nothing changes on YouTube. */
   rewriteVideo: (pageId: string, videoId: string, now: { title: string; description: string; hashtags: string[]; tags: string[]; tell?: string }, signal: AbortSignal) =>
     request<{ words: RewrittenWords }>("POST", page(pageId, `/videos/${encodeURIComponent(videoId)}/words`), now, signal),

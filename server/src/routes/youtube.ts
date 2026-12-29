@@ -9,7 +9,7 @@ import { youtubeOpen } from "../youtube/access.js";
 import { confirmChannel, disconnectChannel, dropAttempts, finishConnect, getTwin, otherConnectedPages, pendingChannel, saveTwinSettings, startConnect, type ConnectOutcome } from "../youtube/channels.js";
 import { copiesOn, dropFile, facebookCopy, finishFile, laterState, sendLater, startFile, thumbnailOnYouTube, uploadsNow } from "../youtube/later.js";
 import { channelNumbers } from "../youtube/analytics.js";
-import { rewriteChannelVideoWords, changeChannelVideo, channelVideoDetails, channelVideos, deleteChannelVideo, setChannelThumbnail } from "../youtube/library.js";
+import { rewriteChannelVideoWords, changeChannelVideo, channelVideoDetails, channelVideos, deleteChannelVideo, publishChannelVideoNow, setChannelThumbnail } from "../youtube/library.js";
 import { cancelCopy, getCopy, retryCopy } from "../youtube/plan.js";
 import { releaseCopy, sweepFiles } from "../youtube/upload.js";
 import { followWords, keepWords, savedWords, writeWords } from "../youtube/words.js";
@@ -190,6 +190,16 @@ export async function youtubeRoutes(app: FastifyInstance) {
       const to = parse(YouTubeAskSchema.pick({ title: true, description: true, visibility: true }).extend({ tags: YouTubeAskSchema.shape.tags.removeDefault().optional() }).strict(), req.body);
       await throttle(`youtube-change:${user.id}`, 30, 60);
       return changeChannelVideo(pageId, videoId, to);
+    }),
+  );
+  /** Post now, for a video that waits for its time. */
+  app.post(
+    `${CHANNEL_VIDEO}/publish`,
+    route(async (req) => {
+      const { user, pageId, videoId } = await channelVideoOf(req);
+      await throttle(`youtube-change:${user.id}`, 30, 60);
+      await publishChannelVideoNow(pageId, videoId);
+      return { ok: true };
     }),
   );
   /** AI's rewrite of the video's words for search: a draft for the drawer. Nothing is kept and nothing changes on YouTube. */
