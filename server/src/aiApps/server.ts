@@ -669,7 +669,7 @@ export function buildServer(caller: Caller): McpServer {
       caption: ReelCaption,
       ai_generated: MadeWithAi,
       alt_texts: z.array(z.string().max(ALT_MAX)).max(PHOTOS_MAX).optional().describe("What each photo shows, for people who can't see it, in the order of the photos. An empty text means none."),
-      allow_duplicate: Again,
+      allow_duplicate: Again.describe("Set only when the person clearly wants the same post a second time, or when the first one was stopped or never went up: check with instagram_get_upload_status."),
     }),
     async (a, page) => {
       const files = await photos(a);

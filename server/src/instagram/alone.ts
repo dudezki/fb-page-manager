@@ -1,4 +1,4 @@
-import { blobInfo, storedFileProblem } from "../batches/media.js";
+import { blobInfo, newKey, putObject, readBuffer, storedFileProblem } from "../batches/media.js";
 import { getBatch } from "../batches/repository.js";
 import { q, tx } from "../db.js";
 import { imageSize } from "../motion/rules.js";
@@ -76,11 +76,25 @@ export async function sendPhotos(pageId: string, ask: InstagramAsk, photos: Phot
   });
 }
 
+/** Whether Instagram takes this movie's thumbnail as a cover; for any other it picks a frame. */
+export async function usableThumb(path: string | null): Promise<string | null> {
+  const info = path ? await blobInfo(path) : null;
+  return info?.contentType === "image/jpeg" && info.size <= PHOTO_MAX_BYTES ? path : null;
+}
+/** Written down before it is stored, so one that ends up unused is deleted after a day. */
+async function copyOfThumb(pageId: string, thumb: string): Promise<string> {
+  const path = newKey("", "cover.jpg", `instagram/${pageId}/`);
+  await q("INSERT INTO instagram_files (path, workspace_id, page_id) VALUES ($1, $2, $3)", [path, currentWorkspace(), pageId]);
+  await putObject(path, Buffer.from(await readBuffer(thumb)), "image/jpeg");
+  return path;
+}
+
 /**
  * A movie from Uploads that goes to Instagram without a post on Facebook, now or at a set time. The movie stays in
- * Uploads, so it can still be posted on the Page later. `file`: the one approved. `cover`: as in later.ts.
+ * Uploads, so it can still be posted on the Page later. `file` and `thumb` are the ones approved. The movie can still be
+ * edited while the Reel waits, so its cover is a copy of that thumbnail. `cover`: as in later.ts, and `thumb` is null then.
  */
-export async function sendAlone(pageId: string, movieId: string, file: string, ask: InstagramAsk, publishAt?: string, cover?: string): Promise<InstagramCopy> {
+export async function sendAlone(pageId: string, movieId: string, { file, thumb }: { file: string; thumb: string | null }, ask: InstagramAsk, publishAt?: string, cover?: string): Promise<InstagramCopy> {
   mustBeOpen(409);
   const at = chosenTime(publishAt);
   const ref = await accountFor(pageId, ask);
@@ -89,6 +103,8 @@ export async function sendAlone(pageId: string, movieId: string, file: string, a
   if (!movie || movie.videoPath !== file) throw changed();
   const problem = storedFileProblem("video", await blobInfo(file), movie.videoBytes) ?? unfitLater(movie);
   if (problem) throw new InstagramError(problem, 409);
+  if (thumb && movie.thumbPath !== thumb) throw changed();
+  const copied = thumb && (await copyOfThumb(pageId, thumb));
   await tx(async (c) => {
     // Held until the post is written down, so nobody posts or changes the movie in between.
     const held = await c.query(
@@ -101,10 +117,11 @@ export async function sendAlone(pageId: string, movieId: string, file: string, a
     const { rowCount } = await c.query(
       `INSERT INTO instagram_posts (workspace_id, account_ref, batch_id, page_id, alone, file_path, caption, ai_generated, approved_by, publish_at, cover_path, keep_until)
        VALUES ($1, $2, $3, $4, true, $5, $6, $7, $8, $9, $10, COALESCE($9::timestamptz, now()) + ${KEEP_DAYS} * interval '1 day') ON CONFLICT DO NOTHING`,
-      [currentWorkspace(), ref, movieId, pageId, file, ask.caption, ask.aiGenerated, currentUserId(), at, cover ?? null],
+      [currentWorkspace(), ref, movieId, pageId, file, ask.caption, ask.aiGenerated, currentUserId(), at, cover ?? copied],
     );
     if (!rowCount) throw new InstagramError("This movie is already on Instagram, or on its way.", 409);
     if (cover) await c.query("INSERT INTO instagram_files (path, workspace_id, page_id, used_at) VALUES ($1, $2, $3, now())", [cover, currentWorkspace(), pageId]);
+    if (copied) await c.query("UPDATE instagram_files SET used_at = now() WHERE path = $1", [copied]);
   });
   return (await getCopy(movieId))!;
 }

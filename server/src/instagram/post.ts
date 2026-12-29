@@ -159,6 +159,8 @@ async function cover(r: Row, b: Batch | null, token: string): Promise<{ url: str
     const own = await blobInfo(r.cover_path);
     return own ? { url: await signedGet(r.cover_path, COVER_LINK_SECONDS), note: null } : { url: null, note: "The cover chosen for it is gone. Instagram picked a frame instead." };
   }
+  // The movie's thumbnail may have been replaced since the yes; the approved one would be in cover_path.
+  if (r.alone) return { url: null, note: null };
   const changed = r.fb_video_id && b?.thumbPath && (await one("SELECT 1 FROM thumbnail_changes WHERE page_id = $1 AND video_id = $2 LIMIT 1", [r.page, r.fb_video_id]));
   if (r.fb_video_id && (changed || !b?.thumbPath)) {
     const url = await facebookCover(r, token);

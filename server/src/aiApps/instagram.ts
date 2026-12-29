@@ -4,7 +4,7 @@ import { inspectToken } from "../facebook/graph.js";
 import { getPageToken, type Page } from "../facebook/pages.js";
 import { getThread, listItems, listThreads, type Thread } from "../inbox/store.js";
 import { instagramOpen } from "../instagram/access.js";
-import { alonePosts, ALT_MAX, photoProblem, PHOTOS_MAX, sendAlone, sendPhotos, type AlonePost } from "../instagram/alone.js";
+import { alonePosts, ALT_MAX, photoProblem, PHOTOS_MAX, sendAlone, sendPhotos, usableThumb, type AlonePost } from "../instagram/alone.js";
 import { getAccount, lookUp, refresh, saveSettings, type LinkedAccount } from "../instagram/account.js";
 import { writeCaption } from "../instagram/captions.js";
 import { hideOnInstagram, instagramInbox, replyOnInstagram, syncInstagramComments } from "../instagram/comments.js";
@@ -348,13 +348,15 @@ export async function prepareUpload(page: Page, id: string, d: ReelDetails, when
   if (c && !c.canSend && c.waitsFor !== "facebook") throw new AiToolError("This movie is already on Instagram, or on its way. Use instagram_get_upload_status.");
   const tooBig = unfitLater(b);
   if (tooBig) throw new AiToolError(tooBig);
+  const thumb = cover ? null : await usableThumb(b.thumbPath);
   const title = short(b.title || "a video", 80);
   return {
     input: {
       upload_id: b.id,
       video_path: b.videoPath,
+      thumb_path: thumb,
       ask,
-      message: lines(`Video: “${title}”`, ONLY, ...about(ask, account), `Cover: ${cover ? "the picture shown here" : b.thumbPath ? "the video's thumbnail" : "a frame Instagram picks"}`, ask.caption ? `\n${ask.caption}` : "\nNo caption"),
+      message: lines(`Video: “${title}”`, ONLY, ...about(ask, account), `Cover: ${cover ? "the picture shown here" : thumb ? "the video's thumbnail" : "a frame Instagram picks"}`, ask.caption ? `\n${ask.caption}` : "\nNo caption"),
       ...(at ? { scheduled_for: at } : {}),
     },
     summary: `${at ? "Schedule" : "Post"} “${title}” as a Reel only on the Instagram account of ${page.name}${at ? ` for ${at}` : ""}`,
@@ -533,7 +535,7 @@ async function reel(a: Action, user: User, send: (at?: string, cover?: string) =
 
 export const INSTAGRAM_WORK: Partial<Record<ToolName, Work>> = {
   instagram_publish_reel: (a, user) => reel(a, user, (at, cover) => sendLater({ pageId: a.input.page_id, videoId: text(a, "video_id") }, a.input.ask as InstagramAsk, a.input.source as Source, undefined, at, cover)),
-  instagram_publish_upload: (a, user) => reel(a, user, (at, cover) => sendAlone(a.input.page_id, text(a, "upload_id"), text(a, "video_path"), a.input.ask as InstagramAsk, at, cover)),
+  instagram_publish_upload: (a, user) => reel(a, user, (at, cover) => sendAlone(a.input.page_id, text(a, "upload_id"), { file: text(a, "video_path"), thumb: (a.input.thumb_path as string | null) ?? null }, a.input.ask as InstagramAsk, at, cover)),
   instagram_publish_photo: async (a, user) => {
     const files = await mediaOf(user.workspaceId, a.input.media ?? []);
     const alts = a.input.alt_texts as string[];

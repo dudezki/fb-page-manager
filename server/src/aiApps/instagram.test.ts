@@ -710,3 +710,29 @@ test("the same photo twice in one post, and stopping photos before they go up", 
     assert.ok((await c.use("instagram_get_upload_status", { photo_post_id: "00000000-0000-4000-8000-000000000000" })).out.note);
   });
 });
+
+test("an Instagram-only Reel keeps the thumbnail that was approved as its cover", { skip }, async () => {
+  const c = await aiApp();
+  const id = await movie();
+  const thumb = async (name: string, bytes: Buffer, type = "image/jpeg") => {
+    files.set(`batches/${id}/${name}`, { bytes, type });
+    await q("UPDATE batches SET thumb_path = $2 WHERE id = $1", [id, `batches/${id}/${name}`]);
+  };
+  const d = { upload_id: id, caption: "", ai_generated: false };
+  await thumb("p.png", PNG, "image/png");
+  assert.match((await c.prepare("instagram_publish_upload", d)).card.words, /a frame Instagram picks/);
+  await thumb("a.jpg", photo(1080, 1350, { fill: 1 }));
+  const early = await c.prepare("instagram_publish_upload", d);
+  assert.match(early.card.words, /the video's thumbnail/);
+  await thumb("b.jpg", photo(1080, 1350, { fill: 2 }));
+  assert.match((await early.confirm()).text, /changed or posted after it was prepared/);
+  await c.yes("instagram_publish_upload", d);
+  const cover = (await row())!.cover_path as string;
+  await thumb("c.jpg", photo(1080, 1350, { fill: 3 }));
+  files.delete(`batches/${id}/b.jpg`);
+  for (let n = 0; n < 3; n++) await cron();
+  assert.equal(meta.published.length, 1);
+  assert.ok(meta.containers[0]!.params.get("cover_url")!.includes(encodeURI(cover)));
+  assert.ok(!files.has(cover), "once it is up, the copy goes");
+  assert.ok(files.has(`batches/${id}/c.jpg`), "the movie keeps its own");
+});
