@@ -926,7 +926,20 @@ test("a video already on Facebook goes up at the chosen time, and can be changed
   assert.equal(meta.containers[0]!.params.get("caption"), "New words");
   assert.equal(meta.containers[0]!.params.has("is_ai_generated"), false);
   assert.deepEqual(await planned(), []);
-  assert.equal((await calendar())[0].state, "posted");
+  assert.partialDeepStrictEqual((await calendar())[0], { state: "posted", thumb: null, images: [] });
+
+  // The daily read of Facebook has no picture yet: the content list's is shown, Facebook's before Instagram's.
+  const listed = async (platform: "facebook" | "instagram", thumb: string) =>
+    q(
+      `WITH item AS (INSERT INTO content_items (workspace_id, page_id, kind) SELECT workspace_id, page_id, 'video' FROM instagram_posts WHERE fb_video_id = '4001' RETURNING id)
+       INSERT INTO content_copies (workspace_id, item_id, page_id, platform, external_id, account_ref, kind, thumbnail_url)
+       SELECT i.workspace_id, item.id, i.page_id, $1, CASE WHEN $1 = 'facebook' THEN i.fb_video_id ELSE i.media_id END, CASE WHEN $1 = 'instagram' THEN i.account_ref END, 'reel', $2 FROM instagram_posts i, item WHERE i.fb_video_id = '4001'`,
+      [platform, thumb],
+    );
+  await listed("instagram", "https://ig.example/a.jpg");
+  assert.partialDeepStrictEqual((await calendar())[0], { thumb: "https://ig.example/a.jpg", images: ["https://ig.example/a.jpg"] });
+  await listed("facebook", "https://fb.example/a.jpg");
+  assert.equal((await calendar())[0].thumb, "https://fb.example/a.jpg");
 
   // Sent now instead.
   await send("4002", { publishAt: at });

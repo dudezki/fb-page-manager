@@ -29,6 +29,24 @@ async function place() {
 }
 watch(() => [props.open, props.anchor, props.item], place, { flush: "post" });
 
+/** The picture's own shape, once it is known: the box takes it, as large as fits, so small previews don't leave bars. */
+const shape = ref<{ width: string; aspectRatio: string } | null>(null);
+const broken = ref(false);
+const picture = computed(() => (props.item?.images.length === 1 && !broken.value ? props.item.images[0] : null));
+watch(() => props.item?.images[0], () => {
+  shape.value = null;
+  broken.value = false;
+});
+function fit(e: Event) {
+  const { naturalWidth: w, naturalHeight: h } = e.target as HTMLImageElement;
+  if (w && h) shape.value = { width: `${Math.round(Math.min(W - 2, (Math.min(400, window.innerHeight * 0.6) * w) / h))}px`, aspectRatio: `${w} / ${h}` };
+  void place();
+}
+function drop() {
+  broken.value = true;
+  void place();
+}
+
 const gallery = computed(() => (props.item && props.item.images.length > 1 ? props.item.images : []));
 /** Six columns: one row of two, one wide over two, two by two, or two over three. */
 const tile = (n: number, of: number) => (of === 3 && n === 0 ? "col-span-6 aspect-[3/2]" : of === 5 && n > 1 ? "col-span-2 aspect-square" : of === 2 ? "col-span-3 aspect-[4/5]" : "col-span-3 aspect-square");
@@ -61,10 +79,10 @@ const caption = computed(() => {
             <span v-if="n === gallery.length - 1 && item.photos > gallery.length" class="tnum absolute inset-0 grid place-items-center bg-black/55 text-section font-semibold text-white">+{{ item.photos - gallery.length }}</span>
           </div>
         </div>
-        <div v-else-if="item.images.length" class="grid min-h-24 place-items-center bg-black">
-          <img :key="item.id" :src="item.images[0]" alt="" class="max-h-[min(400px,60vh)] w-auto max-w-[318px]" @load="place" />
+        <div v-else-if="picture" class="grid place-items-center bg-black" :class="{ 'min-h-24': !shape }">
+          <img :key="picture" :src="picture" alt="" class="max-h-[min(400px,60vh)] max-w-[318px]" :style="shape ?? undefined" @load="fit" @error="drop" />
         </div>
-        <div class="p-3" :class="{ 'w-0 min-w-full': item.images.length }">
+        <div class="p-3" :class="{ 'w-0 min-w-full': gallery.length || picture }">
           <p v-if="item.kind !== 'photo'" class="truncate text-small font-semibold text-fg">{{ item.title }}</p>
           <p v-if="caption" class="line-clamp-3 text-small wrap-anywhere text-fg">{{ caption }}</p>
           <p class="tnum mt-1.5 text-cap" :class="item.state === 'failed' ? 'text-bad' : 'text-fg-3'">{{ meta }}{{ item.photos > 1 ? ` · ${item.photos} photos` : "" }}</p>

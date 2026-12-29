@@ -57,8 +57,10 @@ export async function calendarItems(pageId: string, from: Date, to: Date): Promi
          CASE WHEN b.status = 'published' THEN COALESCE(p.published_at, b.scheduled_for, b.submitted_at)
               ELSE COALESCE(b.scheduled_for, b.submitted_at) END AS at,
          CASE b.status WHEN 'published' THEN 'posted' WHEN 'uploading' THEN 'sending' ELSE b.status END AS state,
-         b.thumb_path IS NOT NULL AS has_thumb, p.thumbnail_url AS fb_thumb, b.updated_at AS version, b.fb_permalink AS permalink
+         b.thumb_path IS NOT NULL AS has_thumb, COALESCE(fc.thumbnail_url, p.thumbnail_url) AS fb_thumb, b.updated_at AS version, b.fb_permalink AS permalink
        FROM batches b LEFT JOIN posts p ON p.id = b.fb_video_id
+         -- Read every few minutes, \`posts\` once a day: a new movie has its picture here first.
+         LEFT JOIN content_copies fc ON fc.workspace_id = b.workspace_id AND fc.page_id = b.page_id AND fc.platform = 'facebook' AND fc.external_id = b.fb_video_id AND fc.gone_at IS NULL
        WHERE b.page_id = $1 AND b.status IN ('uploading','scheduled','published','failed')
        UNION ALL
        SELECT id::text, 'photo', COALESCE(NULLIF(btrim(caption), ''), prompt), left(btrim(caption), 300),

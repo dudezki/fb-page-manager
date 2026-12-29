@@ -67,16 +67,19 @@ export interface PlannedPost {
 }
 interface Row {
   id: string; video_id: string; status: InstagramStatus; publish_at: Date; caption: string; permalink: string | null; note: string | null; lost: boolean;
-  batch_id: string | null; batch_version: Date | null; title: string | null; words: string | null; thumb: boolean; fb_thumb: string | null; format: "reel" | "video" | null; duration_sec: number | null; posted_at: Date | null;
+  batch_id: string | null; batch_version: Date | null; title: string | null; words: string | null; thumb: boolean; other_thumb: string | null; format: "reel" | "video" | null; duration_sec: number | null; posted_at: Date | null;
 }
 const rowsOf = (pageId: string, which: string, more: unknown[] = []) =>
   q<Row>(
     `SELECT i.id, i.fb_video_id AS video_id, i.status, i.publish_at, i.caption, i.permalink, i.note, (a.lost_at IS NOT NULL OR g.token_enc IS NULL) AS lost,
        i.batch_id, b.updated_at AS batch_version, COALESCE(NULLIF(btrim(b.title), ''), NULLIF(btrim(p.title), '')) AS title,
        CASE WHEN b.id IS NULL THEN p.caption ELSE concat_ws(E'\\n\\n', NULLIF(btrim(b.caption), ''), (SELECT string_agg(h, ' ') FROM jsonb_array_elements_text(b.hashtags) h)) END AS words,
-       b.thumb_path IS NOT NULL AS thumb, p.thumbnail_url AS fb_thumb, COALESCE(b.format, p.format) AS format, COALESCE(b.duration_sec, p.duration_sec) AS duration_sec,
+       b.thumb_path IS NOT NULL AS thumb, COALESCE(fc.thumbnail_url, p.thumbnail_url, ic.thumbnail_url) AS other_thumb, COALESCE(b.format, p.format) AS format, COALESCE(b.duration_sec, p.duration_sec) AS duration_sec,
        COALESCE(p.published_at, b.scheduled_for, b.submitted_at) AS posted_at
      FROM instagram_posts i JOIN instagram_accounts a ON a.id = i.account_ref JOIN pages g ON g.id = a.page_id LEFT JOIN batches b ON b.id = i.batch_id LEFT JOIN posts p ON p.id = i.fb_video_id
+       -- \`posts\` is read once a day; these every few minutes, so a new video has its picture here first. Instagram's own is the last resort.
+       LEFT JOIN content_copies fc ON fc.workspace_id = i.workspace_id AND fc.page_id = i.page_id AND fc.platform = 'facebook' AND fc.external_id = i.fb_video_id AND fc.gone_at IS NULL
+       LEFT JOIN content_copies ic ON ic.workspace_id = i.workspace_id AND ic.page_id = i.page_id AND ic.platform = 'instagram' AND ic.external_id = i.media_id AND ic.gone_at IS NULL
      WHERE i.workspace_id = $1 AND i.page_id = $2 AND i.fb_video_id IS NOT NULL AND i.publish_at IS NOT NULL AND ${which} ORDER BY i.publish_at, i.id LIMIT 500`,
     [currentWorkspace(), pageId, ...more],
   );
@@ -86,7 +89,7 @@ const videoOf = (r: Row): PlannedVideo => ({
   batchId: r.batch_id,
   title: firstLine(r.title) ?? firstLine(r.words) ?? firstLine(r.caption) ?? "Reel",
   text: r.words ?? "",
-  thumbnail: r.thumb ? `/api/batches/${encodeURIComponent(r.batch_id!)}/thumbnail?v=${r.batch_version!.getTime()}` : r.fb_thumb,
+  thumbnail: r.thumb ? `/api/batches/${encodeURIComponent(r.batch_id!)}/thumbnail?v=${r.batch_version!.getTime()}` : r.other_thumb,
   format: r.format,
   durationSec: r.duration_sec,
   postedAt: r.posted_at?.toISOString() ?? null,
