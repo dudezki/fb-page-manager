@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
+import { useRouter } from "vue-router";
 import { api, mediaUrl, type Batch, type FacebookStatus, type VideoStats } from "../api";
 import { bytes, duration, when } from "../format";
 import { useAppStore } from "../stores/app";
@@ -105,6 +106,23 @@ watch(
   },
   { immediate: true },
 );
+// ---- Repost: Facebook no longer has it, so it starts again as a new movie with the same words and thumbnail ----
+const router = useRouter();
+const reposting = ref(false);
+const repostError = ref<string | null>(null);
+async function repost() {
+  if (reposting.value) return;
+  reposting.value = true;
+  repostError.value = null;
+  try {
+    const { batch } = await api.repostMovie(props.batch.id);
+    await router.push({ name: "batch", params: { id: batch.id } });
+  } catch (e) {
+    repostError.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    reposting.value = false;
+  }
+}
 const count = (n: number | null | undefined, one: string) => (n == null ? [] : [`${n.toLocaleString()} ${one}${n === 1 ? "" : "s"}`]);
 </script>
 
@@ -125,11 +143,14 @@ const count = (n: number | null | undefined, one: string) => (n == null ? [] : [
           <span v-else-if="scheduled" class="block text-cap text-fg-3">Change or cancel it in Meta Business Suite.</span>
         </p>
       </div>
+      <button v-if="gone && store.isOwner" type="button" class="btn btn-primary max-md:min-h-[44px] max-md:w-full" :disabled="reposting" @click="repost">
+        <span v-if="reposting" class="spinner" aria-hidden="true" /><Icon v-else name="reuse" /> Repost
+      </button>
       <a v-if="link" :href="link" target="_blank" rel="noopener noreferrer" class="btn btn-secondary max-md:hidden">View on Facebook <Icon name="arrow-up-right" /></a>
     </div>
   </header>
 
-  <p v-if="error" role="alert" class="notice notice-bad mb-4">{{ error }}</p>
+  <p v-if="error || repostError" role="alert" class="notice notice-bad mb-4">{{ error ?? repostError }}</p>
   <div v-if="sending" class="mb-4 text-small text-fg-2">
     <template v-if="batch.format === 'video'">
       <p>

@@ -223,6 +223,7 @@ const cases = (): Record<string, Case> => ({
   "POST /api/batches/:id/thumbnail-image": id("batch", (x) => ({ jpeg: JPEG, source: "artwork", artworkId: x.movieArt })),
   "POST /api/batches/:id/publish/continue": id("batch"),
   "POST /api/batches/:id/post-now": id("batch"),
+  "POST /api/batches/:id/repost": id("batch"),
   "POST /api/batches/:id/publish": id("batch", () => ({ mode: "now" })),
   "GET /api/pages/:id/videos": id("page"),
   "GET /api/pages/:id/video-search": at((x) => `/api/pages/${x.page}/video-search?kind=reel&q=sample`),

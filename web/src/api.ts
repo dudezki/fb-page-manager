@@ -810,6 +810,8 @@ export const api = {
   /** Pinned in this app, the last pinned first. Without a kind, only the pins of both lists, without their videos. */
   pinnedVideos: (pageId: string, kind?: VideoKind, signal?: AbortSignal) =>
     request<{ pins: { videoId: string; kind: VideoKind }[]; videos: PageVideo[] }>("GET", `/api/pages/${enc(pageId)}/pinned-videos${kind ? `?kind=${kind}` : ""}`, undefined, signal),
+  /** A movie Facebook no longer has, as a new movie with its words and thumbnail, to post again from its page. */
+  repostMovie: (id: string) => request<{ batch: Batch }>("POST", `/api/batches/${enc(id)}/repost`, {}),
   /** Copies a video that is on the Page into a new movie, ready to post again. `api.publish` then posts it. */
   repostVideo: (pageId: string, videoId: string, body: { kind: VideoKind; title: string; caption: string }) =>
     request<{ batch: Batch }>("POST", `/api/pages/${enc(pageId)}/videos/${enc(videoId)}/repost`, body),
