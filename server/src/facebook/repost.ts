@@ -3,7 +3,7 @@ import { createBatch, deleteBatchRow, getBatch, updateBatch, type Batch, type Po
 import { one } from "../db.js";
 import { currentWorkspace } from "../workspace.js";
 import { facebookFile, readFacebook } from "../youtube/facebookFile.js";
-import { PublishError } from "./publish.js";
+import { facebookStatus, PublishError } from "./publish.js";
 import { listFrames, ThumbError, tokenFor, videoOnPage } from "./thumbnails.js";
 
 /**
@@ -112,6 +112,48 @@ export async function prepareRepost(pageId: string, videoId: string, ask: Repost
       thumbName: thumbPath ? thumbPath.split("/").pop()! : null,
       caption: ask.caption,
       hashtags: [],
+      status: "in_progress",
+    });
+  } catch (e) {
+    await deleteBlobs([videoPath, thumbPath]);
+    await deleteBatchRow(b.id);
+    throw e;
+  }
+}
+
+/**
+ * The same for a movie Facebook no longer has (deleted or taken down): a new movie with its title, caption, hashtags
+ * and thumbnail, to post again from its own page. The video comes along only while it is still stored here; it is
+ * deleted once Facebook has it, so most often the person chooses the file again on the new movie's page.
+ */
+export async function repostRemoved(movie: Batch, userId: string): Promise<Batch> {
+  const startedAt = Date.now();
+  if (!storageReady()) throw new PublishError("File storage is not set up yet.", 503);
+  if (!movie.pageId) throw new PublishError("This movie was never posted.", 409);
+  const gone = movie.status === "removed" || (movie.status === "published" && (await facebookStatus(movie)).state === "missing");
+  if (!gone) throw new PublishError(movie.status === "published" ? "Facebook still has this video. Repost it from Content › Published." : "This movie isn't on Facebook.", 409);
+  const kept = movie.videoPath && movie.videoBytes && movie.videoBytes <= REPOST_MAX_BYTES && !storedFileProblem("video", await blobInfo(movie.videoPath), movie.videoBytes) ? { path: movie.videoPath, bytes: movie.videoBytes } : null;
+
+  const b = await createBatch({ title: movie.title, format: movie.format, durationSec: kept ? movie.durationSec : null, width: kept ? movie.width : null, height: kept ? movie.height : null, uploadedBy: userId });
+  let videoPath: string | null = null;
+  let thumbPath: string | null = null;
+  try {
+    if (kept) {
+      videoPath = newKey(b.id, movie.videoName ?? `${b.id}.mp4`);
+      await store(videoPath, kept.bytes, (from, to) => readRange(kept.path, from, to), startedAt);
+    }
+    const cover = movie.thumbPath ? await readAll(movie.thumbPath).catch(() => null) : null;
+    if (cover && IMAGE_TYPES.includes(cover.type)) {
+      thumbPath = newKey(b.id, movie.thumbName ?? "thumbnail.jpg");
+      await putObject(thumbPath, new Uint8Array(await cover.arrayBuffer()), cover.type);
+    }
+    return await updateBatch(b.id, {
+      pageId: movie.pageId,
+      ...(videoPath ? { videoPath, videoName: movie.videoName ?? `${b.id}.mp4`, videoBytes: kept!.bytes } : {}),
+      ...(thumbPath ? { thumbPath, thumbName: movie.thumbName ?? "thumbnail.jpg" } : {}),
+      description: movie.description,
+      caption: movie.caption,
+      hashtags: movie.hashtags,
       status: "in_progress",
     });
   } catch (e) {

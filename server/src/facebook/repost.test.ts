@@ -192,3 +192,53 @@ test("the request is checked", { skip }, async () => {
   for (const body of [{}, { ...ASK, caption: " " }, { ...ASK, title: "" }, { ...ASK, kind: "photo" }, { ...ASK, extra: 1 }]) assert.equal((await repost("owner", PAGE, body)).status, 400, JSON.stringify(body));
   assert.equal((await call("owner", `/api/pages/${PAGE}/videos/abc/repost?path=x`, ASK)).status, 400);
 });
+
+// ---- A movie Facebook no longer has ----
+const again = (id: string, who = "owner") => call(who, `/api/batches/${id}/repost?path=x`);
+const old = (id: string, status: string, more: { video?: boolean; thumb?: boolean; fb?: string } = {}) =>
+  q(
+    "INSERT INTO batches (id, title, format, duration_sec, width, height, uploaded_by, workspace_id, page_id, fb_video_id, status, caption, hashtags, description, video_path, video_name, video_bytes, thumb_path, thumb_name) VALUES ($1, 'Old title', 'reel', 42, 1080, 1920, $2, $3, $4, $5, $6, 'Old caption', $7, 'About it', $8, $9, $10, $11, $12)",
+    [id, OWNER, FIRST_WORKSPACE, PAGE, more.fb ?? "9100000009", status, JSON.stringify(["#old"]), more.video ? `batches/${id}/v.mp4` : null, more.video ? "v.mp4" : null, more.video ? ORIGINAL.length : null, more.thumb ? `batches/${id}/t.jpg` : null, more.thumb ? "t.jpg" : null],
+  );
+
+test("a removed movie starts again with its words and thumbnail, and waits for its file", { skip }, async () => {
+  await old("gone", "removed", { thumb: true });
+  stored.set("batches/gone/t.jpg", { bytes: COVER, type: "image/jpeg" });
+  assert.equal((await again("gone", "helper")).status, 403);
+  assert.equal((await again("gone", "stranger")).status, 404);
+  const r = await again("gone");
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const b = r.body.batch;
+  assert.notEqual(b.id, "gone");
+  assert.deepEqual([b.title, b.caption, b.description, b.format, b.pageId, b.status, b.fbVideoId, b.videoBytes, b.durationSec], ["Old title", "Old caption", "About it", "reel", PAGE, "in_progress", null, null, null]);
+  assert.deepEqual(b.hashtags, ["#old"]);
+  const row = await one<{ video_path: string | null; thumb_path: string }>("SELECT video_path, thumb_path FROM batches WHERE id = $1", [b.id]);
+  assert.equal(row!.video_path, null, "its video was deleted once Facebook had it: the person chooses the file again");
+  assert.notEqual(row!.thumb_path, "batches/gone/t.jpg");
+  assert.deepEqual(stored.get(row!.thumb_path), { bytes: COVER, type: "image/jpeg" });
+  assert.equal((await one<{ status: string }>("SELECT status FROM batches WHERE id = 'gone'"))!.status, "removed", "the first movie stays as it is");
+  assert.deepEqual(fb.writes, []);
+});
+
+test("a removed movie whose video is still stored takes it along", { skip }, async () => {
+  await old("kept", "removed", { video: true });
+  stored.set("batches/kept/v.mp4", { bytes: ORIGINAL, type: "video/mp4" });
+  const b = (await again("kept")).body.batch;
+  assert.deepEqual([b.videoBytes, b.durationSec, b.width, b.height, b.videoName], [ORIGINAL.length, 42, 1080, 1920, "v.mp4"]);
+  const row = await one<{ video_path: string }>("SELECT video_path FROM batches WHERE id = $1", [b.id]);
+  assert.notEqual(row!.video_path, "batches/kept/v.mp4");
+  assert.deepEqual(stored.get(row!.video_path)!.bytes, ORIGINAL);
+});
+
+test("only a movie Facebook no longer has can start again this way", { skip }, async () => {
+  await old("live", "published", { fb: VIDEO });
+  const r = await again("live");
+  assert.equal(r.status, 409);
+  assert.match(r.body.error, /still has this video/);
+  await old("draft", "in_progress");
+  assert.equal((await again("draft")).status, 409);
+  await old("missing", "published"); // Facebook answers that 9100000009 doesn't exist; the daily sync hasn't marked it yet
+  assert.equal((await again("missing")).status, 200);
+  assert.equal((await again("nope")).status, 404);
+  assert.equal((await movies()).length, 4);
+});

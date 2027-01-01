@@ -107,7 +107,7 @@ import {
   MAX_ART_TITLE,
 } from "../facebook/thumbnails.js";
 import { openPageVideo } from "../facebook/videoFile.js";
-import { prepareRepost } from "../facebook/repost.js";
+import { prepareRepost, repostRemoved } from "../facebook/repost.js";
 import { ArtworkReference, artworkReferences } from "../studio/artworkReference.js";
 import { mailConfigured, MailNotConfigured } from "../mail.js";
 import { passwordProblem, sha256 } from "../security.js";
@@ -916,6 +916,15 @@ export async function apiRoutes(app: FastifyInstance) {
       const body = parse(z.object({ mode: z.enum(["now", "schedule"]), scheduledFor: z.iso.datetime({ offset: true }).optional(), youtube: YouTubeAskSchema.nullish(), instagram: InstagramAskSchema.nullish() }).strict(), req.body);
       if (body.mode === "schedule" && !body.scheduledFor) throw new HttpError(400, "Pick a time to schedule.");
       return { batch: outward(await publish(p.id, body.mode === "schedule" ? body.scheduledFor! : null, undefined, body.youtube ?? null, body.instagram ?? null)) };
+    }),
+  );
+
+  // "Repost" for a movie Facebook no longer has: a new movie with its words and thumbnail. See facebook/repost.ts.
+  app.post(
+    "/api/batches/:id/repost",
+    route(async (req) => {
+      const user = requireOwner(req);
+      return { batch: outward(await repostRemoved(await batchFor(user, parse(IdParam, req.params).id), user.id)) };
     }),
   );
 
