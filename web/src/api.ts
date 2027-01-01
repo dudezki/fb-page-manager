@@ -810,6 +810,9 @@ export const api = {
   /** Pinned in this app, the last pinned first. Without a kind, only the pins of both lists, without their videos. */
   pinnedVideos: (pageId: string, kind?: VideoKind, signal?: AbortSignal) =>
     request<{ pins: { videoId: string; kind: VideoKind }[]; videos: PageVideo[] }>("GET", `/api/pages/${enc(pageId)}/pinned-videos${kind ? `?kind=${kind}` : ""}`, undefined, signal),
+  /** Copies a video that is on the Page into a new movie, ready to post again. `api.publish` then posts it. */
+  repostVideo: (pageId: string, videoId: string, body: { kind: VideoKind; title: string; caption: string }) =>
+    request<{ batch: Batch }>("POST", `/api/pages/${enc(pageId)}/videos/${enc(videoId)}/repost`, body),
   pinVideo: (pageId: string, videoId: string, kind: VideoKind) => request<{ ok: true }>("PUT", `/api/pages/${enc(pageId)}/videos/${enc(videoId)}/pin`, { kind }),
   /** Without a kind, from both lists. */
   unpinVideo: (pageId: string, videoId: string, kind?: VideoKind) =>

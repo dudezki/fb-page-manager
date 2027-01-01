@@ -230,6 +230,7 @@ const cases = (): Record<string, Case> => ({
   "GET /api/pages/:id/pinned-videos": id("page"),
   "PUT /api/pages/:id/videos/:videoId/pin": at((x) => `/api/pages/${x.page}/videos/${x.video}/pin`, () => ({ kind: "reel" })),
   "DELETE /api/pages/:id/videos/:videoId/pin": at((x) => `/api/pages/${x.page}/videos/${x.video}/pin`),
+  "POST /api/pages/:id/videos/:videoId/repost": at((x) => `/api/pages/${x.page}/videos/${x.video}/repost`, () => ({ kind: "reel", title: "Again", caption: "Again" })),
   "GET /api/pages/:id/video-stats": at((x) => `/api/pages/${x.page}/video-stats?ids=${x.video}`),
   "GET /api/pages/:id/videos/:videoId/play": at((x) => `/api/pages/${x.page}/videos/${x.video}/play`),
   "GET /api/pages/:id/videos/:videoId/file": at((x) => `/api/pages/${x.page}/videos/${x.video}/file`),
