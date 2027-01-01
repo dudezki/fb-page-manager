@@ -150,6 +150,13 @@ test("Facebook's copy becomes a new movie, ready to post, and nothing is posted 
   assert.deepEqual(fb.writes, [], "copying posts nothing on Facebook");
 });
 
+test("a Reel longer than 90 seconds is reposted all the same, as a regular video upload", { skip }, async () => {
+  fb.length = 98;
+  const r = await repost();
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.deepEqual([r.body.batch.format, r.body.batch.durationSec, r.body.batch.videoBytes], ["video", 98, FILE.length], "Facebook's Reels upload stops at 90 seconds; a video upload doesn't");
+});
+
 test("the kept original is used before Facebook's copy, with the movie's own shape", { skip }, async () => {
   stored.set("batches/first/original.mp4", { bytes: ORIGINAL, type: "video/mp4" });
   await q(
@@ -165,10 +172,7 @@ test("the kept original is used before Facebook's copy, with the movie's own sha
   assert.deepEqual(stored.get(row!.video_path)!.bytes, ORIGINAL);
 });
 
-test("a video that isn't live yet, or has no file, or is too long for a Reel, leaves no movie behind", { skip }, async () => {
-  fb.length = 120;
-  assert.equal((await repost()).status, 400, "a Reel is 90 seconds at most");
-  fb.length = 42;
+test("a video that isn't live yet, or has no file, leaves no movie behind", { skip }, async () => {
   const r = await call("owner", `/api/pages/${PAGE}/videos/${NO_FILE}/repost?path=x`, ASK);
   assert.equal(r.status, 409);
   assert.match(r.body.error, /doesn't offer this video's file/);

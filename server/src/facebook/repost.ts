@@ -85,9 +85,11 @@ export async function prepareRepost(pageId: string, videoId: string, ask: Repost
   const remote = await videoOnPage(pageId, videoId, await tokenFor(pageId));
   const movie = await movieOf(pageId, videoId);
   if (movie && movie.status !== "published") throw new PublishError("This video isn't live on Facebook yet.", 409);
-  const format = movie?.format ?? ask.kind;
   const seconds = movie?.durationSec ?? remote.length ?? null;
-  if (format === "reel" && seconds !== null && (seconds < 3 || seconds > 90)) throw new PublishError("Reels must be 3 to 90 seconds. Upload this one as a regular video instead.");
+  // Facebook lists every video as a Reel now, whatever its length, but its Reels upload still takes 3 to 90 seconds only.
+  // Anything else goes up as a regular video, which has no such limit; Facebook shows it as a Reel all the same.
+  const asked = movie?.format ?? ask.kind;
+  const format: PostFormat = asked === "reel" && seconds !== null && (seconds < 3 || seconds > 90) ? "video" : asked;
   const source = await sourceOf(pageId, videoId, movie);
   if (source.bytes > REPOST_MAX_BYTES) throw new PublishError(TOO_LARGE, 413);
 
