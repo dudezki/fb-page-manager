@@ -1,6 +1,6 @@
 import { createMcpHandler, McpServer, type CallToolResult } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { allow } from "../auth.js";
+import { allow, minutesUntilAllowed } from "../auth.js";
 import { getBatch, listBatches } from "../batches/repository.js";
 import { config } from "../config.js";
 import { getPage, listPages, type Page } from "../facebook/pages.js";
@@ -37,8 +37,11 @@ import { askToSend, canAsk, inChat, isAnswer, takeAnswer, type Asking } from "./
  */
 
 const CALLS_PER_MINUTE = 120;
-const PROPOSALS_PER_HOUR = 40;
-const UPLOADS_PER_HOUR = 20;
+/** Sized for a batch: a person who posts some twenty videos to several Pages in a sitting stays under both. */
+const PROPOSALS_PER_HOUR = 120;
+/** A video with its thumbnail counts once. */
+const UPLOADS_PER_HOUR = 60;
+const FILES_PER_CALL = 20;
 const CARD_TYPE = "text/html;profile=mcp-app";
 export const SETTINGS_PATH = "/settings/ai-integrations";
 
@@ -69,7 +72,7 @@ const Images = {
 };
 /** Part of the video's own request, so one yes covers both. */
 const Thumbnail = {
-  thumbnail: FileParam.optional().describe("The video's thumbnail: an image from this conversation. JPEG or PNG. Going to YouTube too, up to 2 MB; to Instagram too, JPEG only. A JPEG up to 2 MB suits all three. Give it here, not afterwards."),
+  thumbnail: FileParam.optional().describe("The video's thumbnail: an image from this conversation. JPEG or PNG. Going to YouTube too, up to 2 MB; to Instagram too, JPEG only. A JPEG up to 2 MB suits all three. Give it here, not afterwards. Leave it out for a movie whose upload brought its thumbnail along."),
   thumbnail_url: z.url().max(4000).optional().describe("A public https address of the thumbnail, when the app can't pass files."),
   thumbnail_id: ImageId.optional().describe("The thumbnail as an image sent with start_upload: image_id from finish_upload."),
 };
@@ -122,8 +125,11 @@ Some apps show a card with buttons for what waits. If the person already answere
 A YouTube upload goes on in the background after the yes: youtube_get_upload_status shows when it is there. Reels and photos for Instagram do too: instagram_get_upload_status.
 Whether something was made with AI, or is made for kids, is the person's to answer. Ask each time, never guess.
 A caption from instagram_write_caption is a draft: show it in full before you use it.
-Give a video its thumbnail in the same call that publishes or schedules it (thumbnail, thumbnail_url or thumbnail_id), so the person says yes once. One video for Facebook and YouTube or Instagram is one publish_video or publish_reel call with youtube or instagram filled in, not a call per platform. update_video_thumbnail and youtube_set_thumbnail are only for a video that is already up.
-For a video too large to pass along: start_upload, send the file to its url, finish_upload, then use the upload_id. An image from a file on the computer goes the same way, with file_type jpeg or png, and gives an image_id. If finish_upload gives an empty or unclear error, call it again with the same transfer_id. If you can't send files yourself, ask the person to upload it in Page Manager and use list_uploads.
+A video and its thumbnail are one thing, and the person says yes to them once. From files on the computer: one start_upload call with the video and its \`thumbnail\` inside it, send both files, one finish_upload, then one publish_video, publish_reel or youtube_publish_video with the upload_id. The thumbnail is on the movie by then: don't send it again, and don't change it afterwards. Otherwise give the thumbnail in the call that publishes or schedules (thumbnail, thumbnail_url or thumbnail_id). update_video_thumbnail and youtube_set_thumbnail are only for a video that was already up before this conversation.
+One video for Facebook and YouTube or Instagram is one publish_video or publish_reel call with youtube or instagram filled in, not a call per platform.
+Several videos: put all of them, each with its thumbnail, in one start_upload call (\`files\`, up to ${FILES_PER_CALL}), send the files, and finish them with one finish_upload call (\`transfer_ids\`). Prepare every post before you ask, then show the person one list of all of them and ask once. A movie belongs to one Page, so a video for two Pages is sent once for each; an image_id works for every Page of this connection.
+An image from a file on the computer goes the same way, with file_type jpeg or png, and gives an image_id. If finish_upload gives an empty or unclear error, call it again with the same ids. If you can't send files yourself, ask the person to upload it in Page Manager and use list_uploads.
+In an hour, ${UPLOADS_PER_HOUR} files can be sent (a video with its thumbnail counts once) and ${PROPOSALS_PER_HOUR} requests prepared. Plan a large job to fit. A refusal for this says in how many minutes there is room: tell the person, and don't call again before then.
 Before you change how a Page or channel looks, read it with get_page_branding or youtube_get_channel_settings, and show the person what is there now beside what it becomes. A name, username or handle, a YouTube channel's picture, an Instagram account's profile, and an Instagram caption after posting can't be changed from here: give the person the link from that answer. Connecting or disconnecting a channel or account is done in Page Manager's Settings.
 If something isn't supported, say so. Don't guess numbers or names.`;
 
@@ -170,7 +176,7 @@ const short = (s: string, n = 140) => (s.length > n ? `${s.slice(0, n - 1).trimE
 
 export function buildServer(caller: Caller): McpServer {
   const { connection, user } = caller;
-  const server = new McpServer({ name: "page-manager", title: "Page Manager", version: "1.6.0", websiteUrl: config.appUrl, icons: ICONS }, { instructions: INSTRUCTIONS });
+  const server = new McpServer({ name: "page-manager", title: "Page Manager", version: "1.7.0", websiteUrl: config.appUrl, icons: ICONS }, { instructions: INSTRUCTIONS });
   /** The tool's work belongs to this person, in their workspace. */
   const inside = <T>(fn: () => Promise<T>) => requestContext.run({ userId: user.id, workspaceId: user.workspaceId }, fn);
 
@@ -183,6 +189,14 @@ export function buildServer(caller: Caller): McpServer {
       ...(scope ? { _meta: { "mcp/www_authenticate": [`Bearer error="insufficient_scope", scope="${connection.scopes.concat(scope).join(" ")}", resource_metadata="${config.appUrl}/.well-known/oauth-protected-resource/api/mcp", error_description="This connection may not do that."`] } } : {}),
     };
   };
+
+  /** Takes `count` from an hourly limit, or says when there is room again, so an app waits instead of trying over and over. */
+  async function within(kind: "propose" | "upload", count = 1) {
+    const [key, max, what] = kind === "upload" ? ([`ai-upload:${connection.id}`, UPLOADS_PER_HOUR, "files can be sent"] as const) : ([`ai-propose:${connection.id}`, PROPOSALS_PER_HOUR, "requests can be prepared"] as const);
+    if (await allow(key, max, 60, count)) return;
+    const wait = await minutesUntilAllowed(key, max, 60, count);
+    throw new Refused(`Only ${max} ${what} an hour, and ${count === 1 ? "this one doesn't" : `these ${count} don't`} fit. There is room again in about ${wait} ${wait === 1 ? "minute" : "minutes"}. Tell the person, and don't call this again before then.`);
+  }
 
   async function guard(name: ToolName, pageId: string | undefined): Promise<Page | null> {
     const info = toolInfo(name);
@@ -275,7 +289,7 @@ export function buildServer(caller: Caller): McpServer {
               if ("again" in r) return r.again;
               return { ...answer(actionOut(r.action, caller, false, true)), _meta: { [CARD_META]: r.card ?? (await cardOf(r.action, caller)) } };
             }
-            if (!(await allow(`ai-propose:${connection.id}`, PROPOSALS_PER_HOUR, 60))) throw new Refused("Too much was prepared in the last hour. Try again later.");
+            await within("propose");
             // Stopping an Instagram post always works, as in Page Manager.
             if (!page.connected && !onYouTube(name) && name !== "instagram_cancel_post") throw new Refused("This Page has no Facebook token. The person can connect it in Page Manager's Settings.");
             const p = await prepare(args, page);
@@ -325,7 +339,7 @@ export function buildServer(caller: Caller): McpServer {
     if ((a.images?.length ?? 0) + (a.image_urls?.length ?? 0) > 10) throw new fb.AiToolError("A post holds up to 10 photos.");
     if (!a.image_ids?.length) return filesFrom("image", a.images, a.image_urls);
     const out: Media[] = [];
-    for (const id of a.image_ids) out.push(await uploadedImage(connection, a.page_id, id));
+    for (const id of a.image_ids) out.push(await uploadedImage(connection, caller.pageIds, id));
     return out;
   };
   const pictures = (n: number) => (n === 1 ? "1 photo" : `${n} photos`);
@@ -363,7 +377,7 @@ export function buildServer(caller: Caller): McpServer {
     ["images"],
   );
   const VideoIn = z.object({ page_id: PageId, title: z.string().trim().min(1).max(120), message: Message.describe("The caption."), ...Video, scheduled_for: When.optional(), youtube: AlsoYouTube, instagram: AlsoInstagram, ai_label: AiLabel.default(false), allow_duplicate: Again });
-  const oneImage = async (page: Page, file?: { download_url: string }, url?: string, id?: string) => (id ? [await uploadedImage(connection, page.id, id)] : filesFrom("image", file && [file], url ? [url] : []));
+  const oneImage = async (page: Page, file?: { download_url: string }, url?: string, id?: string) => (id ? [await uploadedImage(connection, caller.pageIds, id)] : filesFrom("image", file && [file], url ? [url] : []));
   const onlyOne = (a: { image?: unknown; image_url?: string; image_id?: string }) => {
     if ([a.image, a.image_url, a.image_id].filter(Boolean).length !== 1) throw new fb.AiToolError("Give one of `image`, `image_url` or `image_id`.");
   };
@@ -410,35 +424,75 @@ export function buildServer(caller: Caller): McpServer {
       .slice(0, 50)
       .map((b) => ({ upload_id: b.id, title: b.title, format: b.format, seconds: b.durationSec, megabytes: b.videoBytes && Math.round(b.videoBytes / 1024 ** 2), caption: b.caption, has_thumbnail: !!b.thumbPath })),
   }));
+  const NewThumbnail = z
+    .object({ file_name: z.string().trim().min(1).max(200), size_bytes: z.number().int().min(1).max(MAX_IMAGE_BYTES, "A thumbnail can be up to 10 MB.").describe("The picture's exact size in bytes."), file_type: z.enum(["jpeg", "png"]).default("jpeg") })
+    .describe("The video's thumbnail, sent along with it: it gets a url of its own in the answer and is put on the movie, so publishing needs no thumbnail. A JPEG up to 2 MB suits Facebook, YouTube and Instagram.");
+  const NewFile = {
+    file_type: z.enum(FILE_TYPES).default("mp4"),
+    title: z.string().trim().min(1).max(120).optional().describe("The movie's title in Page Manager. Needed for a video."),
+    file_name: z.string().trim().min(1).max(200),
+    size_bytes: z.number().int().min(1).max(MAX_UPLOAD_BYTES, "This way takes files up to 4.9 GB. The person can upload up to 10 GB in Page Manager.").describe("The file's exact size in bytes."),
+    format: z.enum(["video", "reel"]).optional().describe("Needed for a video. How it would be posted on Facebook: a normal video or a Reel."),
+    thumbnail: NewThumbnail.optional(),
+  };
+  type NewFileIn = z.output<z.ZodObject<typeof NewFile>>;
+  const checkFile = (a: NewFileIn) => {
+    const image = a.file_type !== "mp4";
+    if (image) {
+      if (a.size_bytes > MAX_IMAGE_BYTES) throw new fb.AiToolError("Images can be up to 10 MB. Use a smaller JPEG or PNG.");
+      if (a.thumbnail) throw new fb.AiToolError("Only a video takes a `thumbnail`. Send an image as a file of its own.");
+    } else {
+      // Managing only covers images, for thumbnails.
+      if (!connection.scopes.some((s) => s === "pages:publish" || s === "youtube:publish")) throw new Refused(`This connection may only send images. The person can turn on publishing in Page Manager: ${config.appUrl}${SETTINGS_PATH}`, "pages:publish");
+      if (!a.title || !a.format) throw new fb.AiToolError("A video needs `title` and `format`.");
+    }
+    return { title: a.title ?? a.file_name.slice(0, 120), fileName: a.file_name, bytes: a.size_bytes, type: a.file_type, format: image ? ("image" as const) : a.format!, ...(a.thumbnail ? { thumbnail: { fileName: a.thumbnail.file_name, bytes: a.thumbnail.size_bytes, type: a.thumbnail.file_type } } : {}) };
+  };
   tool(
     "start_upload",
-    "Gives a link that takes one file straight into Page Manager's private storage: a large video, or an image that is a file on the computer. Nothing is published. Send the file there yourself, then call finish_upload. Only for an app that can send files; otherwise the person uploads it in Page Manager.",
+    "Gives links that take files straight into Page Manager's private storage: large videos, each with its thumbnail, or images that are files on the computer. Send everything for one Page in one call with `files`. Nothing is published. Send the files there yourself, then call finish_upload once for all of them. Only for an app that can send files; otherwise the person uploads it in Page Manager.",
     z.object({
       page_id: PageId,
-      file_type: z.enum(FILE_TYPES).default("mp4"),
-      title: z.string().trim().min(1).max(120).optional().describe("The movie's title in Page Manager. Needed for a video."),
-      file_name: z.string().trim().min(1).max(200),
-      size_bytes: z.number().int().min(1).max(MAX_UPLOAD_BYTES, "This way takes files up to 4.9 GB. The person can upload up to 10 GB in Page Manager.").describe("The file's exact size in bytes."),
-      format: z.enum(["video", "reel"]).optional().describe("Needed for a video. How it would be posted on Facebook: a normal video or a Reel."),
+      ...NewFile,
+      file_name: NewFile.file_name.optional(),
+      size_bytes: NewFile.size_bytes.optional(),
+      files: z.array(z.object(NewFile)).min(1).max(FILES_PER_CALL).optional().describe(`Several files in one call, up to ${FILES_PER_CALL}, instead of the fields for one file. The answer has \`uploads\`, in the same order.`),
     }),
-    async (a) => {
-      const image = a.file_type !== "mp4";
-      if (image) {
-        if (a.size_bytes > MAX_IMAGE_BYTES) throw new fb.AiToolError("Images can be up to 10 MB. Use a smaller JPEG or PNG.");
-      } else {
-        // Managing only covers images, for thumbnails.
-        if (!connection.scopes.some((s) => s === "pages:publish" || s === "youtube:publish")) throw new Refused(`This connection may only send images. The person can turn on publishing in Page Manager: ${config.appUrl}${SETTINGS_PATH}`, "pages:publish");
-        if (!a.title || !a.format) throw new fb.AiToolError("A video needs `title` and `format`.");
-      }
-      if (!(await allow(`ai-upload:${connection.id}`, UPLOADS_PER_HOUR, 60))) throw new Refused("Too many uploads in the last hour. Try again later.");
-      return startUpload(connection, a.page_id, { title: a.title ?? a.file_name.slice(0, 120), fileName: a.file_name, bytes: a.size_bytes, type: a.file_type, format: image ? "image" : a.format! });
+    async ({ page_id, files, ...single }) => {
+      if (files && (single.file_name || single.size_bytes)) throw new fb.AiToolError("Give either `files`, or the fields for one file.");
+      if (!files && !(single.file_name && single.size_bytes)) throw new fb.AiToolError("A file needs `file_name` and `size_bytes`.");
+      const list = (files ?? [single as NewFileIn]).map(checkFile);
+      await within("upload", list.length);
+      const uploads = [];
+      for (const f of list) uploads.push(await startUpload(connection, page_id, f));
+      return files ? { uploads, next_step: "Send each file to its url, and each thumbnail to its own, with one PUT request and exactly the headers given. Then call finish_upload once with all the transfer_ids." } : uploads[0]!;
     },
-    { stores: true, about: (out) => ((out as { headers: Record<string, string> }).headers["Content-Type"] === "video/mp4" ? "Large video" : "Image") },
+    { stores: true, about: (out) => {
+      const all = "uploads" in out ? (out as { uploads: { headers: Record<string, string> }[] }).uploads : [out as { headers: Record<string, string> }];
+      const kind = (u: (typeof all)[number]) => (u.headers["Content-Type"] === "video/mp4" ? "Large video" : "Image");
+      return all.length === 1 ? kind(all[0]!) : `${all.length} files`;
+    } },
   );
-  tool("finish_upload", "Checks a file sent to the link of start_upload. A video becomes a movie in Uploads and gets an upload_id; an image gets an image_id for the tools that take one. Nothing is published. Safe to call again with the same transfer_id, also after an empty or unclear error.", z.object({ page_id: PageId, transfer_id: z.uuid().describe("transfer_id from start_upload.") }), (a) => finishUpload(connection, a.page_id, a.transfer_id, user.id), {
-    stores: true,
-    about: (out) => (out as { title: string }).title,
-  });
+  tool(
+    "finish_upload",
+    "Checks files sent to the links of start_upload: one with `transfer_id`, or several with `transfer_ids`. A video becomes a movie in Uploads and gets an upload_id, with its thumbnail on it if one came along; an image gets an image_id for the tools that take one. Nothing is published. Safe to call again with the same ids, also after an empty or unclear error.",
+    z.object({ page_id: PageId, transfer_id: z.uuid().optional().describe("transfer_id from start_upload."), transfer_ids: z.array(z.uuid()).min(1).max(FILES_PER_CALL).optional().describe("Several at once. The answer has `results`, in the same order; one that failed has `error` and can be sent and finished again alone.") }),
+    async (a) => {
+      if (!a.transfer_id === !a.transfer_ids) throw new fb.AiToolError("Give either `transfer_id` or `transfer_ids`.");
+      if (a.transfer_id) return finishUpload(connection, a.page_id, a.transfer_id, user.id);
+      const results = [];
+      for (const id of a.transfer_ids!) {
+        try {
+          results.push({ transfer_id: id, ...(await finishUpload(connection, a.page_id, id, user.id)) });
+        } catch (e) {
+          if (!(e instanceof fb.AiToolError)) throw e;
+          results.push({ transfer_id: id, error: e.message });
+        }
+      }
+      return { results };
+    },
+    { stores: true, about: (out) => ("results" in out ? `${(out as { results: unknown[] }).results.length} files` : (out as { title: string }).title) },
+  );
   tool("get_posts", "A Page's posts, newest first, with their reactions, comments and shares; or those waiting to go out.", z.object({ page_id: PageId, status: z.enum(["published", "scheduled"]).default("published"), limit: Limit, after: After }), (a) =>
     fb.posts(a.page_id, a.status, a.limit, a.after),
   );

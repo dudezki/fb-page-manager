@@ -64,7 +64,7 @@ export const TOOLS = {
   publish_reel: publish("Publish a Reel", "Vertical 9:16, 3 to 90 seconds, 30 a day per Page."),
   schedule_post: publish("Schedule a post", "Between 11 minutes and 29 days ahead."),
   list_uploads: read("List uploaded movies", "Content"),
-  start_upload: { title: "Upload a file", group: "Content", scope: "pages:publish", or: UPLOADERS, approval: false, limit: "MP4 up to 4.9 GB, JPEG or PNG up to 10 MB. The app has to be able to send files itself." },
+  start_upload: { title: "Upload files", group: "Content", scope: "pages:publish", or: UPLOADERS, approval: false, limit: "MP4 up to 4.9 GB, JPEG or PNG up to 10 MB. Up to 20 files a call and 60 an hour; a video with its thumbnail counts once. The app has to be able to send files itself." },
   finish_upload: { title: "Finish an upload", group: "Content", scope: "pages:publish", or: UPLOADERS, approval: false },
   get_posts: read("List posts", "Content"),
   get_post_details: read("Post details", "Content"),

@@ -2242,6 +2242,75 @@ test("an image is sent with a signed link too, and serves as a thumbnail exactly
   assert.deepEqual([[...files.keys()].filter((k) => k.startsWith("ai-uploads/")), await q("SELECT 1 FROM ai_uploads")], [[], []]);
 });
 
+test("a video brings its thumbnail along: one upload, and the movie has the picture before anything is published", { skip }, async () => {
+  const c = await aiApp();
+  const about = { title: "Film", file_name: "film.mp4", size_bytes: FILM.length, format: "video", thumbnail: { file_name: "Cover art.png", size_bytes: PNG.length, file_type: "png" } };
+  assert.match((await c.use("start_upload", { file_type: "png", file_name: "p.png", size_bytes: PNG.length, thumbnail: about.thumbnail })).text, /Only a video takes a `thumbnail`/);
+  const start = (await c.use("start_upload", about)).out;
+  assert.deepEqual([start.headers, start.thumbnail.headers, start.thumbnail.url !== start.url], [{ "Content-Type": "video/mp4" }, { "Content-Type": "image/png" }, true]);
+  const put = (to: { url: string; headers: Record<string, string> }, bytes: Buffer) => fetch(to.url, { method: "PUT", headers: to.headers, body: new Uint8Array(bytes) });
+  const finish = () => c.use("finish_upload", { transfer_id: start.transfer_id });
+
+  // Without its thumbnail there is no movie yet: it would go out without one.
+  await put(start, FILM);
+  assert.match((await finish()).text, /thumbnail hasn't arrived/);
+  await put(start.thumbnail, Buffer.alloc(PNG.length, 1));
+  assert.match((await finish()).text, /thumbnail must be a JPEG or PNG/);
+  assert.deepEqual(await q("SELECT 1 FROM batches"), []);
+  await put(start.thumbnail, PNG);
+  const [a, b] = await Promise.all([finish(), finish()]);
+  assert.equal(a.out.upload_id, b.out.upload_id, a.text + b.text);
+  assert.match(a.out.thumbnail, /on the movie/);
+  const movies = await q<{ id: string; thumb_path: string; thumb_name: string }>("SELECT id, thumb_path, thumb_name FROM batches");
+  assert.equal(movies.length, 1, "one file, one movie");
+  const movie = movies[0]!;
+  assert.ok(movie.thumb_path.startsWith(`batches/${movie.id}/`), movie.thumb_path);
+  assert.deepEqual([files.get(movie.thumb_path)!.bytes, files.get(movie.thumb_path)!.type, movie.thumb_name], [PNG, "image/png", "Cover art.png"]);
+  // The movie's picture is a copy: the link still works, but can't swap it, and only the copy and the video are left.
+  await put(start.thumbnail, Buffer.concat([PNG.subarray(0, 8), Buffer.alloc(60, 9)]));
+  assert.deepEqual(files.get(movie.thumb_path)!.bytes, PNG);
+  assert.equal((await c.use("list_uploads")).out.uploads[0].has_thumbnail, true);
+
+  // Publishing needs no thumbnail, and the card shows the movie's own.
+  const p = await c.use("publish_video", { upload_id: movie.id, title: "Film", message: "A caption" });
+  assert.equal(p.out.status, "waiting", p.text);
+  assert.deepEqual(p.card.pictures.map((u: string) => new URL(u).pathname.split("/b/")[1] ?? new URL(u).pathname), [movie.thumb_path].map((k) => k), p.card.pictures.join());
+});
+
+test("several files go up in one call, count once each with a thumbnail free, and a full hour says how long to wait", { skip }, async () => {
+  const c = await aiApp({ pageIds: [PAGE, PAGE2] });
+  const film = { title: "Film", file_name: "film.mp4", size_bytes: FILM.length, format: "reel", thumbnail: { file_name: "t.png", size_bytes: PNG.length, file_type: "png" } };
+  const picture = { file_type: "png", file_name: "p.png", size_bytes: PNG.length };
+  assert.match((await c.use("start_upload", { ...picture, files: [picture] })).text, /either `files`/);
+  assert.match((await c.use("start_upload", {})).text, /needs `file_name` and `size_bytes`/);
+  const key = `ai-upload:${c.id}`;
+  const used = async () => (await one<{ n: number }>("SELECT count(*)::int AS n FROM login_attempts WHERE key = $1", [key]))!.n;
+
+  const { uploads } = (await c.use("start_upload", { files: [film, picture] })).out;
+  assert.deepEqual([uploads.length, uploads[0].file_name, !!uploads[0].thumbnail, uploads[1].headers, await used()], [2, "film.mp4", true, { "Content-Type": "image/png" }, 2]);
+  const put = (to: { url: string; headers: Record<string, string> }, bytes: Buffer) => fetch(to.url, { method: "PUT", headers: to.headers, body: new Uint8Array(bytes) });
+  await Promise.all([put(uploads[0], FILM), put(uploads[0].thumbnail, PNG), put(uploads[1], PNG)]);
+  const none = "00000000-0000-4000-8000-000000000000";
+  assert.match((await c.use("finish_upload", {})).text, /either `transfer_id` or `transfer_ids`/);
+  const { results } = (await c.use("finish_upload", { transfer_ids: [uploads[0].transfer_id, uploads[1].transfer_id, none] })).out;
+  assert.deepEqual(results.map((r: Record<string, unknown>) => [r.transfer_id, !!r.upload_id, !!r.image_id, !!r.error]), [[uploads[0].transfer_id, true, false, false], [uploads[1].transfer_id, false, true, false], [none, false, false, true]]);
+
+  // An image serves every Page of its connection, and none outside it.
+  const image_ids = [results[1].image_id];
+  assert.doesNotMatch((await c.use("publish_photo", { page_id: PAGE2, message: "Hello", image_ids })).text, /no such image/);
+  await q("UPDATE ai_uploads SET page_id = '7999999999' WHERE format = 'image'");
+  assert.match((await c.use("publish_photo", { message: "Hello", image_ids })).text, /no such image in this connection/);
+
+  // All of a call's files fit, or none is started.
+  await q("INSERT INTO login_attempts (key, at) SELECT $1, now() - interval '50 minutes' FROM generate_series(1, 57)", [key]);
+  const full = await c.use("start_upload", { files: [film, picture] });
+  assert.ok(full.error);
+  assert.match(full.text, /Only 60 files can be sent an hour, and these 2 don't fit\. There is room again in about 10 minutes/);
+  assert.equal(await used(), 59);
+  assert.equal((await c.use("start_upload", picture)).error, false);
+  assert.match((await c.use("start_upload", picture)).text, /this one doesn't fit/);
+});
+
 test("when storage doesn't answer, finish_upload says what to do, and trying again makes one movie", { skip }, async () => {
   const c = await aiApp();
   const start = (await c.use("start_upload", { title: "Film", file_name: "film.mp4", size_bytes: FILM.length, format: "reel" })).out;

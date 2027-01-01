@@ -135,9 +135,14 @@ const withPictures = (a: Action) =>
   comparesPictures(a.tool) ? inOrder(a) :
   ["publish_photo", "schedule_post", "update_video_thumbnail", "youtube_set_thumbnail", "instagram_publish_reel", "instagram_publish_upload", "instagram_publish_photo"].includes(a.tool) ? (a.input.media ?? []) : typeof a.input.thumbnail_at === "number" ? (a.input.media ?? []).slice(a.input.thumbnail_at, a.input.thumbnail_at + 1) : [];
 
+/** A movie's own thumbnail, when the request brings no other: the one its upload carried along, or one set in Page Manager. */
+const ownThumbnail = (a: Action) => (["publish_video", "publish_reel"].includes(a.tool) && a.input.thumbnail_at === undefined && typeof a.input.thumb_path === "string" && a.input.thumb_path.startsWith("batches/") ? a.input.thumb_path : null);
+
 /** Links to the pictures that wait, each to one file and for an hour. The bucket stays private. */
 async function pictures(a: Action, workspaceId: string): Promise<string[]> {
   try {
+    const own = ownThumbnail(a);
+    if (own) return [await signedGet(own, PICTURE_SECONDS)];
     return await Promise.all((await mediaOf(workspaceId, withPictures(a))).map((m) => signedGet(m.path, PICTURE_SECONDS)));
   } catch (e) {
     console.warn("[ai apps] no pictures for the card:", e instanceof Error ? e.message : e);

@@ -245,15 +245,27 @@ export async function setPassword(token: string, password: string, name?: string
 // ---- Sessions ----------------------------------------------------------------
 
 /** Counts one attempt under `key`. False when `max` attempts were already made in the last `minutes`. */
-export async function allow(key: string, max: number, minutes: number): Promise<boolean> {
+/** `count`: how many to take at once; all of them or none. */
+export async function allow(key: string, max: number, minutes: number, count = 1): Promise<boolean> {
   return tx(async (c) => {
     // One at a time per key, or attempts made at the same moment would all count before any is written down.
     await c.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`allow:${key}`]);
     const r = await c.query<{ n: string }>("SELECT count(*) AS n FROM login_attempts WHERE key = $1 AND at > now() - make_interval(mins => $2)", [key, minutes]);
-    if (Number(r.rows[0]?.n ?? 0) >= max) return false;
-    await c.query("INSERT INTO login_attempts (key) VALUES ($1)", [key]);
+    if (Number(r.rows[0]?.n ?? 0) + count > max) return false;
+    await c.query("INSERT INTO login_attempts (key) SELECT $1 FROM generate_series(1, $2::int)", [key, count]);
     return true;
   });
+}
+
+/** Minutes until `count` more fit under a limit that allow() just refused. */
+export async function minutesUntilAllowed(key: string, max: number, minutes: number, count = 1): Promise<number> {
+  // The oldest ones leave the window first: once `count` of them have, there is room.
+  const r = await one<{ wait: number | null }>(
+    `SELECT ceil(extract(epoch FROM at + make_interval(mins => $2) - now()) / 60)::int AS wait FROM login_attempts
+     WHERE key = $1 AND at > now() - make_interval(mins => $2) ORDER BY at DESC OFFSET greatest($3::int - $4::int, 0) LIMIT 1`,
+    [key, minutes, max, count],
+  );
+  return Math.max(1, r?.wait ?? 1);
 }
 
 /** Like allow(), but refuses with 429. Keys are kept for a day (see runScheduledWork), so windows can be up to 24 hours. */
