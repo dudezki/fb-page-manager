@@ -107,6 +107,7 @@ import {
   MAX_ART_TITLE,
 } from "../facebook/thumbnails.js";
 import { openPageVideo } from "../facebook/videoFile.js";
+import { prepareRepost } from "../facebook/repost.js";
 import { ArtworkReference, artworkReferences } from "../studio/artworkReference.js";
 import { mailConfigured, MailNotConfigured } from "../mail.js";
 import { passwordProblem, sha256 } from "../security.js";
@@ -1140,6 +1141,17 @@ export async function apiRoutes(app: FastifyInstance) {
       const p = parse(VideoParams, req.params);
       await unpinVideo(p.id, p.videoId, parse(z.object({ kind: PinKind.optional() }), req.query).kind);
       return { ok: true };
+    }),
+  );
+
+  // "Repost": the video becomes a new movie with the same file; the usual publish call posts it. See facebook/repost.ts.
+  app.post(
+    "/api/pages/:id/videos/:videoId/repost",
+    route(async (req) => {
+      await ownedPage(req);
+      const p = parse(VideoParams, req.params);
+      const body = parse(z.object({ kind: PinKind, title: z.string().trim().min(1).max(200), caption: z.string().trim().min(1).max(10_000) }).strict(), req.body);
+      return { batch: outward(await prepareRepost(p.id, p.videoId, body, requireOwner(req).id)) };
     }),
   );
 

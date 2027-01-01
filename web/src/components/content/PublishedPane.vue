@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { aiImageUrl, api, artworkUrl, type Frame, type PageVideo, type PhotoPostListItem, type ScheduledVideo, type ThumbnailChange, type ThumbnailResults, type VideoKind, type VideoStats } from "../../api";
+import { aiImageUrl, api, artworkUrl, type Batch, type Frame, type PageVideo, type PhotoPostListItem, type ScheduledVideo, type ThumbnailChange, type ThumbnailResults, type VideoKind, type VideoStats } from "../../api";
 import ArtworkDrawer, { type ArtworkHost } from "../ArtworkDrawer.vue";
 import Drawer from "../Drawer.vue";
 import Icon, { type IconName } from "../Icon.vue";
@@ -9,6 +9,7 @@ import ThumbnailMaker from "../ThumbnailMaker.vue";
 import Modal from "../Modal.vue";
 import PostToInstagramDrawer from "../PostToInstagramDrawer.vue";
 import PostToYouTubeDrawer from "../PostToYouTubeDrawer.vue";
+import RepostDrawer from "../RepostDrawer.vue";
 import VideoDialog from "../VideoDialog.vue";
 import VideoPlayer from "../VideoPlayer.vue";
 import ThumbnailMark from "./ThumbnailMark.vue";
@@ -467,6 +468,22 @@ async function toYouTube(v: PageVideo) {
   youtubeOpen.value = true;
 }
 const infoOf = (v: PageVideo) => ({ title: label(v), text: v.description ?? "", about: [about(v), day(v.createdAt)].filter(Boolean).join(" · "), thumbnail: v.thumbnail });
+// ---- Repost: the same video as a new post on the Page ----
+const repostFor = ref<PageVideo | null>(null);
+const repostOpen = ref(false);
+async function toRepost(v: PageVideo) {
+  repostFor.value = v;
+  await nextTick(); // the drawer has to be there, closed, to slide in
+  repostOpen.value = true;
+}
+function reposted(batch: Batch) {
+  const v = repostFor.value;
+  if (batch.status === "scheduled") return void loadScheduled();
+  announce.value = `${v ? label(v) : "The video"} is posted again`;
+  // Facebook's list takes a while to show a new post, so it is added here. Only if its list is still the one on screen.
+  if (!v || !batch.fbVideoId || !videos.value.some((x) => x.id === v.id) || videos.value.some((x) => x.id === batch.fbVideoId)) return;
+  videos.value = [{ ...v, id: batch.fbVideoId, title: batch.title, description: batch.caption, createdAt: new Date().toISOString(), permalink: batch.fbPermalink }, ...videos.value];
+}
 // ---- Instagram (Figma 101 C): the same from here ----
 const instagram = useInstagramCopies(() => (store.isOwner && store.me?.app.instagram ? (page.value?.id ?? null) : null));
 const instagramLabel = (v: PageVideo) => (planned(v) ? null : instagram.label(v));
@@ -784,7 +801,7 @@ async function openSheet(v: PageVideo) {
   await nextTick(); // the sheet has to be there, closed, to slide in
   sheetOpen.value = true;
 }
-async function pickFromSheet(action: Action | "pin" | "youtube" | "instagram") {
+async function pickFromSheet(action: Action | "pin" | "repost" | "youtube" | "instagram") {
   sheetOpen.value = false;
   await nextTick(); // focus is back on the options button, where the next drawer returns it
   pick(sheetFor.value!, action);
@@ -814,8 +831,9 @@ function onMenuKey(e: KeyboardEvent) {
     closeMenu(true);
   } else if (e.key === "Tab") closeMenu();
 }
-function pick(v: PageVideo, action: Action | "pin" | "youtube" | "instagram") {
+function pick(v: PageVideo, action: Action | "pin" | "repost" | "youtube" | "instagram") {
   closeMenu();
+  if (action === "repost") return toRepost(v);
   if (action === "youtube") return toYouTube(v);
   if (action === "instagram") return toInstagram(v);
   if (action === "pin") return void togglePin(v);
@@ -997,6 +1015,7 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
             <button type="button" class="btn btn-secondary h-8 text-small" :data-video-focus="v.id" :aria-label="`${pinnedIds.has(v.id) ? 'Unpin' : 'Pin to top:'} ${label(v)}`" @click="togglePin(v)">
               <Icon :name="pinnedIds.has(v.id) ? 'unpin' : 'pin'" /> {{ pinnedIds.has(v.id) ? "Unpin" : "Pin" }}
             </button>
+            <button type="button" class="btn btn-secondary h-8 text-small" aria-haspopup="dialog" :aria-label="`Repost: ${label(v)}`" @click="toRepost(v)"><Icon name="reuse" /> Repost</button>
             <button v-if="offersYouTube(v)" type="button" class="btn btn-secondary h-8 text-small" aria-haspopup="dialog" :aria-label="`Post to YouTube: ${label(v)}`" @click="toYouTube(v)"><Icon name="send" /> YouTube</button>
             <button v-if="instagramLabel(v)" type="button" class="btn btn-secondary h-8 text-small" aria-haspopup="dialog" :aria-label="`${instagramLabel(v)}: ${label(v)}`" @click="toInstagram(v)"><Icon name="send" /> Instagram</button>
             <button
@@ -1157,6 +1176,15 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
                     @click="pick(v, 'pin')"
                   >
                     <Icon :name="pinnedIds.has(v.id) ? 'unpin' : 'pin'" class="text-fg-2" /> {{ pinnedIds.has(v.id) ? "Unpin" : "Pin to top" }}
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    aria-haspopup="dialog"
+                    class="flex h-8 w-full items-center gap-2 rounded-sm px-2.5 text-left text-small text-fg hover:bg-hover focus-visible:bg-hover focus-visible:outline-none max-md:h-[44px] max-md:text-body"
+                    @click="pick(v, 'repost')"
+                  >
+                    <Icon name="reuse" class="text-fg-2" /> Repost
                   </button>
                   <button
                     v-if="offersYouTube(v)"
@@ -1332,6 +1360,11 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
             <Icon :name="pinnedIds.has(sheetFor.id) ? 'unpin' : 'pin'" :size="20" class="text-fg-2" /> {{ pinnedIds.has(sheetFor.id) ? "Unpin" : "Pin to top" }}
           </button>
         </li>
+        <li>
+          <button type="button" class="flex h-[52px] w-full items-center gap-3 px-5 text-left text-body text-fg active:bg-hover" aria-haspopup="dialog" @click="pickFromSheet('repost')">
+            <Icon name="reuse" :size="20" class="text-fg-2" /> Repost
+          </button>
+        </li>
         <li v-if="offersYouTube(sheetFor)">
           <button type="button" class="flex h-[52px] w-full items-center gap-3 px-5 text-left text-body text-fg active:bg-hover" aria-haspopup="dialog" @click="pickFromSheet('youtube')">
             <Icon name="send" :size="20" class="text-fg-2" /> Post to YouTube
@@ -1352,6 +1385,7 @@ watch(nothing, (is) => emit("nothing", is), { immediate: true });
     </ul>
   </Drawer>
   <PostToYouTubeDrawer v-if="youtubeFor && page" :open="youtubeOpen" :video="{ pageId: page.id, videoId: youtubeFor.id }" :info="infoOf(youtubeFor)" @close="youtubeOpen = false" @changed="loadCopies" />
+  <RepostDrawer v-if="repostFor && page" :open="repostOpen" :page-id="page.id" :video="repostFor" :info="infoOf(repostFor)" @close="repostOpen = false" @posted="reposted" />
   <PostToInstagramDrawer v-if="instagramFor && page" :open="instagramOpen" :video="{ pageId: page.id, videoId: instagramFor.id }" :info="infoOf(instagramFor)" @close="instagramOpen = false" @changed="instagram.load" />
   <ThumbnailResultDrawer :change="resultFor" @close="resultFor = null" @put-back="putBack" />
 
