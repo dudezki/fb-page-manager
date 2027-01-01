@@ -46,12 +46,14 @@ export interface Connection {
   repliesIn: "app" | "card";
   /** Whether the app kept the test card's code from its AI (card.ts). Replies on a card need "passed"; the app's own question doesn't. */
   cardState: "untested" | "passed" | "failed";
+  /** May send more than the workspace's daily share to YouTube (youtube/quota.ts). */
+  noDailyCap: boolean;
   createdAt: string;
   connectedAt: string | null;
   lastUsedAt: string | null;
 }
 
-const COLS = "c.id, c.workspace_id, c.user_id, c.client_id, c.client_name, c.page_ids, c.scopes, c.tools_off, c.approve_in, c.replies_in, c.card_state, c.created_at, c.connected_at, c.last_used_at";
+const COLS = "c.id, c.workspace_id, c.user_id, c.client_id, c.client_name, c.page_ids, c.scopes, c.tools_off, c.approve_in, c.replies_in, c.card_state, c.no_daily_cap, c.created_at, c.connected_at, c.last_used_at";
 const iso = (d: unknown) => (d instanceof Date ? d.toISOString() : null);
 const fromRow = (r: Record<string, unknown>): Connection => ({
   id: r.id as string,
@@ -65,6 +67,7 @@ const fromRow = (r: Record<string, unknown>): Connection => ({
   approveIn: r.approve_in as "chat" | "app",
   repliesIn: r.replies_in as "app" | "card",
   cardState: r.card_state as Connection["cardState"],
+  noDailyCap: r.no_daily_cap as boolean,
   createdAt: iso(r.created_at)!,
   connectedAt: iso(r.connected_at),
   lastUsedAt: iso(r.last_used_at),
@@ -108,12 +111,14 @@ export interface Grant {
   pageIds: string[];
   scopes: Scope[];
   approveIn: "chat" | "app";
+  noDailyCap: boolean;
 }
 
 /** Keeps only what this person can hand out. Reading comes with every permission, and answering messages or changing YouTube or Instagram needs reading it. */
 const NEEDS: Partial<Record<Scope, Scope>> = { "messages:send": "messages:read", "youtube:publish": "youtube:read", "youtube:manage": "youtube:read", "youtube:delete": "youtube:read", "instagram:publish": "instagram:read", "instagram:manage": "instagram:read", "instagram:delete": "instagram:read" };
 function allowed(user: User, g: Grant): Grant {
-  return { pageIds: user.pageIds.filter((id) => g.pageIds.includes(id)), scopes: SCOPES.filter((s) => s === "pages:read" || (g.scopes.includes(s) && (!NEEDS[s] || g.scopes.includes(NEEDS[s])))), approveIn: g.approveIn };
+  const scopes = SCOPES.filter((s) => s === "pages:read" || (g.scopes.includes(s) && (!NEEDS[s] || g.scopes.includes(NEEDS[s]))));
+  return { pageIds: user.pageIds.filter((id) => g.pageIds.includes(id)), scopes, approveIn: g.approveIn, noDailyCap: g.noDailyCap && scopes.includes("youtube:publish") };
 }
 
 /** The person said yes. Returns the address to go back to, with a code that works once. */
@@ -123,8 +128,8 @@ export async function approveRequest(user: User, client: AiClient, r: AuthorizeR
   const code = randomToken();
   await tx(async (c) => {
     const made = await c.query<{ id: string }>(
-      "INSERT INTO ai_connections (workspace_id, user_id, client_id, client_name, page_ids, scopes, approve_in) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
-      [user.workspaceId, user.id, client.id, client.name, g.pageIds, g.scopes, g.approveIn],
+      "INSERT INTO ai_connections (workspace_id, user_id, client_id, client_name, page_ids, scopes, approve_in, no_daily_cap) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id",
+      [user.workspaceId, user.id, client.id, client.name, g.pageIds, g.scopes, g.approveIn, g.noDailyCap],
     );
     await c.query("INSERT INTO ai_auth_codes (code_hash, connection_id, redirect_uri, code_challenge, expires_at) VALUES ($1, $2, $3, $4, now() + make_interval(mins => $5))", [
       sha256(code),
@@ -270,16 +275,21 @@ export async function getConnection(id: string): Promise<Connection | null> {
   return r ? fromRow(r) : null;
 }
 
+/** Whether what this app sends to YouTube now may go past the daily share. */
+export const capLifted = async (id: string) => !!(await one("SELECT 1 FROM ai_connections WHERE id = $1 AND workspace_id = $2 AND no_daily_cap AND revoked_at IS NULL", [id, currentWorkspace()]));
+
 /** Changes apply to the app's next call. */
 export async function updateConnection(user: User, c: Connection, patch: Partial<Grant> & { toolsOff?: ToolName[]; repliesIn?: Connection["repliesIn"] }): Promise<Connection> {
-  const next = allowed(user, { pageIds: patch.pageIds ?? c.pageIds, scopes: patch.scopes ?? c.scopes, approveIn: patch.approveIn ?? c.approveIn });
+  const next = allowed(user, { pageIds: patch.pageIds ?? c.pageIds, scopes: patch.scopes ?? c.scopes, approveIn: patch.approveIn ?? c.approveIn, noDailyCap: patch.noDailyCap ?? c.noDailyCap });
+  // It goes with the permission to publish there: given again later, the cap is back.
+  const noDailyCap = patch.noDailyCap !== undefined || (patch.scopes && !next.noDailyCap) ? next.noDailyCap : null;
   if (!next.pageIds.length) throw new OAuthProblem("invalid_request", "Choose at least one Page, or revoke access.");
   // Only what was sent is written: two changes at the same moment must not undo each other.
   const r = await one<Record<string, unknown>>(
     `UPDATE ai_connections c SET page_ids = COALESCE($2, c.page_ids), scopes = COALESCE($3, c.scopes), tools_off = COALESCE($4, c.tools_off), approve_in = COALESCE($5, c.approve_in),
-       replies_in = COALESCE($7, c.replies_in)
+       replies_in = COALESCE($7, c.replies_in), no_daily_cap = COALESCE($8, c.no_daily_cap)
      WHERE c.id = $1 AND c.workspace_id = $6 AND c.revoked_at IS NULL RETURNING ${COLS}`,
-    [c.id, patch.pageIds ? next.pageIds : null, patch.scopes ? next.scopes : null, patch.toolsOff ?? null, patch.approveIn ?? null, currentWorkspace(), patch.repliesIn ?? null],
+    [c.id, patch.pageIds ? next.pageIds : null, patch.scopes ? next.scopes : null, patch.toolsOff ?? null, patch.approveIn ?? null, currentWorkspace(), patch.repliesIn ?? null, noDailyCap],
   );
   if (!r) throw new OAuthProblem("invalid_request", "This connection has ended.");
   // Turned back on later, a question from before must not count.

@@ -19,6 +19,8 @@ export interface YouTubeAsk {
   visibility: Visibility;
   madeForKids: boolean;
   syntheticMedia: boolean;
+  /** From an AI app that may go past the daily share (quota.ts). Never taken from a request. */
+  uncapped?: boolean;
 }
 export type YouTubeStatus = "waiting" | "queued" | "uploading" | "processing" | "done" | "failed" | "refused" | "cancelled";
 export interface YouTubeCopy {
@@ -102,10 +104,10 @@ export async function savePlan(b: Batch, plan: Planned | null, scheduledFor: str
   await q(`DELETE FROM youtube_uploads u WHERE u.batch_id = $1 AND u.workspace_id = $2 AND ${OLD_PLAN}`, [b.id, currentWorkspace()]);
   if (!plan) return;
   await q(
-    `INSERT INTO youtube_uploads (workspace_id, channel_ref, batch_id, title, description, visibility, made_for_kids, synthetic_media, publish_at, approved_by, bytes_total, tags, keep_until)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, now() + ${KEEP_DAYS} * interval '1 day') ON CONFLICT (batch_id) DO NOTHING`,
+    `INSERT INTO youtube_uploads (workspace_id, channel_ref, batch_id, title, description, visibility, made_for_kids, synthetic_media, publish_at, approved_by, bytes_total, tags, uncapped, keep_until)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, now() + ${KEEP_DAYS} * interval '1 day') ON CONFLICT (batch_id) DO NOTHING`,
     // Only a public video can have a time: YouTube turns a scheduled one public by itself.
-    [currentWorkspace(), plan.ref, b.id, plan.title, plan.description, plan.visibility, plan.madeForKids, plan.syntheticMedia, plan.visibility === "public" ? scheduledFor : null, currentUserId(), b.videoBytes, plan.tags],
+    [currentWorkspace(), plan.ref, b.id, plan.title, plan.description, plan.visibility, plan.madeForKids, plan.syntheticMedia, plan.visibility === "public" ? scheduledFor : null, currentUserId(), b.videoBytes, plan.tags, !!plan.uncapped],
   );
 }
 

@@ -16,6 +16,7 @@ import { releaseCopy, sweepFiles, THUMB_MAX_BYTES } from "../youtube/upload.js";
 import type { Action } from "./actions.js";
 import type { ToolName } from "./catalog.js";
 import { AiToolError } from "./facebook.js";
+import { capLifted } from "./connections.js";
 import { handOver, mediaBytes, mediaOf, type Media } from "./media.js";
 
 /**
@@ -359,7 +360,7 @@ const sending = "It goes up in the background, in a few minutes or longer for a 
 export const YOUTUBE_WORK: Partial<Record<ToolName, Work>> = {
   youtube_publish_video: async (a, user) => {
     const at = typeof a.input.scheduled_for === "string" ? a.input.scheduled_for : undefined;
-    const ask = a.input.ask as YouTubeAsk;
+    const ask = { ...(a.input.ask as YouTubeAsk), uncapped: await capLifted(a.connectionId) };
     const [thumb] = await mediaOf(user.workspaceId, a.input.media ?? []);
     const c = typeof a.input.upload_id === "string"
       ? await sendAlone(a.input.page_id, a.input.upload_id, String(a.input.video_path), ask, at, thumb?.path)

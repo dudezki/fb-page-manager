@@ -257,7 +257,7 @@ export function buildServer(caller: Caller): McpServer {
       name,
       {
         title: info.title,
-        description: [name === "send_message" ? description : `${description} Nothing changes until it is approved: this returns an approval_id for confirm_action.`, info.limit].filter(Boolean).join(" "),
+        description: [name === "send_message" ? description : `${description} Nothing changes until it is approved: this returns an approval_id for confirm_action.`, connection.noDailyCap ? (info.uncapped ?? info.limit) : info.limit].filter(Boolean).join(" "),
         inputSchema: input,
         outputSchema: ActionOut,
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },

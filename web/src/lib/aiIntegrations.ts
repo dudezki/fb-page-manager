@@ -11,6 +11,8 @@ export interface Tool {
   /** This permission is enough too. */
   or?: Scope[];
   limit?: string;
+  /** The same, without our own daily cap. */
+  uncapped?: string;
 }
 export interface Connection {
   id: string;
@@ -24,6 +26,8 @@ export interface Connection {
   repliesIn: "app" | "card";
   /** A card needs a passed test, the app's own question doesn't: whether the app keeps the card's code from its AI. */
   cardState: "untested" | "passed" | "failed";
+  /** May send more than 10 videos a day to YouTube. */
+  noDailyCap: boolean;
   connectedAt: string | null;
   lastUsedAt: string | null;
   by: string;
@@ -65,7 +69,7 @@ export interface Overview {
   scopes: { id: Scope }[];
   tools: Tool[];
 }
-export type ConnectionPatch = Partial<Pick<Connection, "pageIds" | "scopes" | "toolsOff" | "approveIn" | "repliesIn">>;
+export type ConnectionPatch = Partial<Pick<Connection, "pageIds" | "scopes" | "toolsOff" | "approveIn" | "repliesIn" | "noDailyCap">>;
 export interface PageTest {
   id: string;
   name: string;
@@ -95,11 +99,14 @@ export const aiIntegrationsApi = {
   decline: (id: string) => request<{ ok: true }>("POST", `${act(id)}/decline`),
   picture: (id: string, n: number) => `${act(id)}/media/${n}`,
   connectInfo: (r: ConnectRequest) => request<ConnectInfo>("POST", "/api/ai-connections/request", r),
-  connect: (body: { request: ConnectRequest; pageIds: string[]; scopes: Scope[]; approveIn: ApproveIn }) => request<{ redirectTo: string }>("POST", "/api/ai-connections/approve", body),
+  connect: (body: { request: ConnectRequest; pageIds: string[]; scopes: Scope[]; approveIn: ApproveIn; noDailyCap: boolean }) => request<{ redirectTo: string }>("POST", "/api/ai-connections/approve", body),
   deny: (r: ConnectRequest) => request<{ redirectTo: string }>("POST", "/api/ai-connections/deny", { request: r }),
 };
 
 export const SCOPE_NAMES: Record<Scope, string> = { "pages:read": "Read", "pages:publish": "Publish", "pages:manage": "Manage", "messages:read": "Read messages", "messages:send": "Reply to messages", "pages:delete": "Delete", "youtube:read": "Read YouTube", "youtube:publish": "Publish to YouTube", "youtube:manage": "Manage YouTube", "youtube:delete": "Delete from YouTube", "instagram:read": "Read Instagram", "instagram:publish": "Publish to Instagram", "instagram:manage": "Manage Instagram", "instagram:delete": "Delete from Instagram" };
+
+/** A row of its own under "Publish to YouTube". */
+export const NO_DAILY_CAP = { title: "No daily limit on YouTube uploads", about: "Otherwise 10 a day. YouTube’s own limits still apply." };
 
 /** Whose logo to show (ModelLogo), from the address the app is known by. */
 export function maker(address: string): string {

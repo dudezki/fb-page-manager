@@ -176,10 +176,10 @@ export async function sendLater(v: Posted, ask: YouTubeAsk, source: Source, path
     // One that ended without a video on YouTube makes room for this one; any other stays.
     await c.query(`DELETE FROM youtube_uploads u WHERE u.workspace_id = $1 AND ((u.page_id = $2 AND u.fb_video_id = $3) OR u.batch_id = $4) AND ${MAY_SEND_AFRESH}`, [currentWorkspace(), v.pageId, v.videoId, movie?.id ?? null]);
     const { rowCount } = await c.query(
-      `INSERT INTO youtube_uploads (workspace_id, channel_ref, batch_id, page_id, fb_video_id, source, file_path, fingerprint, notify, title, description, visibility, made_for_kids, synthetic_media, approved_by, status, bytes_total, tags, publish_at, thumb_path, keep_until)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, false, $9, $10, $11, $12, $13, $14, 'queued', $15, $16, $17, $18, now() + ${KEEP_DAYS} * interval '1 day') ON CONFLICT DO NOTHING`,
+      `INSERT INTO youtube_uploads (workspace_id, channel_ref, batch_id, page_id, fb_video_id, source, file_path, fingerprint, notify, title, description, visibility, made_for_kids, synthetic_media, approved_by, status, bytes_total, tags, publish_at, thumb_path, uncapped, keep_until)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, false, $9, $10, $11, $12, $13, $14, 'queued', $15, $16, $17, $18, $19, now() + ${KEEP_DAYS} * interval '1 day') ON CONFLICT DO NOTHING`,
       // Only a public video can have a time: YouTube turns a scheduled one public by itself.
-      [currentWorkspace(), ref, movie?.id ?? null, v.pageId, v.videoId, source, file.path, file.fingerprint, ask.title, ask.description, at ? "public" : ask.visibility, ask.madeForKids, ask.syntheticMedia, currentUserId(), file.bytes, ask.tags, at, thumb ?? null],
+      [currentWorkspace(), ref, movie?.id ?? null, v.pageId, v.videoId, source, file.path, file.fingerprint, ask.title, ask.description, at ? "public" : ask.visibility, ask.madeForKids, ask.syntheticMedia, currentUserId(), file.bytes, ask.tags, at, thumb ?? null, !!ask.uncapped],
     );
     if (!rowCount) throw new YouTubeError("This video is already on YouTube, or on its way. Reload the page.", 409);
     if (file.path) {
@@ -218,9 +218,9 @@ export async function sendAlone(pageId: string, movieId: string, file: string, a
     if (!held.rowCount) throw changed();
     await c.query(`DELETE FROM youtube_uploads u WHERE u.workspace_id = $1 AND u.batch_id = $2 AND ${OLD_PLAN}`, [currentWorkspace(), movieId]);
     const { rowCount } = await c.query(
-      `INSERT INTO youtube_uploads (workspace_id, channel_ref, batch_id, page_id, alone, file_path, title, description, visibility, made_for_kids, synthetic_media, approved_by, status, bytes_total, tags, publish_at, thumb_path, keep_until)
-       VALUES ($1, $2, $3, $4, true, $5, $6, $7, $8, $9, $10, $11, 'queued', $12, $13, $14, $15, now() + ${KEEP_DAYS} * interval '1 day') ON CONFLICT DO NOTHING`,
-      [currentWorkspace(), ref, movieId, pageId, file, ask.title, ask.description, at ? "public" : ask.visibility, ask.madeForKids, ask.syntheticMedia, currentUserId(), movie.videoBytes, ask.tags, at, thumb ?? null],
+      `INSERT INTO youtube_uploads (workspace_id, channel_ref, batch_id, page_id, alone, file_path, title, description, visibility, made_for_kids, synthetic_media, approved_by, status, bytes_total, tags, publish_at, thumb_path, uncapped, keep_until)
+       VALUES ($1, $2, $3, $4, true, $5, $6, $7, $8, $9, $10, $11, 'queued', $12, $13, $14, $15, $16, now() + ${KEEP_DAYS} * interval '1 day') ON CONFLICT DO NOTHING`,
+      [currentWorkspace(), ref, movieId, pageId, file, ask.title, ask.description, at ? "public" : ask.visibility, ask.madeForKids, ask.syntheticMedia, currentUserId(), movie.videoBytes, ask.tags, at, thumb ?? null, !!ask.uncapped],
     );
     if (!rowCount) throw new YouTubeError("This movie is already on YouTube, or on its way.", 409);
     if (thumb) await keepThumb(c, thumb, pageId, null);

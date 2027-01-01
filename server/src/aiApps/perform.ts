@@ -23,6 +23,7 @@ import { placeOf, platformOf } from "./catalog.js";
 import { BRANDING_WORK } from "./branding.js";
 import { INSTAGRAM_WORK } from "./instagram.js";
 import { YOUTUBE_WORK } from "./youtube.js";
+import { capLifted } from "./connections.js";
 import { handOver, mediaBytes, MediaError, mediaOf } from "./media.js";
 
 /** Carries out what a person approved, from what was written down when it was proposed, never from what the app says later. */
@@ -105,7 +106,8 @@ const movie: Work = async (a, user) => {
   }
   await note(a.id, { upload_id: id });
   const started = Date.now();
-  let b = await publish(id, at, { pageId, format, videoPath, thumbPath, title, caption }, (a.input.youtube as YouTubeAsk | undefined) ?? null, (a.input.instagram as InstagramAsk | undefined) ?? null);
+  const youtube = a.input.youtube ? { ...(a.input.youtube as YouTubeAsk), uncapped: await capLifted(a.connectionId) } : null;
+  let b = await publish(id, at, { pageId, format, videoPath, thumbPath, title, caption }, youtube, (a.input.instagram as InstagramAsk | undefined) ?? null);
   try {
     while (b.status === "uploading" && Date.now() - started < VIDEO_BUDGET_MS) {
       const next = await continueUpload(id);

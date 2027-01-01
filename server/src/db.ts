@@ -47,6 +47,7 @@ import { instagramCoverMigration } from "./migrations/instagramCover.js";
 import { instagramAloneMigration } from "./migrations/instagramAlone.js";
 import { youtubeThumbnailMigration } from "./migrations/youtubeThumbnail.js";
 import { instagramProgressMigration } from "./migrations/instagramProgress.js";
+import { aiNoDailyCapMigration } from "./migrations/aiNoDailyCap.js";
 
 export const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 5, idleTimeoutMillis: 10_000, connectionTimeoutMillis: 10_000 });
 if (config.isVercel) attachDatabasePool(pool);
@@ -537,6 +538,8 @@ export const migrations: string[] = [
   instagramAloneMigration,
   // A thumbnail approved together with a video for YouTube. See migrations/youtubeThumbnail.ts.
   youtubeThumbnailMigration,
+  // An AI app without the daily cap on YouTube uploads. See migrations/aiNoDailyCap.ts.
+  aiNoDailyCapMigration,
 ];
 
 let readyPromise: Promise<void> | null = null;

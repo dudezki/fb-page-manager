@@ -79,7 +79,7 @@ export async function aiConnectionRoutes(app: FastifyInstance) {
     "/api/ai-connections/approve",
     route(async (req) => {
       const user = requireOwner(req);
-      const b = parse(z.object({ request: Request_, pageIds: PageIds.min(1, "Choose at least one Page."), scopes: Scopes, approveIn: ApproveIn }), req.body);
+      const b = parse(z.object({ request: Request_, pageIds: PageIds.min(1, "Choose at least one Page."), scopes: Scopes, approveIn: ApproveIn, noDailyCap: z.boolean().default(false) }), req.body);
       const client = await checkRequest(b.request);
       return { redirectTo: await approveRequest(user, client, b.request, b) };
     }),
@@ -115,7 +115,7 @@ export async function aiConnectionRoutes(app: FastifyInstance) {
     route(async (req) => {
       const user = requireOwner(req);
       const c = await connectionOf(req);
-      const patch = parse(z.object({ pageIds: PageIds, scopes: Scopes, toolsOff: z.array(z.enum(TOOL_NAMES as [ToolName, ...ToolName[]])).max(TOOL_NAMES.length), approveIn: ApproveIn, repliesIn: z.enum(["app", "card"]) }).partial().strict(), req.body);
+      const patch = parse(z.object({ pageIds: PageIds, scopes: Scopes, toolsOff: z.array(z.enum(TOOL_NAMES as [ToolName, ...ToolName[]])).max(TOOL_NAMES.length), approveIn: ApproveIn, repliesIn: z.enum(["app", "card"]), noDailyCap: z.boolean() }).partial().strict(), req.body);
       const { workspaceId: _w, userId: _u, ...next } = await updateConnection(user, c, patch);
       await dropReplies(c.id);
       return next;

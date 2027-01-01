@@ -6,7 +6,7 @@ import ModelLogo from "../components/ModelLogo.vue";
 import SkeletonRegion from "../components/SkeletonRegion.vue";
 import BoneLine from "../components/skeletons/BoneLine.vue";
 import { useSkeleton } from "../composables/useSkeleton";
-import { aiIntegrationsApi, company, maker, SCOPE_NAMES, withScope, type ApproveIn, type ConnectInfo, type ConnectRequest, type Scope } from "../lib/aiIntegrations";
+import { aiIntegrationsApi, company, maker, NO_DAILY_CAP, SCOPE_NAMES, withScope, type ApproveIn, type ConnectInfo, type ConnectRequest, type Scope } from "../lib/aiIntegrations";
 import { useAppStore } from "../stores/app";
 
 /**
@@ -24,7 +24,7 @@ const info = ref<ConnectInfo | null>(null);
 const problem = ref<{ known: boolean; text: string } | null>(null);
 const loading = ref(false);
 const skeleton = useSkeleton(loading);
-const chosen = reactive({ pageIds: [] as string[], scopes: [] as Scope[], approveIn: "chat" as ApproveIn });
+const chosen = reactive({ pageIds: [] as string[], scopes: [] as Scope[], approveIn: "chat" as ApproveIn, noDailyCap: false });
 const ABOUT = computed<Record<Scope, string>>(() => ({
   "pages:read": "See posts, comments, reactions and numbers",
   "pages:publish": "Post and schedule, after you say yes",
@@ -44,6 +44,28 @@ const ABOUT = computed<Record<Scope, string>>(() => ({
 /** Never ticked for the person, even when the app asks. */
 const OWN_CHOICE: Scope[] = ["messages:read", "messages:send", "pages:delete", "youtube:read", "youtube:publish", "youtube:manage", "youtube:delete", "instagram:read", "instagram:publish", "instagram:manage", "instagram:delete"];
 const options = computed(() => info.value?.scopes.filter((s) => s.id !== "pages:read") ?? []);
+
+const allPages = computed(() => !!info.value && chosen.pageIds.length === info.value.pages.length);
+function setAllPages(on: boolean) {
+  chosen.pageIds = on ? info.value!.pages.map((p) => p.id) : [];
+  noPage.value = false;
+}
+const canLiftCap = computed(() => options.value.some((s) => s.id === "youtube:publish"));
+/** The cap belongs to publishing on YouTube, so the two move together. */
+function setScope(s: Scope, on: boolean) {
+  chosen.scopes = withScope(chosen.scopes, s, on);
+  if (!chosen.scopes.includes("youtube:publish")) chosen.noDailyCap = false;
+}
+function setNoDailyCap(on: boolean) {
+  if (on) setScope("youtube:publish", true);
+  chosen.noDailyCap = on;
+}
+const ticked = computed(() => options.value.filter((s) => chosen.scopes.includes(s.id)).length + Number(chosen.noDailyCap));
+const allScopes = computed(() => ticked.value === options.value.length + Number(canLiftCap.value));
+function setAllScopes(on: boolean) {
+  chosen.scopes = on ? options.value.map((s) => s.id) : [];
+  chosen.noDailyCap = on && canLiftCap.value;
+}
 
 async function load() {
   if (!store.isOwner) return;
@@ -128,6 +150,10 @@ const label = "block w-full border-b border-line py-2 text-body font-semibold";
       <template v-if="info.pages.length">
         <fieldset ref="pagesBox" class="mt-[18px] min-w-0" :aria-describedby="noPage ? 'no-page' : undefined">
           <legend :class="label">Which Pages?<span v-if="noPage" id="no-page" role="alert" class="ml-3 text-small font-medium text-bad">Choose at least one.</span></legend>
+          <label v-if="info.pages.length > 1" :class="line" class="cursor-pointer">
+            <input type="checkbox" :checked="allPages" :indeterminate="!allPages && chosen.pageIds.length > 0" :class="box" @change="setAllPages(($event.target as HTMLInputElement).checked)" />
+            <span class="text-body font-medium">All Pages</span>
+          </label>
           <label v-for="p in info.pages" :key="p.id" :class="line" class="cursor-pointer">
             <input v-model="chosen.pageIds" type="checkbox" :value="p.id" :class="box" @change="noPage = false" />
             <span class="min-w-0 text-body wrap-anywhere">{{ p.name }}</span>
@@ -136,18 +162,30 @@ const label = "block w-full border-b border-line py-2 text-body font-semibold";
 
         <fieldset class="mt-[18px] min-w-0">
           <legend :class="label">What may it do?</legend>
+          <label :class="line" class="cursor-pointer">
+            <input type="checkbox" :checked="allScopes" :indeterminate="!allScopes && ticked > 0" :class="box" @change="setAllScopes(($event.target as HTMLInputElement).checked)" />
+            <span class="text-body font-medium">Everything</span>
+          </label>
           <div :class="line">
             <span class="min-w-0 flex-1"
               ><span class="block text-body">{{ SCOPE_NAMES["pages:read"] }}</span><span class="mt-0.5 block text-small text-fg-3">{{ ABOUT["pages:read"] }}</span></span
             >
             <span class="text-small text-fg-3">Always</span>
           </div>
-          <label v-for="s in options" :key="s.id" :class="line" class="cursor-pointer">
-            <input type="checkbox" :checked="chosen.scopes.includes(s.id)" :class="box" @change="chosen.scopes = withScope(chosen.scopes, s.id, ($event.target as HTMLInputElement).checked)" />
-            <span class="min-w-0"
-              ><span class="block text-body">{{ SCOPE_NAMES[s.id] }}</span><span class="mt-0.5 block text-small text-fg-3">{{ ABOUT[s.id] }}</span></span
-            >
-          </label>
+          <template v-for="s in options" :key="s.id">
+            <label :class="line" class="cursor-pointer">
+              <input type="checkbox" :checked="chosen.scopes.includes(s.id)" :class="box" @change="setScope(s.id, ($event.target as HTMLInputElement).checked)" />
+              <span class="min-w-0"
+                ><span class="block text-body">{{ SCOPE_NAMES[s.id] }}</span><span class="mt-0.5 block text-small text-fg-3">{{ ABOUT[s.id] }}</span></span
+              >
+            </label>
+            <label v-if="s.id === 'youtube:publish'" :class="line" class="cursor-pointer pl-[30px]">
+              <input type="checkbox" :checked="chosen.noDailyCap" :class="box" @change="setNoDailyCap(($event.target as HTMLInputElement).checked)" />
+              <span class="min-w-0"
+                ><span class="block text-body">{{ NO_DAILY_CAP.title }}</span><span class="mt-0.5 block text-small text-fg-3">{{ NO_DAILY_CAP.about }}</span></span
+              >
+            </label>
+          </template>
         </fieldset>
 
         <fieldset class="mt-[18px] min-w-0">

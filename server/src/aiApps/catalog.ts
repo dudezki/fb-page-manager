@@ -34,6 +34,8 @@ export interface ToolInfo {
   approval: boolean;
   /** What Facebook limits or refuses, for Settings and for the AI app. */
   limit?: string;
+  /** The same, for an app that may go past our own daily cap. */
+  uncapped?: string;
   /** Facebook offers no way to do this. The tool says so instead of guessing. */
   unsupported?: boolean;
 }
@@ -95,7 +97,7 @@ export const TOOLS = {
   youtube_get_analytics: youtube("YouTube numbers", "youtube:read", "Totals and the last 28 days of the whole channel."),
   youtube_get_comments: youtube("Read YouTube comments", "youtube:read", "The newest comments on the channel's videos."),
   youtube_get_upload_status: youtube("Check YouTube uploads", "youtube:read"),
-  youtube_publish_video: youtube("Publish to YouTube", "youtube:publish", "10 a day. A set time is 11 minutes to 29 days ahead."),
+  youtube_publish_video: { ...youtube("Publish to YouTube", "youtube:publish", "10 a day. A set time is 11 minutes to 29 days ahead."), uncapped: "As many a day as YouTube takes. A set time is 11 minutes to 29 days ahead." },
   youtube_retry_upload: youtube("Try a YouTube upload again", "youtube:publish"),
   youtube_cancel_upload: youtube("Stop a YouTube upload", "youtube:publish"),
   youtube_update_video: youtube("Edit a YouTube video", "youtube:manage"),

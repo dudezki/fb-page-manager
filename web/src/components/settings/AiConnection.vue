@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { useRouter } from "vue-router";
-import { aiIntegrationsApi, company, maker, SCOPE_NAMES, withScope, type Connection, type ConnectionPatch, type Overview, type PageTest, type Scope } from "../../lib/aiIntegrations";
+import { aiIntegrationsApi, company, maker, NO_DAILY_CAP, SCOPE_NAMES, withScope, type Connection, type ConnectionPatch, type Overview, type PageTest, type Scope } from "../../lib/aiIntegrations";
 import ConfirmDialog from "../automation/ConfirmDialog.vue";
 import Icon from "../Icon.vue";
 import Modal from "../Modal.vue";
@@ -73,6 +73,12 @@ function setPage(id: string, box: HTMLInputElement) {
     return;
   }
   save({ pageIds: flip(now.value.pageIds, id, box.checked) });
+}
+
+/** Without publishing on YouTube the server puts the cap back, so the screen does too. */
+function setScope(s: Scope, on: boolean) {
+  const scopes = withScope(now.value.scopes, s, on);
+  save({ scopes, ...(now.value.noDailyCap && !scopes.includes("youtube:publish") ? { noDailyCap: false } : {}) });
 }
 
 const open = ref<Scope | null>(null);
@@ -174,12 +180,12 @@ const box = "size-[18px] shrink-0 accent-[var(--color-accent)]";
             <Icon name="chevron-right" class="text-fg-2 transition-transform duration-200 motion-reduce:transition-none" :class="{ 'rotate-90': open === s }" />
           </button>
           <span v-if="s === 'pages:read'" class="text-small text-fg-3">Always</span>
-          <Switch v-else :on="now.scopes.includes(s)" :label="SCOPE_NAMES[s]" @change="save({ scopes: withScope(now.scopes, s, $event) })" />
+          <Switch v-else :on="now.scopes.includes(s)" :label="SCOPE_NAMES[s]" @change="setScope(s, $event)" />
         </div>
         <ul v-if="open === s" class="fade-in border-t border-line py-1">
           <li v-for="t in toolsOf(s)" :key="t.name" class="flex min-h-9 items-center gap-4 py-1 pr-10 pl-8 lg:pr-12 lg:pl-12">
             <span class="min-w-0 flex-1 text-body text-fg-2"
-              >{{ t.title }}<span v-if="t.limit" class="ml-4 text-small text-fg-3">{{ t.limit }}</span></span
+              >{{ t.title }}<span v-if="t.limit" class="ml-4 text-small text-fg-3">{{ (now.noDailyCap && t.uncapped) || t.limit }}</span></span
             >
             <Switch
               :on="now.scopes.includes(s) && !now.toolsOff.includes(t.name)"
@@ -189,6 +195,13 @@ const box = "size-[18px] shrink-0 accent-[var(--color-accent)]";
             />
           </li>
         </ul>
+        <div v-if="s === 'youtube:publish'" class="flex items-center gap-4 border-t border-line py-2.5 pr-4 pl-8 lg:pr-6 lg:pl-12">
+          <span class="min-w-0 flex-1">
+            <span class="block text-body">{{ NO_DAILY_CAP.title }}</span>
+            <span class="mt-0.5 block text-small text-fg-3">{{ NO_DAILY_CAP.about }}</span>
+          </span>
+          <Switch :on="now.noDailyCap" :label="NO_DAILY_CAP.title" :disabled="!now.scopes.includes(s)" @change="save({ noDailyCap: $event })" />
+        </div>
       </div>
     </section>
 
