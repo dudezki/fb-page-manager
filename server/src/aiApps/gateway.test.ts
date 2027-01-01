@@ -146,6 +146,7 @@ interface Grant {
   pageIds: string[];
   scopes: string[];
   approveIn: "chat" | "app";
+  noDailyCap?: boolean;
 }
 const ALL: Grant = { pageIds: [PAGE], scopes: ["pages:publish", "pages:manage", "pages:delete"], approveIn: "chat" };
 async function codeFor(grant: Partial<Grant> = {}) {
@@ -270,6 +271,17 @@ test("refreshing changes the token; an old one used later ends the connection", 
   await q("UPDATE ai_tokens SET used_at = now() - interval '5 minutes' WHERE used_at IS NOT NULL");
   assert.equal((await form(again)).body.error, "invalid_grant");
   assert.equal((await rpc(next.body.access_token, "tools/list")).status, 401);
+});
+
+test("the daily cap on YouTube is lifted only when the person ticks it while connecting, and the app is told", { skip }, async () => {
+  const YOUTUBE = ["youtube:read", "youtube:publish"];
+  const cases: [Partial<Grant>, boolean][] = [[{ scopes: YOUTUBE }, false], [{ scopes: YOUTUBE, noDailyCap: true }, true], [{ noDailyCap: true }, false]];
+  for (const [grant, lifted] of cases) {
+    const c = await connect(grant);
+    assert.equal((await one<{ no_daily_cap: boolean }>("SELECT no_daily_cap FROM ai_connections WHERE id = $1", [c.id]))!.no_daily_cap, lifted);
+    const tools = (await rpc(c.access, "tools/list")).body.result.tools as { name: string; description: string }[];
+    assert.match(tools.find((t) => t.name === "youtube_publish_video")!.description, lifted ? /As many a day as YouTube takes/ : /10 a day/);
+  }
 });
 
 test("lists every tool, says which take files, and marks what changes things", { skip }, async () => {

@@ -42,6 +42,8 @@ interface Row {
   alone: boolean;
   /** A thumbnail approved with this upload, instead of the movie's own. */
   thumb_path: string | null;
+  /** From an AI app that may go past the workspace's daily share. */
+  uncapped: boolean;
   title: string;
   description: string;
   tags: string[];
@@ -114,11 +116,11 @@ const REJECTIONS: Record<string, string> = {
 };
 
 /** A start YouTube never got, or couldn't take just then, doesn't count towards the day. */
-async function startOrRefund<T>(start: () => Promise<T>): Promise<T> {
+async function startOrRefund<T>(uncapped: boolean, start: () => Promise<T>): Promise<T> {
   try {
     return await start();
   } catch (e) {
-    if (e instanceof GoogleError && e.passing) await returnUpload();
+    if (e instanceof GoogleError && e.passing) await returnUpload(uncapped);
     throw e;
   }
 }
@@ -148,14 +150,14 @@ async function look(r: Row, b: Batch | null): Promise<{ bytes: number; fingerpri
 async function open(r: Row, b: Batch | null): Promise<void> {
   const file = await look(r, b);
   const access = await accessFor(r.channel_ref);
-  const taken = await takeUpload();
+  const taken = await takeUpload(r.uncapped);
   if (taken !== "ok") {
     const why = taken === "app" ? "All of today's YouTube uploads in this app are used." : "This workspace's YouTube uploads for today are used.";
     return save(r, `status = 'queued', next_try_at = ${NEXT_DAY}, note = $3, ${RELEASE}`, [`${why} It goes up tomorrow.`]);
   }
   // A time that has passed meanwhile means now.
   const publishAt = r.publish_at && r.publish_at.getTime() > Date.now() + 60_000 ? r.publish_at.toISOString() : null;
-  const address = await startOrRefund(() => openUpload(access, { title: r.title, description: r.description, tags: r.tags, visibility: r.visibility, madeForKids: r.made_for_kids, syntheticMedia: r.synthetic_media, publishAt, notify: r.notify }, file.bytes));
+  const address = await startOrRefund(r.uncapped, () => openUpload(access, { title: r.title, description: r.description, tags: r.tags, visibility: r.visibility, madeForKids: r.made_for_kids, syntheticMedia: r.synthetic_media, publishAt, notify: r.notify }, file.bytes));
   await save(r, "status = 'uploading', upload_url_enc = $3, bytes_total = $4, bytes_sent = 0, last_part_sent = false, fingerprint = $5, note = NULL", [encryptSecret(address), file.bytes, file.fingerprint]);
   Object.assign(r, { status: "uploading", upload_url_enc: encryptSecret(address), bytes_total: String(file.bytes), bytes_sent: "0", last_part_sent: false, fingerprint: file.fingerprint, opened: true });
 }

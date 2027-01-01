@@ -2373,6 +2373,59 @@ test("a video for YouTube brings its thumbnail in the same request, now or at a 
   }
 });
 
+test("an AI app without the daily cap goes past the workspace's 10, never past Google's 100, and leaves the 10 to others", { skip }, async () => {
+  await connect();
+  const day = "(now() AT TIME ZONE 'America/Los_Angeles')::date";
+  const used = () => one("SELECT uploads, uncapped FROM youtube_daily_use WHERE workspace_id = $1", [FIRST_WORKSPACE]);
+  await q(`INSERT INTO youtube_daily_use VALUES (${day}, $1, $2)`, [FIRST_WORKSPACE, WORKSPACE_UPLOADS_PER_DAY - 1]);
+  const c = await aiApp();
+  const settings = (patch: object) => call("owner", "PATCH", `/api/ai-connections/${c.id}`, patch);
+  assert.equal((await settings({ noDailyCap: true })).body.noDailyCap, true);
+  const [alone, both] = [await movie(), await movie()];
+  await c.yes("youtube_publish_video", { upload_id: alone, ...details });
+  await c.yes("publish_reel", { upload_id: both, title: "Both", message: "Watch this", youtube: { visibility: "public", made_for_kids: false, synthetic_media: false } });
+  await c.yes("youtube_publish_video", { video_id: "4001", ...details });
+  await cron();
+  await cron();
+  assert.equal(sessions.length, 3);
+  assert.deepEqual(await used(), { uploads: WORKSPACE_UPLOADS_PER_DAY + 2, uncapped: 3 });
+  // The one left of the 10 is still there for the app's own screens, and then they are used.
+  for (const id of [await movie(), await movie()]) await post(id, ask());
+  await cron();
+  await cron();
+  assert.equal(sessions.length, 4);
+
+  // A passing fault gives it back to where it came from.
+  google.openError = { status: 503, reason: "backendError" };
+  await c.yes("youtube_publish_video", { upload_id: await movie(), ...details });
+  await cron();
+  assert.deepEqual(await used(), { uploads: WORKSPACE_UPLOADS_PER_DAY + 3, uncapped: 3 });
+  google.openError = null;
+  await q("DELETE FROM youtube_uploads");
+
+  // Google's own number holds for everyone.
+  await q(`INSERT INTO youtube_daily_use VALUES (${day}, $1, $2)`, [OTHER_WORKSPACE, APP_UPLOADS_PER_DAY]);
+  const last = await movie();
+  await c.yes("youtube_publish_video", { upload_id: last, ...details });
+  await cron();
+  assert.match((await copy(last)).note, /in this app are used/);
+  assert.equal(sessions.length, 4);
+  await q("DELETE FROM youtube_daily_use WHERE workspace_id = $1", [OTHER_WORKSPACE]);
+
+  // Taken back between the request and the yes: the cap counts again.
+  const late = await movie();
+  const p = await c.use("youtube_publish_video", { upload_id: late, ...details });
+  assert.equal((await settings({ noDailyCap: false })).body.noDailyCap, false);
+  await c.use("confirm_action", { approval_id: p.out.approval_id, tool: "youtube_publish_video" });
+  await cron();
+  assert.match((await copy(late)).note, /This workspace's/);
+  // It goes with the permission to publish there, and isn't back when that is.
+  await settings({ noDailyCap: true });
+  assert.equal((await settings({ scopes: ["pages:read", "youtube:read"] })).body.noDailyCap, false);
+  assert.equal((await settings({ scopes: YOUTUBE_SCOPES })).body.noDailyCap, false);
+  assert.equal((await settings({ scopes: ["pages:read"], noDailyCap: true })).body.noDailyCap, false);
+});
+
 test("a thumbnail YouTube wouldn't take is refused before the yes, for Facebook and YouTube together too", { skip }, async () => {
   const { useFetcher } = await import("../aiApps/media.js");
   useFetcher(async () => Buffer.concat([PNG, Buffer.alloc(3 * 1024 ** 2)]));
