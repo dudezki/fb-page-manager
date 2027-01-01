@@ -46,6 +46,7 @@ import { contentItemsMigration } from "./migrations/contentItems.js";
 import { instagramCoverMigration } from "./migrations/instagramCover.js";
 import { instagramAloneMigration } from "./migrations/instagramAlone.js";
 import { youtubeThumbnailMigration } from "./migrations/youtubeThumbnail.js";
+import { aiUploadThumbnailMigration } from "./migrations/aiUploadThumbnail.js";
 import { instagramProgressMigration } from "./migrations/instagramProgress.js";
 import { aiNoDailyCapMigration } from "./migrations/aiNoDailyCap.js";
 
@@ -540,6 +541,8 @@ export const migrations: string[] = [
   youtubeThumbnailMigration,
   // An AI app without the daily cap on YouTube uploads. See migrations/aiNoDailyCap.ts.
   aiNoDailyCapMigration,
+  // A video from an AI app can bring its thumbnail. See migrations/aiUploadThumbnail.ts.
+  aiUploadThumbnailMigration,
 ];
 
 let readyPromise: Promise<void> | null = null;
