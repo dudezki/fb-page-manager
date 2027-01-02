@@ -17,7 +17,7 @@ import { inWorkspace } from "../workspace.js";
 import { GoogleError, YouTubeError } from "../youtube/google.js";
 import { getCopy, type YouTubeAsk } from "../youtube/plan.js";
 import { claim, finish, getAction, note, type Action } from "./actions.js";
-import { AiToolError, commentOnPage, onPage, pageToken } from "./facebook.js";
+import { AiToolError, commentOnPage, onPage, pageToken, waitingOn } from "./facebook.js";
 import { sendReply } from "./messages.js";
 import { placeOf, platformOf } from "./catalog.js";
 import { BRANDING_WORK } from "./branding.js";
@@ -128,6 +128,9 @@ class StillSending extends Error {}
 /** A movie keeps only the words of what went wrong, not whether Facebook had it by then, so it counts as unclear. */
 class MaybeSent extends Error {}
 
+/** Why a post in a list of scheduled posts to delete is left alone. */
+export const WENT_OUT = "It has already gone out. A post that is up is deleted in Page Manager.";
+
 const WORK: Partial<Record<Action["tool"], Work>> = {
   create_text_post: feedPost,
   publish_photo: feedPost,
@@ -143,7 +146,10 @@ const WORK: Partial<Record<Action["tool"], Work>> = {
   },
   delete_post: async (a) => {
     const id = text(a, "post_id");
-    await onPage(a.input.page_id, id);
+    // From a list approved in the chat (groups.ts) only what still waits to go out is deleted; it may have gone out since it was asked.
+    if (a.input.scheduled_only === true) {
+      if (!(await waitingOn(a.input.page_id, id)).scheduled) throw new AiToolError(WENT_OUT);
+    } else await onPage(a.input.page_id, id);
     // One this app scheduled goes back to being a draft, so its words and photos are kept.
     const ours = await one<{ id: string }>("SELECT id FROM photo_posts WHERE page_id = $1 AND fb_post_id = $2 AND status = 'scheduled'", [a.input.page_id, id]);
     const post = ours && (await getPhotoPost(ours.id));

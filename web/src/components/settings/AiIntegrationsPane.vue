@@ -63,15 +63,16 @@ const waiting = computed(() =>
 /** Videos asked for as one list show as one line that leads to the list (Figma 109 D); everything else is answered here. */
 const single = computed(() => waiting.value.filter((a) => !a.groupId || a.status !== "waiting"));
 const lists = computed(() => {
-  const found = new Map<string, { id: string; app: string; n: number; going: boolean; scheduling: boolean; createdAt: string }>();
+  const found = new Map<string, { id: string; app: string; n: number; going: boolean; scheduling: boolean; deleting: boolean; createdAt: string }>();
   for (const a of waiting.value) {
     if (!a.groupId || a.status !== "waiting") continue;
-    const l = found.get(a.groupId) ?? { id: a.groupId, app: a.app, n: 0, going: !!a.going, scheduling: true, createdAt: a.createdAt };
+    const l = found.get(a.groupId) ?? { id: a.groupId, app: a.app, n: 0, going: !!a.going, scheduling: true, deleting: a.tool === "delete_post", createdAt: a.createdAt };
     found.set(a.groupId, { ...l, n: l.n + 1, scheduling: l.scheduling && !!a.input.scheduled_for });
   }
   return [...found.values()];
 });
-const listTitle = (l: { app: string; n: number; going: boolean; scheduling: boolean }) => {
+const listTitle = (l: { app: string; n: number; going: boolean; scheduling: boolean; deleting: boolean }) => {
+  if (l.deleting) return l.going ? `${l.app} is deleting ${l.n === 1 ? "1 more scheduled post" : `${l.n} more scheduled posts`}` : `${l.app} wants to delete ${l.n === 1 ? "1 scheduled post" : `${l.n} scheduled posts`}`;
   const videos = l.n === 1 ? "1 video" : `${l.n} videos`;
   return l.going ? `${l.app} is ${l.scheduling ? "scheduling" : "posting"} ${l.n === 1 ? "1 more video" : `${l.n} more videos`}` : `${l.app} wants to ${l.scheduling ? "schedule" : "post"} ${videos}`;
 };

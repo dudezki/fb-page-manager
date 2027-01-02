@@ -155,7 +155,7 @@ function stamp(iso){
 }
 function narrow(){return document.documentElement.clientWidth<420}
 function icon(name){var s=el("span");s.innerHTML=ICON[name];return s.firstChild}
-function count(n){return n===1?"1 video":n+" videos"}
+function count(n){var a=card.ask||{};return n===1?"1 "+(a.one||"video"):n+" "+(a.many||"videos")}
 function left(){return (card.rows||[]).filter(function(r){return r.state==="waiting"&&!omit[r.id]}).length}
 function el(tag,cls,words){var e=document.createElement(tag);if(cls)e.className=cls;if(words!==undefined)e.textContent=words;return e}
 function bubble(who,words,mine){var m=el("div","msg"+(mine?" mine":""));m.append(el("p","who",who),el("p","bubble",words));return m}
@@ -167,13 +167,13 @@ function say(words,tone,strong){var n=$("note");n.className=tone||"";n.replaceCh
 function mark(r){
   var m=el("span","mark");
   if(r.mark){m.className="mark "+(r.mark.tone==="plain"?"":r.mark.tone);if(ICON[r.mark.tone])m.append(icon(r.mark.tone));m.append(r.mark.text);return m}
-  if(r.state==="running"){m.append(el("span","ring"),/^Scheduling/.test(card.title)?"Scheduling…":"Posting…");return m}
+  if(r.state==="running"){m.append(el("span","ring"),/^Scheduling/.test(card.title)?"Scheduling…":/^Deleting/.test(card.title)?"Deleting…":"Posting…");return m}
   if(r.state==="done"&&card.poll){m.className="mark ok";m.append(icon("ok"),el("span","sr","Done"));return m}
   if(r.when){m.append(stamp(r.when));return m}
   return null;
 }
 function thumb(r,cls){
-  if(!r.picture)return el("span",cls||"thumb");
+  if(!r.picture)return card.bare?"":el("span",cls||"thumb");
   var im=el("img",cls||"thumb");im.alt="";im.onerror=function(){im.replaceWith(el("span",cls||"thumb"));unseenRows()};im.src=r.picture;return im;
 }
 function row(r){

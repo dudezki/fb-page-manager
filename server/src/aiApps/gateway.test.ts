@@ -50,6 +50,8 @@ const LINK = "https://files.example/secret-download-link";
 let app: FastifyInstance;
 const cookies: Record<string, string> = {};
 const realFetch = globalThis.fetch;
+/** Posts of the Page that are scheduled and not out yet. */
+let scheduledIds = new Set<string>();
 /** What Facebook was asked to change, and what the bucket holds. */
 let changes: string[] = [];
 const bucket = new Map<string, Buffer>();
@@ -120,6 +122,8 @@ async function outside(input: unknown, init?: RequestInit): Promise<Response> {
   if (path.endsWith("/conversations")) return Response.json({ data: [] });
   if (path.endsWith("/published_posts")) return Response.json({ data: [{ id: `${PAGE}_5`, message: "Hello", created_time: new Date().toISOString().replace("Z", "+0000"), reactions: { summary: { total_count: 4 } } }] });
   if (path === `${OTHER}_1`) return Response.json({ id: path, message: "not yours", from: { id: OTHER } });
+  // A post that still waits to go out says so when asked.
+  if (path.startsWith(`${PAGE}_`) && url.searchParams.get("fields")?.includes("is_published")) return Response.json({ id: path, message: `Old copy ${path.split("_")[1]}`, from: { id: PAGE }, is_published: !scheduledIds.has(path), ...(scheduledIds.has(path) ? { scheduled_publish_time: 1830000000 } : {}) });
   if (path.startsWith(`${PAGE}_`)) return Response.json({ id: path, message: "Hello", from: { id: PAGE }, permalink_url: `https://www.facebook.com/${path}`, like: { summary: { total_count: 3 } } });
   return Response.json({ id: path });
 }
@@ -289,7 +293,7 @@ test("lists every tool, says which take files, and marks what changes things", {
   const { TOOL_NAMES } = await import("./catalog.js");
   const r = await rpc(c.access, "tools/list");
   const tools = r.body.result.tools as { name: string; inputSchema: { properties: Record<string, { items?: { properties: object } }> }; annotations: Record<string, boolean>; _meta: Record<string, unknown> }[];
-  assert.deepEqual(tools.map((t) => t.name).sort(), [...TOOL_NAMES, "confirm_action", "get_action_status", "card_answer", "test_card", "press_test_card", "report_test_card", "publish_videos", "confirm_videos", "get_videos_status", "videos_answer"].sort());
+  assert.deepEqual(tools.map((t) => t.name).sort(), [...TOOL_NAMES, "confirm_action", "get_action_status", "card_answer", "test_card", "press_test_card", "report_test_card", "publish_videos", "confirm_videos", "get_videos_status", "videos_answer", "delete_scheduled_posts", "get_delete_status"].sort());
   assert.deepEqual(tools.find((t) => t.name === "videos_answer")!._meta.ui, { visibility: ["app"] });
   const photo = tools.find((t) => t.name === "publish_photo")!;
   assert.deepEqual(photo._meta["openai/fileParams"], ["images"]);
@@ -1423,4 +1427,90 @@ test("a connection that keeps approvals in Page Manager gets a link, and the cha
   const no = await http("POST", `/api/ai-groups/${asked.out.group_id}/decline`, {}, as("owner"));
   assert.equal(no.body.phase, "declined");
   assert.equal((await use(c.access, "get_videos_status", { group_id: asked.out.group_id })).out.status, "declined");
+});
+
+// ---- Several scheduled posts to delete (Figma 109 F) ----
+const deleted = () => changes.filter((x) => x.startsWith("DELETE"));
+const onItsCard = (id: string) => q("UPDATE ai_connections SET deletes_in = 'card', card_state = 'passed' WHERE id = $1", [id]);
+
+test("scheduled posts to delete are one list, and only the person's press on its card deletes them", { skip }, async () => {
+  const c = await connect();
+  await onItsCard(c.id);
+  changes = [];
+  scheduledIds = new Set([`${PAGE}_21`, `${PAGE}_22`, `${PAGE}_23`]);
+  const asked = await use(c.access, "delete_scheduled_posts", { posts: [21, 22, 23, 5].map((n) => ({ page_id: PAGE, post_id: `${PAGE}_${n}` })) });
+  assert.equal(asked.out?.status, "waiting", asked.text);
+  assert.deepEqual(asked.out.posts.map((p: { status: string }) => p.status), ["waiting", "waiting", "waiting", "refused"]);
+  assert.match(asked.out.posts[3].error, /already up/);
+  assert.match(asked.out.next_step, /A yes in the chat deletes nothing/);
+  const card = listCard(asked);
+  assert.equal(card.title, "4 scheduled posts to delete");
+  assert.equal(card.lead?.strong, "1 can’t be deleted here.");
+  assert.deepEqual(card.rows!.map((r) => r.mark?.text), [undefined, undefined, undefined, "Can’t delete"]);
+  assert.deepEqual(card.buttons, [{ answer: "no", label: "Decline" }, { answer: "yes", label: "Delete 3 scheduled posts", kind: "danger" }]);
+  assert.deepEqual(card.ask, { verb: "Delete", cant: 1, one: "scheduled post", many: "scheduled posts" });
+  assert.ok(!asked.text.includes(card.code!), "the AI never sees the code");
+
+  // Nothing the AI can call deletes: not the tool that confirms lists, not the one for single requests, not the card's own without its code.
+  await use(c.access, "confirm_videos", { group_id: asked.out.group_id });
+  assert.equal((await confirm(c.access, { approval_id: asked.out.posts[0].approval_id, page_id: PAGE, tool: "delete_post" })).out.status, "waiting");
+  assert.ok((await pressList(c, asked.out.group_id, "pmc_guess", "yes")).error);
+  await groupsIdle();
+  assert.deepEqual(deleted(), []);
+
+  // One went out while the card was on the screen: it is left alone. One is left out on the card.
+  scheduledIds.delete(`${PAGE}_22`);
+  const yes = await pressList(c, asked.out.group_id, card.code, "yes", [asked.out.posts[2].approval_id]);
+  assert.ok(!yes.error, yes.text);
+  await groupsIdle();
+  assert.deepEqual(deleted(), [`DELETE ${PAGE}_21`]);
+  const after = await use(c.access, "get_delete_status", { group_id: asked.out.group_id });
+  assert.equal(after.out.status, "done");
+  assert.deepEqual(after.out.posts.map((p: { status: string }) => p.status), ["done", "failed", "declined", "refused"]);
+  assert.match(after.out.posts[1].error, /already gone out/);
+  const done = listCard(await pressList(c, asked.out.group_id, "", "look"));
+  assert.equal(done.title, "1 of 2 scheduled posts deleted");
+  assert.equal(done.lead?.strong, "1 wasn’t deleted.");
+  assert.equal(done.buttons, undefined, "a look without the code shows nothing to press");
+
+  // The same card again deletes nothing more.
+  await pressList(c, asked.out.group_id, card.code, "yes");
+  await groupsIdle();
+  assert.equal(deleted().length, 1);
+});
+
+test("until it is switched on for the app, a delete list is approved in Page Manager", { skip }, async () => {
+  const c = await connect();
+  changes = [];
+  scheduledIds = new Set([`${PAGE}_31`, `${PAGE}_32`]);
+  const posts = [31, 32].map((n) => ({ page_id: PAGE, post_id: `${PAGE}_${n}` }));
+  const asked = await use(c.access, "delete_scheduled_posts", { posts });
+  const card = listCard(asked);
+  assert.equal(card.buttons, undefined);
+  assert.equal(card.code, undefined);
+  assert.equal(card.link?.url, `${HOME}/approve/list/${asked.out.group_id}`);
+  assert.match((card as unknown as { note: { text: string } }).note.text, /^Deleting from the chat is off for this app\. Approve all 2 /);
+  assert.match(asked.out.next_step, /approve the list in Page Manager/);
+  await pressList(c, asked.out.group_id, "", "yes");
+  await groupsIdle();
+  assert.deepEqual(deleted(), []);
+
+  // The switch alone isn't enough: the app's card has to have passed its test.
+  assert.equal((await http("PATCH", `/api/ai-connections/${c.id}`, { deletesIn: "card" }, as("owner"))).body.deletesIn, "card");
+  assert.equal(listCard(await pressList(c, asked.out.group_id, "", "look")).buttons, undefined);
+  // Asked again, the list is a new one and the old card is out of date.
+  const again = await use(c.access, "delete_scheduled_posts", { posts });
+  assert.equal(listCard(again).buttons, undefined);
+  assert.equal((await use(c.access, "get_delete_status", { group_id: asked.out.group_id })).out.status, "replaced");
+  asked.out.group_id = again.out.group_id;
+
+  const page = await http("GET", `/api/ai-groups/${asked.out.group_id}`, undefined, as("owner"));
+  assert.equal(page.body.deleting, true);
+  assert.equal(page.body.title, "2 scheduled posts to delete");
+  assert.equal((await http("POST", `/api/ai-groups/${asked.out.group_id}/approve`, {}, as("helper"))).status, 403);
+  assert.equal((await http("POST", `/api/ai-groups/${asked.out.group_id}/approve`, {}, as("owner"))).status, 200);
+  await groupsIdle();
+  assert.deepEqual(deleted(), [`DELETE ${PAGE}_31`, `DELETE ${PAGE}_32`]);
+  const done = await http("GET", `/api/ai-groups/${asked.out.group_id}`, undefined, as("owner"));
+  assert.equal(done.body.title, "2 scheduled posts deleted");
 });

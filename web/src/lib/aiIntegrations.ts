@@ -24,6 +24,8 @@ export interface Connection {
   approveIn: ApproveIn;
   /** Replies to messages: sent only here, or ("card") also in the chat, by the app's own question or a card. */
   repliesIn: "app" | "card";
+  /** Where a list of scheduled posts to delete is approved. */
+  deletesIn: "app" | "card";
   /** A card needs a passed test, the app's own question doesn't: whether the app keeps the card's code from its AI. */
   cardState: "untested" | "passed" | "failed";
   /** May send more than 10 videos a day to YouTube. */
@@ -69,6 +71,8 @@ export interface VideoList {
   createdAt: string;
   phase: "asking" | "posting" | "stopped" | "settled" | "declined" | "replaced";
   scheduling: boolean;
+  /** It holds scheduled posts to delete, not videos to post. */
+  deleting: boolean;
   places: string;
   title: string;
   lead: { strong?: string; text?: string; at?: string; tone?: "ok" | "warn" | "bad" } | null;
@@ -105,7 +109,7 @@ export interface Overview {
   scopes: { id: Scope }[];
   tools: Tool[];
 }
-export type ConnectionPatch = Partial<Pick<Connection, "pageIds" | "scopes" | "toolsOff" | "approveIn" | "repliesIn" | "noDailyCap">>;
+export type ConnectionPatch = Partial<Pick<Connection, "pageIds" | "scopes" | "toolsOff" | "approveIn" | "repliesIn" | "deletesIn" | "noDailyCap">>;
 export interface PageTest {
   id: string;
   name: string;

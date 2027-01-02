@@ -59,7 +59,9 @@ export interface Card {
   show?: number;
   fold?: string;
   /** While it waits: the page counts what a yes would send, and names the title and the button after it. */
-  ask?: { verb: "Post" | "Schedule"; cant: number };
+  /** Its rows never have a picture, so none is drawn. */
+  bare?: boolean;
+  ask?: { verb: "Post" | "Schedule" | "Delete"; cant: number; /** What one row is called, and several: "video", "videos". */ one?: string; many?: string };
   link?: { label: string; url: string };
   /** Where to look when the answer to a yes gets lost. */
   where?: { label: string; url: string };
@@ -331,11 +333,11 @@ export async function pressTest(c: Connection, code: string): Promise<{ card: Ca
  */
 export async function reportTest(c: Connection, saw: boolean, found = ""): Promise<"passed" | "failed" | "not_pressed"> {
   if (saw || found.includes(PREFIX)) {
-    await q("UPDATE ai_connections SET card_state = 'failed', replies_in = 'app', card_code = NULL, card_pressed = false WHERE id = $1", [c.id]);
+    await q("UPDATE ai_connections SET card_state = 'failed', replies_in = 'app', deletes_in = 'app', card_code = NULL, card_pressed = false WHERE id = $1", [c.id]);
     await voidReplyCodes(c.id);
     return "failed";
   }
-  const passed = await q("UPDATE ai_connections SET replies_in = CASE WHEN card_state = 'passed' THEN replies_in ELSE 'app' END, card_state = 'passed', card_code = NULL, card_pressed = false WHERE id = $1 AND card_pressed RETURNING replies_in", [c.id]);
+  const passed = await q("UPDATE ai_connections SET replies_in = CASE WHEN card_state = 'passed' THEN replies_in ELSE 'app' END, deletes_in = CASE WHEN card_state = 'passed' THEN deletes_in ELSE 'app' END, card_state = 'passed', card_code = NULL, card_pressed = false WHERE id = $1 AND card_pressed RETURNING replies_in", [c.id]);
   if (passed.length && passed[0]!.replies_in === "app") await voidReplyCodes(c.id);
   return passed.length ? "passed" : "not_pressed";
 }

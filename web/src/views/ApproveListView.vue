@@ -12,6 +12,7 @@ import { isAway, onBack } from "../lib/attention";
 /**
  * Several videos an AI app asked for at once (Figma 109, D): one row each, one yes for all. Where the link on the
  * app's card leads, and the only place to answer when the connection keeps approvals to Page Manager.
+ * The same page shows a list of scheduled posts to delete (Figma 109, F), with its button in the danger colour.
  */
 const props = defineProps<{ id: string }>();
 
@@ -51,8 +52,9 @@ async function answer(what: "approve" | "decline" | "stop" | "retry") {
 }
 
 const asking = computed(() => list.value?.phase === "asking");
-const verb = computed(() => (list.value?.scheduling ? "Schedule" : "Post"));
-const count = (n: number) => (n === 1 ? "1 video" : `${n} videos`);
+const deleting = computed(() => !!list.value?.deleting);
+const verb = computed(() => (deleting.value ? "Delete" : list.value?.scheduling ? "Schedule" : "Post"));
+const count = (n: number) => (deleting.value ? (n === 1 ? "1 scheduled post" : `${n} scheduled posts`) : n === 1 ? "1 video" : `${n} videos`);
 const left = computed(() => list.value?.rows.filter((r) => r.state === "waiting" && !out.value.includes(r.id)).length ?? 0);
 const cant = computed(() => list.value?.rows.filter((r) => r.state === "cant").length ?? 0);
 const clock = (iso: string) => new Date(iso).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
@@ -88,7 +90,7 @@ function stamp(iso: string) {
 }
 const subOf = (r: VideoRow) => [r.page, r.state === "failed" || r.state === "unknown" ? r.reason : r.kind].filter(Boolean).join(" · ");
 const opens = (r: VideoRow) => asking.value || r.state === "failed" || r.state === "unknown" || r.state === "cant";
-const sending = computed(() => (list.value?.scheduling ? "Scheduling…" : "Posting…"));
+const sending = computed(() => (deleting.value ? "Deleting…" : list.value?.scheduling ? "Scheduling…" : "Posting…"));
 function leaveOut(id: string) {
   out.value.push(id);
   opened.value = null;
@@ -161,7 +163,7 @@ onBeforeUnmount(() => {
                 :class="{ 'opacity-45': out.includes(r.id) || r.state === 'cant' }"
                 @error="unseen.push(r.id)"
               />
-              <span v-else class="block h-12 w-[27px] shrink-0 rounded-sm bg-raised" :class="{ 'opacity-45': out.includes(r.id) || r.state === 'cant' }" />
+              <span v-else-if="!deleting" class="block h-12 w-[27px] shrink-0 rounded-sm bg-raised" :class="{ 'opacity-45': out.includes(r.id) || r.state === 'cant' }" />
               <span class="min-w-0 flex-1" :class="{ 'opacity-45': out.includes(r.id) || r.state === 'cant' }">
                 <span class="block truncate text-body font-medium text-fg group-hover:underline">{{ r.title }}</span>
                 <span class="block truncate text-small text-fg-3">{{ subOf(r) }}</span>
@@ -177,7 +179,7 @@ onBeforeUnmount(() => {
             </component>
             <button v-if="out.includes(r.id)" type="button" class="shrink-0 text-small font-medium text-accent hover:underline max-md:min-h-11" @click="out = out.filter((id) => id !== r.id)">Put back</button>
           </div>
-          <div v-if="opened === r.id && !out.includes(r.id)" class="max-w-[65ch] pb-4 md:pr-4 md:pl-[55px] lg:pr-6 lg:pl-[63px]">
+          <div v-if="opened === r.id && !out.includes(r.id)" class="max-w-[65ch] pb-4 md:pr-4 lg:pr-6" :class="deleting ? 'md:pl-4 lg:pl-6' : 'md:pl-[55px] lg:pl-[63px]'">
             <p v-if="r.reason && r.state !== 'waiting'" class="text-body wrap-anywhere text-fg-2">{{ r.reason }}</p>
             <p v-if="r.words" class="text-body wrap-anywhere whitespace-pre-line text-fg-2" :class="{ 'mt-2': r.reason && r.state !== 'waiting' }">{{ r.words }}</p>
             <p v-if="r.detail" class="tnum mt-1.5 text-small wrap-anywhere text-fg-3">{{ r.detail }}</p>
@@ -200,7 +202,7 @@ onBeforeUnmount(() => {
           <button
             type="button"
             class="btn max-md:min-h-11 max-md:justify-center"
-            :class="main.what === 'stop' ? 'bg-bad-soft text-bad hover:brightness-125' : 'btn-primary'"
+            :class="main.what === 'stop' ? 'bg-bad-soft text-bad hover:brightness-125' : deleting ? 'bg-bad font-medium text-app hover:brightness-110' : 'btn-primary'"
             :disabled="!!busy || main.off"
             :aria-busy="busy === main.what"
             @click="answer(main.what)"
