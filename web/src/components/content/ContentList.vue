@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref, watch } from "vue";
 import { RouterLink, type RouteLocationRaw } from "vue-router";
 import { aiImageUrl, api, mediaUrl, type Batch, type PhotoPostListItem } from "../../api";
 import type { EmptyGraphicName } from "../EmptyGraphic.vue";
@@ -9,20 +9,27 @@ import InstagramIcon from "../InstagramIcon.vue";
 import NoPage from "../NoPage.vue";
 import ModelLogo from "../ModelLogo.vue";
 import MatchLine from "./MatchLine.vue";
+import PostAnswer from "./PostAnswer.vue";
+import PostGroup from "./PostGroup.vue";
+import StatusBar from "../StatusBar.vue";
 import StatusBadge from "../StatusBadge.vue";
 import UploadsSkeleton from "../skeletons/UploadsSkeleton.vue";
 import { useSkeleton } from "../../composables/useSkeleton";
-import { ago, bytes, duration, usd, when } from "../../format";
+import { ago, bytes, duration, usd, when, whenShort } from "../../format";
 import { batchIn, postIn, type ContentStatus, type ContentType } from "../../lib/content";
 import { plannedPage, type PlannedPost } from "../../lib/instagramApi";
 import { modelById } from "../../lib/imageModels";
 import { excerpt, matches, movieText, postText, wordsOf } from "../../lib/search";
+import { PLACE_NAME, type MovieState, type Place } from "../../lib/todoApi";
 import { useAppStore } from "../../stores/app";
+import { list, useTodoStore } from "../../stores/todo";
 
 /**
  * One tab of the Content page as a single list: the selected Page's movies and, unless only movies are asked for,
  * its photo posts. The page draws the heading, tabs and filters and loads the photo posts; movies come from the store.
  * Desktop is one line per item and the row is the link; phones get stacked cards.
+ * To do, for the super admin, is checked against Facebook, YouTube and Instagram: a movie that is out everywhere it can
+ * go is left out, and each row ends in its Post buttons (Figma 110).
  */
 const props = defineProps<{ status: ContentStatus; type: ContentType; posts: PhotoPostListItem[]; /** Videos waiting for their time on Instagram, narrowed like the posts. */ instagram: PlannedPost[]; postsLoaded: boolean; /** What the page is searched for. The posts are already narrowed to it. */ query: string }>();
 const emit = defineEmits<{ deleted: [id: string]; error: [message: string]; clear: [] }>();
@@ -30,6 +37,47 @@ const emit = defineEmits<{ deleted: [id: string]; error: [message: string]; clea
 const store = useAppStore();
 const loading = computed(() => !store.batchesLoaded || (props.type === "all" && store.isOwner && !props.postsLoaded));
 const skeleton = useSkeleton(loading);
+
+// ---- To do, checked against the platforms (Figma 110) -----------------------------------------------------------
+const todo = useTodoStore();
+/** Posting is the super admin's (role table in DEPLOY.md), and needs a Page. */
+const posting = computed(() => props.status === "todo" && store.isOwner && !!store.selectedPage);
+watch(
+  () => (posting.value ? store.selectedPage!.id : null),
+  (id) => void todo.load(id),
+  { immediate: true },
+);
+const stateOf = (b: Batch): MovieState | null => (posting.value && b.pageId ? todo.of(b) : null);
+/** The answer that is open: which movie, which button, and where it hangs. */
+const asked = ref<{ movie: Batch; target: Place | "all"; anchor: HTMLElement } | null>(null);
+function ask(movie: Batch, target: Place | "all", anchor: HTMLElement) {
+  const again = asked.value?.movie.id === movie.id && asked.value.target === target;
+  asked.value = again ? null : { movie, target, anchor };
+}
+/** An "Already there" button opens the post; one a person tied by hand opens its answer, where that can be undone. */
+function press(b: Batch, target: Place | "all", anchor: HTMLElement) {
+  const there = target === "all" ? null : stateOf(b)?.places.find((p) => p.place === target && p.mark === "done" && !p.linked);
+  if (there?.url) window.open(there.url, "_blank", "noopener");
+  else ask(b, target, anchor);
+}
+const day = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "");
+/** What stands out about a movie in To do, in the place of its size. The first that applies. */
+function note(b: Batch): { text: string; cls: string; title?: string } | null {
+  if (b.status === "failed") return { text: "Failed", cls: "text-bad", title: b.error ?? undefined };
+  const s = stateOf(b);
+  if (!s) return null;
+  const at = (mark: string) => s.places.filter((p) => p.mark === mark);
+  const names = (ps: typeof s.places) => list(ps.map((p) => PLACE_NAME[p.place]));
+  const failed = s.places.filter((p) => p.failed);
+  if (failed.length) return { text: `Failed on ${names(failed)}`, cls: "text-bad" };
+  if (at("sending").length) return { text: `Sending to ${names(at("sending"))}`, cls: "text-fg-2" };
+  if (at("maybe").length) return { text: `Looks posted on ${names(at("maybe"))}`, cls: "text-warn" };
+  const later = at("later")[0];
+  if (later) return { text: `On ${PLACE_NAME[later.place]} ${whenShort(later.at!)}`, cls: "text-fg-2" };
+  const done = at("done");
+  if (done.length) return { text: done.length === 1 && done[0]!.at ? `On ${names(done)} since ${day(done[0]!.at)}` : `On ${names(done)}`, cls: "text-fg-2" };
+  return s.note ? { text: s.note, cls: "text-fg-2" } : null;
+}
 
 type Row = { id: string; at: string } & ({ kind: "movie"; b: Batch } | { kind: "photo"; p: PhotoPostListItem } | { kind: "instagram"; g: PlannedPost });
 
@@ -41,6 +89,7 @@ const rows = computed<Row[]>(() => {
   const s = props.status;
   const movies = store.pageBatches
     .filter(batchIn(s))
+    .filter((b) => !(posting.value && todo.hides(b)))
     .filter((b) => matches(words.value, b.title, movieText(b)))
     .map((b): Row => ({ kind: "movie", id: b.id, b, at: s === "todo" ? b.createdAt : s === "scheduled" ? (b.scheduledFor ?? "") : liveAt(b) }));
   const photos =
@@ -74,6 +123,8 @@ const movieType = (b: Batch) => `${b.format === "reel" ? "Reel" : "Video"}${hasV
 function phoneNote(b: Batch): { text: string; cls: string; alert?: boolean } {
   if (!hasVideo(b)) return { text: "Video not uploaded", cls: "text-bad", alert: true };
   if (needsFix(b)) return { text: "Needs a fix", cls: "text-bad", alert: true };
+  const n = posting.value ? note(b) : null;
+  if (n) return { ...n, alert: n.cls !== "text-fg-2" };
   if (!b.thumbPath && !b.videoRemovedAt) return { text: "No thumbnail", cls: "text-warn", alert: true };
   if (props.status === "scheduled" || b.status === "scheduled") return { text: when(b.scheduledFor), cls: "text-fg-2" };
   return { text: `${b.pageId ? "" : "No Page yet · "}${ago(b.createdAt)}`, cls: "text-fg-3" };
@@ -108,8 +159,8 @@ async function remove(p: PhotoPostListItem) {
 /** The title doesn't show why a movie was found, so its text does. */
 const foundIn = (r: Row) => r.kind === "movie" && excerpt(words.value, r.b.title, movieText(r.b)) !== null;
 
-/** Item, Type, Details, When, Status, row actions. UploadsSkeleton uses the same columns. */
-const COLS = "grid grid-cols-[minmax(0,1fr)_104px_184px_156px_104px_32px] items-center gap-x-4";
+/** Item, Type, Details, When, Status, row actions; To do with its Post buttons has those in the place of the last two. UploadsSkeleton uses the same columns. */
+const COLS = computed(() => `grid items-center gap-x-4 ${posting.value ? "grid-cols-[minmax(0,1fr)_96px_192px_96px_164px]" : "grid-cols-[minmax(0,1fr)_104px_184px_156px_104px_32px]"}`);
 /** Row actions sit above the row's link; on desktop they show on hover or keyboard focus. */
 const ACTION =
   "relative z-10 grid size-8 place-items-center rounded text-fg-3 hover:bg-hover focus-visible:opacity-100 md:opacity-0 md:group-hover:opacity-100 [@media(hover:none)]:!opacity-100";
@@ -158,14 +209,14 @@ const empty = computed<Empty>(() => {
 </script>
 
 <template>
-  <UploadsSkeleton v-if="skeleton" />
+  <UploadsSkeleton v-if="skeleton" :post="posting" />
 
   <template v-else-if="!loading && rows.length">
     <!-- Desktop: plain lines. The Item column takes what's left and long titles truncate instead of widening the page. -->
     <div class="fade-in overflow-x-auto max-md:hidden">
-      <div class="min-w-[820px]">
+      <div :class="posting ? 'min-w-[760px]' : 'min-w-[820px]'">
         <div :class="COLS" class="border-b border-line py-2.5 text-cap font-medium text-fg-3" aria-hidden="true">
-          <span>{{ type === "movies" ? "Movie" : "Item" }}</span><span>Type</span><span>Details</span><span>{{ whenLabel }}</span><span>Status</span><span />
+          <span>{{ type === "movies" ? "Movie" : "Item" }}</span><span>Type</span><span>Details</span><span>{{ whenLabel }}</span><template v-if="posting"><span class="text-right">Post</span></template><template v-else><span>Status</span><span /></template>
         </div>
         <ul class="divide-y divide-line border-b border-line">
           <li v-for="r in rows" :key="`${r.kind}-${r.id}`" :class="COLS" class="group relative py-3 hover:bg-raised/60">
@@ -186,6 +237,8 @@ const empty = computed<Empty>(() => {
               <p class="tnum truncate text-small text-fg-2" :title="r.b.videoRemovedAt ? `On Facebook. The stored copy was deleted ${when(r.b.videoRemovedAt)} to save storage.` : undefined">
                 <!-- What needs attention takes the place of the size, so the column never cuts it off. -->
                 <span v-if="!hasVideo(r.b)" class="text-bad">Video not uploaded</span>
+                <span v-else-if="needsFix(r.b) && posting" class="text-bad">Needs a fix</span>
+                <span v-else-if="posting && note(r.b)" :class="note(r.b)!.cls" :title="note(r.b)!.title ?? note(r.b)!.text">{{ note(r.b)!.text }}</span>
                 <template v-else-if="r.b.videoRemovedAt">
                   {{ bytes(r.b.videoBytes) }} · <span class="inline-flex items-center gap-1 text-ok"><Icon name="check" :size="12" /> On Facebook</span><span class="sr-only">; stored copy deleted to save storage</span>
                 </template>
@@ -195,8 +248,10 @@ const empty = computed<Empty>(() => {
                 <template v-else>{{ bytes(r.b.videoBytes) }}</template>
               </p>
               <span class="tnum truncate text-small text-fg-2">{{ time(r) }}</span>
-              <span><StatusBadge :status="r.b.status" /></span>
-              <span />
+              <span v-if="posting" class="flex justify-end">
+                <PostGroup v-if="stateOf(r.b)?.places.length" :movie="r.b" :state="stateOf(r.b)!" :open="asked?.movie.id === r.b.id ? asked.target : null" @press="(t, el) => press(r.b, t, el)" />
+              </span>
+              <template v-else><span><StatusBadge :status="r.b.status" /></span><span /></template>
             </template>
 
             <template v-else-if="r.kind === 'instagram'">
@@ -237,7 +292,7 @@ const empty = computed<Empty>(() => {
                 <span v-if="cost(r.p)" class="tnum ml-auto font-medium text-fg"><span class="sr-only">AI cost </span>{{ cost(r.p) }}</span>
               </span>
               <span class="tnum truncate text-small text-fg-2">{{ time(r) }}</span>
-              <span />
+              <span v-if="!posting" />
               <span class="flex justify-end">
                 <a v-if="r.p.status === 'posted' && r.p.permalink" :href="r.p.permalink" target="_blank" rel="noopener" :class="ACTION" class="hover:text-fg" :aria-label="`View on Facebook: ${line(r.p)}`" title="View on Facebook"
                   ><Icon name="arrow-up-right" :size="16"
@@ -255,12 +310,13 @@ const empty = computed<Empty>(() => {
     <!-- Phones: one stacked card per item; the whole card opens it. -->
     <ul class="fade-in space-y-3 md:hidden">
       <li v-for="r in rows" :key="`${r.kind}-${r.id}`">
-        <RouterLink v-if="r.kind === 'movie'" :to="{ name: 'batch', params: { id: r.b.id } }" class="panel flex items-center gap-3 p-3 active:bg-raised">
+        <!-- A movie's card: the link stretches over the card, and in To do its Post button sits above it. -->
+        <div v-if="r.kind === 'movie'" class="panel relative flex items-center gap-3 p-3 active:bg-raised">
           <img v-if="r.b.thumbPath" :src="mediaUrl(r.b, 'thumbnail')" alt="" class="shrink-0 rounded-lg bg-black object-cover" :class="phoneThumb(r.b)" loading="lazy" />
           <span v-else class="grid shrink-0 place-items-center rounded-lg bg-raised text-fg-3" :class="phoneThumb(r.b)"><Icon name="image" :size="20" /></span>
           <span class="min-w-0 flex-1 space-y-1">
-            <StatusBadge :status="r.b.status" />
-            <span class="line-clamp-2 block text-body font-semibold text-fg">{{ r.b.title }}</span>
+            <StatusBadge v-if="!posting" :status="r.b.status" />
+            <RouterLink :to="{ name: 'batch', params: { id: r.b.id } }" class="line-clamp-2 block text-body font-semibold text-fg wrap-anywhere after:absolute after:inset-0">{{ r.b.title }}</RouterLink>
             <span class="tnum block truncate text-cap text-fg-3"
               >{{ r.b.format === "reel" ? "Reel" : "Video" }}<template v-if="r.b.durationSec"> · {{ duration(r.b.durationSec) }}</template> · by {{ r.b.uploadedByName ?? "unknown" }}</span
             >
@@ -268,8 +324,18 @@ const empty = computed<Empty>(() => {
               <Icon v-if="phoneNote(r.b).alert" name="alert" :size="14" class="mt-px" /> {{ phoneNote(r.b).text }}
             </span>
           </span>
-          <Icon name="chevron-right" :size="18" class="shrink-0 text-fg-3" />
-        </RouterLink>
+          <button
+            v-if="stateOf(r.b)?.places.length"
+            type="button"
+            class="btn btn-secondary relative z-10 shrink-0 px-4"
+            :aria-label="`Post “${r.b.title}”`"
+            :aria-expanded="asked?.movie.id === r.b.id"
+            @click="ask(r.b, 'all', $event.currentTarget as HTMLElement)"
+          >
+            Post
+          </button>
+          <Icon v-else name="chevron-right" :size="18" class="shrink-0 text-fg-3" />
+        </div>
 
         <RouterLink v-else-if="r.kind === 'instagram'" :to="plannedPage(r.g.video)" class="panel flex items-center gap-3 p-3 active:bg-raised">
           <img v-if="r.g.video.thumbnail" :src="r.g.video.thumbnail" alt="" class="shrink-0 rounded-lg bg-black object-cover" :class="r.g.video.format === 'video' ? 'h-[54px] w-24' : 'h-24 w-[54px]'" loading="lazy" />
@@ -317,4 +383,20 @@ const empty = computed<Empty>(() => {
       <RouterLink v-if="empty.to" :to="empty.to" class="btn btn-secondary max-md:h-11">{{ empty.action }}</RouterLink>
     </EmptyState>
   </template>
+
+  <!-- What the list was checked against, and when. Only once there is something it says. -->
+  <StatusBar v-if="posting && !loading && todo.states && (rows.length || todo.outCount)">
+    <span class="tnum min-w-0 flex-1 wrap-anywhere" role="status">
+      <!-- Phones keep the short form: the bar is one or two lines there. -->
+      {{ rows.length }} to do · {{ todo.states.checkedAt ? "checked" : "not checked" }}<span class="max-md:hidden">{{ " against Facebook, YouTube and Instagram" }}</span> {{ todo.states.checkedAt ? ago(todo.states.checkedAt) : "yet" }}<template v-if="todo.outCount">
+        · {{ todo.outCount }} already out everywhere<span class="max-md:hidden">{{ ` ${todo.outCount === 1 ? "is" : "are"} ${todo.showAll ? "shown" : "left out"}` }}</span></template
+      >
+      <span v-if="todo.problem" class="text-warn"> · {{ todo.problem }}</span>
+    </span>
+    <button v-if="todo.outCount" type="button" class="font-medium text-fg-2 hover:text-fg max-md:min-h-[44px]" @click="todo.showAll = !todo.showAll">{{ todo.showAll ? "Leave out" : "Show" }}<span class="max-md:hidden">{{ " them" }}</span></button>
+    <button type="button" class="flex items-center gap-1.5 font-medium text-fg hover:underline disabled:opacity-60 max-md:min-h-[44px]" :disabled="todo.checking" @click="todo.checkAgain()">
+      <span v-if="todo.checking" class="spinner" aria-hidden="true" /> {{ todo.checking ? "Checking…" : "Check again" }}
+    </button>
+  </StatusBar>
+  <PostAnswer v-if="asked && stateOf(asked.movie)" :key="`${asked.movie.id}-${asked.target}`" :movie="asked.movie" :state="stateOf(asked.movie)!" :target="asked.target" :anchor="asked.anchor" @close="asked = null" @changed="todo.reload()" />
 </template>

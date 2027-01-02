@@ -214,7 +214,7 @@ async function batchFor(user: User, id: string, opts: { edit?: boolean } = {}): 
  * file exists and when it changes, so each key is replaced by a short fingerprint of it.
  */
 const fileRef = (key: string | null) => (key ? sha256(key).slice(0, 12) : null);
-const outward = (b: Batch): Batch => ({ ...b, videoPath: fileRef(b.videoPath), thumbPath: fileRef(b.thumbPath) });
+export const outward = (b: Batch): Batch => ({ ...b, videoPath: fileRef(b.videoPath), thumbPath: fileRef(b.thumbPath) });
 
 const withPreflight = async (b: Batch) => ({ batch: outward(b), preflight: await preflight(b, b.scheduledFor) });
 

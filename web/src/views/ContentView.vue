@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { RouterLink, useRoute, useRouter, type RouteLocationRaw } from "vue-router";
-import { api, type PhotoPostListItem } from "../api";
+import { api, type Batch, type PhotoPostListItem } from "../api";
 import PostToInstagramDrawer from "../components/PostToInstagramDrawer.vue";
 import ContentList from "../components/content/ContentList.vue";
 import PhotosPane from "../components/content/PhotosPane.vue";
@@ -21,6 +21,7 @@ import { duration } from "../format";
 import type { PlannedVideo } from "../lib/instagramApi";
 import { matches, movieText, postText, wordsOf } from "../lib/search";
 import { useAppStore } from "../stores/app";
+import { useTodoStore } from "../stores/todo";
 import NoPage from "../components/NoPage.vue";
 
 /**
@@ -213,7 +214,10 @@ watch(
 );
 const foundPlanned = computed(() => planned.posts.value.filter((p) => matches(words.value, p.video.title, p.video.text)));
 /** While searching, the counts are of what matches. A video waiting for Instagram counts with the movies. */
-const movies = (s: ContentStatus) => foundMovies.value.filter(batchIn(s)).length + (s === "scheduled" ? foundPlanned.value.length : 0);
+const todo = useTodoStore();
+/** A movie that is out everywhere it can go is not to do any more (Figma 110). */
+const leftOut = (s: ContentStatus) => (b: Batch) => s === "todo" && store.isOwner && !!page.value && todo.hides(b);
+const movies = (s: ContentStatus) => foundMovies.value.filter(batchIn(s)).filter((b) => !leftOut(s)(b)).length + (s === "scheduled" ? foundPlanned.value.length : 0);
 const photos = (s: ContentStatus) => foundPosts.value.filter(postIn(s)).length;
 const ready = computed(() => store.batchesLoaded && postsLoaded.value && planned.loaded.value);
 /** Facebook's own list has no total, so Published shows a count only where this app keeps the records. */
