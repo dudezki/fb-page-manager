@@ -78,6 +78,8 @@ The **platform admin** is the first workspace's super admin (`users.is_platform_
 - To bring previews back safely, first give them their own database (the Neon integration can create a branch per preview deployment), then remove `ignoreCommand`.
 - `vercel deploy --prod` from a local folder still works and ships that folder as it is, committed or not. Prefer pushing to `main`, so production always matches the repository.
 
+**Search engines** see only the sign-in page (`/` and `/login`) and the icon files, so that favicon lookups, which AI apps use for a connector's icon, can find the icon. Every other address answers `X-Robots-Tag: noindex, nofollow` (`vercel.json`). `web/public/robots.txt` disallows nothing on purpose: a crawler has to be allowed to fetch an address to read that it must not be indexed.
+
 ## Local development
 Needs Node 22.12+ and a Postgres database (a Neon dev branch works). Copy `.env.example` to `.env`, then `npm install` and `npm run dev`. App: http://127.0.0.1:5173.
 
