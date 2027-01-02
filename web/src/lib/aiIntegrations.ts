@@ -45,6 +45,42 @@ export interface Action {
   result: { permalink?: string | null } | null;
   error: string | null;
   createdAt: string;
+  /** The list of videos it was asked for in, answered as one. */
+  groupId?: string | null;
+}
+/** Several videos an AI app asked for at once (Figma 109): one list, one yes. */
+export interface VideoRow {
+  id: string;
+  title: string;
+  page: string;
+  kind: string;
+  words: string;
+  detail: string;
+  when: string | null;
+  state: "waiting" | "running" | "done" | "failed" | "unknown" | "cant";
+  reason: string | null;
+  mark: { text: string; tone: "warn" | "bad" | "plain" } | null;
+  thumb: boolean;
+  url: string | null;
+}
+export interface VideoList {
+  id: string;
+  app: string;
+  createdAt: string;
+  phase: "asking" | "posting" | "stopped" | "settled" | "declined" | "replaced";
+  scheduling: boolean;
+  places: string;
+  title: string;
+  lead: { strong?: string; text?: string; at?: string; tone?: "ok" | "warn" | "bad" } | null;
+  ai: string;
+  waiting: number;
+  running: number;
+  done: number;
+  failed: number;
+  stoppable: boolean;
+  rows: VideoRow[];
+  show: number;
+  fold: string;
 }
 /** The chat a waiting reply belongs to. */
 export interface WaitingChat {
@@ -59,7 +95,7 @@ export interface WaitingChat {
   /** The Page's own assistant is answering this chat. */
   assistant: boolean;
 }
-export type LoggedAction = Action & { app: string; pageName: string | null; chat?: WaitingChat | null };
+export type LoggedAction = Action & { app: string; pageName: string | null; chat?: WaitingChat | null; going?: boolean };
 export interface Overview {
   endpoint: string;
   connections: Connection[];
@@ -98,6 +134,9 @@ export const aiIntegrationsApi = {
   edit: (id: string) => request<{ threadId: string }>("POST", `${act(id)}/edit`),
   decline: (id: string) => request<{ ok: true }>("POST", `${act(id)}/decline`),
   picture: (id: string, n: number) => `${act(id)}/media/${n}`,
+  list: (id: string) => request<VideoList>("GET", `/api/ai-groups/${id}`),
+  answerList: (id: string, answer: "approve" | "decline" | "stop" | "retry", leaveOut: string[] = []) => request<VideoList>("POST", `/api/ai-groups/${id}/${answer}`, answer === "approve" ? { leaveOut } : {}),
+  thumbnail: (id: string, row: string) => `/api/ai-groups/${id}/thumbnail/${row}`,
   connectInfo: (r: ConnectRequest) => request<ConnectInfo>("POST", "/api/ai-connections/request", r),
   connect: (body: { request: ConnectRequest; pageIds: string[]; scopes: Scope[]; approveIn: ApproveIn; noDailyCap: boolean }) => request<{ redirectTo: string }>("POST", "/api/ai-connections/approve", body),
   deny: (r: ConnectRequest) => request<{ redirectTo: string }>("POST", "/api/ai-connections/deny", { request: r }),

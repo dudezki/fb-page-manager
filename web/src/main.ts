@@ -58,6 +58,8 @@ const router = createRouter({
     { path: "/settings/ai-integrations", name: "ai-integrations", component: () => import("./views/SettingsView.vue"), meta: { title: "AI integrations", owner: true } },
     { path: "/settings/ai-integrations/:id", name: "ai-integration", component: () => import("./views/SettingsView.vue"), props: true, meta: { title: "AI integration", owner: true } },
     // One request an AI app prepared: where the app's link leads (Figma 85 C).
+    // Several videos asked for at once: one list, one yes (Figma 109 D).
+    { path: "/approve/list/:id", name: "approve-list", component: () => import("./views/ApproveListView.vue"), props: true, meta: { title: "Waiting for you", owner: true } },
     { path: "/approve/:id", name: "approve", component: () => import("./views/ApproveView.vue"), props: true, meta: { title: "Waiting for you", owner: true } },
     { path: "/ai-spend", redirect: (to) => ({ name: "ai-spend", query: to.query, hash: to.hash }) },
     { path: "/users", redirect: (to) => ({ name: "users", query: to.query, hash: to.hash }) },

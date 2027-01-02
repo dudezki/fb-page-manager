@@ -21,13 +21,13 @@ import { InboxError } from "../inbox/sync.js";
  */
 
 /** Apps keep the page they once fetched, so a changed card gets a new address. Old ones still answer. */
-export const CARD_URI = "ui://page-manager/card-v3.html";
-export const OLD_CARD_URIS = ["ui://page-manager/card-v1.html", "ui://page-manager/card-v2.html"];
+export const CARD_URI = "ui://page-manager/card-v4.html";
+export const OLD_CARD_URIS = ["ui://page-manager/card-v1.html", "ui://page-manager/card-v2.html", "ui://page-manager/card-v3.html"];
 /** Points a tool at the card. The flat key is the older spelling, which some apps still read. */
 export const CARD_UI = { ui: { resourceUri: CARD_URI }, "ui/resourceUri": CARD_URI };
 export const CARD_META = "page-manager/card";
 const PREFIX = "pmcard_";
-const newCode = () => PREFIX + randomToken(24);
+export const newCode = () => PREFIX + randomToken(24);
 
 /** What the card shows. The page itself is in cardHtml.ts. */
 export interface Card {
@@ -50,7 +50,16 @@ export interface Card {
   until?: string | null;
   goesOut?: string;
   note?: { strong?: string; text?: string; at?: string | null; tone?: "ok" | "warn" | "bad" };
-  buttons?: { answer: "yes" | "no" | "edit"; label: string; kind?: "first" | "second" }[];
+  buttons?: { answer: "yes" | "no" | "edit" | "stop" | "retry"; label: string; kind?: "first" | "second" | "danger" }[];
+  /** Several videos asked for at once (groupCard.ts): the list's id, a line above the rows, and the rows. */
+  group?: string;
+  lead?: { strong?: string; text?: string; at?: string; tone?: "ok" | "warn" | "bad" };
+  rows?: CardRow[];
+  /** How many rows show before the rest is folded, and what the fold is called. */
+  show?: number;
+  fold?: string;
+  /** While it waits: the page counts what a yes would send, and names the title and the button after it. */
+  ask?: { verb: "Post" | "Schedule"; cant: number };
   link?: { label: string; url: string };
   /** Where to look when the answer to a yes gets lost. */
   where?: { label: string; url: string };
@@ -65,6 +74,20 @@ export interface Card {
   open?: string;
   /** What the AI is told once the person answered. Never the code. */
   tell?: string;
+}
+
+export interface CardRow {
+  id: string;
+  title: string;
+  sub: string;
+  picture?: string;
+  /** Shown when the row is opened. */
+  words?: string;
+  detail?: string;
+  when?: string | null;
+  state: "waiting" | "running" | "done" | "failed" | "unknown" | "cant";
+  mark?: { text: string; tone: "warn" | "bad" | "plain" };
+  url?: string;
 }
 
 export const approveLink = (id: string) => `${config.appUrl}/approve/${id}`;

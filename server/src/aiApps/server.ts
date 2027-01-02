@@ -21,6 +21,8 @@ import { listChats, prepareReply, readChat } from "./messages.js";
 import { ICON_DATA } from "./icon.js";
 import { answerCard, approveLink, CARD_META, CARD_UI, CARD_URI, cardOf, OLD_CARD_URIS, onCard, pictureOrigin, pressTest, reportTest, startTest } from "./card.js";
 import { CARD_HTML } from "./cardHtml.js";
+import { answerGroupCard, groupCardOf, groupLink } from "./groupCard.js";
+import { approveGroup, createGroup, getGroup, kick, MAX_POSTS, videos, viewOf, type Prepared } from "./groups.js";
 import { approve, hideComment, messageOf } from "./perform.js";
 import { FILE_TYPES, finishUpload, MAX_UPLOAD_BYTES, startUpload, uploadedImage } from "./uploads.js";
 import * as yt from "./youtube.js";
@@ -127,7 +129,7 @@ Whether something was made with AI, or is made for kids, is the person's to answ
 A caption from instagram_write_caption is a draft: show it in full before you use it.
 A video and its thumbnail are one thing, and the person says yes to them once. From files on the computer: one start_upload call with the video and its \`thumbnail\` inside it, send both files, one finish_upload, then one publish_video, publish_reel or youtube_publish_video with the upload_id. The thumbnail is on the movie by then: don't send it again, and don't change it afterwards. Otherwise give the thumbnail in the call that publishes or schedules (thumbnail, thumbnail_url or thumbnail_id). update_video_thumbnail and youtube_set_thumbnail are only for a video that was already up before this conversation.
 One video for Facebook and YouTube or Instagram is one publish_video or publish_reel call with youtube or instagram filled in, not a call per platform.
-Several videos: put all of them, each with its thumbnail, in one start_upload call (\`files\`, up to ${FILES_PER_CALL}), send the files, and finish them with one finish_upload call (\`transfer_ids\`). Prepare every post before you ask, then show the person one list of all of them and ask once. A movie belongs to one Page, so a video for two Pages is sent once for each; an image_id works for every Page of this connection.
+Several videos: put all of them, each with its thumbnail, in one start_upload call (\`files\`, up to ${FILES_PER_CALL}), send the files, and finish them with one finish_upload call (\`transfer_ids\`). Then prepare all of them with one publish_videos call, not publish_video or publish_reel once for each: the person sees one list and says yes once, on its card or, without a card, in the chat before confirm_videos. Ask what you need to know, such as whether they are made with AI, once for all of them before that call. A movie belongs to one Page, so a video for two Pages is sent once for each; an image_id works for every Page of this connection.
 An image from a file on the computer goes the same way, with file_type jpeg or png, and gives an image_id. If finish_upload gives an empty or unclear error, call it again with the same ids. If you can't send files yourself, ask the person to upload it in Page Manager and use list_uploads.
 In an hour, ${UPLOADS_PER_HOUR} files can be sent (a video with its thumbnail counts once) and ${PROPOSALS_PER_HOUR} requests prepared. Plan a large job to fit. A refusal for this says in how many minutes there is room: tell the person, and don't call again before then.
 Before you change how a Page or channel looks, read it with get_page_branding or youtube_get_channel_settings, and show the person what is there now beside what it becomes. A name, username or handle, a YouTube channel's picture, an Instagram account's profile, and an Instagram caption after posting can't be changed from here: give the person the link from that answer. Connecting or disconnecting a channel or account is done in Page Manager's Settings.
@@ -176,7 +178,7 @@ const short = (s: string, n = 140) => (s.length > n ? `${s.slice(0, n - 1).trimE
 
 export function buildServer(caller: Caller): McpServer {
   const { connection, user } = caller;
-  const server = new McpServer({ name: "page-manager", title: "Page Manager", version: "1.7.0", websiteUrl: config.appUrl, icons: ICONS }, { instructions: INSTRUCTIONS });
+  const server = new McpServer({ name: "page-manager", title: "Page Manager", version: "1.8.0", websiteUrl: config.appUrl, icons: ICONS }, { instructions: INSTRUCTIONS });
   /** The tool's work belongs to this person, in their workspace. */
   const inside = <T>(fn: () => Promise<T>) => requestContext.run({ userId: user.id, workspaceId: user.workspaceId }, fn);
 
@@ -199,8 +201,12 @@ export function buildServer(caller: Caller): McpServer {
   }
 
   async function guard(name: ToolName, pageId: string | undefined): Promise<Page | null> {
-    const info = toolInfo(name);
     if (!(await allow(`ai:${connection.id}`, CALLS_PER_MINUTE, 1))) throw new Refused("Too many requests. Wait a minute and try again.");
+    return permit(name, pageId);
+  }
+  /** The same without counting a call: one call for several videos asks this once for each. */
+  async function permit(name: ToolName, pageId: string | undefined): Promise<Page | null> {
+    const info = toolInfo(name);
     if (!connection.scopes.includes(info.scope) && info.group === "Messages")
       throw new Refused(`${info.scope === "messages:read" ? "Messages are" : "Replying to messages is"} off for ${connection.clientName}. The person can turn it on in Page Manager: ${config.appUrl}${SETTINGS_PATH}`, info.scope);
     if (!connection.scopes.includes(info.scope) && !info.or?.some((s) => connection.scopes.includes(s))) throw new Refused(`This connection isn't allowed to do that. The person can turn it on in Page Manager: ${config.appUrl}${SETTINGS_PATH}`, info.scope);
@@ -216,6 +222,13 @@ export function buildServer(caller: Caller): McpServer {
   async function guardAction(a: Action) {
     await guard(a.tool, a.pageId!);
     alsoOn({ youtube: a.input.youtube, instagram: a.input.instagram });
+  }
+  /** Every video of a list that a yes would send, checked like a single one. */
+  async function guardRows(rows: Action[]) {
+    for (const a of rows) {
+      await permit(a.tool, a.pageId!);
+      alsoOn({ youtube: a.input.youtube, instagram: a.input.instagram });
+    }
   }
   /** Posting a Facebook video on YouTube or Instagram too needs their permissions as well. */
   function alsoOn(a: { youtube?: unknown; instagram?: unknown }) {
@@ -869,6 +882,173 @@ export function buildServer(caller: Caller): McpServer {
           return { content: [{ type: "text", text: r.action ? `Status: ${r.action.status}` : "This card is out of date. This press sent nothing." }], _meta: { [CARD_META]: r.card }, ...(r.refused ? { isError: true } : {}) };
         } catch (e) {
           // Refused before anything happened: the card stays and says why. After a fault nobody knows, and it says that.
+          return { ...refusal(known(e)), ...(e instanceof Refused ? { _meta: { [CARD_META]: { problem: e.message } } } : {}) };
+        }
+      }),
+  );
+
+  // ---- Several videos at once ----
+  const GroupId = z.uuid().describe("group_id from publish_videos.");
+  const GroupOut = z.object({
+    status: z.enum(["waiting", "posting", "stopped", "done", "declined", "replaced"]),
+    group_id: z.string(),
+    summary: z.string(),
+    next_step: z.string(),
+    posts: z.array(z.object({ approval_id: z.string(), page_id: z.string().nullable(), title: z.string(), status: ActionOut.shape.status, result: z.record(z.string(), z.unknown()).nullable(), error: z.string().nullable() })),
+  });
+  /** A list of this connection whose Pages it may still use. */
+  const myGroup = async (id: string) => {
+    const found = await getGroup(id, connection.id);
+    if (!found || found.rows.some((r) => !r.pageId || !caller.pageIds.includes(r.pageId))) throw new Refused("There is no such list in this connection.");
+    return found;
+  };
+  async function groupOut(id: string) {
+    const { group, rows } = await myGroup(id);
+    const v = viewOf(group, rows);
+    const link = groupLink(id);
+    const cant = rows.filter((r) => r.status === "refused").length;
+    const next: Record<typeof v.phase, string> = {
+      asking:
+        (approvedInApp(connection, "publish_video")
+          ? `Ask the person to approve the list in Page Manager: ${link}. Then call get_videos_status.`
+          : `The person answers once for all of them, with the button on the card. Without a card, show them one list of every video with its Page, title and time, wait for a clear yes, then call confirm_videos; \`leave_out\` takes the approval_id of each video they don't want. Never confirm on your own.`) + (cant ? ` ${cant === 1 ? "One video" : `${cant} videos`} can't be posted: tell the person which and why, from \`posts\`.` : ""),
+      posting: "They are going out, one after the other. Call get_videos_status in a minute. Don't send any of them again.",
+      settled: "Tell the person what went out, with each permalink, and which didn't and why. One that failed can go into a new publish_videos call if they want. One whose status is unknown may be on the Page: ask them to look, and don't try again by yourself.",
+      stopped: "The person stopped it. What was posted stays posted. Only if they ask for the rest, call confirm_videos.",
+      declined: "The person said no or nobody answered. Don't send it again unless they ask.",
+      replaced: "A newer list took this one's place. Use that one.",
+    };
+    const status = ({ asking: "waiting", settled: "done" } as Partial<Record<typeof v.phase, "waiting" | "done">>)[v.phase] ?? (v.phase as "posting" | "stopped" | "declined" | "replaced");
+    return { status, group_id: id, summary: `${v.title} · ${v.places}`, next_step: next[v.phase], posts: rows.map((a) => ({ approval_id: a.id, page_id: a.pageId, title: String(a.input.title ?? ""), status: a.status, result: a.result, error: a.error })) };
+  }
+  const groupAnswer = (out: Awaited<ReturnType<typeof groupOut>>) => ({ ...json(out), structuredContent: out });
+
+  const Post = z.object({
+    kind: z.enum(["video", "reel"]).describe("How it is posted on Facebook. The same as the movie's format."),
+    page_id: PageId,
+    title: z.string().trim().min(1).max(120),
+    message: Message.describe("The caption."),
+    upload_id: MovieId.describe("The movie, from finish_upload or list_uploads. Its thumbnail is the one its upload brought along."),
+    scheduled_for: When.optional(),
+    youtube: AlsoYouTube,
+    instagram: AlsoInstagram,
+    ai_label: AiLabel.default(false),
+    allow_duplicate: Again,
+  });
+  server.registerTool(
+    "publish_videos",
+    {
+      title: "Publish several videos",
+      description: `Prepares several videos or Reels at once, for one Page or several, each now or at its own time and with \`youtube\` or \`instagram\` for those too: one list, one yes for all of it. Up to ${MAX_POSTS} in a call, each from a movie in Uploads (upload_id). Nothing changes until the person approves the list. A video that can't be posted is named in \`posts\` with the reason, and the others still wait. Each video counts toward the requests an hour.`,
+      inputSchema: z.object({ posts: z.array(Post).min(1).max(MAX_POSTS) }),
+      outputSchema: GroupOut,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["pages:publish"] }], ...CARD_UI },
+    },
+    async (args) =>
+      inside(async () => {
+        const started = performance.now();
+        try {
+          if (!(await allow(`ai:${connection.id}`, CALLS_PER_MINUTE, 1))) throw new Refused("Too many requests. Wait a minute and try again.");
+          if (args.posts.some((p) => !caller.pageIds.includes(p.page_id))) throw new Refused("One of these Pages isn't in this connection. Use list_pages.");
+          await within("propose", args.posts.length);
+          const prepared: Prepared[] = [];
+          for (const p of args.posts) {
+            const name = p.kind === "reel" ? "publish_reel" : "publish_video";
+            const about = { tool: name, pageId: p.page_id, title: p.title } as const;
+            try {
+              const page = (await permit(name, p.page_id))!;
+              if (!page.connected) throw new Refused("This Page has no Facebook token. The person can connect it in Page Manager's Settings.");
+              const made = await video(p.kind)(p, page);
+              prepared.push({ ...about, summary: made.summary, input: { page_id: p.page_id, ...made.input }, again: made.again });
+            } catch (e) {
+              if (known(e) !== e) throw e;
+              prepared.push({ ...about, summary: `Post the ${p.kind === "reel" ? "Reel" : "video"} “${p.title}”`, problem: messageOf(e) });
+            }
+          }
+          const problems = prepared.flatMap((p) => ("problem" in p ? [p.problem] : []));
+          if (problems.length === prepared.length) throw new fb.AiToolError(`None of these can be posted. ${[...new Set(problems)].join(" ")}`);
+          const id = await createGroup(connection, prepared);
+          await logCall(connection, "publish_videos", null, "done", performance.now() - started, undefined, videos(prepared.length));
+          return { ...groupAnswer(await groupOut(id)), _meta: { [CARD_META]: await groupCardOf(id, caller) } };
+        } catch (e) {
+          await logCall(connection, "publish_videos", null, e instanceof Refused ? "refused" : "failed", performance.now() - started, messageOf(e));
+          return refusal(known(e)) as never;
+        }
+      }),
+  );
+  server.registerTool(
+    "confirm_videos",
+    {
+      title: "Confirm several videos",
+      description: "Sends what waits in a list from publish_videos, one video after the other. Call it only after the person has seen the whole list and said yes. Calling it again never posts twice.",
+      inputSchema: z.object({ group_id: GroupId, leave_out: z.array(z.uuid()).max(MAX_POSTS).default([]).describe("The approval_id of each video the person doesn't want: those are not posted.") }),
+      outputSchema: GroupOut,
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["pages:read"] }] },
+    },
+    async (args) =>
+      inside(async () => {
+        try {
+          await light();
+          const { group, rows } = await myGroup(args.group_id);
+          const v = viewOf(group, rows);
+          if ((v.phase === "asking" || v.phase === "stopped") && !approvedInApp(connection, "publish_video")) {
+            await guardRows(rows.filter((r) => r.status === "waiting" && !args.leave_out.includes(r.id)));
+            await approveGroup(group.id, user, args.leave_out, connection.clientName);
+            // A short list is through before the answer goes back.
+            for (let i = 0; i < 25 && (await groupOut(group.id)).status === "posting"; i++) await new Promise((r) => setTimeout(r, 1_000));
+          } else if (v.stoppable) kick(group.id);
+          return groupAnswer(await groupOut(group.id));
+        } catch (e) {
+          await logCall(connection, "confirm_videos", null, e instanceof Refused ? "refused" : "failed", 0, messageOf(e));
+          return refusal(known(e)) as never;
+        }
+      }),
+  );
+  server.registerTool(
+    "get_videos_status",
+    {
+      title: "Check several videos",
+      description: "Where a list from publish_videos stands: each video's status, and its post_id and permalink once it is up.",
+      inputSchema: z.object({ group_id: GroupId }),
+      outputSchema: GroupOut,
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["pages:read"] }] },
+    },
+    async (args) =>
+      inside(async () => {
+        try {
+          await light();
+          const { group, rows } = await myGroup(args.group_id);
+          if (viewOf(group, rows).stoppable) kick(group.id); // whoever was sending may have run out of time
+          return groupAnswer(await groupOut(group.id));
+        } catch (e) {
+          return refusal(known(e)) as never;
+        }
+      }),
+  );
+  server.registerTool(
+    "videos_answer",
+    {
+      title: "Answer on the list's card",
+      description: "Used by the card itself when the person presses a button on it. It needs a code only the card has. Never call it.",
+      inputSchema: z.object({ group_id: GroupId, code: Code.default(""), answer: z.enum(["yes", "no", "stop", "retry", "look"]), leave_out: z.array(z.uuid()).max(MAX_POSTS).default([]) }),
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+      _meta: { ...oauth, ui: { visibility: ["app"] } },
+    },
+    async (args) =>
+      inside(async () => {
+        try {
+          await light();
+          if (args.answer === "yes" || args.answer === "retry") {
+            const found = await getGroup(args.group_id, connection.id);
+            await guardRows((found?.rows ?? []).filter((r) => r.pageId && caller.pageIds.includes(r.pageId) && r.status === (args.answer === "yes" ? "waiting" : "failed") && !args.leave_out.includes(r.id)));
+          }
+          const r = await answerGroupCard(caller, args.group_id, args.code, args.answer, args.leave_out);
+          if (r.refused) await logCall(connection, "videos_answer", null, "refused", 0, "A card answered without its current code. This press sent nothing.");
+          return { content: [{ type: "text", text: r.refused ? "This card is out of date. This press sent nothing." : (r.card.title ?? "") }], _meta: { [CARD_META]: r.card }, ...(r.refused ? { isError: true } : {}) };
+        } catch (e) {
           return { ...refusal(known(e)), ...(e instanceof Refused ? { _meta: { [CARD_META]: { problem: e.message } } } : {}) };
         }
       }),
