@@ -84,6 +84,26 @@ export async function onPage(pageId: string, id: string): Promise<{ post: Post; 
   return { post: video ? { ...toPost(p), type: "video", video_id: p.id } : toPost(p), video, published: p.is_published !== false };
 }
 
+/**
+ * A post or video of this Page that may still be waiting to go out. `scheduled` is only true when Facebook says in so many
+ * words that it isn't published; anything else counts as up.
+ */
+export async function waitingOn(pageId: string, id: string): Promise<{ title: string; scheduled: boolean; scheduledFor: string | null; video: boolean }> {
+  const token = await pageToken(pageId);
+  const video = !id.includes("_");
+  let p: RemotePost & { title?: string; published?: boolean };
+  try {
+    p = await graphGet(id, token, { fields: video ? "id,title,description,published,scheduled_publish_time,from" : "id,message,is_published,scheduled_publish_time,from" });
+  } catch (e) {
+    if (e instanceof GraphError && e.isMissing) throw new AiToolError("Facebook has no such post. Use get_posts with status scheduled to find the right id.");
+    throw e;
+  }
+  if (p.from?.id !== pageId) throw new AiToolError("That post isn't on this Page.");
+  const t = p.scheduled_publish_time;
+  const at = t === undefined || t === null || t === "" ? null : new Date(/^\d+$/.test(String(t)) ? Number(t) * 1000 : String(t));
+  return { title: p.title || p.message || p.description || "", scheduled: (video ? p.published : p.is_published) === false, scheduledFor: at && !Number.isNaN(at.getTime()) ? at.toISOString() : null, video };
+}
+
 export async function postInsights(pageId: string, id: string) {
   const { post, video } = await onPage(pageId, id);
   if (video) return reelInsights(pageId, id);

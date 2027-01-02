@@ -47,6 +47,7 @@ import { instagramCoverMigration } from "./migrations/instagramCover.js";
 import { instagramAloneMigration } from "./migrations/instagramAlone.js";
 import { youtubeThumbnailMigration } from "./migrations/youtubeThumbnail.js";
 import { aiUploadThumbnailMigration } from "./migrations/aiUploadThumbnail.js";
+import { aiDeletesInMigration } from "./migrations/aiDeletesIn.js";
 import { aiGroupsMigration } from "./migrations/aiGroups.js";
 import { instagramProgressMigration } from "./migrations/instagramProgress.js";
 import { aiNoDailyCapMigration } from "./migrations/aiNoDailyCap.js";
@@ -545,6 +546,8 @@ export const migrations: string[] = [
   // A video from an AI app can bring its thumbnail. See migrations/aiUploadThumbnail.ts.
   aiUploadThumbnailMigration,
   aiGroupsMigration,
+  // Scheduled posts deleted from a card in the chat, per AI app. See migrations/aiDeletesIn.ts.
+  aiDeletesInMigration,
 ];
 
 let readyPromise: Promise<void> | null = null;

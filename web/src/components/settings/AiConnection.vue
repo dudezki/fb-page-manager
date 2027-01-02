@@ -65,6 +65,11 @@ function save(patch: ConnectionPatch) {
 /** The app asks by itself. One that can't may still have the card, which works after its test. */
 const chatAbout = `${clientName} shows the reply and asks you. Accept sends it. If it can’t ask, you get a link.`;
 
+/** One red button on a card removes a whole list of posts that haven't gone out. Only for an app whose card passed its test. */
+const deletesAbout = computed(() =>
+  now.value.cardState === "passed" ? `${clientName} lists them on a card, and one red button deletes them all. It can’t be undone.` : `First ask ${clientName} to test Page Manager’s card. Until it passes, you get one link to approve the list here.`,
+);
+
 const flip = <T,>(list: T[], x: T, on: boolean) => (on ? [...list.filter((y) => y !== x), x] : list.filter((y) => y !== x));
 function setPage(id: string, box: HTMLInputElement) {
   if (!box.checked && now.value.pageIds.filter((p) => props.overview.pages.some((x) => x.id === p)).length === 1) {
@@ -242,7 +247,14 @@ const box = "size-[18px] shrink-0 accent-[var(--color-accent)]";
         </span>
       </label>
     </fieldset>
-    <p class="border-b border-line px-4 py-3 text-small text-fg-3 lg:px-6">Deleting is always approved here, never in the chat.</p>
+    <div v-if="now.scopes.includes('pages:delete')" class="flex items-center gap-4 border-b border-line px-4 py-3 lg:px-6">
+      <span class="min-w-0 flex-1">
+        <span class="block text-body font-medium">Delete scheduled posts from the chat</span>
+        <span class="mt-0.5 block text-small text-fg-3">{{ deletesAbout }}</span>
+      </span>
+      <Switch :on="now.deletesIn === 'card'" label="Delete scheduled posts from the chat" :disabled="now.cardState !== 'passed' && now.deletesIn !== 'card'" @change="save({ deletesIn: $event ? 'card' : 'app' })" />
+    </div>
+    <p class="border-b border-line px-4 py-3 text-small text-fg-3 lg:px-6">A post that is already up is always deleted here, never in the chat.</p>
 
     <ConfirmDialog
       :open="asking"

@@ -30,7 +30,7 @@ Nothing in it is specific to ChatGPT except two pieces of metadata other apps ig
 1. The app calls, for example, `publish_photo`. The picture is fetched and stored, the request is written down as **waiting**, and an `approval_id` comes back. Nothing reaches Facebook.
 2. After the person says yes, the app calls `confirm_action`. What runs is what was written down in step 1, not anything sent later. A movie that was changed, moved or posted in between is refused.
 
-With "Only in Page Manager", step 2 is a button in the app instead. Deleting a post, a YouTube video or an Instagram post always is.
+With "Only in Page Manager", step 2 is a button in the app instead. Deleting a post, a YouTube video or an Instagram post always is, with one exception the person switches on per app: a list of scheduled posts (see "Several scheduled posts to delete").
 
 The link an app hands over opens that one request: `/approve/<id>`.
 
@@ -48,9 +48,20 @@ The link an app hands over opens that one request: `/approve/<id>`.
 - **They go out one after the other** (`runGroup` in `server/src/aiApps/groups.ts`), in the function that got the yes, for about four minutes; a look from the card, `get_videos_status` or the upkeep job (`settleGroups`, every few minutes) carries on where it stopped. So a long list keeps going with the chat closed, a few videos at a time.
 - **Stop the rest** ends the yes. The video going out at that moment still finishes, and nothing posted is deleted. The rest goes out only if the person says so again.
 - **Try again** sends only what failed for certain, as a new request in the same place of the list. One whose result is unknown is never tried again from here.
-- Each video counts toward the 120 requests an hour. Replies, deletes and changes to posts that are already up are never part of a list.
+- Each video counts toward the 120 requests an hour. Replies and changes to posts that are already up are never part of a list. Deleting has a list of its own, below.
 
 Page Manager's side is `/api/ai-groups/:id` with `approve` (takes `leaveOut`), `decline`, `stop` and `retry`, super admin only like the rest.
+
+## Several scheduled posts to delete
+
+`delete_scheduled_posts` prepares deleting up to 20 posts that are scheduled and not out yet, in one call (Figma board 109, section F). It is the same list as for videos (`ai_groups`, with `delete_post` requests in it) and the same card, with its button in the danger colour.
+
+- **Only the person's press deletes.** There is no tool that confirms it: `confirm_videos` and `confirm_action` leave such a list alone, and the card's button needs the code the AI never sees. A yes in the chat deletes nothing.
+- **Off for every app at first.** Settings › AI integrations › an app › "Delete scheduled posts from the chat" (`ai_connections.deletes_in`) turns the card's button on, and only for an app whose card passed its test (`card_state`). Until then the card gives one link to `/approve/list/<id>` in Page Manager. A failed card test switches it off again.
+- **Scheduled posts only.** Facebook has to say in so many words that a post isn't published (`is_published` or, for a video, `published` is false; `waitingOn` in `server/src/aiApps/facebook.ts`). It is asked when the list is prepared and again just before each delete, so a post that went out meanwhile is left alone and shows as "Not deleted". A post that is up still goes through `delete_post`, approved in Page Manager.
+- A row can be left out, the rest can be stopped, and what failed for certain can be tried again, as with videos. Deleting can't be undone, and the card says so.
+- `get_delete_status` shows where the list stands.
+- Not checked against the real Facebook yet: that `published` and `scheduled_publish_time` are answered for a scheduled Reel's video id the way they are for a scheduled post.
 
 ## Messages
 Off until the super admin turns on **Read messages** (`list_chats`, `read_chat`) and **Reply to messages** (`send_message`) for that app. What the app reads goes to its maker (OpenAI, Anthropic): names, text and times. Photos appear only as "Photo"; notes, AI insights and comments are not included.
@@ -74,7 +85,7 @@ With "Where you send replies" on "In the chat too" (off for every app until the 
 ## The card in the chat
 Apps that support [MCP Apps](https://modelcontextprotocol.io) (Claude, ChatGPT) can show what waits on a card with buttons. The page is `ui://page-manager/card-v3.html`; it loads nothing except the pictures that wait, through links to one file each that last an hour.
 
-- **Posts**: the card follows "Where you approve posts". Deleting has no card.
+- **Posts**: the card follows "Where you approve posts". Deleting a single post has no card; a list of scheduled posts has one once the person switched it on.
 - **Replies**: only with "Where you send replies" on "In the chat too" and after a passed card test. An app that can ask shows its question instead.
 
 **What stops the AI from pressing the button:** a code. It is random, stored as a hash, belongs to one request, and changes with every press. It travels only in the tool result's `_meta`, which an app gives to the card and not to its AI. The tools the card calls (`card_answer`, `press_test_card`) are also marked `visibility: ["app"]`, and without the code they do nothing.

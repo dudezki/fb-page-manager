@@ -22,7 +22,7 @@ import { ICON_DATA } from "./icon.js";
 import { answerCard, approveLink, CARD_META, CARD_UI, CARD_URI, cardOf, OLD_CARD_URIS, onCard, pictureOrigin, pressTest, reportTest, startTest } from "./card.js";
 import { CARD_HTML } from "./cardHtml.js";
 import { answerGroupCard, groupCardOf, groupLink } from "./groupCard.js";
-import { approveGroup, createGroup, getGroup, kick, MAX_POSTS, videos, viewOf, type Prepared } from "./groups.js";
+import { approveGroup, createGroup, getGroup, kick, MAX_POSTS, scheduledPosts, videos, viewOf, type Prepared } from "./groups.js";
 import { approve, hideComment, messageOf } from "./perform.js";
 import { FILE_TYPES, finishUpload, MAX_UPLOAD_BYTES, startUpload, uploadedImage } from "./uploads.js";
 import * as yt from "./youtube.js";
@@ -130,6 +130,7 @@ A caption from instagram_write_caption is a draft: show it in full before you us
 A video and its thumbnail are one thing, and the person says yes to them once. From files on the computer: one start_upload call with the video and its \`thumbnail\` inside it, send both files, one finish_upload, then one publish_video, publish_reel or youtube_publish_video with the upload_id. The thumbnail is on the movie by then: don't send it again, and don't change it afterwards. Otherwise give the thumbnail in the call that publishes or schedules (thumbnail, thumbnail_url or thumbnail_id). update_video_thumbnail and youtube_set_thumbnail are only for a video that was already up before this conversation.
 One video for Facebook and YouTube or Instagram is one publish_video or publish_reel call with youtube or instagram filled in, not a call per platform.
 Several videos: put all of them, each with its thumbnail, in one start_upload call (\`files\`, up to ${FILES_PER_CALL}), send the files, and finish them with one finish_upload call (\`transfer_ids\`). Then prepare all of them with one publish_videos call, not publish_video or publish_reel once for each: the person sees one list and says yes once, on its card or, without a card, in the chat before confirm_videos. Ask what you need to know, such as whether they are made with AI, once for all of them before that call. A movie belongs to one Page, so a video for two Pages is sent once for each; an image_id works for every Page of this connection.
+Several scheduled posts to delete, for example old copies: one delete_scheduled_posts call with all of them, not delete_post once for each. The person sees one list and presses one button, on its card or in Page Manager. A yes in the chat deletes nothing, and there is no tool that confirms it. It takes only posts that haven't gone out yet; a post that is up goes through delete_post.
 An image from a file on the computer goes the same way, with file_type jpeg or png, and gives an image_id. If finish_upload gives an empty or unclear error, call it again with the same ids. If you can't send files yourself, ask the person to upload it in Page Manager and use list_uploads.
 In an hour, ${UPLOADS_PER_HOUR} files can be sent (a video with its thumbnail counts once) and ${PROPOSALS_PER_HOUR} requests prepared. Plan a large job to fit. A refusal for this says in how many minutes there is room: tell the person, and don't call again before then.
 Before you change how a Page or channel looks, read it with get_page_branding or youtube_get_channel_settings, and show the person what is there now beside what it becomes. A name, username or handle, a YouTube channel's picture, an Instagram account's profile, and an Instagram caption after posting can't be changed from here: give the person the link from that answer. Connecting or disconnecting a channel or account is done in Page Manager's Settings.
@@ -178,7 +179,7 @@ const short = (s: string, n = 140) => (s.length > n ? `${s.slice(0, n - 1).trimE
 
 export function buildServer(caller: Caller): McpServer {
   const { connection, user } = caller;
-  const server = new McpServer({ name: "page-manager", title: "Page Manager", version: "1.8.0", websiteUrl: config.appUrl, icons: ICONS }, { instructions: INSTRUCTIONS });
+  const server = new McpServer({ name: "page-manager", title: "Page Manager", version: "1.9.0", websiteUrl: config.appUrl, icons: ICONS }, { instructions: INSTRUCTIONS });
   /** The tool's work belongs to this person, in their workspace. */
   const inside = <T>(fn: () => Promise<T>) => requestContext.run({ userId: user.id, workspaceId: user.workspaceId }, fn);
 
@@ -888,7 +889,7 @@ export function buildServer(caller: Caller): McpServer {
   );
 
   // ---- Several videos at once ----
-  const GroupId = z.uuid().describe("group_id from publish_videos.");
+  const GroupId = z.uuid().describe("group_id from publish_videos or delete_scheduled_posts.");
   const GroupOut = z.object({
     status: z.enum(["waiting", "posting", "stopped", "done", "declined", "replaced"]),
     group_id: z.string(),
@@ -918,6 +919,19 @@ export function buildServer(caller: Caller): McpServer {
       declined: "The person said no or nobody answered. Don't send it again unless they ask.",
       replaced: "A newer list took this one's place. Use that one.",
     };
+    const onItsCard = connection.deletesIn === "card" && connection.cardState === "passed";
+    const nextDeleting: typeof next = {
+      asking:
+        (onItsCard
+          ? `The person deletes them with the red button on the card. Without a card, give them this link: ${link}. A yes in the chat deletes nothing. get_delete_status shows the result.`
+          : `Ask the person to approve the list in Page Manager: ${link}. Then call get_delete_status. A yes in the chat deletes nothing.`) + (cant ? ` ${cant === 1 ? "One post" : `${cant} posts`} can't be deleted this way: tell the person which and why, from \`posts\`.` : ""),
+      posting: "They are being deleted, one after the other. Call get_delete_status in a minute. Don't ask for any of them again.",
+      settled: "Tell the person which were deleted, and which weren't and why. One whose status is unknown may be gone: ask them to look, and don't try again by yourself.",
+      stopped: `The person stopped it. What was deleted stays deleted. The rest is only deleted if they press the button again: ${link}`,
+      declined: next.declined,
+      replaced: next.replaced,
+    };
+    if (v.deleting) Object.assign(next, nextDeleting);
     const status = ({ asking: "waiting", settled: "done" } as Partial<Record<typeof v.phase, "waiting" | "done">>)[v.phase] ?? (v.phase as "posting" | "stopped" | "declined" | "replaced");
     return { status, group_id: id, summary: `${v.title} · ${v.places}`, next_step: next[v.phase], posts: rows.map((a) => ({ approval_id: a.id, page_id: a.pageId, title: String(a.input.title ?? ""), status: a.status, result: a.result, error: a.error })) };
   }
@@ -993,6 +1007,8 @@ export function buildServer(caller: Caller): McpServer {
           await light();
           const { group, rows } = await myGroup(args.group_id);
           const v = viewOf(group, rows);
+          // A list of posts to delete is never approved here: only the person's own press counts.
+          if (v.deleting) return groupAnswer(await groupOut(group.id));
           if ((v.phase === "asking" || v.phase === "stopped") && !approvedInApp(connection, "publish_video")) {
             await guardRows(rows.filter((r) => r.status === "waiting" && !args.leave_out.includes(r.id)));
             await approveGroup(group.id, user, args.leave_out, connection.clientName);
@@ -1022,6 +1038,75 @@ export function buildServer(caller: Caller): McpServer {
           await light();
           const { group, rows } = await myGroup(args.group_id);
           if (viewOf(group, rows).stoppable) kick(group.id); // whoever was sending may have run out of time
+          return groupAnswer(await groupOut(group.id));
+        } catch (e) {
+          return refusal(known(e)) as never;
+        }
+      }),
+  );
+  server.registerTool(
+    "delete_scheduled_posts",
+    {
+      title: "Delete several scheduled posts",
+      description: `Prepares deleting several posts that are scheduled and haven't gone out yet, on one Page or several: one list, and one button the person presses for all of it, on the card or in Page Manager. Up to ${MAX_POSTS} in a call; find them with get_posts and status scheduled. Nothing is deleted until the person presses, and a yes in the chat doesn't count. A post that is already up is named in \`posts\` with the reason and left alone: use delete_post for it. Deleting can't be undone. Each post counts toward the requests an hour.`,
+      inputSchema: z.object({ posts: z.array(z.object({ page_id: PageId, post_id: PostId })).min(1).max(MAX_POSTS) }),
+      outputSchema: GroupOut,
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["pages:delete"] }], ...CARD_UI },
+    },
+    async (args) =>
+      inside(async () => {
+        const started = performance.now();
+        try {
+          if (!(await allow(`ai:${connection.id}`, CALLS_PER_MINUTE, 1))) throw new Refused("Too many requests. Wait a minute and try again.");
+          if (args.posts.some((p) => !caller.pageIds.includes(p.page_id))) throw new Refused("One of these Pages isn't in this connection. Use list_pages.");
+          await within("propose", args.posts.length);
+          const prepared: Prepared[] = [];
+          const seen = new Set<string>();
+          for (const p of args.posts) {
+            const about = { tool: "delete_post", pageId: p.page_id } as const;
+            let title = "A scheduled post";
+            try {
+              const page = (await permit("delete_post", p.page_id))!;
+              if (!page.connected) throw new Refused("This Page has no Facebook token. The person can connect it in Page Manager's Settings.");
+              if (seen.has(p.post_id)) throw new fb.AiToolError("It is in this list twice.");
+              seen.add(p.post_id);
+              const w = await fb.waitingOn(p.page_id, p.post_id);
+              title = short(w.title.replace(/\s+/g, " ").trim(), 80) || title;
+              if (!w.scheduled) throw new fb.AiToolError("It is already up. A post that is up is deleted in Page Manager.");
+              prepared.push({ ...about, title, summary: `Delete the scheduled post “${title}” from ${page.name}`, input: { page_id: p.page_id, post_id: p.post_id, scheduled_only: true, title, message: w.title.slice(0, 2000), video: w.video, ...(w.scheduledFor ? { scheduled_for: w.scheduledFor } : {}) } });
+            } catch (e) {
+              if (known(e) !== e) throw e;
+              prepared.push({ ...about, title, summary: `Delete the scheduled post “${title}”`, problem: messageOf(e) });
+            }
+          }
+          const problems = prepared.flatMap((p) => ("problem" in p ? [p.problem] : []));
+          if (problems.length === prepared.length) throw new fb.AiToolError(`None of these can be deleted this way. ${[...new Set(problems)].join(" ")}`);
+          const id = await createGroup(connection, prepared);
+          await logCall(connection, "delete_scheduled_posts", null, "done", performance.now() - started, undefined, scheduledPosts(prepared.length));
+          return { ...groupAnswer(await groupOut(id)), _meta: { [CARD_META]: await groupCardOf(id, caller) } };
+        } catch (e) {
+          await logCall(connection, "delete_scheduled_posts", null, e instanceof Refused ? "refused" : "failed", performance.now() - started, messageOf(e));
+          return refusal(known(e)) as never;
+        }
+      }),
+  );
+  server.registerTool(
+    "get_delete_status",
+    {
+      title: "Check a delete list",
+      description: "Where a list from delete_scheduled_posts stands: which posts were deleted, which weren't, and why.",
+      inputSchema: z.object({ group_id: GroupId }),
+      outputSchema: GroupOut,
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      _meta: { securitySchemes: [{ type: "oauth2", scopes: ["pages:read"] }] },
+    },
+    async (args) =>
+      inside(async () => {
+        try {
+          await light();
+          const { group, rows } = await myGroup(args.group_id);
+          if (viewOf(group, rows).stoppable) kick(group.id); // whoever was deleting may have run out of time
           return groupAnswer(await groupOut(group.id));
         } catch (e) {
           return refusal(known(e)) as never;

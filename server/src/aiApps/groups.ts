@@ -16,6 +16,9 @@ import { carryOut, LAST_ROUND_MS, messageOf, VIDEO_BUDGET_MS } from "./perform.j
  * a single video has. The list only says which requests belong together, whether a yes is in force, and who is sending.
  *
  * After the yes they go out one after the other. While that runs the person can stop the rest; what is posted stays posted.
+ *
+ * A list can also hold scheduled posts to delete (Figma 109 F): the same list, with `delete_post` requests in it. The
+ * words change, and it is never approved on the AI app's word (groupCard.ts).
  */
 
 export const MAX_POSTS = 20;
@@ -108,6 +111,8 @@ export interface GroupView {
   phase: Phase;
   /** Every video has a set time, so the words say "schedule". */
   scheduling: boolean;
+  /** It holds scheduled posts to delete, not videos to post. */
+  deleting: boolean;
   /** "8 Pages · Facebook and YouTube" */
   places: string;
   title: string;
@@ -128,6 +133,9 @@ export interface GroupView {
 }
 
 export const videos = (n: number) => (n === 1 ? "1 video" : `${n} videos`);
+export const scheduledPosts = (n: number) => (n === 1 ? "1 scheduled post" : `${n} scheduled posts`);
+/** Whether a list is one of scheduled posts to delete. */
+export const deletesPosts = (rows: Pick<Action, "tool">[]) => rows.some((a) => a.tool === "delete_post");
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}`;
 const list = (names: string[]) => names.join(", ").replace(/, ([^,]+)$/, " and $1");
 const madeWithAi = (a: Action) => a.input.ai_label === true || (a.input.youtube as YouTubeAsk | undefined)?.syntheticMedia === true || (a.input.instagram as InstagramAsk | undefined)?.aiGenerated === true;
@@ -155,8 +163,11 @@ export function viewOf(group: Group, all: GroupRow[]): GroupView {
     : "asking";
   const going = rows.length - cant.length - by("declined").length;
   const live = rows.filter((a) => a.status !== "refused" && a.status !== "declined");
-  const scheduling = live.length > 0 && live.every((a) => typeof a.input.scheduled_for === "string");
-  const [verb, posted] = scheduling ? ["schedule", "scheduled"] : ["post", "posted"];
+  const deleting = deletesPosts(all);
+  const scheduling = !deleting && live.length > 0 && live.every((a) => typeof a.input.scheduled_for === "string");
+  const [verb, posted] = deleting ? ["delete", "deleted"] : scheduling ? ["schedule", "scheduled"] : ["post", "posted"];
+  const things = deleting ? scheduledPosts : videos;
+  const is = (k: number) => (k === 1 ? "is" : "are");
   const bad = failed.length + unknown.length;
   const pages = new Set(rows.map((a) => a.pageId)).size;
   const platforms = ["Facebook", ...["YouTube", "Instagram"].filter((p) => rows.some((a) => alsoOn(a).includes(p)))];
@@ -165,25 +176,26 @@ export function viewOf(group: Group, all: GroupRow[]): GroupView {
 
   const row = (a: GroupRow): RowView => {
     const state = a.status === "refused" ? "cant" : a.status === "declined" ? "waiting" : (a.status as RowView["state"]);
-    const reason = state === "cant" || state === "failed" ? (a.error ?? "It can’t be posted.") : state === "unknown" ? "No answer from Facebook" : null;
+    const reason = state === "cant" || state === "failed" ? (a.error ?? (deleting ? "It can’t be deleted here." : "It can’t be posted.")) : state === "unknown" ? "No answer from Facebook" : null;
     const yt = a.input.youtube as YouTubeAsk | undefined;
     const mark: RowView["mark"] =
       state === "cant" ? { text: `Can’t ${verb}`, tone: "bad" }
       : state === "failed" ? { text: `Not ${posted}`, tone: "bad" }
       : state === "unknown" ? { text: `May be ${posted}`, tone: "warn" }
-      : phase !== "asking" ? null
+      : phase !== "asking" || deleting ? null
       : !a.input.thumb_path ? { text: "No thumbnail", tone: "warn" }
       : minority !== null && madeWithAi(a) === minority ? { text: minority ? "Made with AI" : "Not marked as AI", tone: "plain" }
       : null;
     return {
       id: a.id,
-      title: String(a.input.title ?? "Video"),
+      title: String(a.input.title ?? (deleting ? "A scheduled post" : "Video")),
       page: a.pageName ?? "A Page",
       pageId: a.pageId,
-      kind: state === "cant" && !a.input.message ? "" : [a.tool === "publish_reel" ? "Reel" : "Video", alsoOn(a).length ? `also on ${list(alsoOn(a))}` : ""].filter(Boolean).join(", "),
+      kind: deleting ? (a.input.video === true ? "Video" : a.input.video === false ? "Post" : "") : state === "cant" && !a.input.message ? "" : [a.tool === "publish_reel" ? "Reel" : "Video", alsoOn(a).length ? `also on ${list(alsoOn(a))}` : ""].filter(Boolean).join(", "),
       words: typeof a.input.message === "string" ? a.input.message : "",
       detail: [a.seconds ? clock(a.seconds) : "", yt ? `YouTube title: ${yt.title}` : ""].filter(Boolean).join(" · "),
-      when: typeof a.input.scheduled_for === "string" ? a.input.scheduled_for : null,
+      // Once it is deleted, the time it was due says nothing any more.
+      when: typeof a.input.scheduled_for === "string" && !(deleting && state === "done") ? a.input.scheduled_for : null,
       state,
       reason,
       mark,
@@ -197,15 +209,15 @@ export function viewOf(group: Group, all: GroupRow[]): GroupView {
   const lastAt = done.map((a) => a.finishedAt).filter((x): x is string => !!x).sort().at(-1);
   const firstCant = cant[0];
   const view: Pick<GroupView, "title" | "lead" | "show" | "fold"> =
-    phase === "posting" ? { title: `${scheduling ? "Scheduling" : "Posting"} ${videos(going)}`, lead: { strong: `${done.length} of ${going} ${posted}.`, ...(group.approvedAt ? {} : { text: "Stopping after this one." }) }, show: 4, fold: "more…" }
-    : phase === "settled" && !bad ? { title: `${videos(done.length)} ${posted}`, lead: scheduling ? { strong: done.length === 1 ? "Scheduled." : `All ${done.length} scheduled.`, tone: "ok" } : { strong: done.length === 1 ? "Posted at" : `All ${done.length} posted at`, at: lastAt, tone: "ok" }, show: 4, fold: "more…" }
-    : phase === "settled" ? { title: `${done.length} of ${going} videos ${posted}`, lead: { strong: `${bad} didn’t go.`, text: done.length ? `The other ${done.length} ${done.length === 1 ? "is" : "are"} ${posted}.` : "", tone: "warn" }, show: Math.min(bad, 6), fold: `${posted}…` }
-    : phase === "stopped" ? { title: `Stopped after ${videos(done.length)}`, lead: { strong: "Stopped.", text: `${done.length} ${done.length === 1 ? "is" : "are"} ${posted}, ${waiting.length} ${waiting.length === 1 ? "is" : "are"} not.` }, show: 3, fold: `more not ${posted}…` }
+    phase === "posting" ? { title: `${deleting ? "Deleting" : scheduling ? "Scheduling" : "Posting"} ${things(going)}`, lead: { strong: `${done.length} of ${going} ${posted}.`, ...(group.approvedAt ? {} : { text: "Stopping after this one." }) }, show: 4, fold: "more…" }
+    : phase === "settled" && !bad ? { title: `${things(done.length)} ${posted}`, lead: deleting ? { strong: done.length === 1 ? "Deleted at" : `All ${done.length} deleted at`, at: lastAt, tone: "ok" } : scheduling ? { strong: done.length === 1 ? "Scheduled." : `All ${done.length} scheduled.`, tone: "ok" } : { strong: done.length === 1 ? "Posted at" : `All ${done.length} posted at`, at: lastAt, tone: "ok" }, show: 4, fold: "more…" }
+    : phase === "settled" ? { title: `${done.length} of ${going} ${deleting ? "scheduled posts" : "videos"} ${posted}`, lead: { strong: deleting ? `${bad} ${bad === 1 ? "wasn’t" : "weren’t"} deleted.` : `${bad} didn’t go.`, text: done.length ? `The other ${done.length} ${is(done.length)} ${deleting ? "gone" : posted}.` : "", tone: "warn" }, show: Math.min(bad, 6), fold: `${posted}…` }
+    : phase === "stopped" ? { title: `Stopped after ${things(done.length)}`, lead: { strong: "Stopped.", text: `${done.length} ${done.length === 1 ? "is" : "are"} ${posted}, ${waiting.length} ${waiting.length === 1 ? "is" : "are"} not.` }, show: 3, fold: `more not ${posted}…` }
     : {
-        title: `${videos(n)} to ${verb}`,
+        title: `${things(n)} to ${verb}`,
         lead: phase === "replaced" ? { strong: "This card is out of date.", text: "A newer list took its place." }
           : phase === "declined" ? { text: all.some((a) => a.error?.startsWith("Declined in ")) ? "Declined." : cant.length === n && firstCant ? firstCant.error ?? "" : "Nobody approved it in time." }
-          : firstCant ? { strong: `${cant.length} can’t be ${posted}.`, text: firstCant.error ?? "", tone: "warn" }
+          : firstCant ? { strong: `${cant.length} can’t be ${posted}${deleting ? " here" : ""}.`, text: firstCant.error ?? "", tone: "warn" }
           : null,
         show: 6,
         fold: "more…",
@@ -216,9 +228,10 @@ export function viewOf(group: Group, all: GroupRow[]): GroupView {
     createdAt: group.createdAt,
     phase,
     scheduling,
+    deleting,
     places: `${pages === 1 ? (rows[0]?.pageName ?? "1 Page") : `${pages} Pages`} · ${list(platforms)}`,
     ...view,
-    ai: !live.length ? "" : ai === 0 ? (live.length === 1 ? "It isn’t marked as made with AI." : "None is marked as made with AI.") : ai === live.length ? (ai === 1 ? "It is marked as made with AI." : "All are marked as made with AI.") : `${ai} of ${live.length} are marked as made with AI.`,
+    ai: !live.length ? "" : deleting ? "Deleting can’t be undone. Posts that are already up are not touched." : ai === 0 ? (live.length === 1 ? "It isn’t marked as made with AI." : "None is marked as made with AI.") : ai === live.length ? (ai === 1 ? "It is marked as made with AI." : "All are marked as made with AI.") : `${ai} of ${live.length} are marked as made with AI.`,
     waiting: waiting.length,
     running: running.length,
     done: done.length,

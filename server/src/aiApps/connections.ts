@@ -44,6 +44,8 @@ export interface Connection {
   approveIn: "chat" | "app";
   /** Where replies to messages are sent: only here, or ("card") also in the chat, by the app's own question or the button on a card. Never by a yes in words. */
   repliesIn: "app" | "card";
+  /** Where a list of scheduled posts to delete is approved: only here, or ("card") also with the button on a card in the chat, once the card passed its test. A post that is up is always deleted here. */
+  deletesIn: "app" | "card";
   /** Whether the app kept the test card's code from its AI (card.ts). Replies on a card need "passed"; the app's own question doesn't. */
   cardState: "untested" | "passed" | "failed";
   /** May send more than the workspace's daily share to YouTube (youtube/quota.ts). */
@@ -53,7 +55,7 @@ export interface Connection {
   lastUsedAt: string | null;
 }
 
-const COLS = "c.id, c.workspace_id, c.user_id, c.client_id, c.client_name, c.page_ids, c.scopes, c.tools_off, c.approve_in, c.replies_in, c.card_state, c.no_daily_cap, c.created_at, c.connected_at, c.last_used_at";
+const COLS = "c.id, c.workspace_id, c.user_id, c.client_id, c.client_name, c.page_ids, c.scopes, c.tools_off, c.approve_in, c.replies_in, c.deletes_in, c.card_state, c.no_daily_cap, c.created_at, c.connected_at, c.last_used_at";
 const iso = (d: unknown) => (d instanceof Date ? d.toISOString() : null);
 const fromRow = (r: Record<string, unknown>): Connection => ({
   id: r.id as string,
@@ -66,6 +68,7 @@ const fromRow = (r: Record<string, unknown>): Connection => ({
   toolsOff: r.tools_off as ToolName[],
   approveIn: r.approve_in as "chat" | "app",
   repliesIn: r.replies_in as "app" | "card",
+  deletesIn: r.deletes_in as "app" | "card",
   cardState: r.card_state as Connection["cardState"],
   noDailyCap: r.no_daily_cap as boolean,
   createdAt: iso(r.created_at)!,
@@ -279,7 +282,7 @@ export async function getConnection(id: string): Promise<Connection | null> {
 export const capLifted = async (id: string) => !!(await one("SELECT 1 FROM ai_connections WHERE id = $1 AND workspace_id = $2 AND no_daily_cap AND revoked_at IS NULL", [id, currentWorkspace()]));
 
 /** Changes apply to the app's next call. */
-export async function updateConnection(user: User, c: Connection, patch: Partial<Grant> & { toolsOff?: ToolName[]; repliesIn?: Connection["repliesIn"] }): Promise<Connection> {
+export async function updateConnection(user: User, c: Connection, patch: Partial<Grant> & { toolsOff?: ToolName[]; repliesIn?: Connection["repliesIn"]; deletesIn?: Connection["deletesIn"] }): Promise<Connection> {
   const next = allowed(user, { pageIds: patch.pageIds ?? c.pageIds, scopes: patch.scopes ?? c.scopes, approveIn: patch.approveIn ?? c.approveIn, noDailyCap: patch.noDailyCap ?? c.noDailyCap });
   // It goes with the permission to publish there: given again later, the cap is back.
   const noDailyCap = patch.noDailyCap !== undefined || (patch.scopes && !next.noDailyCap) ? next.noDailyCap : null;
@@ -287,13 +290,15 @@ export async function updateConnection(user: User, c: Connection, patch: Partial
   // Only what was sent is written: two changes at the same moment must not undo each other.
   const r = await one<Record<string, unknown>>(
     `UPDATE ai_connections c SET page_ids = COALESCE($2, c.page_ids), scopes = COALESCE($3, c.scopes), tools_off = COALESCE($4, c.tools_off), approve_in = COALESCE($5, c.approve_in),
-       replies_in = COALESCE($7, c.replies_in), no_daily_cap = COALESCE($8, c.no_daily_cap)
+       replies_in = COALESCE($7, c.replies_in), no_daily_cap = COALESCE($8, c.no_daily_cap), deletes_in = COALESCE($9, c.deletes_in)
      WHERE c.id = $1 AND c.workspace_id = $6 AND c.revoked_at IS NULL RETURNING ${COLS}`,
-    [c.id, patch.pageIds ? next.pageIds : null, patch.scopes ? next.scopes : null, patch.toolsOff ?? null, patch.approveIn ?? null, currentWorkspace(), patch.repliesIn ?? null, noDailyCap],
+    [c.id, patch.pageIds ? next.pageIds : null, patch.scopes ? next.scopes : null, patch.toolsOff ?? null, patch.approveIn ?? null, currentWorkspace(), patch.repliesIn ?? null, noDailyCap, patch.deletesIn ?? null],
   );
   if (!r) throw new OAuthProblem("invalid_request", "This connection has ended.");
   // Turned back on later, a question from before must not count.
   if (patch.repliesIn === "app") await q("UPDATE ai_actions SET card_code = NULL WHERE connection_id = $1 AND tool = 'send_message' AND status = 'waiting'", [c.id]);
+  // Switched off: a card already on a screen can't delete any more.
+  if (patch.deletesIn === "app") await q("UPDATE ai_groups g SET card_code = NULL WHERE g.connection_id = $1 AND g.approved_at IS NULL AND EXISTS (SELECT 1 FROM ai_actions a WHERE a.group_id = g.id AND a.tool = 'delete_post')", [c.id]);
   return fromRow(r);
 }
 
