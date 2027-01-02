@@ -38,6 +38,20 @@ The link an app hands over opens that one request: `/approve/<id>`.
 
 **Never twice.** Only one caller can move a request from waiting to running, and it never goes back. Repeating a request, also from another AI app, returns the first one's result for 24 hours unless `allow_duplicate` is set. If Facebook, YouTube or Instagram gives no clear answer the request ends as **unknown** and is never retried.
 
+## Several videos at once
+
+`publish_videos` prepares up to 20 videos or Reels in one call, each from a movie in Uploads, for one Page or several, now or at its own time, with `youtube` or `instagram` where wanted. The person sees **one list** and says yes once: on the card in the chat, in the chat before `confirm_videos`, or in Page Manager at `/approve/list/<id>` (the only place when the connection keeps approvals there). The design is Figma board 109.
+
+- **Each video stays a request of its own** in `ai_actions` (`group_id`, `group_at`), so the log, the guard against posting twice and the work are the ones a single video has. `ai_groups` only says which belong together, whether a yes is in force (`approved_at`), and who is sending (`busy_until`).
+- **One yes covers exactly the rows shown.** A video can be left out on the card before the yes. Asking again with a changed list makes a new list; the old card stops working.
+- **A video that can't be posted doesn't stop the list.** It shows with its reason and the others still wait. One that is already out, or may be, is never sent again from a list.
+- **They go out one after the other** (`runGroup` in `server/src/aiApps/groups.ts`), in the function that got the yes, for about four minutes; a look from the card, `get_videos_status` or the upkeep job (`settleGroups`, every few minutes) carries on where it stopped. So a long list keeps going with the chat closed, a few videos at a time.
+- **Stop the rest** ends the yes. The video going out at that moment still finishes, and nothing posted is deleted. The rest goes out only if the person says so again.
+- **Try again** sends only what failed for certain, as a new request in the same place of the list. One whose result is unknown is never tried again from here.
+- Each video counts toward the 120 requests an hour. Replies, deletes and changes to posts that are already up are never part of a list.
+
+Page Manager's side is `/api/ai-groups/:id` with `approve` (takes `leaveOut`), `decline`, `stop` and `retry`, super admin only like the rest.
+
 ## Messages
 Off until the super admin turns on **Read messages** (`list_chats`, `read_chat`) and **Reply to messages** (`send_message`) for that app. What the app reads goes to its maker (OpenAI, Anthropic): names, text and times. Photos appear only as "Photo"; notes, AI insights and comments are not included.
 

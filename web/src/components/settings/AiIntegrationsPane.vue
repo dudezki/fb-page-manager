@@ -60,8 +60,23 @@ onBeforeUnmount(() => {
 const waiting = computed(() =>
   [...(data.value?.waiting.filter((a) => !answered.value.some((x) => x.id === a.id)) ?? []), ...answered.value].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
 );
+/** Videos asked for as one list show as one line that leads to the list (Figma 109 D); everything else is answered here. */
+const single = computed(() => waiting.value.filter((a) => !a.groupId || a.status !== "waiting"));
+const lists = computed(() => {
+  const found = new Map<string, { id: string; app: string; n: number; going: boolean; scheduling: boolean; createdAt: string }>();
+  for (const a of waiting.value) {
+    if (!a.groupId || a.status !== "waiting") continue;
+    const l = found.get(a.groupId) ?? { id: a.groupId, app: a.app, n: 0, going: !!a.going, scheduling: true, createdAt: a.createdAt };
+    found.set(a.groupId, { ...l, n: l.n + 1, scheduling: l.scheduling && !!a.input.scheduled_for });
+  }
+  return [...found.values()];
+});
+const listTitle = (l: { app: string; n: number; going: boolean; scheduling: boolean }) => {
+  const videos = l.n === 1 ? "1 video" : `${l.n} videos`;
+  return l.going ? `${l.app} is ${l.scheduling ? "scheduling" : "posting"} ${l.n === 1 ? "1 more video" : `${l.n} more videos`}` : `${l.app} wants to ${l.scheduling ? "schedule" : "post"} ${videos}`;
+};
 /** One main action per view: the first that isn't a deletion. */
-const first = computed(() => waiting.value.find((a) => a.status === "waiting" && !deletes(a) && (a.tool !== "send_message" || a.chat?.replyUntil))?.id);
+const first = computed(() => lists.value.length ? undefined : single.value.find((a) => a.status === "waiting" && !deletes(a) && (a.tool !== "send_message" || a.chat?.replyUntil))?.id);
 function settled(a: LoggedAction, r: Action) {
   answered.value = [...answered.value.filter((x) => x.id !== a.id), keepText(a, r)];
   void load();
@@ -160,7 +175,16 @@ const head = "border-b border-line px-4 py-3.5 text-section font-semibold lg:px-
     <section v-if="waiting.length" aria-labelledby="waiting-h">
       <h2 id="waiting-h" :class="head" class="max-md:border-0 max-md:p-0 max-md:text-page">Waiting for you</h2>
       <ul>
-        <AiWaitingItem v-for="a in waiting" :key="a.id" :action="a" :primary="a.id === first" @settled="settled(a, $event)" @stale="load" />
+        <li v-for="l in lists" :key="l.id" class="border-b border-line">
+          <RouterLink :to="{ name: 'approve-list', params: { id: l.id } }" class="group flex min-h-16 items-center gap-4 px-4 py-3 max-md:px-0 lg:px-6">
+            <span class="min-w-0 flex-1">
+              <span class="tnum block truncate text-body font-medium text-fg group-hover:underline max-md:text-[17px] max-md:leading-[22px]">{{ listTitle(l) }}</span>
+              <span class="mt-0.5 block truncate text-small text-fg-3">{{ ago(l.createdAt) }}</span>
+            </span>
+            <Icon name="chevron-right" :size="16" class="shrink-0 text-fg-3" />
+          </RouterLink>
+        </li>
+        <AiWaitingItem v-for="a in single" :key="a.id" :action="a" :primary="a.id === first" @settled="settled(a, $event)" @stale="load" />
       </ul>
     </section>
     <EmptyState v-else class="md:hidden" graphic="done" title="Nothing is waiting for you" text="Connected apps and their activity are on a larger screen." />

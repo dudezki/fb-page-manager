@@ -46,9 +46,12 @@ export interface Action {
   expiresAt: string | null;
   startedAt: string | null;
   finishedAt: string | null;
+  /** The list it was prepared in, when it came with others (groups.ts), and its place there. */
+  groupId: string | null;
+  groupAt: number | null;
 }
 
-const COLS = "a.id, a.connection_id, a.page_id, a.tool, a.status, a.summary, a.input, a.result, a.error, a.duration_ms, a.created_at, a.expires_at, a.started_at, a.finished_at";
+export const COLS = "a.id, a.connection_id, a.page_id, a.tool, a.status, a.summary, a.input, a.result, a.error, a.duration_ms, a.created_at, a.expires_at, a.started_at, a.finished_at, a.group_id, a.group_at";
 const iso = (d: unknown) => (d instanceof Date ? d.toISOString() : null);
 /**
  * A private message is only kept while it waits: the log says who was answered, never what was said. The same goes for
@@ -56,7 +59,7 @@ const iso = (d: unknown) => (d instanceof Date ? d.toISOString() : null);
  */
 const wordless = ({ message, also: _a, changes: _c, ...input }: ActionInput, tool: ToolName): ActionInput => (forgets(tool) ? input : { ...input, ...(message === undefined ? {} : { message }) });
 const forgets = (tool: ToolName) => tool === "send_message" || onYouTube(tool) || onInstagram(tool);
-const fromRow = (r: Record<string, unknown>): Action => {
+export const fromRow = (r: Record<string, unknown>): Action => {
   const expired = r.status === "waiting" && (r.expires_at as Date) < new Date();
   return {
     id: r.id as string,
@@ -73,6 +76,8 @@ const fromRow = (r: Record<string, unknown>): Action => {
     expiresAt: iso(r.expires_at),
     startedAt: iso(r.started_at),
     finishedAt: iso(r.finished_at),
+    groupId: (r.group_id as string | null) ?? null,
+    groupAt: (r.group_at as number | null) ?? null,
   };
 };
 
@@ -188,12 +193,12 @@ export async function logCall(c: Connection, tool: string, pageId: string | null
 /** The open workspace's log, newest first. `before` is the time of the last one shown. */
 export async function listActions(o: { id?: string; waiting?: boolean; before?: string; limit?: number }) {
   const rows = await q<Record<string, unknown>>(
-    `SELECT ${COLS}, c.client_name, p.name AS page_name FROM ai_actions a JOIN ai_connections c ON c.id = a.connection_id LEFT JOIN pages p ON p.id = a.page_id AND p.workspace_id = a.workspace_id
+    `SELECT ${COLS}, c.client_name, p.name AS page_name, (SELECT g.approved_at IS NOT NULL FROM ai_groups g WHERE g.id = a.group_id) AS going FROM ai_actions a JOIN ai_connections c ON c.id = a.connection_id LEFT JOIN pages p ON p.id = a.page_id AND p.workspace_id = a.workspace_id
      WHERE a.workspace_id = $1 AND ($2::timestamptz IS NULL OR a.created_at < $2) AND (NOT $3 OR (a.status = 'waiting' AND a.expires_at > now())) AND ($5::uuid IS NULL OR a.id = $5)
      ORDER BY a.created_at DESC LIMIT $4`,
     [currentWorkspace(), o.before ?? null, o.waiting ?? false, o.limit ?? 50, o.id ?? null],
   );
-  return rows.map((r) => ({ ...fromRow(r), app: r.client_name as string, pageName: (r.page_name as string | null) ?? null }));
+  return rows.map((r) => ({ ...fromRow(r), app: r.client_name as string, pageName: (r.page_name as string | null) ?? null, /** Its list has a yes and is going out. */ going: r.going === true }));
 }
 
 /** Running for so long that its function is gone. Facebook may or may not have it, so it is never tried again. */
@@ -205,4 +210,7 @@ export async function settleLost() {
 export const forgetMessages = () =>
   q("UPDATE ai_actions SET input = CASE WHEN tool = 'send_message' OR tool ~ '^(youtube|instagram)_' THEN input - 'message' - 'also' - 'changes' ELSE input - 'also' - 'changes' END WHERE (input ?| '{also,changes}' OR ((tool = 'send_message' OR tool ~ '^(youtube|instagram)_') AND input ? 'message')) AND (status NOT IN ('waiting','running') OR (status = 'waiting' AND expires_at < now()))");
 
-export const cleanActions = () => q("DELETE FROM ai_actions WHERE created_at < now() - interval '90 days'");
+export async function cleanActions() {
+  await q("DELETE FROM ai_actions WHERE created_at < now() - interval '90 days'");
+  await q("DELETE FROM ai_groups WHERE created_at < now() - interval '90 days'");
+}

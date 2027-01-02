@@ -85,6 +85,8 @@ const idsOf = (letter: "a" | "b") => {
     connection: id(25),
     action: id(26),
     media: id(27),
+    list: id(28),
+    listed: id(29),
     video: "123456789",
   };
 };
@@ -401,8 +403,14 @@ const cases = (): Record<string, Case> => ({
   "GET /api/ai-actions/:id/media/:n": at((x) => `/api/ai-actions/${x.action}/media/0`),
   "POST /api/ai-actions/:id/edit": id("action", undefined, [404]), // a photo post, not a message
   "POST /api/ai-actions/:id/approve": id("action"),
+  "GET /api/ai-groups/:id": id("list"),
+  "GET /api/ai-groups/:id/thumbnail/:row": at((x) => `/api/ai-groups/${x.list}/thumbnail/${x.listed}`, undefined, [404]), // the video has no thumbnail
+  "POST /api/ai-groups/:id/approve": id("list", undefined, [409]), // a newer list took its place, so nothing is sent from here
+  "POST /api/ai-groups/:id/stop": id("list"),
+  "POST /api/ai-groups/:id/retry": id("list", undefined, [409]), // nothing failed
   // What removes things, last.
   "POST /api/ai-actions/:id/decline": id("action", undefined, [409]), // approved just above
+  "POST /api/ai-groups/:id/decline": id("list"),
   "DELETE /api/ai-connections/:id": id("connection"),
   "POST /api/photo-posts/:id/clear": id("post"),
   "DELETE /api/access-requests/:id": id("request"),
@@ -535,6 +543,10 @@ async function fill(x: Ids) {
   await q("INSERT INTO ai_media (id, connection_id, workspace_id, path, mime, bytes, sha256, expires_at) VALUES ($1, $2, $3, $4, 'image/png', 10, 'x', now() + interval '1 day')", [x.media, x.connection, x.workspace, `ai-media/${x.media}.png`]);
   await q("INSERT INTO ai_actions (id, workspace_id, connection_id, user_id, page_id, tool, status, summary, input, input_hash, expires_at) VALUES ($1, $2, $3, $4, $5, 'publish_photo', 'waiting', $6, $7, 'h', now() + interval '1 hour')", [
     x.action, x.workspace, x.connection, x.owner, x.page, `Post ${s}`, JSON.stringify({ page_id: x.page, message: s, media: [x.media] }),
+  ]);
+  await q("INSERT INTO ai_groups (id, workspace_id, connection_id, replaced_at) VALUES ($1, $2, $3, now())", [x.list, x.workspace, x.connection]);
+  await q("INSERT INTO ai_actions (id, workspace_id, connection_id, user_id, page_id, tool, status, summary, input, input_hash, expires_at, group_id, group_at) VALUES ($1, $2, $3, $4, $5, 'publish_video', 'waiting', $6, $7, 'l', now() + interval '1 hour', $8, 0)", [
+    x.listed, x.workspace, x.connection, x.owner, x.page, `Video ${s}`, JSON.stringify({ page_id: x.page, title: `Video ${s}`, message: s }), x.list,
   ]);
   await q("INSERT INTO access_requests (id, email, name) VALUES ($1, $2, $3)", [x.request, `asks-${x.letter.repeat(8)}@isolation.test`, `Asks ${s}`]);
 }

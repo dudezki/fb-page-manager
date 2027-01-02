@@ -29,7 +29,8 @@ import { handOver, mediaBytes, MediaError, mediaOf } from "./media.js";
 /** Carries out what a person approved, from what was written down when it was proposed, never from what the app says later. */
 
 type Result = Record<string, unknown>;
-type Work = (a: Action, user: User) => Promise<Result>;
+/** `budgetMs`: how long a video may take here before it is left to settleMovies(). */
+type Work = (a: Action, user: User, budgetMs?: number) => Promise<Result>;
 const text = (a: Action, key: string) => (typeof a.input[key] === "string" ? (a.input[key] as string) : "");
 
 /** A text or photo post goes through the app's own drafts, so it shows in Content and the calendar like any other. */
@@ -47,7 +48,8 @@ const feedPost: Work = async (a, user) => {
   return { status: at ? "scheduled" : "published", post_id: fb!.fb_post_id, permalink: sent.permalink, ...(at ? { scheduled_for: sent.scheduledFor } : {}) };
 };
 
-const VIDEO_BUDGET_MS = 130_000; // the last round may take 150 s more, inside the function's 300 s
+export const VIDEO_BUDGET_MS = 130_000; // the last round may take 150 s more, inside the function's 300 s
+export const LAST_ROUND_MS = 150_000;
 async function movieResult(b: Batch): Promise<Result> {
   // It is posted either way: the parts for YouTube and Instagram are only added where they can be read.
   const [copy, reel] = await Promise.all([getCopy(b.id).catch(() => null), getInstagramCopy(b.id).catch(() => null)]);
@@ -65,7 +67,7 @@ const postedMovie = (b: Batch): Result => ({
 });
 
 /** A video goes through the app's own movies: a file the app sent becomes one, or an uploaded one is used. */
-const movie: Work = async (a, user) => {
+const movie: Work = async (a, user, budgetMs = VIDEO_BUDGET_MS) => {
   let id = text(a, "upload_id");
   const at = text(a, "scheduled_for") || null;
   const pageId = a.input.page_id;
@@ -109,7 +111,7 @@ const movie: Work = async (a, user) => {
   const youtube = a.input.youtube ? { ...(a.input.youtube as YouTubeAsk), uncapped: await capLifted(a.connectionId) } : null;
   let b = await publish(id, at, { pageId, format, videoPath, thumbPath, title, caption }, youtube, (a.input.instagram as InstagramAsk | undefined) ?? null);
   try {
-    while (b.status === "uploading" && Date.now() - started < VIDEO_BUDGET_MS) {
+    while (b.status === "uploading" && Date.now() - started < budgetMs) {
       const next = await continueUpload(id);
       if (next.updatedAt === b.updatedAt) await new Promise((r) => setTimeout(r, 2_000)); // someone else is sending it
       b = next;
@@ -197,12 +199,12 @@ function refused(e: unknown): boolean {
 }
 export const messageOf = (e: unknown) => (e instanceof GraphError ? e.friendly : e instanceof InboxError ? e.message.replace(/ Your text is kept\.$/, "") : e instanceof Error ? e.message : String(e));
 
-async function work(a: Action, user: User) {
+async function work(a: Action, user: User, budgetMs?: number) {
   let result: Result;
   try {
     const fn = WORK[a.tool];
     if (!fn) throw new AiToolError("This can't be carried out.");
-    result = await fn(a, user);
+    result = await fn(a, user, budgetMs);
   } catch (e) {
     if (e instanceof StillSending) return;
     const known = refused(e);
@@ -224,6 +226,13 @@ export async function approve(id: string, user: User, waitMs = 45_000): Promise<
     await Promise.race([job, new Promise<void>((r) => (timer = setTimeout(r, waitMs)))]);
     clearTimeout(timer);
   }
+  return (await getAction(id))!;
+}
+
+/** One post of a list (groups.ts): carried out to its end here, so the next one starts after it. */
+export async function carryOut(id: string, user: User, budgetMs: number): Promise<Action> {
+  const a = await claim(id, user.id);
+  if (a) await work(a, user, budgetMs);
   return (await getAction(id))!;
 }
 

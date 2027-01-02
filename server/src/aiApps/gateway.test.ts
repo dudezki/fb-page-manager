@@ -289,7 +289,8 @@ test("lists every tool, says which take files, and marks what changes things", {
   const { TOOL_NAMES } = await import("./catalog.js");
   const r = await rpc(c.access, "tools/list");
   const tools = r.body.result.tools as { name: string; inputSchema: { properties: Record<string, { items?: { properties: object } }> }; annotations: Record<string, boolean>; _meta: Record<string, unknown> }[];
-  assert.deepEqual(tools.map((t) => t.name).sort(), [...TOOL_NAMES, "confirm_action", "get_action_status", "card_answer", "test_card", "press_test_card", "report_test_card"].sort());
+  assert.deepEqual(tools.map((t) => t.name).sort(), [...TOOL_NAMES, "confirm_action", "get_action_status", "card_answer", "test_card", "press_test_card", "report_test_card", "publish_videos", "confirm_videos", "get_videos_status", "videos_answer"].sort());
+  assert.deepEqual(tools.find((t) => t.name === "videos_answer")!._meta.ui, { visibility: ["app"] });
   const photo = tools.find((t) => t.name === "publish_photo")!;
   assert.deepEqual(photo._meta["openai/fileParams"], ["images"]);
   assert.deepEqual(tools.find((t) => t.name === "youtube_publish_video")!._meta["openai/fileParams"], ["thumbnail"]);
@@ -1265,3 +1266,161 @@ test("a new Page picture or cover shows the old one beside it, and only the new 
     assert.equal(changes.length, tries);
   }),
 );
+
+// ---- Several videos at once (Figma 109) ----
+const { groupsIdle } = await import("./groups.js");
+type ListCard = { group?: string; code?: string; title: string; sub?: string; lead?: { strong?: string; text?: string }; rows?: { id: string; title: string; state: string; mark?: { text: string }; sub: string }[]; buttons?: { answer: string; label: string; kind?: string }[]; link?: { label: string; url: string }; ask?: { verb: string; cant: number }; poll?: boolean };
+const listCard = (r: { meta?: Record<string, unknown> }) => r.meta?.[CARD] as ListCard;
+const film = async (id: string, page = PAGE) => ({ kind: "video", ...(await upload(id, page === PAGE ? PAGE : null)), page_id: page });
+const pressList = (c: { access: string }, group_id: string, code: string | undefined, answer: string, leave_out: string[] = []) => use(c.access, "videos_answer", { group_id, code: code ?? "", answer, leave_out });
+const posted = () => changes.filter((x) => x === "videos finish").length;
+
+test("several videos are one list with one yes, and the video left out stays home", { skip }, async () => {
+  const c = await connect({ pageIds: [PAGE, OTHER] });
+  changes = [];
+  const asked = await use(c.access, "publish_videos", { posts: [await film("l1"), await film("l2", OTHER), await film("l3"), { kind: "video", page_id: PAGE, title: "Gone", message: "Watch this", upload_id: "no-such-movie" }] });
+  assert.equal(asked.out?.status, "waiting", asked.text);
+  assert.deepEqual(asked.out.posts.map((p: { status: string }) => p.status), ["waiting", "waiting", "waiting", "refused"]);
+  assert.match(asked.out.next_step, /One video can't be posted/);
+  const card = listCard(asked);
+  assert.equal(card.title, "4 videos to post");
+  assert.equal(card.sub, "2 Pages · Facebook");
+  assert.equal(card.lead?.strong, "1 can’t be posted.");
+  assert.deepEqual(card.rows!.map((r) => r.mark?.text), ["No thumbnail", "No thumbnail", "No thumbnail", "Can’t post"]);
+  assert.deepEqual(card.buttons!.map((b) => b.label), ["Decline", "Post 3 videos"]);
+  assert.deepEqual(card.ask, { verb: "Post", cant: 1 });
+  assert.ok(!asked.text.includes(card.code!), "the AI never sees the code");
+  assert.equal(posted(), 0, "nothing goes out before the yes");
+
+  // Without the card's code nothing happens; neither does the AI get far with the card's own tool.
+  const guessed = await pressList(c, asked.out.group_id, "pmc_guess", "yes");
+  assert.ok(guessed.error);
+  assert.equal(listCard(guessed).lead?.strong, "This card is out of date.");
+  assert.equal(posted(), 0);
+
+  // A look changes nothing and keeps the code good.
+  assert.equal(listCard(await pressList(c, asked.out.group_id, card.code, "look")).code, undefined);
+  const yes = await pressList(c, asked.out.group_id, card.code, "yes", [asked.out.posts[1].approval_id]);
+  assert.ok(!yes.error, yes.text);
+  await groupsIdle();
+  assert.equal(posted(), 2);
+  const after = await use(c.access, "get_videos_status", { group_id: asked.out.group_id });
+  assert.equal(after.out.status, "done");
+  assert.deepEqual(after.out.posts.map((p: { status: string }) => p.status), ["done", "declined", "done", "refused"]);
+  assert.ok(after.out.posts[0].result);
+  const done = listCard(await pressList(c, asked.out.group_id, "", "look"));
+  assert.equal(done.title, "2 videos posted");
+  assert.match(done.lead!.strong!, /^All 2 posted at/);
+  assert.equal(done.buttons, undefined);
+
+  // The same card pressed again sends nothing, and neither does asking for the same videos again.
+  await pressList(c, asked.out.group_id, card.code, "yes");
+  await use(c.access, "confirm_videos", { group_id: asked.out.group_id });
+  await groupsIdle();
+  assert.equal(posted(), 2);
+  assert.deepEqual(await one("SELECT count(*)::int AS n FROM ai_actions WHERE group_id = $1 AND status = 'done'", [asked.out.group_id]), { n: 2 });
+});
+
+test("without a card the list is confirmed once in the chat; a newer list replaces the old one", { skip }, async () => {
+  const c = await connect();
+  changes = [];
+  const [a, b] = [await film("c1"), await film("c2")];
+  const first = await use(c.access, "publish_videos", { posts: [a, b] });
+  const again = await use(c.access, "publish_videos", { posts: [a, b, await film("c3")] });
+  assert.equal(again.out.status, "waiting");
+  assert.equal((await use(c.access, "get_videos_status", { group_id: first.out.group_id })).out.status, "replaced");
+  const old = await pressList(c, first.out.group_id, listCard(first).code, "yes");
+  assert.equal(listCard(old).lead?.strong, "This card is out of date.");
+  await use(c.access, "confirm_videos", { group_id: first.out.group_id });
+  await groupsIdle();
+  assert.equal(posted(), 0, "the old list sends nothing");
+
+  const sent = await use(c.access, "confirm_videos", { group_id: again.out.group_id });
+  await groupsIdle();
+  assert.equal((await use(c.access, "get_videos_status", { group_id: again.out.group_id })).out.status, "done", sent.text);
+  assert.equal(posted(), 3);
+  // Each video has its own line in the log.
+  assert.deepEqual(await one("SELECT count(*)::int AS n FROM ai_actions WHERE group_id = $1 AND status = 'done' AND tool = 'publish_video'", [again.out.group_id]), { n: 3 });
+  // Sent once already: a new list with it says so and waits for nothing.
+  const twice = await use(c.access, "publish_videos", { posts: [a] });
+  assert.ok(twice.error);
+  assert.match(twice.text, /None of these can be posted.*already sent to Facebook/);
+});
+
+test("a video that fails doesn't hold up the rest, and can be tried again alone", { skip }, async () => {
+  const c = await connect();
+  changes = [];
+  const asked = await use(c.access, "publish_videos", { posts: [await film("f1"), await film("f2"), await film("f3")] });
+  await q("UPDATE batches SET status = 'uploading' WHERE id = 'f2'");
+  const yes = listCard(await pressList(c, asked.out.group_id, listCard(asked).code, "yes"));
+  await groupsIdle();
+  assert.equal(posted(), 2);
+  // Without the code a look shows how it went, and nothing to press.
+  const blind = listCard(await pressList(c, asked.out.group_id, "", "look"));
+  assert.equal(blind.lead?.strong, "1 didn’t go.");
+  assert.deepEqual([blind.buttons, blind.code], [undefined, undefined]);
+  const card = { ...listCard(await pressList(c, asked.out.group_id, yes.code, "look")), code: yes.code };
+  assert.equal(card.title, "2 of 3 videos posted");
+  assert.equal(card.lead?.strong, "1 didn’t go.");
+  assert.equal(card.rows![0]!.mark?.text, "Not posted");
+  assert.deepEqual(card.buttons!.map((b) => b.label), ["Try 1 again"]);
+  assert.ok(card.code);
+
+  await q("UPDATE batches SET status = 'new' WHERE id = 'f2'");
+  await pressList(c, asked.out.group_id, card.code, "retry");
+  await groupsIdle();
+  assert.equal(posted(), 3);
+  const after = await use(c.access, "get_videos_status", { group_id: asked.out.group_id });
+  assert.deepEqual(after.out.posts.map((p: { status: string }) => p.status), ["done", "done", "done"]);
+});
+
+test("a stopped list sends no more, and only the person starts the rest", { skip }, async () => {
+  const c = await connect();
+  changes = [];
+  const asked = await use(c.access, "publish_videos", { posts: [await film("s1"), await film("s2")] });
+  const id = asked.out.group_id as string;
+  // As if the yes were given and the sender had not started yet.
+  await q("UPDATE ai_groups SET approved_at = now(), approved_by = $2, card_code = NULL, busy_until = now() + interval '1 minute' WHERE id = $1", [id, OWNER]);
+  const going = listCard(await pressList(c, id, "", "look"));
+  assert.equal(going.title, "Posting 2 videos");
+  assert.deepEqual(going.buttons, undefined, "a card without its code can't stop it");
+  const list = await http("GET", `/api/ai-groups/${id}`, undefined, as("owner"));
+  assert.equal(list.body.phase, "posting");
+  assert.equal((await http("GET", `/api/ai-groups/${id}`, undefined, as("helper"))).status, 403);
+  assert.equal((await http("POST", `/api/ai-groups/${id}/stop`, {}, as("helper"))).status, 403);
+  const stopped = await http("POST", `/api/ai-groups/${id}/stop`, {}, as("owner"));
+  assert.equal(stopped.body.phase, "stopped");
+  assert.equal(stopped.body.title, "Stopped after 0 videos");
+  await q("UPDATE ai_groups SET busy_until = NULL WHERE id = $1", [id]);
+  await http("GET", "/api/cron/sync", undefined, { authorization: "Bearer cron" }).catch(() => null);
+  await groupsIdle();
+  assert.equal(posted(), 0);
+
+  // The rest goes out when the person says so, here from Page Manager, with one left out.
+  const rest = await http("POST", `/api/ai-groups/${id}/approve`, { leaveOut: [asked.out.posts[0].approval_id] }, as("owner"));
+  assert.equal(rest.status, 200, JSON.stringify(rest.body));
+  await groupsIdle();
+  assert.equal(posted(), 1);
+  assert.equal((await http("GET", `/api/ai-groups/${id}`, undefined, as("owner"))).body.title, "1 video posted");
+  assert.equal((await http("POST", `/api/ai-groups/${id}/approve`, {}, as("owner"))).status, 409);
+});
+
+test("a connection that keeps approvals in Page Manager gets a link, and the chat can't confirm the list", { skip }, async () => {
+  const c = await connect({ approveIn: "app" });
+  changes = [];
+  const asked = await use(c.access, "publish_videos", { posts: [await film("a1"), await film("a2")] });
+  const card = listCard(asked);
+  assert.equal(card.buttons, undefined);
+  assert.equal(card.code, undefined);
+  assert.equal(card.link?.url, `${HOME}/approve/list/${asked.out.group_id}`);
+  assert.match(asked.out.next_step, /approve the list in Page Manager/);
+  await use(c.access, "confirm_videos", { group_id: asked.out.group_id });
+  await pressList(c, asked.out.group_id, "", "yes");
+  await groupsIdle();
+  assert.equal(posted(), 0);
+  const waiting = (await http("GET", "/api/ai-connections", undefined, as("owner"))).body.waiting.filter((a: { groupId: string }) => a.groupId === asked.out.group_id);
+  assert.equal(waiting.length, 2);
+  const no = await http("POST", `/api/ai-groups/${asked.out.group_id}/decline`, {}, as("owner"));
+  assert.equal(no.body.phase, "declined");
+  assert.equal((await use(c.access, "get_videos_status", { group_id: asked.out.group_id })).out.status, "declined");
+});
