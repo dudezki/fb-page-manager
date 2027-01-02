@@ -51,6 +51,7 @@ import { aiDeletesInMigration } from "./migrations/aiDeletesIn.js";
 import { aiGroupsMigration } from "./migrations/aiGroups.js";
 import { instagramProgressMigration } from "./migrations/instagramProgress.js";
 import { aiNoDailyCapMigration } from "./migrations/aiNoDailyCap.js";
+import { contentLinksMigration } from "./migrations/contentLinks.js";
 
 export const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 5, idleTimeoutMillis: 10_000, connectionTimeoutMillis: 10_000 });
 if (config.isVercel) attachDatabasePool(pool);
@@ -548,6 +549,8 @@ export const migrations: string[] = [
   aiGroupsMigration,
   // Scheduled posts deleted from a card in the chat, per AI app. See migrations/aiDeletesIn.ts.
   aiDeletesInMigration,
+  // A post a person said is this movie. See migrations/contentLinks.ts.
+  contentLinksMigration,
 ];
 
 let readyPromise: Promise<void> | null = null;

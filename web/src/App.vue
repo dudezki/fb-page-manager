@@ -20,6 +20,7 @@ import { useAppStore } from "./stores/app";
 import { useLiveStore } from "./stores/live";
 import { useUploadsStore } from "./stores/uploads";
 import { useInstagramStore } from "./stores/instagram";
+import { useTodoStore } from "./stores/todo";
 import { useYouTubeStore } from "./stores/youtube";
 import { usePlayerStore } from "./stores/player";
 import { isAway, onBack } from "./lib/attention";
@@ -166,6 +167,7 @@ async function signOut() {
   await api.logout().catch(() => {});
   uploads.reset();
   youtube.reset();
+  useTodoStore().reset();
   player.reset();
   live.stop();
   store.reset();

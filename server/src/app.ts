@@ -37,6 +37,7 @@ import { inPageWorkspace, openContext } from "./workspace.js";
 import { instagramRoutes } from "./routes/instagram.js";
 import { accountUpkeep } from "./instagram/account.js";
 import { youtubeRoutes } from "./routes/youtube.js";
+import { todoRoutes } from "./routes/todo.js";
 import { instagramCommentsRound } from "./instagram/comments.js";
 import { youtubeCommentsRound } from "./youtube/comments.js";
 import { channelUpkeep } from "./youtube/channels.js";
@@ -209,6 +210,7 @@ export async function buildApp(onRoute?: (r: { method: string; url: string }) =>
   await app.register(aiConnectionRoutes);
   await app.register(youtubeRoutes);
   await app.register(instagramRoutes);
+  await app.register(todoRoutes);
   app.setNotFoundHandler((_req, reply) => reply.code(404).send({ error: "Not found." }));
   return app;
 }

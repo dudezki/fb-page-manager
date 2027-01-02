@@ -25,7 +25,7 @@ onBeforeUnmount(() => sizes?.disconnect());
 
 <template>
   <div :style="{ height: `${height}px` }" aria-hidden="true" />
-  <footer ref="bar" class="fixed inset-x-0 z-20 border-t border-line bg-sidebar md:bottom-0 md:left-[240px]" :class="BOTTOM[above]">
+  <footer ref="bar" class="fixed inset-x-0 z-20 border-t border-line bg-sidebar md:bottom-0 md:left-16 wide:left-[240px]" :class="BOTTOM[above]">
     <div class="mx-auto flex max-w-[1240px] flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2.5 text-cap text-fg-3 md:px-6 lg:px-8"><slot /></div>
   </footer>
 </template>

@@ -346,6 +346,8 @@ export class ApiError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    /** What else the server said with the refusal. */
+    readonly data: Record<string, unknown> | null = null,
   ) {
     super(message);
   }
@@ -375,7 +377,7 @@ export async function request<T>(method: string, url: string, body?: unknown, si
   }
   const data = (await res.json().catch(() => null)) as { error?: string } | null;
   if (res.status === 401 && !url.startsWith("/api/auth/")) onSignedOut?.();
-  if (!res.ok) throw new ApiError(data?.error ?? `Request failed (${res.status}).`, res.status);
+  if (!res.ok) throw new ApiError(data?.error ?? `Request failed (${res.status}).`, res.status, data);
   return data as T;
 }
 
