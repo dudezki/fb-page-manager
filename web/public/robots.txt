@@ -1,0 +1,4 @@
+# Only the sign-in page and the icon are meant to be found. Every other address answers with "noindex" (vercel.json),
+# which a crawler has to be allowed to read, so nothing is disallowed here.
+User-agent: *
+Allow: /
